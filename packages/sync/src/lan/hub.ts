@@ -30,6 +30,8 @@ import {
   SYNC_LICENCE_HEADER,
   SYNC_LIMITS,
   SYNC_PATHS,
+  SYNC_PROOF_PURPOSE,
+  syncRequestBinding,
   formatCursor,
   fromB64u,
   parseCursor,
@@ -44,6 +46,12 @@ import {
   type SyncErrorCode,
 } from '../cloud/protocol.js';
 import { relayIdOf } from '../cloud/transport.js';
+import {
+  LAN_PROXY_PREFIX,
+  forwardToCloud,
+  proxiedTarget,
+  type CloudProxyOptions,
+} from './proxy.js';
 import {
   TEST_KEY_ID,
   TEST_LICENCE_ID,
@@ -175,6 +183,11 @@ export interface LanHubOptions {
   limits?: Partial<LanHubLimits>;
   /** Fresh random hex (tests pass a fixed one). */
   randomHex?: (bytes: number) => string;
+  /**
+   * The hub PC proxies tills' own cloud pushes to this cloud origin (ADR-027 §5, LAN5). Without
+   * it, a proxied request is refused as unknown.
+   */
+  proxy?: CloudProxyOptions;
 }
 
 interface Meta {
@@ -185,6 +198,8 @@ interface Meta {
   hashes: Record<string, string>;
   usedBytes: number;
   deviceBytes: Record<string, number>;
+  /** The sync key id the epoch's batches are sealed under (a rekey starts a new epoch). */
+  kid?: string;
 }
 
 interface BatchRow {
@@ -355,11 +370,14 @@ export class LanHub {
    */
   async handle(request: Request, ctx: { challenge: string }): Promise<Response> {
     try {
-      // At start, before anything is served: a purge cut short (a stop, a crash) is finished.
-      await (this.started ??= this.heal().catch((e: unknown) => {
-        this.started = null;
-        throw e;
-      }));
+      // At start, before anything is served: the file is under this key (a rekey starts a new
+      // epoch), and a purge cut short (a stop, a crash) is finished.
+      await (this.started ??= this.underThisKey()
+        .then(() => this.heal())
+        .catch((e: unknown) => {
+          this.started = null;
+          throw e;
+        }));
       return await this.route(request, ctx.challenge);
     } catch {
       return fail(500, 'server', 'The local relay failed');
@@ -469,6 +487,29 @@ export class LanHub {
     return (await this.markJson<{ stopped?: boolean }>(MARK.rollover, {})).stopped === true;
   }
 
+  private keyed: Promise<void> | null = null;
+
+  /**
+   * The hub file's batches are sealed under the sync key the hub runs with (ADR-026 key handoff,
+   * #128 review N14): a file of another key (the pharmacy's key changed since, and the hub was
+   * started again under the new one) cannot be served, so it starts a new, empty epoch. Each till
+   * then sends its own chain again under the new key; a till still on the old key gets `wrong_key`.
+   * Checked once per hub, before anything reads the file.
+   */
+  private underThisKey(): Promise<void> {
+    // The meta read and the rollover under one lock (review M-4): a rollover finished meanwhile
+    // (already under this key) is never followed by a second, empty one.
+    this.keyed ??= this.locked(async () => {
+      const m = await this.opts.store.get<Meta>('m');
+      if (!m || m.kid === this.opts.kid) return;
+      await this.rollOver({ seeded: false, reason: 'rekey' });
+    }).catch((e: unknown) => {
+      this.keyed = null;
+      throw e;
+    });
+    return this.keyed;
+  }
+
   /** The owner starts the local network afresh: an empty file, and batches taken again. */
   async startAfresh(): Promise<void> {
     await this.opts.marks.set(MARK.rollover, JSON.stringify({ stopped: false }));
@@ -481,6 +522,7 @@ export class LanHub {
     const url = new URL(request.url);
     const op = url.pathname;
     const method = request.method.toUpperCase();
+    if (op.startsWith(`${LAN_PROXY_PREFIX}/`)) return this.proxy(request, url, method, challenge);
     const known: Record<string, string> = {
       [SYNC_PATHS.push]: 'POST',
       [SYNC_PATHS.pull]: 'GET',
@@ -549,6 +591,85 @@ export class LanHub {
       default:
         return json(200, await this.heads());
     }
+  }
+
+  /**
+   * A till's own cloud request, proxied to the hub PC's cloud origin (ADR-027 §5, P1–P5). Checked
+   * here before anything goes up: a proxied path the hub allows (push, held), a channel that already
+   * passed its challenge, the hub's own pharmacy and sync key, and a cloud proof that verifies for
+   * a device on the licence over exactly this request. The hub adds nothing of its own; the cloud
+   * then judges the request itself (licence revision, removal, the chain).
+   */
+  private async proxy(
+    request: Request,
+    url: URL,
+    method: string,
+    challenge: string,
+  ): Promise<Response> {
+    const target = this.opts.proxy ? proxiedTarget(url.pathname, url.search) : null;
+    if (!this.opts.proxy || !target) {
+      return fail(404, 'not_found', 'The PC does not pass this on');
+    }
+    if (method !== target.method) return fail(405, 'invalid_request', 'Wrong method');
+    // Only a channel that proved itself with a LAN request (P4): an unproven one never reaches out.
+    if (!this.provenChannels.has(challenge)) {
+      return fail(403, 'licence_invalid', 'Sync with the PC first');
+    }
+    this.tick();
+    if ((this.failedCount.get(challenge) ?? 0) >= this.limits.failedPerChannelMinute) {
+      return fail(429, 'rate_limited', 'Too many refused requests. Wait a minute.');
+    }
+    const limit = SYNC_LIMITS.maxBatchBytes;
+    if (Number(request.headers.get('content-length') ?? '0') > limit) {
+      return fail(413, 'too_large', 'Too large');
+    }
+    const body =
+      method === 'POST' ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array(0);
+    if (body.length > limit) return fail(413, 'too_large', 'Too large');
+    const refused = (status: number, code: SyncErrorCode, message: string) => {
+      if (this.failedCount.size >= 10_000) this.failedCount.clear();
+      this.failedCount.set(challenge, (this.failedCount.get(challenge) ?? 0) + 1);
+      return fail(status, code, message);
+    };
+    const header = request.headers.get(SYNC_LICENCE_HEADER);
+    if (!header || header.length > SYNC_LIMITS.maxLicenceHeaderBytes) {
+      return refused(401, 'licence_invalid', 'No licence was sent');
+    }
+    let licenceJson: string;
+    try {
+      licenceJson = new TextDecoder().decode(fromB64u(header));
+    } catch {
+      return refused(401, 'licence_invalid', 'The licence could not be read');
+    }
+    const verification = verifyLicence(licenceJson, this.opts.trustedKeys, {
+      allowTestLicence: this.opts.allowTestLicence,
+    });
+    if (!verification.ok) return refused(401, 'licence_invalid', verification.detail);
+    const licence = verification.licence;
+    if (verification.keyId === TEST_KEY_ID && licence.licenceId !== TEST_LICENCE_ID) {
+      return refused(401, 'licence_invalid', 'Only the built-in test licence is accepted');
+    }
+    // No tenant mixing (P4): only this pharmacy, under this sync key.
+    if (licence.licenceId !== this.opts.licenceId) {
+      return refused(403, 'wrong_tenant', 'This device belongs to another pharmacy');
+    }
+    if (request.headers.get(SYNC_KID_HEADER) !== this.opts.kid) {
+      return refused(409, 'wrong_key', 'This device uses a different sync key. Pair it again.');
+    }
+    // The phone's cloud proof over exactly what goes up. Its clock window is the cloud's to judge
+    // (the hub's clock may be wrong offline): the proof's own time stands in for "now" here.
+    const proofText = request.headers.get(SYNC_DEVICE_HEADER);
+    if (!proofText) return refused(401, 'licence_invalid', 'The request is not signed by a device');
+    const ts = Number(proofText.split('.').at(-4));
+    const bind = await syncRequestBinding(target.method, target.pathAndQuery, body);
+    const proof = verifyDeviceProof(proofText, licence, SYNC_PROOF_PURPOSE, ts, bind);
+    if (!proof.ok) {
+      return refused(401, 'licence_invalid', 'The device signature is not valid');
+    }
+    if (!this.hit(proof.deviceId)) {
+      return fail(429, 'rate_limited', 'Too many requests to the local relay. Wait a minute.');
+    }
+    return forwardToCloud(this.opts.proxy, target, request.headers, body);
   }
 
   private async authenticate(
@@ -698,6 +819,7 @@ export class LanHub {
       hashes: {},
       usedBytes: 0,
       deviceBytes: {},
+      kid: this.opts.kid,
     };
     await store.put('m', fresh);
     return fresh;
@@ -732,7 +854,7 @@ export class LanHub {
     const res = await this.opts.store.transaction(async (tx): Promise<Response> => {
       // A rollover copying the epoch would not see this batch: refused, the till sends it again.
       if (this.rollingOver) {
-        return fail(503, 'server', 'The local network is busy. It tries again shortly.');
+        return fail(503, 'busy', 'The local network is busy. It tries again shortly.');
       }
       // Read inside the transaction (review SHOULD): an erasure or a stop that lands while this
       // push waits is seen here, so the original of an erased record never enters the file.
@@ -927,6 +1049,7 @@ export class LanHub {
   }
 
   async heads(): Promise<HeadsResponse> {
+    await this.underThisKey();
     const meta = await this.meta();
     return {
       head: formatCursor(meta.epoch, meta.head),
@@ -1045,6 +1168,7 @@ export class LanHub {
    * (never dropped) and the hub starts a new epoch, seeded with the batches that cover none.
    */
   async learnErasure(ranges: ReadonlyArray<readonly [string, number, number]>): Promise<void> {
+    await this.underThisKey();
     // The record's read, merge and write under the lock: two at once never lose one (M-4 audit).
     await this.locked(async () => {
       const rec = await this.markJson<ErasedRecord>(MARK.erased, {});
@@ -1172,7 +1296,7 @@ export class LanHub {
    */
   private async rollover(o: {
     seeded: boolean;
-    reason: 'full' | 'erasure' | 'owner';
+    reason: 'full' | 'erasure' | 'owner' | 'rekey';
   }): Promise<boolean> {
     // A full hub that finds a rollover (or another holder) under way does not roll again; an
     // erasure or the owner waits for it, then rolls anyway.
@@ -1186,7 +1310,7 @@ export class LanHub {
 
   private async rollOver(o: {
     seeded: boolean;
-    reason: 'full' | 'erasure' | 'owner';
+    reason: 'full' | 'erasure' | 'owner' | 'rekey';
   }): Promise<boolean> {
     this.rollingOver = true;
     try {
@@ -1221,6 +1345,7 @@ export class LanHub {
         hashes: {},
         usedBytes: 0,
         deviceBytes: {},
+        kid: this.opts.kid,
       };
       const blocked = new Set<string>();
       if (o.seeded) {

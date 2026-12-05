@@ -106,6 +106,7 @@ export {
   type SyncBlock,
   type SyncBlockReason,
   type SyncEngineOptions,
+  type ProxiedPushReport,
   type SyncPosition,
   type SyncReport,
 } from './engine.js';
@@ -239,3 +240,5 @@ export {
 } from './lan/transport.js';
 export { servePeers, type PeerEvent, type PeerLink, type PeerServer } from './lan/peers.js';
 export { bufferedHubStore, memoryKvBackend, type KvBackend } from './lan/kv-store.js';
+export { LAN_PROXY_PREFIX, type CloudProxyOptions } from './lan/proxy.js';
+export { NotProxiedError, lanProxyFetch } from './lan/proxy-client.js';

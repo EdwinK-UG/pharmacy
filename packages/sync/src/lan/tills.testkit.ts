@@ -14,7 +14,7 @@ import { SyncEngine } from '../engine.js';
 import { channelFetch, channelPair, serveChannel } from './channel.js';
 import { LanHub, memoryHubStore, memoryMarks, type LanHubOptions } from './hub.js';
 import { createLanTransport, lanOpRelay, presentNotices } from './transport.js';
-import { lanFetch } from './webrtc.js';
+import { lanFetch, type LanConnection } from './webrtc.js';
 import { lanClient, type TestDevice, type TestPharmacy } from './testkit.js';
 
 export const T0 = Date.UTC(2026, 11, 5, 6, 0, 0);
@@ -29,6 +29,8 @@ export interface Till {
   cloud: SyncEngine;
   lanTransport: CloudSyncTransport;
   cloudTransport: CloudSyncTransport;
+  /** The till's connection to the hub (the LAN transport's; the cloud proxy shares it). */
+  connection: LanConnection;
   clockMs: number;
   n: number;
 }
@@ -86,10 +88,18 @@ export async function till(
   lanInit: Partial<CloudInit> = {},
   /** The cloud side's init: where global notices are kept (`savedNotices`, `onNotices`). */
   cloudInit: Partial<CloudInit> = {},
+  /** This till's ledger again (a restart, e.g. under a new sync key); a fresh one otherwise. */
+  ledger?: Pick<Till, 'db' | 'bus'>,
 ): Promise<Till> {
-  const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
-  await runLedgerMigrations(db);
-  const bus = await CommandBus.open(db, device.deviceId, 'unenforced');
+  let db: Kysely<LedgerDatabase>;
+  let bus: CommandBus;
+  if (ledger) {
+    ({ db, bus } = ledger);
+  } else {
+    db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+    await runLedgerMigrations(db);
+    bus = await CommandBus.open(db, device.deviceId, 'unenforced');
+  }
   const licence = ph.licence();
   // Over the LAN: framed requests on a channel (the hub sends its challenge first), reconnecting
   // when the hub comes back.
@@ -138,6 +148,7 @@ export async function till(
     id: device.deviceId,
     lanTransport,
     cloudTransport,
+    connection,
     db,
     bus,
     clockMs,
@@ -156,7 +167,7 @@ export async function till(
       replay: 'now',
     }),
   };
-  open.push(t);
+  if (!ledger) open.push(t);
   return t;
 }
 

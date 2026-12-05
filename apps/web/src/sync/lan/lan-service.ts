@@ -55,6 +55,7 @@ import { getDeviceKeys } from '../../licence/device.js';
 import { savedRemovalNotices } from '../remove-device.js';
 import type { LiveRelay } from '../service.js';
 import { desktopHub, type DesktopHub, type HubInfo } from './desktop-hub.js';
+import { setHubRoute } from './hub-route.js';
 import {
   forgetHub as forgetStoredHub,
   hubFor,
@@ -168,7 +169,9 @@ export function lanRoundFailure(err: unknown): { offline: boolean; problem: stri
     if (err.code === 'network') return { offline: true, problem: null };
     if (err.code === 'device_removed') return { offline: false, problem: LAN_MAYBE_REMOVED };
     if (err.code === 'quota_exceeded') return { offline: false, problem: LAN_FULL };
-    if (err.code === 'rate_limited') return { offline: false, problem: LAN_BUSY };
+    if (err.code === 'rate_limited' || err.code === 'busy') {
+      return { offline: false, problem: LAN_BUSY };
+    }
     if (err.code === 'licence_invalid') return { offline: false, problem: LAN_LICENCE };
     return { offline: false, problem: LAN_REFUSED };
   }
@@ -247,6 +250,13 @@ export interface LanContext {
   licence: Licence;
   licenceJson: string;
   syncKey: Uint8Array;
+  /** Key ids this device moved away from by a key handoff: a hub's code under one still counts. */
+  retiredKids?: readonly string[];
+  /**
+   * The pharmacy's cloud origin: the hub PC passes its tills' own pushes on to it when only the
+   * PC has internet (ADR-027 §5). Not set: the hub passes nothing on.
+   */
+  cloudBaseUrl?: string;
   formerDevices: readonly LicenceDevice[];
   trustedKeys: readonly string[];
   allowTestLicence: boolean;
@@ -397,6 +407,7 @@ export class LanSyncService {
         kid: this.kid,
         ownDeviceId: ctx.deviceId,
         notices: (await this.globalNotices()) as RemovalNotice[],
+        retiredKids: ctx.retiredKids ?? [],
       });
       if (this.stopped) return;
       if (adoption && 'refused' in adoption) this.publish({ problem: adoption.refused });
@@ -444,6 +455,15 @@ export class LanSyncService {
     });
     if (this.stopped) return;
     this.transport = transport;
+    if (this.status.mode === 'client') {
+      // This device's cloud pushes may go through the hub while it is in step with it (§5).
+      const hubId = hubDeviceId;
+      this.onStop(
+        setHubRoute(() =>
+          !this.stopped && this.status.connected ? { hubDeviceId: hubId, connection } : null,
+        ),
+      );
+    }
     this.engine = new SyncEngine(ctx.db, ctx.bus, ctx.deviceId, lanOpRelay(transport), {
       // Keep the projection checkpoint on a new hub epoch; stop a round at 60 s (§3).
       ...LAN_ENGINE_OPTIONS,
@@ -460,6 +480,27 @@ export class LanSyncService {
       this.onStop(() => clearInterval(upkeep));
     }
     void this.run();
+  }
+
+  /**
+   * The hub PC's fetch for its tills' cloud pushes (ADR-027 §5): none once the service stops, and
+   * those under way are cut off at the stop (they never outlive it, review S-3).
+   */
+  private proxyFetch(): (r: Request) => Promise<Response> {
+    const stop = new AbortController();
+    this.onStop(() => stop.abort());
+    return (r) =>
+      this.writes.run(() => {
+        const both = new AbortController();
+        const cut = () => both.abort();
+        if (r.signal.aborted || stop.signal.aborted) both.abort();
+        r.signal.addEventListener('abort', cut);
+        stop.signal.addEventListener('abort', cut);
+        return fetch(new Request(r, { signal: both.signal })).finally(() => {
+          r.signal.removeEventListener('abort', cut);
+          stop.signal.removeEventListener('abort', cut);
+        });
+      });
   }
 
   /** Starts the shell's hub and the relay behind it; returns this PC's own connection to it. */
@@ -493,6 +534,9 @@ export class LanSyncService {
         this.peers?.notifyHead(head);
         own?.notifyHead(head);
       },
+      ...(ctx.cloudBaseUrl
+        ? { proxy: { cloudBaseUrl: ctx.cloudBaseUrl, fetch: this.proxyFetch() } }
+        : {}),
     });
     this.hub = hub;
     const handle = (r: Request, c: { challenge: string }) => hub.handle(r, c);

@@ -18,6 +18,7 @@ import {
   createCloudTransport,
   deriveSyncKeys,
   fetchLicenceForDevice,
+  lanProxyFetch,
   memoryStateStore,
   newSyncKey,
   SYNC_KID_HEADER,
@@ -27,7 +28,9 @@ import {
   type ChainedSyncOp,
   type DeviceProofSigner,
   type HeadFinding,
+  type OpRelay,
 } from '@dawa/sync';
+import type { HubRoute } from './lan/hub-route.js';
 import { ledgerHeads } from './heads.js';
 import { noticeSaver, savedRemovalNotices, sendRemovalNotice } from './remove-device.js';
 import { getAppLedger } from '../db/client.js';
@@ -162,7 +165,46 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     onRekey: (key) => ctx.onRekey?.(key, transport.retiredKids),
   });
   const relay = asOpRelay(transport);
+  // The same relay reached through the hub PC (ADR-027 §5): a transport of its own, made once per
+  // hub connection, that sends only this device's pushes over it. Nothing it is told is kept
+  // (no notices saved, no key followed): its answers are provisional (P2).
+  let viaHub: { connection: unknown; relay: Promise<Pick<OpRelay, 'relayId' | 'push'>> } | null =
+    null;
+  const throughHub = (route: HubRoute): Promise<Pick<OpRelay, 'relayId' | 'push'>> => {
+    if (viaHub?.connection !== route.connection) {
+      const made = (async () => {
+        const proxied = createCloudTransport({
+          baseUrl: relayBaseUrl(),
+          state: memoryStateStore(),
+          fetch: lanProxyFetch(route.hubDeviceId, route.connection),
+          maxAttempts: 1,
+          autoRetry: false,
+        });
+        await proxied.init({
+          savedNotices: await savedRemovalNotices(db).catch(() => []),
+          syncKey: ctx.syncKey,
+          licenceJson: ctx.licenceJson,
+          licence: ctx.licence,
+          deviceId: ctx.deviceId,
+          signer: signerFor(ctx.deviceId, ctx.licence.licenceId),
+          formerDevices: ctx.formerDevices ?? [],
+          removedBounds: ctx.licence.removed ?? [],
+          readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
+          isScrubbed: (op) => op.type === 'patient.upserted' && isScrubPlaceholder(op.payload),
+          retiredKids: ctx.retiredKids ?? [],
+        });
+        const r = asOpRelay(proxied);
+        return { relayId: r.relayId, push: r.push };
+      })();
+      viaHub = { connection: route.connection, relay: made };
+      made.catch(() => {
+        if (viaHub?.relay === made) viaHub = null;
+      });
+    }
+    return viaHub.relay;
+  };
   return {
+    throughHub,
     kind: relay.kind,
     // One log per pharmacy, Worker and sync key (ADR-026): the engine keeps its position per
     // relay id, so a new key or server starts from the beginning (ADR-025 §3).

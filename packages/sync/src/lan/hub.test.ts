@@ -1,9 +1,21 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index arrays they just filled */
-import { signRemovalNotice, type Licence, type RemovalNotice } from '@dawa/licensing';
+import {
+  createDeviceProof,
+  signRemovalNotice,
+  type Licence,
+  type RemovalNotice,
+} from '@dawa/licensing';
 import { describe, expect, it } from 'vitest';
 import { SYNC_PATHS, type PullResponse } from '../cloud/protocol.js';
-import { chain } from '../cloud/testkit.js';
-import { SyncHttpError, asOpRelay } from '../cloud/transport.js';
+import { FakeSyncServer, chain } from '../cloud/testkit.js';
+import { deriveSyncKeys, newSyncKey } from '../cloud/crypto.js';
+import {
+  SyncHttpError,
+  asOpRelay,
+  createCloudTransport,
+  memoryStateStore,
+} from '../cloud/transport.js';
+import { lanProxyFetch } from './proxy-client.js';
 import { LanHub, memoryHubStore, memoryMarks, type LanHubOptions } from './hub.js';
 import { bufferedHubStore, memoryKvBackend } from './kv-store.js';
 import { lanClient, testHub, testPharmacy, type TestDevice, type TestPharmacy } from './testkit.js';
@@ -681,14 +693,20 @@ describe('LanHub: every await of a lock holder against a concurrent rollover (re
     };
     // A record to scan against (covering nothing held).
     await marks.set('lan.erased', JSON.stringify({ 'phone-01': [[5, 5]] }));
-    const hub = testHub(ph, { store: wrapped, marks: steppedMarks });
+    // The cloud the hub passes its tills' pushes on to (ADR-027 §5).
+    const cloud = new FakeSyncServer();
+    const hub = testHub(ph, {
+      store: wrapped,
+      marks: steppedMarks,
+      proxy: { cloudBaseUrl: 'https://cloud.test', fetch: (r) => cloud.fetch(r) },
+    });
     const a1 = await chain('phone-01', 1, 2);
     const b1 = await chain('phone-02', 1, 6);
     const ta = await lanClient(hub, ph, a);
     for (const op of a1) await ta.pushOnce([op]);
     const tb = await lanClient(hub, ph, b);
     await tb.pushOnce([b1[0]!]);
-    return { ph, pc, a, b, store, hub, ctl, a1, b1 };
+    return { ph, pc, a, b, store, hub, ctl, a1, b1, wrapped, steppedMarks, cloud };
   }
 
   type S = Awaited<ReturnType<typeof stepping>>;
@@ -790,6 +808,76 @@ describe('LanHub: every await of a lock holder against a concurrent rollover (re
     );
     expect(accepted).toContain(true);
     accepted = [];
+  }, 120_000);
+
+  it('the rekey check of a hub started under a new key, with the owner starting afresh and a push at each of its awaits', async () => {
+    const syncKey = newSyncKey();
+    await everyStep(
+      async (t) => {
+        // The pharmacy's key changed: the app starts the hub again under it, on the same file.
+        const kid = (await deriveSyncKeys(syncKey, t.ph.licence().licenceId)).kid;
+        const rekeyed: TestPharmacy = { ...t.ph, syncKey, kid };
+        const hub2 = testHub(rekeyed, { store: t.wrapped, marks: t.steppedMarks });
+        Object.assign(t, { hub: hub2, ph: rekeyed });
+        return hub2.heads();
+      },
+      afreshAndPush,
+      async (t) => {
+        // The 3 batches pushed under the new key were not thrown away by a late rekey rollover.
+        expect((await t.hub.heads()).devices).toEqual({ 'phone-02': 3 });
+      },
+    );
+  }, 120_000);
+
+  it("a till's push through the hub's proxy during each await of an erasure rollover reaches the cloud (ADR-027 §5)", async () => {
+    let sent: Array<boolean> = [];
+    await everyStep(
+      (t) => t.hub.learnErasure([['phone-01', 2, 2]]),
+      async (t) => {
+        // A channel that passed its challenge (a LAN request), then phone-02's own cloud push on it.
+        const newChallenge = t.hub.newChallenge.bind(t.hub);
+        let challenge = '';
+        t.hub.newChallenge = () => (challenge = newChallenge());
+        await (await lanClient(t.hub, t.ph, t.b)).heads();
+        t.hub.newChallenge = newChallenge;
+        const licence = t.ph.licence();
+        const cloudSide = createCloudTransport({
+          baseUrl: 'https://cloud.test',
+          state: memoryStateStore(),
+          fetch: lanProxyFetch('pc-hub01', { fetch: (r) => t.hub.handle(r, { challenge }) }),
+          maxAttempts: 1,
+          autoRetry: false,
+        });
+        await cloudSide.init({
+          syncKey: t.ph.syncKey,
+          licenceJson: JSON.stringify(licence),
+          licence,
+          deviceId: 'phone-02',
+          signer: (purpose, bind) =>
+            Promise.resolve(
+              createDeviceProof({
+                deviceId: 'phone-02',
+                secretKeyHex: t.b.secretKeyHex,
+                licenceId: licence.licenceId,
+                purpose,
+                nowMs: Date.now(),
+                bind,
+              }),
+            ),
+        });
+        sent.push(
+          await cloudSide.pushOnce(t.b1.slice(0, 2)).then(
+            (r) => r.acceptedSeq === 2,
+            () => false,
+          ),
+        );
+      },
+      async (t) => {
+        expect(sent.at(-1)).toBe(true);
+        expect(t.cloud.heads.get('phone-02')).toBe(2);
+      },
+    );
+    sent = [];
   }, 120_000);
 
   it('a removal bound during each await of an erasure rollover holds in the new epoch', async () => {
