@@ -19,6 +19,7 @@ import {
   type SyncErrorCode,
 } from '@dawa/sync';
 import {
+  REMOVAL_NOTICE_SKEW_MS,
   REMOVAL_QUEUE_MS,
   TEST_KEY_ID,
   verifyDeviceProof,
@@ -148,7 +149,7 @@ function removalRefusal(reason: string): string {
     case 'target_not_listed':
       return 'That device is not on this licence';
     case 'superseded':
-      return 'That removal is from before the device was added back';
+      return "That removal is dated before the device was added back. If it was not added back, check this device's date and time.";
     default:
       return `The removal is not valid (${reason})`;
   }
@@ -467,6 +468,19 @@ export class TenantSync {
       if (!v.ok) return refuse(403, 'removal_refused', removalRefusal(v.reason));
       if (v.notice.by !== device) {
         return refuse(403, 'removal_refused', 'A device sends only the removals it signed');
+      }
+      // A new notice must be dated by a clock that is about right (#123 review S4): a notice dated
+      // far ahead would never be superseded when the vendor adds the device back. A notice this
+      // relay already holds is answered as before (a retry of a lost reply).
+      if (
+        (await core.removalNoticeOf(v.notice.deviceId, v.notice.pubKey)) === null &&
+        Math.abs(Date.parse(v.notice.at) - now) > REMOVAL_NOTICE_SKEW_MS
+      ) {
+        return refuse(
+          403,
+          'removal_refused',
+          "This device's clock is wrong. Set its date and time, then try again.",
+        );
       }
       const r = await core.recordRemoval(v.notice, text, who.licence.devices, now);
       if (!r.ok) return failure(r);

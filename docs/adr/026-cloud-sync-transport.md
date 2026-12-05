@@ -586,10 +586,15 @@ DawaTill this code: …"; not on TEST builds). The relay is trusted for none of 
 the relay's licence with the vendor key and the notice against it (signature, who-may-remove rule),
 and ages the entry by the earlier of the notice's signed time and the relay's. **A notice is
 superseded** (`removalSuperseded`) when the licence lists its device with that key as activated
-more than a day after the notice was signed: the vendor added the device back. `verifyRemovalNotice`
-then refuses it, so the relay takes no such notice, drops its row when it takes the licence that
-adds the device back (the device is served again), and the tills stop bounding the key, all by the
-same rule; the day of slack keeps a removal made right after an activation in force. With
+more than ten minutes after the notice was signed: the vendor added the device back.
+`verifyRemovalNotice` then refuses it, so the relay takes no such notice, drops its row when it
+takes the licence that adds the device back (the device is served again), and the tills stop
+bounding the key, all by the same rule. **The relay takes a new notice only when its signed `at`
+is within five minutes of the relay's clock** (`REMOVAL_NOTICE_SKEW_MS`; a notice it already holds
+is answered as before), so no device can date a removal far ahead to keep it from ever being
+superseded; the ten minutes cover that and five minutes of error on the vendor's computer, which
+stamps `activatedAt`. A device added back within those ten minutes stays blocked (it fails closed)
+and is set up afresh with a new key. A device whose clock is off is told to set its date and time. With
 `--code`, the CLI needs the vendor's **own last licence** of the pharmacy (`--licence <file>`): it
 signs revision + 1 only from that file, and only when the relay holds exactly it (same revision,
 same signature). A relay behind it (a renewal or activation the owner has not installed yet, or a

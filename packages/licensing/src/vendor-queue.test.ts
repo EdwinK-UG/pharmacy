@@ -609,7 +609,7 @@ describe('queue entries the CLI does not trust (#123 review S2, S3, N2, N3)', ()
   });
 
   it('ages an entry by its signed time, not the relay’s', async () => {
-    const old = noticeOf({ at: '2026-10-01T08:00:00.000Z' });
+    const old = noticeOf({ at: '2026-10-03T08:00:00.000Z' });
     const { removals, skipped } = await list({
       tenants: [{ tenant: LIC, licence: licenceJson(), pending: [entry(old, NOW - 60_000)] }],
     });
@@ -672,15 +672,15 @@ describe('queue entries the CLI does not trust (#123 review S2, S3, N2, N3)', ()
 });
 
 describe('a notice superseded by the device being added back (#123 review S2)', () => {
-  it('only when the vendor activated that key more than a day after the notice', () => {
+  it('only when the vendor activated that key more than ten minutes after the notice', () => {
     const n = { deviceId: 'ph-2', pubKey: phone.publicKeyHex, at: '2026-12-01T08:00:00.000Z' };
     const at = (activatedAt: string) =>
       removalSuperseded(n, {
         devices: body().devices.map((d) => (d.deviceId === 'ph-2' ? { ...d, activatedAt } : d)),
       });
-    // A removal right after the activation (the signer's clock may be behind) stays in force.
-    expect(at('2026-12-01T20:00:00Z')).toBe(false);
-    expect(at('2026-12-02T09:00:00Z')).toBe(true);
+    // Within the margin (the clocks may differ by a few minutes) the removal stays in force.
+    expect(at('2026-12-01T08:09:00Z')).toBe(false);
+    expect(at('2026-12-01T08:11:00Z')).toBe(true);
     // Another key under the same id is not "added back": that key is not listed at all.
     expect(removalSuperseded({ ...n, pubKey: pc.publicKeyHex }, { devices: body().devices })).toBe(
       false,

@@ -121,12 +121,21 @@ export function mayRemoveDevice(
 }
 
 /**
- * A notice is superseded when the licence lists its device with that key as activated more than a
- * day after the notice was signed: the vendor added the device back since (#123 review S2). The day
- * of slack keeps a removal made right after an activation, by a device whose clock is behind, in
- * force; a device re-added that quickly stays out until the vendor's revision bounds it.
+ * The relay takes a new notice only when its signed `at` is within this of the relay's own clock
+ * (#123 review S4): a device cannot date a removal far ahead (so that it is never superseded) or
+ * far back.
  */
-export const REMOVAL_SUPERSEDED_MARGIN_MS = 24 * 60 * 60_000;
+export const REMOVAL_NOTICE_SKEW_MS = 5 * 60_000;
+
+/**
+ * A notice is superseded when the licence lists its device with that key as activated more than
+ * `REMOVAL_SUPERSEDED_MARGIN_MS` after the notice was signed: the vendor added the device back
+ * since (#123 review S2). The relay takes a notice only within five minutes of its own clock, so
+ * ten minutes covers that and five minutes of error on the vendor's computer (which stamps
+ * `activatedAt`). A device re-added sooner than that stays out until the vendor's revision bounds
+ * it (it fails closed).
+ */
+export const REMOVAL_SUPERSEDED_MARGIN_MS = 10 * 60_000;
 
 export function removalSuperseded(
   notice: Pick<RemovalNoticeBody, 'deviceId' | 'pubKey' | 'at'>,

@@ -361,6 +361,52 @@ describe("the vendor's queue of removals (ADR-026, part b)", () => {
     expect(removals.map((r) => r.code)).toEqual([removalCode(notice)]);
   });
 
+  it('takes a new notice only from a clock that is about right (#123 review S4)', async () => {
+    const rig = queueRig();
+    const pc = await rig.client('dev-1', KEY);
+    const dated = (at: string) =>
+      pc.postRemoval(signRemovalNotice(noticeBody({ at }), device.secretKeyHex));
+    const off = (ms: number) => new Date(rig.clock.now + ms).toISOString();
+    // Dated far ahead (it would never be superseded), or too far either way: refused, nothing held.
+    for (const at of ['2099-01-01T00:00:00.000Z', off(6 * 60_000), off(-6 * 60_000)]) {
+      await expect(dated(at)).rejects.toMatchObject({
+        status: 403,
+        code: 'removal_refused',
+        message: expect.stringMatching(/clock is wrong.*date and time/) as unknown,
+      });
+    }
+    expect(queued(rig)).toEqual([]);
+    expect(
+      (await rig.send(await rig.req({ path: '/v1/sync/heads', deviceId: 'dev-2' }))).status,
+    ).toBe(200);
+    // A few minutes off is taken; the same notice sent again later (a lost reply) still answers.
+    const n = signRemovalNotice(noticeBody({ at: off(4 * 60_000) }), device.secretKeyHex);
+    expect(await pc.postRemoval(n)).toMatchObject({ duplicate: false });
+    rig.clock.now += 60 * 60_000;
+    expect(await pc.postRemoval(n)).toMatchObject({ duplicate: true });
+  });
+
+  it('a device added back within ten minutes stays removed (fails closed)', async () => {
+    const rig = queueRig();
+    await removePhone(rig);
+    rig.clock.now += 5 * 60_000;
+    const base = JSON.parse(syncLicence()) as Licence;
+    const readded = syncLicence({
+      revision: 2,
+      devices: base.devices.map((d) =>
+        d.deviceId === 'dev-2' ? { ...d, activatedAt: new Date(rig.clock.now).toISOString() } : d,
+      ),
+    });
+    await viaRig(rig)(
+      new Request('https://reader.test/v1/sync/revision', { method: 'POST', body: readded }),
+    );
+    const phone = await rig.send(
+      await rig.req({ path: '/v1/sync/heads', deviceId: 'dev-2', licence: readded }),
+    );
+    expect(phone.status).toBe(423);
+    expect(queued(rig)).toEqual([`${QUEUE_KV_PREFIX}tenant:${TENANT}`]);
+  });
+
   it('a device the vendor added back with the same key is no longer removed (#123 review S2)', async () => {
     const rig = queueRig();
     await removePhone(rig);
