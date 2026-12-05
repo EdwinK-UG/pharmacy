@@ -1740,7 +1740,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       {/* Invoice header metadata */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-50 rounded-lg p-3.5 border border-slate-200">
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Supplier</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1.5">Supplier</label>
           <div className="flex gap-1.5">
             <select
               data-testid="grn-supplier-select"
@@ -1787,7 +1787,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Invoice No</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1.5">Invoice No</label>
           <input
             type="text"
             data-testid="grn-invoice-no"
@@ -1799,7 +1799,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">Invoice Date</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1.5">Invoice Date</label>
           <input
             type="date"
             value={draft.invoiceDate ?? asOfDateIso}
@@ -1809,7 +1809,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">
+          <label className="block text-xs font-medium text-slate-600 mb-1.5">
             Scan-to-Tick (GS1 / Barcode)
           </label>
           <div className="flex flex-col gap-2 max-sm:flex-row max-sm:items-stretch">

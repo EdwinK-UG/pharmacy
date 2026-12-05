@@ -1952,7 +1952,7 @@ export function RetailPos({
           area="sales"
           className="space-y-3 p-4 max-sm:space-y-2 max-sm:p-3 lg:col-span-5"
         >
-          <label htmlFor="pos-search" className="ds-field-label !mb-0 max-sm:sr-only">
+          <label htmlFor="pos-search" className="ds-field-label !mb-2 max-sm:sr-only">
             Scan or search
           </label>
           <div className="flex flex-col gap-2 max-sm:flex-row max-sm:items-stretch">
