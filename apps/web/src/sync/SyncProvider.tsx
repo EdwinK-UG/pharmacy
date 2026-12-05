@@ -142,6 +142,10 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         allowTestLicence: __DAWA_TEST_MODE__,
         onRemoteChanges: notifyRemoteChanges,
         cloud: () => relay,
+        installLicence: async (json) => {
+          await install(json);
+          setLicenceVersion((v) => v + 1);
+        },
         // The link a phone opens: the web app's address, never the desktop shell's own origin.
         appOrigin: phoneLinkBase(
           window.location.origin,

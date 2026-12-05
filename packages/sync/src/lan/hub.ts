@@ -136,6 +136,8 @@ export interface LanHubLimits {
   /** Requests per minute from one device, and from all devices together. */
   perDeviceMinute: number;
   perHubMinute: number;
+  /** Requests that fail authentication, per channel per minute (counted before the checks). */
+  failedPerChannelMinute: number;
   /** `POST notices` per minute per device, and notices per request. */
   noticesPerMinute: number;
   noticesPerRequest: number;
@@ -148,6 +150,7 @@ export const LAN_HUB_LIMITS: LanHubLimits = {
   minDeviceShareBytes: 64 * 1024 * 1024,
   perDeviceMinute: 240,
   perHubMinute: 1200,
+  failedPerChannelMinute: 20,
   noticesPerMinute: 10,
   noticesPerRequest: 16,
   rolloverGuardMs: 60 * 60_000,
@@ -204,11 +207,41 @@ interface RangeRow {
   h: string;
 }
 
-/** A notice the hub holds: final once the cloud or the licence confirms it. */
+/**
+ * A notice the hub holds: final once the cloud confirms it (or the hub PC's own cloud engine saw
+ * it). Every verified notice is kept, several per device and key (review M-3): a hostile one
+ * presented first never shuts out the real one.
+ */
 interface HeldNotice {
   notice: RemovalNotice;
   raw: unknown;
   state: 'provisional' | 'final';
+}
+
+const keyOf = (n: Pick<RemovalNotice, 'deviceId' | 'pubKey'>) => `${n.deviceId}|${n.pubKey}`;
+
+/**
+ * The notice whose bound the hub enforces for each key: the lowest final one, or the lowest
+ * provisional one while none is final (M-3).
+ */
+function effective(held: readonly HeldNotice[]): Map<string, HeldNotice> {
+  const out = new Map<string, HeldNotice>();
+  for (const h of held) {
+    const k = keyOf(h.notice);
+    const cur = out.get(k);
+    const better =
+      !cur ||
+      (h.state === 'final' && cur.state !== 'final') ||
+      (h.state === cur.state && h.notice.lastSeq < cur.notice.lastSeq);
+    if (better) out.set(k, h);
+  }
+  return out;
+}
+
+/** The served order: each key's enforced notice first (a till takes the first per key). */
+function servedOrder(held: readonly HeldNotice[]): HeldNotice[] {
+  const first = new Set(effective(held).values());
+  return [...held].sort((a, b) => Number(first.has(b)) - Number(first.has(a)));
 }
 
 const MARK = {
@@ -220,8 +253,14 @@ const MARK = {
 } as const;
 
 const pad = (n: number) => String(n).padStart(15, '0');
+/** A stored batch row's bytes beyond its base64 data (keys, JSON, the range row). */
+const ROW_OVERHEAD = 256;
+/** Provisional notices kept per device and key (the lowest bounds). */
+const NOTICES_PER_KEY = 4;
 const batchKey = (epoch: string, n: number) => `b:${epoch}:${pad(n)}`;
-const rangePrefix = (epoch: string, device: string) => `r:${epoch}:${device}\u0000`;
+// The device id is percent-encoded, so the `/` after it is unambiguous: one device's prefix never
+// matches another's ranges. No NUL: the hub file's store compares text keys (M-2).
+const rangePrefix = (epoch: string, device: string) => `r:${epoch}:${encodeURIComponent(device)}/`;
 const rangeKey = (epoch: string, device: string, f: number) =>
   `${rangePrefix(epoch, device)}${pad(f)}`;
 
@@ -285,6 +324,8 @@ export class LanHub {
   private hubCount = 0;
   private readonly deviceCount = new Map<string, number>();
   private readonly noticeCount = new Map<string, number>();
+  /** Failed authentications per channel (its challenge) this minute. */
+  private readonly failedCount = new Map<string, number>();
   /** A rollover in progress: writes wait for it. */
   private rolling: Promise<void> | null = null;
 
@@ -350,15 +391,20 @@ export class LanHub {
   }
 
   /**
-   * What the cloud said of a notice the hub holds (M5): `final` (it holds the same notice), or
-   * `denied` (the device is not removed there): the notice is dropped and never taken again, and
-   * the device is served again (its author pushes what was dropped).
+   * What the cloud said of ONE notice the hub holds (M5, M-3): `final` (it holds this very
+   * notice), or `denied` (it does not: the device is not removed there, or it was removed with
+   * another notice, which the app then adds with `addFinalNotice`). A denied notice is dropped
+   * and never taken again; the device is served again up to whatever other notice still bounds
+   * it (its author pushes what was dropped).
    */
   async confirmNotice(notice: RemovalNotice, outcome: 'final' | 'denied'): Promise<void> {
     const held = await this.heldNotices();
     if (outcome === 'final') {
-      for (const n of held) if (n.notice.sig === notice.sig) n.state = 'final';
+      const n = held.find((h) => h.notice.sig === notice.sig);
+      if (!n || n.state === 'final') return;
+      n.state = 'final';
       await this.opts.marks.set(MARK.notices, JSON.stringify(held));
+      await this.enforce(n.notice);
       return;
     }
     const denied = await this.markJson<string[]>(MARK.denied, []);
@@ -371,8 +417,9 @@ export class LanHub {
   }
 
   /**
-   * A notice the hub PC's own cloud engine saw (a global notice): final at once, and bounded like
-   * any other (S20).
+   * A notice the hub PC's own cloud engine saw (a global notice, or the cloud's own answer to
+   * `removal/status`): final at once (S20). It takes precedence over any provisional notice for
+   * that key (M-3). False when it does not verify, or the hub already holds it as final.
    */
   async addFinalNotice(raw: unknown): Promise<boolean> {
     const newest = (await this.newestLicence())?.licence;
@@ -380,18 +427,19 @@ export class LanHub {
     const v = verifyRemovalNotice(raw, newest);
     if (!v.ok) return false;
     const held = await this.heldNotices();
-    const key = `${v.notice.deviceId}|${v.notice.pubKey}`;
-    const same = held.find((h) => `${h.notice.deviceId}|${h.notice.pubKey}` === key);
-    if (same) {
-      if (same.notice.sig !== v.notice.sig) return false; // the first stands
-      if (same.state === 'final') return false;
-      same.state = 'final';
-    } else {
-      held.push({ notice: v.notice, raw, state: 'final' });
-    }
+    const same = held.find((h) => h.notice.sig === v.notice.sig);
+    if (same?.state === 'final') return false;
+    if (same) same.state = 'final';
+    else held.push({ notice: v.notice, raw, state: 'final' });
     await this.opts.marks.set(MARK.notices, JSON.stringify(held));
-    await this.applyBound(v.notice.deviceId, v.notice.lastSeq, v.notice.lastHash);
+    await this.enforce(v.notice);
     return true;
+  }
+
+  /** Drops what the hub holds past the bound now enforced for that notice's key. */
+  private async enforce(n: Pick<RemovalNotice, 'deviceId' | 'pubKey'>): Promise<void> {
+    const e = effective(await this.heldNotices()).get(keyOf(n));
+    if (e) await this.applyBound(e.notice.deviceId, e.notice.lastSeq, e.notice.lastHash);
   }
 
   /** Whether the hub has stopped taking batches (two full-hub rollovers within the guard). */
@@ -422,12 +470,20 @@ export class LanHub {
     if (!want) return fail(404, 'not_found', 'The local relay does not offer this');
     if (method !== want) return fail(405, 'invalid_request', 'Wrong method');
     const limit = op === LAN_NOTICES_PATH ? 64 * 1024 : SYNC_LIMITS.maxBatchBytes;
+    // Where a declared length arrives (not in a webview, which drops it), refuse before reading;
+    // the cap after reading always holds.
     const declared = Number(request.headers.get('content-length') ?? '0');
     if (declared > limit) return fail(413, 'too_large', 'Too large');
     const body =
       method === 'POST' ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array(0);
     if (body.length > limit) return fail(413, 'too_large', 'Too large');
 
+    // A channel whose requests keep failing authentication is refused before the (costly) checks:
+    // licence and device signatures are verified only for so many a minute (review SHOULD).
+    this.tick();
+    if ((this.failedCount.get(challenge) ?? 0) >= this.limits.failedPerChannelMinute) {
+      return fail(429, 'rate_limited', 'Too many refused requests. Wait a minute.');
+    }
     const who = await this.authenticate(
       request,
       method,
@@ -435,7 +491,13 @@ export class LanHub {
       body,
       challenge,
     );
-    if (who instanceof Response) return who;
+    if (who instanceof Response) {
+      if (who.status === 401 || who.status === 403) {
+        if (this.failedCount.size >= 10_000) this.failedCount.clear();
+        this.failedCount.set(challenge, (this.failedCount.get(challenge) ?? 0) + 1);
+      }
+      return who;
+    }
     if (!this.hit(who.deviceId)) {
       return fail(429, 'rate_limited', 'Too many requests to the local relay. Wait a minute.');
     }
@@ -448,6 +510,10 @@ export class LanHub {
       case SYNC_PATHS.pull:
         return this.pull(who, url.searchParams);
       case SYNC_PATHS.held:
+        // As the cloud: only a till that may push asks what the relay holds of its chain.
+        if (!who.canWrite) {
+          return fail(401, 'licence_invalid', 'The licence is read-only: changes cannot be sent');
+        }
         return this.held(who, url.searchParams);
       case LAN_NOTICES_PATH:
         return this.takeNotices(who, body);
@@ -518,7 +584,15 @@ export class LanHub {
         null,
       );
       if (held && licence.revision < held.revision) {
-        return bad('This device has an old copy of the licence. Load the current one.');
+        // With the newest revision the hub holds (vendor-signed: the till verifies it before it
+        // installs it), so a till that missed it while offline can load it and retry (M-4).
+        return json(401, {
+          error: {
+            code: 'licence_invalid',
+            message: 'This device has an old copy of the licence. Load the current one.',
+          },
+          licence: held.json,
+        });
       }
       if (held && licence.revision === held.revision && licenceJson !== held.json) {
         return fail(409, 'revision_conflict', 'Another licence with this revision is in use');
@@ -535,14 +609,23 @@ export class LanHub {
           }
         }
       }
+    } else {
+      // TEST builds: the test licence is kept too (its devices give the shares and verify the
+      // notices, as in production), but never ordered by revision: anyone can sign one.
+      const held = await this.markJson<{ json: string } | null>(MARK.licence, null);
+      if (held?.json !== licenceJson) {
+        await this.opts.marks.set(
+          MARK.licence,
+          JSON.stringify({ revision: licence.revision, json: licenceJson }),
+        );
+      }
     }
     const pubKey = licence.devices.find((d) => d.deviceId === proof.deviceId)?.pubKey ?? '';
-    const notice = (await this.heldNotices()).find(
-      (n) => n.notice.deviceId === proof.deviceId && n.notice.pubKey === pubKey,
-    );
+    const held = await this.heldNotices();
+    const notice = effective(held).get(keyOf({ deviceId: proof.deviceId, pubKey }));
     if (notice) {
       // With the hub's whole current set: tills replace their LAN notices with it (M7).
-      const all = (await this.heldNotices()).map((n) => n.raw);
+      const all = servedOrder(held).map((n) => n.raw);
       return json(423, {
         error: {
           code: 'device_removed',
@@ -570,6 +653,7 @@ export class LanHub {
       this.hubCount = 0;
       this.deviceCount.clear();
       this.noticeCount.clear();
+      this.failedCount.clear();
     }
   }
 
@@ -608,23 +692,7 @@ export class LanHub {
       return fail(409, 'wrong_key', 'This device uses a different sync key. Pair it again.');
     }
     if (this.rolling) await this.rolling;
-    if (await this.isStopped()) {
-      return fail(
-        413,
-        'quota_exceeded',
-        'The local network is full. Changes go through the cloud until the owner starts it afresh.',
-      );
-    }
-    // Erased ops (M2): a batch that covers one without marking it scrubbed is refused.
     const scrubbed = new Set(scrubbedOffsetsOf(h).map((i) => h.f + i));
-    const erased = await this.markJson<ErasedRecord>(MARK.erased, {});
-    if (erasedIn(erased, h.d, h.f, h.to).some((s) => !scrubbed.has(s))) {
-      return fail(
-        409,
-        'erased_op',
-        'This batch holds a patient record erased elsewhere. Sync the erasure into this device first.',
-      );
-    }
     const newest = await this.newestLicence();
     const share = Math.max(
       this.limits.minDeviceShareBytes,
@@ -633,6 +701,24 @@ export class LanHub {
     let full = false;
     let stored: string | null = null;
     const res = await this.opts.store.transaction(async (tx): Promise<Response> => {
+      // Read inside the transaction (review SHOULD): an erasure or a stop that lands while this
+      // push waits is seen here, so the original of an erased record never enters the file.
+      if (await this.isStopped()) {
+        return fail(
+          413,
+          'quota_exceeded',
+          'The local network is full. Changes go through the cloud until the owner starts it afresh.',
+        );
+      }
+      // Erased ops (M2): a batch that covers one without marking it scrubbed is refused.
+      const erased = await this.markJson<ErasedRecord>(MARK.erased, {});
+      if (erasedIn(erased, h.d, h.f, h.to).some((s) => !scrubbed.has(s))) {
+        return fail(
+          409,
+          'erased_op',
+          'This batch holds a patient record erased elsewhere. Sync the erasure into this device first.',
+        );
+      }
       const meta = await this.meta(tx);
       const high = meta.heads[h.d] ?? 0;
       const highHash = meta.hashes[h.d];
@@ -672,6 +758,7 @@ export class LanHub {
         return fail(503, 'server', 'The local network is starting afresh. Try again.');
       }
       const cursor = meta.head + 1;
+      const data = toB64u(bytes);
       const row: BatchRow = {
         cursor,
         d: h.d,
@@ -679,9 +766,10 @@ export class LanHub {
         to: h.to,
         p: h.p,
         h: h.h,
-        size: bytes.length,
+        // What the row takes in the file (base64 in JSON), not the raw bytes: the cap is on disk.
+        size: data.length + ROW_OVERHEAD,
         sc: [...scrubbed],
-        data: toB64u(bytes),
+        data,
       };
       await tx.put(batchKey(meta.epoch, cursor), row);
       await tx.put<RangeRow>(rangeKey(meta.epoch, h.d, h.f), { cursor, to: h.to, h: h.h });
@@ -721,7 +809,7 @@ export class LanHub {
     const ownText = q.get('own');
     const ownAfter = ownText !== null && /^\d+$/.test(ownText) ? Number(ownText) : undefined;
     const onlyOwn = q.get('only') === 'own';
-    const notices = await this.heldNotices();
+    const notices = servedOrder(await this.heldNotices());
     const newest = await this.markJson<{ json: string } | null>(MARK.licence, null);
     const page = (batches: PulledBatch[], next: number, more: boolean): Response => {
       const body: PullResponse & {
@@ -735,9 +823,8 @@ export class LanHub {
         // Always the whole set, empty included: tills replace theirs with it (M7); a page
         // without one means "no change".
         removals: notices.map((n) => n.raw),
-        removalState: Object.fromEntries(
-          notices.map((n) => [`${n.notice.deviceId}|${n.notice.pubKey}`, n.state]),
-        ),
+        // By signature: several notices may name one key (M-3). A label only: never promotes.
+        removalState: Object.fromEntries(notices.map((n) => [n.notice.sig, n.state])),
         ...(newest ? { licence: newest.json } : {}),
       };
       return json(200, body);
@@ -838,13 +925,17 @@ export class LanHub {
     for (const raw of list) {
       const v = verifyRemovalNotice(raw, newest);
       if (!v.ok || denied.has(v.notice.sig)) continue;
-      const key = `${v.notice.deviceId}|${v.notice.pubKey}`;
-      // At most one per device and key: the first stands.
-      if (held.some((x) => `${x.notice.deviceId}|${x.notice.pubKey}` === key)) continue;
+      // Every verified notice is kept (M-3), provisional until the cloud confirms it; the same
+      // one again is not. Bounded: at most this many per key, the highest bounds go first.
+      if (held.some((x) => x.notice.sig === v.notice.sig)) continue;
       held.push({ notice: v.notice, raw, state: 'provisional' });
+      const same = held
+        .filter((x) => keyOf(x.notice) === keyOf(v.notice) && x.state === 'provisional')
+        .sort((a, b) => a.notice.lastSeq - b.notice.lastSeq);
+      for (const extra of same.slice(NOTICES_PER_KEY)) held.splice(held.indexOf(extra), 1);
       accepted += 1;
       await this.opts.marks.set(MARK.notices, JSON.stringify(held));
-      await this.applyBound(v.notice.deviceId, v.notice.lastSeq, v.notice.lastHash);
+      await this.enforce(v.notice);
     }
     return json(200, { accepted });
   }
@@ -941,24 +1032,29 @@ export class LanHub {
       await this.rolling;
       if (o.reason === 'full') return false;
     }
-    const guard = await this.markJson<{ lastFullAt?: number; stopped?: boolean }>(
-      MARK.rollover,
-      {},
-    );
-    const now = this.now();
-    if (o.reason === 'full') {
-      if (guard.lastFullAt !== undefined && now - guard.lastFullAt < this.limits.rolloverGuardMs) {
-        await this.opts.marks.set(MARK.rollover, JSON.stringify({ ...guard, stopped: true }));
-        return false;
-      }
-      await this.opts.marks.set(
-        MARK.rollover,
-        JSON.stringify({ ...guard, lastFullAt: now, stopped: false }),
-      );
-    }
+    // Taken before any await: two rollovers never run at once (each would flip the meta and
+    // delete the other's rows).
     let done: () => void = () => undefined;
     this.rolling = new Promise<void>((r) => (done = r));
     try {
+      const guard = await this.markJson<{ lastFullAt?: number; stopped?: boolean }>(
+        MARK.rollover,
+        {},
+      );
+      const now = this.now();
+      if (o.reason === 'full') {
+        if (
+          guard.lastFullAt !== undefined &&
+          now - guard.lastFullAt < this.limits.rolloverGuardMs
+        ) {
+          await this.opts.marks.set(MARK.rollover, JSON.stringify({ ...guard, stopped: true }));
+          return false;
+        }
+        await this.opts.marks.set(
+          MARK.rollover,
+          JSON.stringify({ ...guard, lastFullAt: now, stopped: false }),
+        );
+      }
       const old = await this.meta();
       const epoch = this.randomHex(8);
       const erased = await this.markJson<ErasedRecord>(MARK.erased, {});

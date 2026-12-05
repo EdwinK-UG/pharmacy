@@ -443,6 +443,32 @@ describe('LAN sync service (ADR-027)', () => {
     expect(await products(phone)).toEqual(['prod-offline']);
   });
 
+  it('a phone on an older licence revision installs the newer one the hub serves (§4)', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const phone = await ledger(phoneKey);
+    const hub = testHub(ph);
+    // The PC brought revision 3 (a phone added at the vendor) to its hub while the phone was away.
+    const rev3 = ph.licence({ revision: 3 });
+    const { lanClient } = await import('@dawa/sync/lan-testkit');
+    await (await lanClient(hub, ph, pcKey, { licence: rev3 })).pullPage(null);
+    scan(await hubCode(ph, pcKey));
+    const installed: string[] = [];
+    const s = service(ph, phone, {
+      shell: null,
+      connect: viaHub(hub),
+      installLicence: (json) => {
+        installed.push(json);
+        return Promise.resolve();
+      },
+    });
+    await s.start();
+    await s.run(); // refused as an old copy, with the newest attached
+    expect(installed).toEqual([JSON.stringify(rev3)]);
+    await s.run(); // not installed twice
+    expect(installed).toHaveLength(1);
+  });
+
   it('a hub-signed device_removed on the LAN locks nothing and saves no global notice (M6)', async () => {
     const ph = await testPharmacy(['pc-hub01', 'phone-01']);
     const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];

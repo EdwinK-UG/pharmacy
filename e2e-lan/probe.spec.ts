@@ -66,7 +66,7 @@ test.beforeAll(async () => {
     ],
     { stdio: 'ignore' },
   );
-  const html = readFileSync(join(process.cwd(), 'apps/web/public/lan-probe.html'));
+  const html = readFileSync(join(process.cwd(), 'apps/web/test-pages/lan-probe.html'));
   page = createHttps(
     { key: readFileSync(join(dir, 'k.pem')), cert: readFileSync(join(dir, 'c.pem')) },
     (_q, r) => {

@@ -139,6 +139,20 @@ describe('LanHub: who may use it (v2 proofs, offline licence checks)', () => {
     expect(replay.status).toBe(401);
   });
 
+  it('a channel whose requests keep failing authentication is refused before the checks', async () => {
+    const { ph, hub, a } = await setup({ limits: { failedPerChannelMinute: 3 } });
+    const challenge = hub.newChallenge();
+    // Signed for another channel, sent on this one: refused, and counted for this channel.
+    const bad = await lanClient(hub, ph, a, {
+      signChallenge: hub.newChallenge(),
+      fetch: (r) => hub.handle(r, { challenge }),
+    });
+    for (let i = 0; i < 3; i++) expect(await code(bad.pullPage(null))).toBe('licence_invalid');
+    expect(await code(bad.pullPage(null))).toBe('rate_limited');
+    // Another channel is not affected.
+    expect(await code((await lanClient(hub, ph, a)).pullPage(null))).toBe('ok');
+  });
+
   it('does not depend on the devices’ clocks (offline clocks drift)', async () => {
     const { ph, hub, a } = await setup();
     const hoursOff = await lanClient(hub, ph, a, { clock: () => Date.now() - 5 * 3600_000 });
@@ -190,17 +204,30 @@ describe('LanHub: who may use it (v2 proofs, offline licence checks)', () => {
     );
   });
 
-  it('serves the newest licence it holds with every pull page', async () => {
+  it('gives a till on an older revision the newest licence with its refusal; it installs it and goes on (M-4)', async () => {
     const { ph, hub, pc, a } = await setup();
     const rev3 = ph.licence({ revision: 3 });
     await (await lanClient(hub, ph, pc, { licence: rev3 })).pullPage(null);
-    const { t, seen } = await watching(hub, ph, a);
-    await expect(t.pullPage(null)).rejects.toThrow(); // its own copy is now old…
-    expect(seen.pull).toBeNull();
-    // A till that holds the newest gets it with every page (a LAN-only till installs it from there).
-    const { t: t2, seen: seen2 } = await watching(hub, ph, pc, rev3);
-    await t2.pullPage(null);
-    expect(seen2.pull?.licence).toBe(JSON.stringify(rev3));
+    // phone-01 missed the new revision while offline: refused, with the newest attached.
+    let served: string | undefined;
+    const old = await lanClient(hub, ph, a, {
+      fetch: async (r, send) => {
+        const res = await send(r);
+        if (res.status === 401)
+          served = ((await res.clone().json()) as { licence?: string }).licence;
+        return res;
+      },
+    });
+    expect(await code(old.pullPage(null))).toBe('licence_invalid');
+    expect(served).toBe(JSON.stringify(rev3));
+    // It verifies (vendor-signed) and installs it, then syncs on the LAN as before.
+    const installed = JSON.parse(served ?? '{}') as Licence;
+    const again = await lanClient(hub, ph, a, { licence: installed });
+    expect((await again.pullPage(null)).ops).toEqual([]);
+    // Every pull page carries it too.
+    const { t, seen } = await watching(hub, ph, pc, rev3);
+    await t.pullPage(null);
+    expect(seen.pull?.licence).toBe(JSON.stringify(rev3));
   });
 
   it('refuses a device under another sync key', async () => {
@@ -228,12 +255,53 @@ describe('LanHub: removed devices (M1, M5)', () => {
     const page = await t.pullPage(null);
     expect(page.ops.map((o) => o.seq)).toEqual([1, 2]);
     expect(seen.pull?.removals).toHaveLength(1);
-    expect(seen.pull?.removalState).toEqual({ [`phone-02|${b.publicKeyHex}`]: 'provisional' });
+    expect(seen.pull?.removalState).toEqual({ [n.sig]: 'provisional' });
     expect((await hub.heads()).devices['phone-02']).toBe(2);
-    // The same key again: the first notice stands.
-    expect(await present(hub, ph, pc, [notice(ph, pc, b, 1, ops[0]!.hash)])).toEqual({
-      accepted: 0,
-    });
+    // The same notice again is not taken twice.
+    expect(await present(hub, ph, pc, [n])).toEqual({ accepted: 0 });
+  });
+
+  it('a hostile high-bound notice first does not shut out the real one: the lowest provisional bound holds (M-3)', async () => {
+    const { ph, hub, pc, a, b } = await setup();
+    const ops = await chain('phone-02', 1, 5);
+    const tb = await lanClient(hub, ph, b);
+    for (const op of ops) await tb.pushOnce([op]);
+    // A hostile writable till presents a harmless-looking notice with a huge bound first…
+    const hostile = notice(ph, pc, b, 1_000_000, '');
+    expect(await present(hub, ph, pc, [hostile])).toEqual({ accepted: 1 });
+    expect((await hub.heads()).devices['phone-02']).toBe(5);
+    // …then the real removal (the cloud's head of phone-02: seq 2) arrives: it is taken, and its
+    // lower bound is the one enforced.
+    const real = notice(ph, pc, b, 2, ops[1]!.hash);
+    expect(await present(hub, ph, pc, [real])).toEqual({ accepted: 1 });
+    expect((await hub.heads()).devices['phone-02']).toBe(2);
+    // Every till's LAN sync carries on: a page holds only what the real bound allows, and the
+    // enforced notice comes first for the key.
+    const { t, seen } = await watching(hub, ph, a);
+    expect((await t.pullPage(null)).ops.map((o) => o.seq)).toEqual([1, 2]);
+    expect((seen.pull?.removals as RemovalNotice[] | undefined)?.[0]?.sig).toBe(real.sig);
+    // The cloud confirms the real one and denies the hostile one: the real one stays enforced.
+    await hub.confirmNotice(real, 'final');
+    await hub.confirmNotice(hostile, 'denied');
+    expect((await hub.heads()).devices['phone-02']).toBe(2);
+    expect(await hub.provisionalNotices()).toEqual([]);
+  });
+
+  it('a final notice takes precedence over provisional ones, even a lower one (M-3)', async () => {
+    const { ph, hub, pc, a, b } = await setup();
+    const ops = await chain('phone-02', 1, 4);
+    const tb = await lanClient(hub, ph, b);
+    for (const op of ops) await tb.pushOnce([op]);
+    const low = notice(ph, pc, b, 1, ops[0]!.hash); // a forged low bound (provisional)
+    await present(hub, ph, pc, [low]);
+    expect((await hub.heads()).devices['phone-02']).toBe(1);
+    // The hub PC's cloud engine learns the real one (final, at seq 3).
+    const real = notice(ph, pc, b, 3, ops[2]!.hash);
+    expect(await hub.addFinalNotice(real)).toBe(true);
+    const { t, seen } = await watching(hub, ph, a);
+    await t.pullPage(null);
+    expect((seen.pull?.removals as RemovalNotice[] | undefined)?.[0]?.sig).toBe(real.sig);
+    expect(seen.pull?.removalState).toEqual({ [real.sig]: 'final', [low.sig]: 'provisional' });
   });
 
   it('a notice the cloud denies is dropped, never taken again, and the device is served again', async () => {
@@ -252,7 +320,7 @@ describe('LanHub: removed devices (M1, M5)', () => {
     expect(await present(hub, ph, pc, [forged])).toEqual({ accepted: 0 });
   });
 
-  it('a global notice the hub PC learned is final at once, bounds the device, and the first stands (S20)', async () => {
+  it('a global notice the hub PC learned is final at once and bounds the device (S20)', async () => {
     const { ph, hub, pc, a, b } = await setup();
     const ops = await chain('phone-02', 1, 3);
     const tb = await lanClient(hub, ph, b);
@@ -261,12 +329,11 @@ describe('LanHub: removed devices (M1, M5)', () => {
     const n = notice(ph, pc, b, 1, ops[0]!.hash);
     expect(await hub.addFinalNotice(n)).toBe(true);
     expect(await hub.addFinalNotice(n)).toBe(false); // already final
-    expect(await hub.addFinalNotice(notice(ph, pc, b, 2, ops[1]!.hash))).toBe(false);
     expect(await hub.provisionalNotices()).toHaveLength(0);
     expect((await hub.heads()).devices['phone-02']).toBe(1);
     const { t, seen } = await watching(hub, ph, a);
     await t.pullPage(null);
-    expect(seen.pull?.removalState).toEqual({ [`phone-02|${b.publicKeyHex}`]: 'final' });
+    expect(seen.pull?.removalState).toEqual({ [n.sig]: 'final' });
     expect(await hub.addFinalNotice({ junk: true })).toBe(false);
   });
 
@@ -340,7 +407,17 @@ describe('LanHub: erasure (M2)', () => {
     await tb.pushOnce(bOps); // the eraser's batch (its erase op)
     await ta.pushOnce(aOps.slice(2)); // 3–4
     const cursor = (await tb.pullPage(null)).cursor;
+    // The erased batch's sealed bytes, as the file holds them.
+    const store = hub['opts'].store as ReturnType<typeof memoryHubStore>;
+    const erasedRow = [...store.data.values()].find(
+      (v) => (v as { d?: string; f?: number }).d === 'phone-01' && (v as { f?: number }).f === 1,
+    ) as { data: string };
+    expect(erasedRow.data.length).toBeGreaterThan(0);
     await hub.learnErasure([['phone-01', 2, 2]]);
+    // Gone from the file: no row anywhere holds those bytes.
+    expect([...store.data.values()].some((v) => JSON.stringify(v).includes(erasedRow.data))).toBe(
+      false,
+    );
     // phone-01's chain stops before its first batch covering seq 2; phone-02's survives.
     expect((await hub.heads()).devices).toEqual({ 'phone-02': 2 });
     const relay = asOpRelay(await lanClient(hub, ph, b));
@@ -354,6 +431,35 @@ describe('LanHub: erasure (M2)', () => {
     // A new file: the record is still there.
     const fresh = testHub(ph, { marks, store: memoryHubStore() });
     expect(await code((await lanClient(fresh, ph, a)).pushOnce(aOps))).toBe('erased_op');
+  });
+
+  it('an erasure purges even while the hub is stopped, and right after a full-hub rollover (M8)', async () => {
+    let now = Date.UTC(2026, 11, 5, 9);
+    const { ph, a, b } = await setup();
+    const hub = testHub(ph, {
+      now: () => now,
+      limits: { maxStoredBytes: 5000, minDeviceShareBytes: 10_000 },
+    });
+    const fill = async (d: TestDevice) => {
+      const t = await lanClient(hub, ph, d);
+      for (const op of await chain(d.deviceId, 1, 30)) {
+        if ((await code(t.pushOnce([op]))) !== 'ok') return;
+      }
+    };
+    await fill(a); // full: a full-hub rollover
+    const afterFull = (await hub.heads()).epoch;
+    // Straight after it, an erasure still purges (a new epoch).
+    await (await lanClient(hub, ph, b)).pushOnce(await chain('phone-02', 1, 1));
+    await hub.learnErasure([['phone-02', 1, 1]]);
+    expect((await hub.heads()).epoch).not.toBe(afterFull);
+    expect((await hub.heads()).devices['phone-02']).toBeUndefined();
+    now += 60_000;
+    await fill(a); // full again within the hour: the hub stops
+    expect(await hub.isStopped()).toBe(true);
+    const stoppedEpoch = (await hub.heads()).epoch;
+    await hub.learnErasure([['phone-01', 1, 1]]);
+    expect((await hub.heads()).epoch).not.toBe(stoppedEpoch); // purged all the same
+    expect(await hub.isStopped()).toBe(true); // and still stopped
   });
 
   it('two erasures within the hour each purge, and neither counts toward the full-hub guard (M8)', async () => {

@@ -102,6 +102,7 @@ export interface RelayPullResult {
 export {
   MAX_AHEAD_MS,
   SyncEngine,
+  SyncRoundTimeoutError,
   type SyncBlock,
   type SyncBlockReason,
   type SyncEngineOptions,
@@ -139,6 +140,7 @@ export {
   POLL_IDLE_MS,
   relayIdOf,
   SyncBatchError,
+  LanDeviceRefusedError,
   asOpRelay,
   SyncHttpError,
   createCloudTransport,
@@ -194,6 +196,7 @@ export {
   lanFetch,
   lanLink,
   parseLanLink,
+  validLanRecord,
   signLanLink,
   type LanConnection,
   type LanHubRecord,
@@ -203,18 +206,12 @@ export {
   createLanTransport,
   headsAgainstLedger,
   lanOpRelay,
+  newerServedLicence,
   LanRemovalNotTakenError,
   lanRelayId,
   presentNotices,
   type HeadMismatch,
   type LanTransportInput,
 } from './lan/transport.js';
-export {
-  bufferedHubStore,
-  memoryKvBackend,
-  servePeers,
-  type KvBackend,
-  type PeerEvent,
-  type PeerLink,
-  type PeerServer,
-} from './lan/peers.js';
+export { servePeers, type PeerEvent, type PeerLink, type PeerServer } from './lan/peers.js';
+export { bufferedHubStore, memoryKvBackend, type KvBackend } from './lan/kv-store.js';

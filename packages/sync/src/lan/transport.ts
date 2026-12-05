@@ -5,6 +5,7 @@
  * rekey never go over the LAN); presenting removal notices to the hub; and comparing a relay's
  * heads with this till's own ledger.
  */
+import { verifyLicence, type Licence } from '@dawa/licensing';
 import type { OpRelay } from '../index.js';
 import {
   memoryStateStore,
@@ -29,7 +30,7 @@ export interface LanTransportInput {
   hubDeviceId: string;
   licenceId: string;
   kid: string;
-  connection: Pick<LanConnection, 'fetch' | 'challenge'>;
+  connection: Pick<LanConnection, 'fetch' | 'challenge' | 'fetchOn'>;
 }
 
 /** The hub's relay id (what proofs must name), the same on every till and on the hub. */
@@ -44,20 +45,49 @@ export function lanRelayId(hubDeviceId: string, licenceId: string, kid: string):
  */
 export async function createLanTransport(input: LanTransportInput): Promise<CloudSyncTransport> {
   const relayId = await lanRelayId(input.hubDeviceId, input.licenceId, input.kid);
+  // The challenge the request about to go was signed for: it goes on that channel or not at all.
+  let signedFor: string | null = null;
+  const conn = input.connection;
   return createCloudTransport({
     baseUrl: lanBaseUrl(input.hubDeviceId),
     state: memoryStateStore(),
-    fetch: input.connection.fetch,
+    fetch: (r) => (conn.fetchOn && signedFor !== null ? conn.fetchOn(signedFor, r) : conn.fetch(r)),
     maxAttempts: 1,
     autoRetry: false,
     // The hub's notice set is replaced on every page; never kept as global notices (M5/M7).
     replaceNotices: true,
     proof: {
       purpose: LAN_PROOF_PURPOSE,
-      binding: async (method, pathAndQuery, body) =>
-        lanRequestBinding(relayId, await input.connection.challenge(), method, pathAndQuery, body),
+      binding: async (method, pathAndQuery, body) => {
+        signedFor = await conn.challenge();
+        return lanRequestBinding(relayId, signedFor, method, pathAndQuery, body);
+      },
     },
   });
+}
+
+/**
+ * A newer revision of this till's licence that the hub served (ADR-027 §4: the cloud's "fetch the
+ * newer revision" path, offline): returned only when it verifies under a trusted vendor key, is
+ * this pharmacy's, and is newer than `current`. The app installs it and starts sync again.
+ */
+export function newerServedLicence(
+  transport: Pick<CloudSyncTransport, 'servedLicence'>,
+  input: {
+    current: Pick<Licence, 'licenceId' | 'revision'>;
+    trustedKeys: readonly string[];
+    allowTestLicence?: boolean;
+  },
+): { json: string; licence: Licence } | null {
+  const json = transport.servedLicence();
+  if (!json) return null;
+  const v = verifyLicence(json, input.trustedKeys, {
+    allowTestLicence: input.allowTestLicence ?? false,
+  });
+  if (!v.ok) return null;
+  if (v.licence.licenceId !== input.current.licenceId) return null;
+  if (v.licence.revision <= input.current.revision) return null;
+  return { json, licence: v.licence };
 }
 
 /**
@@ -110,11 +140,16 @@ export function lanOpRelay(
       try {
         return await relay.pull(cursor, limit, options);
       } catch (e) {
-        // The page's notice set is taken before its batches are checked: still missing now means
-        // the hub did not take it.
-        const still = missing.length > 0 ? transport.fixedNoticesMissingFromRelay() : [];
-        if (still.length > 0 && e instanceof SyncBatchError && e.reason.code === 'beyond_removal') {
-          throw new LanRemovalNotTakenError(still.map((n) => n.deviceId));
+        // A batch past a removal this till holds as global, on the LAN: the hub did not take or
+        // enforce it. Always the LAN status, never a sync block (review M-1).
+        if (e instanceof SyncBatchError && e.reason.code === 'beyond_removal') {
+          const fixed = transport.fixedNotices();
+          if (fixed.length > 0) {
+            const still = transport.fixedNoticesMissingFromRelay();
+            throw new LanRemovalNotTakenError(
+              (still.length > 0 ? still : fixed).map((n) => n.deviceId),
+            );
+          }
         }
         throw e;
       }

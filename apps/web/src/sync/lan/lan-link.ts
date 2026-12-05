@@ -5,7 +5,7 @@
  * record is kept in this device's own storage, never in the ledger (a restored device scans again).
  */
 import type { Licence, RemovalNotice } from '@dawa/licensing';
-import { checkLanLink, parseLanLink, type LanHubRecord } from '@dawa/sync';
+import { checkLanLink, parseLanLink, validLanRecord, type LanHubRecord } from '@dawa/sync';
 
 const PENDING = 'dawa.lan.pending';
 const recordKey = (licenceId: string) => `dawa.lan.hub.${licenceId}`;
@@ -50,26 +50,12 @@ export function acceptScannedLanLink(text: string): boolean {
   return true;
 }
 
-/** A stored record, parsed again (so a hand-edited value cannot get through), or null. */
+/** A stored record, checked again (so a hand-edited value cannot get through), or null. */
 function read(key: string): LanHubRecord | null {
   const raw = storage()?.getItem(key);
   if (!raw) return null;
   try {
-    const r = JSON.parse(raw) as LanHubRecord;
-    return parseLanLink(
-      `https://x.invalid/?lan#${new URLSearchParams({
-        v: '1',
-        l: r.licenceId,
-        k: r.kid,
-        h: r.hubDeviceId,
-        a: r.addrs.join(','),
-        u: r.ufrag,
-        p: r.pwd,
-        f: r.fingerprint,
-        t: String(r.t),
-        s: r.s,
-      }).toString()}`,
-    );
+    return validLanRecord(JSON.parse(raw));
   } catch {
     return null;
   }

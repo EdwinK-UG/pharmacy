@@ -24,6 +24,7 @@ import {
   SyncBatchError,
   SyncEngine,
   SyncHttpError,
+  SyncRoundTimeoutError,
   bufferedHubStore,
   channelFetch,
   channelPair,
@@ -34,6 +35,7 @@ import {
   lanFetch,
   lanLink,
   lanOpRelay,
+  newerServedLicence,
   serveChannel,
   servePeers,
   signLanLink,
@@ -134,6 +136,7 @@ export function useLanStatus(): LanStatus {
 export function lanRoundFailure(err: unknown): { offline: boolean; problem: string | null } {
   if (
     err instanceof ChannelClosedError ||
+    err instanceof SyncRoundTimeoutError ||
     (err instanceof SyncHttpError && err.code === 'network') ||
     (err instanceof Error && /did not answer|timed out|connection|unreachable/i.test(err.message))
   ) {
@@ -200,6 +203,11 @@ export interface LanContext {
    * presented (provisional until the cloud confirms them, M5).
    */
   cloud?: () => Pick<LiveRelay, 'removalStatus'> | null;
+  /**
+   * Installs a newer licence revision the hub served, once verified (the cloud's "fetch the newer
+   * revision" path, offline: ADR-027 §4). Sync then starts again with it.
+   */
+  installLicence?: (json: string) => Promise<void>;
   /** Tests: the desktop shell and the WebRTC connect. */
   shell?: DesktopHub | null;
   connect?: (r: LanHubRecord) => Promise<MessageChannelLike>;
@@ -349,6 +357,8 @@ export class LanSyncService {
     this.engine = new SyncEngine(ctx.db, ctx.bus, ctx.deviceId, lanOpRelay(transport), {
       // A new hub epoch re-serves ops this device holds: keep the projection checkpoint (§3).
       discardCheckpointOnReset: false,
+      // A hub that answers slowly cannot hold a round for ever (§3).
+      roundTimeoutMs: 60_000,
     });
     if (ctx.manual) return;
     const timer = setInterval(() => {
@@ -499,7 +509,25 @@ export class LanSyncService {
     } catch (err) {
       const f = lanRoundFailure(err);
       this.publish({ connected: this.status.mode === 'hub', problem: f.problem });
+    } finally {
+      await this.installServedLicence();
     }
+  }
+
+  private installedLicence: string | null = null;
+
+  /** A newer revision the hub served (with a page, or with an old-revision refusal): installed. */
+  private async installServedLicence(): Promise<void> {
+    const { ctx } = this;
+    if (!this.transport || !ctx.installLicence) return;
+    const newer = newerServedLicence(this.transport, {
+      current: ctx.licence,
+      trustedKeys: ctx.trustedKeys,
+      allowTestLicence: ctx.allowTestLicence,
+    });
+    if (!newer || newer.json === this.installedLicence) return;
+    this.installedLicence = newer.json;
+    await ctx.installLicence(newer.json).catch(() => undefined);
   }
 
   /** The relay's heads against this ledger (§4 "connected"): a mismatch is a fork. */

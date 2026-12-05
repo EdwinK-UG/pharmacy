@@ -102,11 +102,22 @@ jobs:
       - name: Test the hub crate
         run: cargo test --manifest-path apps/desktop/lan-hub/Cargo.toml
 
-      - name: Build the probe hub
-        run: cargo build --manifest-path apps/desktop/lan-hub/Cargo.toml --example probe
+      - name: Build the probe hub and the stdio bridge
+        run: |
+          cargo build --manifest-path apps/desktop/lan-hub/Cargo.toml --example probe
+          cargo build --manifest-path apps/desktop/lan-hub/Cargo.toml --example bridge
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Build the sync package and what it uses
+        run: pnpm --filter "@dawa/sync..." build
+
+      # The relay's rules (LanHub) on the real hub file (the Rust store), through the bridge.
+      - name: LanHub on the Rust store
+        env:
+          DAWA_REQUIRE_RUST_STORE: '1'
+        run: pnpm --filter @dawa/sync exec vitest run src/lan/rust-store.test.ts
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium

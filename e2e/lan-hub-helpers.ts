@@ -13,7 +13,7 @@ import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { BrowserContext } from '@playwright/test';
-import { memoryKvBackend } from '../packages/sync/src/lan/peers.js';
+import { memoryKvBackend } from '../packages/sync/src/lan/kv-store.js';
 
 export const LAN_BRIDGE =
   process.env['DAWA_LAN_BRIDGE'] ??
@@ -28,10 +28,16 @@ export function lanBridgeBuilt(): boolean {
  * hub on 127.0.0.1 is unreachable over WebRTC (as on a real network, the hub has a LAN address).
  */
 function lanIp(): string {
+  const all: string[] = [];
   for (const list of Object.values(networkInterfaces())) {
-    for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal) return a.address;
+    for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal) all.push(a.address);
   }
-  throw new Error('No non-loopback IPv4 address on this machine');
+  // A code lists only private (or carrier-grade NAT) addresses, as a real hub PC has on a LAN.
+  const lan = all.find((ip) =>
+    /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(ip),
+  );
+  if (lan) return lan;
+  throw new Error(`No private IPv4 address on this machine (it has: ${all.join(', ') || 'none'})`);
 }
 
 interface WireEvent {
