@@ -90,10 +90,13 @@ export function RemoveDeviceModal({
   licence,
   target,
   onClose,
+  wait = false,
 }: {
   licence: Licence;
   target: { deviceId: string; pubKey: string; lastSeenMs: number | null };
   onClose: () => void;
+  /** The device was added before this one: only a request, removed after 24 hours (ADR-026). */
+  wait?: boolean;
 }) {
   const auth = useAuth();
   const { install } = useLicence();
@@ -137,6 +140,32 @@ export function RemoveDeviceModal({
         }),
         ctx,
       );
+      if (wait) {
+        const r = await service.requestRemoval(target, reason);
+        if (r.state === 'removed') {
+          setDone('It is already removed.');
+          return;
+        }
+        const after = new Date(r.until).toISOString();
+        await bus.dispatch(
+          {
+            type: 'sync.device_removed',
+            payload: {
+              deviceId: target.deviceId,
+              pubKey: target.pubKey,
+              reason,
+              lastSeq: 0,
+              removedAt: after,
+              stage: 'requested',
+            },
+          },
+          ctx,
+        );
+        setDone(
+          `It will be removed after ${when(r.until)} unless it is cancelled. To remove it now, use a device added before it.`,
+        );
+        return;
+      }
       if (reason !== 'lost') {
         // Kept until the outcome is seen: the removal is recorded by this device's sync even if
         // this dialog is closed during the wait.
@@ -201,6 +230,12 @@ export function RemoveDeviceModal({
           </Banner>
         ) : !confirming ? (
           <>
+            {wait && (
+              <Banner tone="low" data-testid="remove-device-wait">
+                It was added before this device, so it is removed after 24 hours unless cancelled
+                there. To remove it at once, use a device added before it.
+              </Banner>
+            )}
             <p className="text-fg-2">Why are you removing it?</p>
             <div className="flex flex-col gap-2">
               {(Object.keys(REMOVAL_REASON_TEXT) as OwnerReason[]).map((r) => (

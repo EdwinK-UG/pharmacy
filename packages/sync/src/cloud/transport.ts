@@ -53,6 +53,7 @@ import {
   type HeadsResponse,
   type PullResponse,
   type PushResponse,
+  type RemovalRequestInfo,
   type SyncErrorBody,
   type SyncErrorCode,
 } from './protocol.js';
@@ -471,6 +472,54 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   private removalAsk: unknown = null;
+  private pendingRequests: RemovalRequestInfo[] = [];
+
+  /**
+   * Pending requests by a newer device to remove an older one, as of the last pull (ADR-026): the
+   * older device shows a banner with Cancel; the requester finishes once the wait is over.
+   */
+  get removalRequests(): readonly RemovalRequestInfo[] {
+    return this.pendingRequests;
+  }
+
+  /**
+   * Asks to remove an OLDER device (this one joined later): it may be removed after 24 hours,
+   * unless cancelled. `removed` when it already is.
+   */
+  async requestRemoval(
+    target: { deviceId: string; pubKey: string },
+    reason: 'lost' | 'broken' | 'replaced',
+  ): Promise<
+    ({ state: 'requested' } & RemovalRequestInfo) | { state: 'removed'; notice: RemovalNotice }
+  > {
+    const body = new TextEncoder().encode(JSON.stringify({ ...target, reason }));
+    const r = (await (await this.send('POST', SYNC_PATHS.removalRequest, body)).json()) as {
+      state?: unknown;
+      notice?: unknown;
+    } & Partial<RemovalRequestInfo>;
+    if (r.state === 'removed') {
+      const s = this.removalStateOf(r);
+      if (s.state === 'removed') return s;
+    }
+    return {
+      state: 'requested',
+      deviceId: String(r.deviceId),
+      pubKey: String(r.pubKey),
+      by: String(r.by),
+      reason: r.reason ?? reason,
+      waitFrom: String(r.waitFrom),
+      until: Number(r.until),
+    };
+  }
+
+  /** Cancels a pending request to remove a device (true when there was one). */
+  async cancelRemovalRequest(deviceId: string): Promise<boolean> {
+    const body = new TextEncoder().encode(JSON.stringify({ deviceId }));
+    const r = (await (await this.send('POST', SYNC_PATHS.removalCancel, body)).json()) as {
+      cancelled?: unknown;
+    };
+    return r.cancelled === true;
+  }
 
   /**
    * The ask to THIS device, on the last pull, to send everything and retire (a broken or replaced
@@ -919,6 +968,7 @@ export class CloudSyncTransport implements SyncTransport {
     // Before the batches: a notice bounds the removed key's ops in this very page.
     if (Array.isArray(res.removals)) this.applyRemovalNotices(res.removals);
     this.removalAsk = res.removing ?? null;
+    this.pendingRequests = Array.isArray(res.removalRequests) ? res.removalRequests : [];
     const batches: OpenedPulled[] = [];
     let before = after;
     for (const b of res.batches) {

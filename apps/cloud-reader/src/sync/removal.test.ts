@@ -406,4 +406,92 @@ describe('the owner removes a device in the app (ADR-026)', () => {
     });
     expect(restarted.removalNotices()).toEqual([n]);
   });
+
+  describe('a newer device removing an older one (24-hour wait)', () => {
+    const DAY = 24 * 3600_000;
+    const pcAsTarget = { deviceId: 'dev-1', pubKey: device.publicKeyHex };
+    const fromPhone = (over: Partial<RemovalNoticeBody>) =>
+      signedBy(device2.secretKeyHex, { ...pcAsTarget, by: 'dev-2', reason: 'broken', ...over });
+    const pullAll = async (t: Awaited<ReturnType<SyncRig['client']>>) => {
+      for await (const page of t.pull(null)) void page;
+    };
+
+    it('waits 24 hours by the relay clock, then removes; every till sees the request meanwhile', async () => {
+      const rig = syncRig();
+      const pc = await rig.client('dev-1', KEY);
+      const phone = await rig.client('dev-2', KEY);
+      // The older PC removes the phone at once, so it is told no wait is needed.
+      await expect(
+        pc.requestRemoval({ deviceId: 'dev-2', pubKey: device2.publicKeyHex }, 'lost'),
+      ).rejects.toMatchObject({ status: 409, code: 'removal_refused' });
+      const req = await phone.requestRemoval(pcAsTarget, 'broken');
+      expect(req).toMatchObject({
+        state: 'requested',
+        by: 'dev-2',
+        reason: 'broken',
+        waitFrom: new Date(rig.clock.now).toISOString(),
+        until: rig.clock.now + DAY,
+      });
+      // Asked again: the same request (the wait does not restart).
+      rig.clock.now += 1000;
+      expect(await phone.requestRemoval(pcAsTarget, 'broken')).toEqual(req);
+      // The PC sees it on its pull (it shows the banner) and still syncs.
+      await pullAll(pc);
+      expect(pc.removalRequests.map((r) => r.deviceId)).toEqual(['dev-1']);
+      const waitFrom = req.state === 'requested' ? req.waitFrom : '';
+      // Signed as if 24 hours had passed, but the relay's clock says no.
+      const early = fromPhone({ waitFrom, at: new Date(Date.parse(waitFrom) + DAY).toISOString() });
+      await expect(phone.postRemoval(early)).rejects.toMatchObject({
+        status: 409,
+        code: 'removal_refused',
+      });
+      // A notice that does not even claim the wait is refused by the rule (as by every till).
+      await expect(
+        phone.postRemoval(
+          fromPhone({ waitFrom, at: new Date(Date.parse(waitFrom) + 1000).toISOString() }),
+        ),
+      ).rejects.toMatchObject({ status: 403, code: 'removal_refused' });
+      expect((await pc.heads()).epoch).toBeTruthy();
+      // A day later: removed.
+      rig.clock.now = Date.parse(waitFrom) + DAY;
+      expect((await phone.postRemoval(early)).duplicate).toBe(false);
+      await expect(pc.heads()).rejects.toMatchObject({ status: 423, code: 'device_removed' });
+      await pullAll(phone);
+      expect(phone.removalRequests).toEqual([]);
+    });
+
+    it('a cancelled request removes nothing; a backdated wait is refused', async () => {
+      const rig = syncRig();
+      const pc = await rig.client('dev-1', KEY);
+      const phone = await rig.client('dev-2', KEY);
+      const req = await phone.requestRemoval(pcAsTarget, 'lost');
+      const waitFrom = req.state === 'requested' ? req.waitFrom : '';
+      expect(await pc.cancelRemovalRequest('dev-1')).toBe(true);
+      expect(await pc.cancelRemovalRequest('dev-1')).toBe(false);
+      await pullAll(pc);
+      expect(pc.removalRequests).toEqual([]);
+      rig.clock.now += DAY;
+      const at = new Date(rig.clock.now).toISOString();
+      await expect(
+        phone.postRemoval(fromPhone({ waitFrom, at, reason: 'lost' })),
+      ).rejects.toMatchObject({
+        status: 409,
+        code: 'removal_refused',
+      });
+      // A new request, then a notice claiming it started two days ago: not the relay's stamp.
+      await phone.requestRemoval(pcAsTarget, 'lost');
+      rig.clock.now += DAY;
+      const backdated = new Date(rig.clock.now - 2 * DAY).toISOString();
+      await expect(
+        phone.postRemoval(
+          fromPhone({
+            waitFrom: backdated,
+            at: new Date(rig.clock.now).toISOString(),
+            reason: 'lost',
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 409, code: 'removal_refused' });
+      expect((await pc.heads()).epoch).toBeTruthy();
+    });
+  });
 });

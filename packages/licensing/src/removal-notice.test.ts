@@ -104,6 +104,35 @@ describe('owner removal notices (ADR-026)', () => {
     });
   });
 
+  it('a newer device removes an older one only after the 24-hour wait; equal ones at once', () => {
+    const at = new Date(NOW + 10 + 24 * 3600_000).toISOString();
+    const waitFrom = new Date(NOW + 10).toISOString();
+    const pcTarget = { deviceId: pc.deviceId, pubKey: pc.pubKey };
+    expect(mayRemoveDevice(licence, phone.deviceId, pcTarget, 'broken', { waitFrom, at })).toEqual({
+      ok: true,
+    });
+    const early = new Date(NOW + 10 + 24 * 3600_000 - 1).toISOString();
+    expect(
+      mayRemoveDevice(licence, phone.deviceId, pcTarget, 'broken', { waitFrom, at: early }),
+    ).toEqual({ ok: false, reason: 'wait_not_over' });
+    // The wait is in the signed notice: a till refuses one that did not wait.
+    const waited = signRemovalNotice(
+      body({ deviceId: pc.deviceId, pubKey: pc.pubKey, by: phone.deviceId, waitFrom, at }),
+      phoneKeys.secretKeyHex,
+    );
+    expect(verifyRemovalNotice(waited, licence).ok).toBe(true);
+    const hurried = signRemovalNotice(
+      body({ deviceId: pc.deviceId, pubKey: pc.pubKey, by: phone.deviceId, waitFrom, at: early }),
+      phoneKeys.secretKeyHex,
+    );
+    expect(verifyRemovalNotice(hurried, licence)).toEqual({ ok: false, reason: 'wait_not_over' });
+    // Two devices added at the same moment may remove each other at once (either confirms).
+    const twin = { deviceId: 'dev-twin', pubKey: 'f'.repeat(64), fingerprintHash: '0'.repeat(64) };
+    const same = issueTestLicenceForDevice(twin, NOW, issueTestLicenceForDevice(pc, NOW));
+    expect(mayRemoveDevice(same, twin.deviceId, pcTarget, 'lost').ok).toBe(true);
+    expect(mayRemoveDevice(same, pc.deviceId, twin, 'lost').ok).toBe(true);
+  });
+
   it('a TEST build re-signs the test licence without the device, with its bound', () => {
     const next = issueTestLicenceWithoutDevice(
       licence,

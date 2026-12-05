@@ -22,6 +22,7 @@ import {
   type HeadFinding,
   type OpRelay,
   type PairingStatus,
+  type RemovalRequestInfo,
   type SyncBlock,
 } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
@@ -73,6 +74,8 @@ export interface SyncStatus {
   headWarning: string | null;
   /** This ledger holds changes of a removed device beyond its signed bound (ADR-026). */
   removalWarning: string | null;
+  /** Pending requests by a newer device to remove an older one (24-hour wait, ADR-026). */
+  removalRequests: readonly RemovalRequestInfo[];
 }
 
 /** A relay plus the optional "something new" signal (WebSocket). */
@@ -90,6 +93,7 @@ export interface LiveRelay extends OpRelay {
     reason: RemovalReason,
     /** `own`: retiring, this device's own head; `localView`: what this ledger holds of it. */
     heads?: { own?: ChainHead; localView?: ChainHead | null },
+    wait?: { waitFrom: string; until: number },
   ): Promise<RemovalNotice>;
   /** The owners' removal notices this till has verified. */
   removalNotices?(): RemovalNotice[];
@@ -112,6 +116,16 @@ export interface LiveRelay extends OpRelay {
    * it: unverified. Checked with `verifyRemovalAsk` before anything is done.
    */
   removalRequested?(): unknown;
+  /** A newer device asks to remove an older one: removed after 24 hours unless cancelled. */
+  requestRemoval?(
+    target: { deviceId: string; pubKey: string },
+    reason: Exclude<RemovalReason, 'retired'>,
+  ): Promise<
+    ({ state: 'requested' } & RemovalRequestInfo) | { state: 'removed'; notice: RemovalNotice }
+  >;
+  cancelRemovalRequest?(deviceId: string): Promise<boolean>;
+  /** Pending requests to remove an older device, as of the last round. */
+  removalRequests?(): readonly RemovalRequestInfo[];
 }
 
 const OFF: SyncStatus = {
@@ -127,6 +141,7 @@ const OFF: SyncStatus = {
   replayProgress: null,
   headWarning: null,
   removalWarning: null,
+  removalRequests: [],
 };
 
 const INTERVAL_MS = 20_000;
@@ -325,6 +340,10 @@ export class SyncService {
       if (!report.blocked) {
         await this.recordRemovalOutcomes();
         await this.checkHeadsIfDue();
+      }
+      if (!report.blocked) {
+        publish({ removalRequests: this.deps.relay.removalRequests?.() ?? [] });
+        await this.finishDueRemovals();
       }
     } catch (err) {
       const batch = batchError(err);
@@ -658,6 +677,60 @@ export class SyncService {
     } finally {
       this.answering = false;
     }
+  }
+
+  /**
+   * This device asked to remove an older one and the 24 hours are over (ADR-026): it removes it
+   * now, at the cloud's head (this round has just synced). A cancelled request is gone from the
+   * list; one the cloud refuses is left for the next round.
+   */
+  private async finishDueRemovals(): Promise<void> {
+    const remove = this.deps.relay.removeDevice;
+    if (!remove) return;
+    const now = (this.deps.now ?? Date.now)();
+    for (const r of this.deps.relay.removalRequests?.() ?? []) {
+      if (r.by !== this.deps.deviceId || now < r.until) continue;
+      try {
+        // Never below what this ledger holds of it (the same check as an immediate removal).
+        const localView = await ledgerHeadOf(this.deps.db, r.deviceId);
+        await remove.call(
+          this.deps.relay,
+          { deviceId: r.deviceId, pubKey: r.pubKey },
+          r.reason,
+          { localView },
+          { waitFrom: r.waitFrom, until: r.until },
+        );
+        this.nudge();
+      } catch {
+        // Cancelled meanwhile, or offline: the next round sees.
+      }
+    }
+  }
+
+  /** A newer device asks to remove an older one: removed after 24 hours unless cancelled. */
+  async requestRemoval(
+    target: { deviceId: string; pubKey: string },
+    reason: Exclude<RemovalReason, 'retired'>,
+  ): Promise<
+    ({ state: 'requested' } & RemovalRequestInfo) | { state: 'removed'; notice: RemovalNotice }
+  > {
+    if (this.stopped || !this.deps.relay.requestRemoval) {
+      throw new Error('Sync is not running on this device, so it cannot remove another one.');
+    }
+    const r = await this.deps.relay.requestRemoval(target, reason);
+    this.nudge();
+    return r;
+  }
+
+  /** Cancels a pending request to remove a device. */
+  async cancelRemovalRequest(deviceId: string): Promise<boolean> {
+    if (this.stopped || !this.deps.relay.cancelRemovalRequest) {
+      throw new Error('Sync is not running on this device. Connect and try again.');
+    }
+    const done = await this.deps.relay.cancelRemovalRequest(deviceId);
+    publish({ removalRequests: status.removalRequests.filter((r) => r.deviceId !== deviceId) });
+    this.nudge();
+    return done;
   }
 
   /** Asks a device added after this one to send everything, then retire (ADR-026). */

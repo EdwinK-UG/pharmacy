@@ -4,7 +4,7 @@
  */
 import { listSyncConflicts } from '@dawa/core';
 import { mayRemoveDevice, type Licence } from '@dawa/licensing';
-import type { PairingStatus } from '@dawa/sync';
+import type { PairingStatus, RemovalRequestInfo } from '@dawa/sync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderSVG } from 'uqr';
 import { useAuth } from '../auth/context.js';
@@ -16,6 +16,7 @@ import { getActiveTenantIdentity } from '../tenant.js';
 import { Banner, Button, Modal } from '../ui/components.js';
 import { licenceIncludesSync } from './relay.js';
 import { RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
+import { CancelRemovalModal } from './RemovalRequestBanner.js';
 import { describeSyncStatus, getSyncService, useSyncStatus } from './service.js';
 import { useStorageSafety } from './storage.js';
 import {
@@ -151,6 +152,7 @@ export function DevicesView() {
 
   const available = licence !== null && licenceIncludesSync(licence);
   const [removing, setRemoving] = useState<DeviceRow | null>(null);
+  const [cancelling, setCancelling] = useState<RemovalRequestInfo | null>(null);
   const [retiring, setRetiring] = useState(false);
   // Removing a device is the owner's (ADR-026); the command layer checks it again.
   const isOwner = auth.user?.role === 'owner' && sync.state !== 'off';
@@ -277,6 +279,22 @@ export function DevicesView() {
                   ? `Last change ${new Date(r.lastSeenMs).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' })}`
                   : 'No changes received yet'}
               </span>
+              {(() => {
+                const req = sync.removalRequests.find((q) => q.deviceId === r.deviceId);
+                return req && !removedHere.has(r.deviceId) ? (
+                  <span
+                    className="flex w-full flex-wrap items-center gap-2 text-xs text-fg-2"
+                    data-testid={`removal-requested-${r.deviceId}`}
+                  >
+                    {req.by} asked to remove it: removed after{' '}
+                    {new Date(req.until).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' })}{' '}
+                    unless cancelled.
+                    <Button size="sm" variant="secondary" onClick={() => setCancelling(req)}>
+                      Cancel
+                    </Button>
+                  </span>
+                ) : null;
+              })()}
               {removedHere.has(r.deviceId) ? (
                 <span
                   className="w-full text-xs text-fg-2"
@@ -289,7 +307,7 @@ export function DevicesView() {
                 licence &&
                 r.deviceId !== deviceId &&
                 deviceId &&
-                (mayRemoveDevice(licence, deviceId, r, 'lost').ok ? (
+                !sync.removalRequests.some((q) => q.deviceId === r.deviceId) && (
                   <Button
                     size="sm"
                     variant="secondary"
@@ -298,12 +316,7 @@ export function DevicesView() {
                   >
                     Remove this device
                   </Button>
-                ) : (
-                  <span className="w-full text-xs text-fg-3">
-                    Added before this device: remove it from the device itself (Retire this device),
-                    or ask DawaTill.
-                  </span>
-                ))
+                )
               )}
             </li>
           ))}
@@ -311,7 +324,16 @@ export function DevicesView() {
       </section>
 
       {removing && licence && (
-        <RemoveDeviceModal licence={licence} target={removing} onClose={() => setRemoving(null)} />
+        <RemoveDeviceModal
+          licence={licence}
+          target={removing}
+          onClose={() => setRemoving(null)}
+          // Added before this device: a request, removed after 24 hours unless cancelled.
+          wait={!!deviceId && !mayRemoveDevice(licence, deviceId, removing, 'lost').ok}
+        />
+      )}
+      {cancelling && (
+        <CancelRemovalModal request={cancelling} onClose={() => setCancelling(null)} />
       )}
       {retiring && licence && deviceId && (
         <RetireDeviceModal

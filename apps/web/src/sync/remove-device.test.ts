@@ -729,3 +729,81 @@ describe('kept notices and the record of a removal (S1, S2)', () => {
     }
   });
 });
+
+describe('a newer device removing an older one (24-hour wait)', () => {
+  const DAY = 24 * 3600_000;
+  const pcTarget = { deviceId: pc.deviceId, pubKey: pc.pubKey };
+
+  it('the notice carries the relay stamp and is never dated before the wait ends', async () => {
+    let sent: RemovalNotice | null = null;
+    const waitFrom = new Date(NOW).toISOString();
+    const notice = await sendRemovalNotice({
+      transport: {
+        heads: () => Promise.resolve(heads(0)),
+        postRemoval: (n) => {
+          sent = n;
+          return Promise.resolve({ notice: n, duplicate: false });
+        },
+      },
+      licenceId: licence.licenceId,
+      by: phone.deviceId,
+      secretKeyHex: phoneKeys.secretKeyHex,
+      target: pcTarget,
+      reason: 'broken',
+      // This phone's clock is a minute slow: the notice is still dated at the end of the wait.
+      now: () => NOW + DAY - 60_000,
+      wait: { waitFrom, until: NOW + DAY },
+    });
+    expect(sent).toBe(notice);
+    expect(notice).toMatchObject({ waitFrom, at: new Date(NOW + DAY).toISOString() });
+    expect(verifyRemovalNotice(notice, licence)).toEqual({ ok: true, notice });
+  });
+
+  it('the requester removes it once the 24 hours are over, and only its own requests', async () => {
+    const ph = await ledger(phone.deviceId);
+    try {
+      const view = new MemoryRelay().view(phone.deviceId);
+      const removeDevice = vi.fn(() => Promise.resolve({ deviceId: pc.deviceId } as RemovalNotice));
+      let clock = NOW;
+      const request = (by: string, until: number) => ({
+        deviceId: pc.deviceId,
+        pubKey: pc.pubKey,
+        by,
+        reason: 'broken' as const,
+        waitFrom: new Date(until - DAY).toISOString(),
+        until,
+      });
+      const pending = [request(phone.deviceId, NOW + DAY), request('dev-other', NOW)];
+      const sync = new SyncService({
+        ...ph,
+        deviceId: phone.deviceId,
+        now: () => clock,
+        relay: {
+          relayId: view.relayId,
+          kind: view.kind,
+          push: (d, ops) => view.push(d, ops),
+          pull: (c, l, o) => view.pull(c, l, o),
+          removeDevice,
+          removalRequests: () => pending,
+        },
+        manual: true,
+      });
+      sync.start();
+      await sync.run();
+      expect(removeDevice).not.toHaveBeenCalled();
+      expect(getSyncStatus().removalRequests).toHaveLength(2);
+      clock = NOW + DAY;
+      await sync.run();
+      expect(removeDevice).toHaveBeenCalledTimes(1);
+      expect(removeDevice).toHaveBeenCalledWith(
+        pcTarget,
+        'broken',
+        { localView: null },
+        { waitFrom: new Date(NOW).toISOString(), until: NOW + DAY },
+      );
+      sync.stop();
+    } finally {
+      await ph.db.destroy();
+    }
+  });
+});

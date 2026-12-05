@@ -54,6 +54,8 @@ export async function sendRemovalNotice(input: {
   own?: ChainHead;
   /** Removing another device: the last change of it this ledger holds (null: none). */
   localView?: ChainHead | null;
+  /** A newer device removing an older one: the relay's stamp, and when the wait is over (ms). */
+  wait?: { waitFrom: string; until: number };
 }): Promise<RemovalNotice> {
   const self = input.target.deviceId === input.by;
   if (self && !input.own) throw new Error("Retiring needs this device's own last change");
@@ -94,7 +96,9 @@ export async function sendRemovalNotice(input: {
         lastHash: bound.hash,
         reason: input.reason,
         by: input.by,
-        at: new Date(input.now()).toISOString(),
+        // After a wait: never stamped before its end (a slow clock here would fail the tills' check).
+        at: new Date(Math.max(input.now(), input.wait?.until ?? 0)).toISOString(),
+        ...(input.wait ? { waitFrom: input.wait.waitFrom } : {}),
       },
       input.secretKeyHex,
     );

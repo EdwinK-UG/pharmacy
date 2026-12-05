@@ -178,8 +178,9 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
       return findings;
     },
     pairingStatus: (token) => transport.pairingStatus(token),
-    removeDevice: (target, reason, heads) =>
+    removeDevice: (target, reason, heads, wait) =>
       sendRemovalNotice({
+        ...(wait ? { wait } : {}),
         transport,
         licenceId: ctx.licence.licenceId,
         by: ctx.deviceId,
@@ -213,6 +214,9 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     },
     removalStatus: (deviceId) => transport.removalStatus(deviceId),
     removalRequested: () => transport.removalRequested,
+    requestRemoval: (target, reason) => transport.requestRemoval(target, reason),
+    cancelRemovalRequest: (deviceId) => transport.cancelRemovalRequest(deviceId),
+    removalRequests: () => transport.removalRequests,
   };
 }
 

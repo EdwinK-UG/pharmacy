@@ -54,7 +54,8 @@ export function syncLicence(over: Partial<LicenceBody> = {}): string {
         deviceId: 'dev-2',
         pubKey: device2.publicKeyHex,
         fingerprintHash: 'b'.repeat(64),
-        activatedAt: '2026-12-01T08:00:00Z',
+        // Joined after dev-1 (the older device, ADR-026 removal rules).
+        activatedAt: '2026-12-02T08:00:00Z',
       },
     ],
     ...over,
