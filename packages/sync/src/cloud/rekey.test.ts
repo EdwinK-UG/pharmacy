@@ -497,6 +497,55 @@ describe('key handoff: the chain as a whole, no clocks (#128 reviews M1, M3)', (
     expect(await check(forged)).toEqual({ ok: false, reason: 'bad_notice' });
   });
 
+  it('a handoff that leaves out a device this till knows was removed is fine, notice or not', async () => {
+    const { m1 } = await twoRemovals();
+    const bare = await buildRekey({
+      licenceId: LIC,
+      devices,
+      by: 'pc',
+      oldKid: m1.newKid,
+      newKey: newSyncKey(),
+      nowMs: NOW + 120_000,
+      notices: [phoneGone],
+      removed: (d) => d === 'tab',
+      signer: signerOf('pc', NOW + 120_000),
+    });
+    expect((await check(bare, { ...knowsTab, currentKid: m1.newKid })).ok).toBe(true);
+  });
+
+  it('a listed device activated after the handoff is no recipient of it', async () => {
+    const withLate = [...devices, dev('late', '2026-12-06T08:00:00Z')];
+    const lic = { licenceId: LIC, devices: withLate };
+    const { msg } = await handoff({ devices: withLate });
+    // Give the late device an entry anyway (a copy of another's): refused.
+    const padded = await resign(msg, 'pc', {
+      to: [...msg.to, { ...msg.to[0]!, d: 'late', k: keys.late.publicKeyHex }],
+    });
+    expect(await check(padded, { licence: lic })).toEqual({ ok: false, reason: 'coverage' });
+  });
+
+  it('a removal carried by an earlier handoff of the chain counts: a later one may not undo it', async () => {
+    const { m1, m2 } = await twoRemovals();
+    // A stale sender's next handoff gives the tablet (removed in m2) the key again.
+    const m3 = await buildRekey({
+      licenceId: LIC,
+      devices,
+      by: 'pc',
+      oldKid: m2.newKid,
+      newKey: newSyncKey(),
+      nowMs: NOW + 240_000,
+      notices: [],
+      removed: () => false,
+      signer: signerOf('pc', NOW + 240_000),
+    });
+    expect(m3.to.map((r) => r.d)).toContain('tab');
+    // This till holds no notice itself: the chain's own carries it.
+    expect(await chainCheck([m1, m2, m3], { deviceId: 'pc' })).toMatchObject({
+      ok: false,
+      reason: 'chain_incomplete',
+    });
+  });
+
   it('replays in the chain are skipped; nothing at all is no_message', async () => {
     const { m1, m2 } = await twoRemovals();
     expect((await chainCheck([m1, m1, m2], knowsTab)).ok).toBe(true);

@@ -50,12 +50,6 @@ const MUTATIONS = [
   ],
   ['bad signature', REKEY, 'if (!proof.ok || proof.deviceId !== m.by)', 'if (false)'],
   [
-    "till's own removals count",
-    REKEY,
-    'return t !== null && t <= at + REKEY_REMOVAL_SLACK_MS;',
-    'return false;',
-  ],
-  [
     'signer removed (carried)',
     REKEY,
     'if (noticed.has(`${signer.deviceId}|${signer.pubKey}`)) {',
@@ -64,8 +58,8 @@ const MUTATIONS = [
   [
     'signer removed (held, any time)',
     REKEY,
-    'if (ctx.removedAt(signer.deviceId, signer.pubKey) !== null) {',
-    'if (false) {',
+    "if (ctx.removed(signer.deviceId, signer.pubKey)) return { ok: false, reason: 'signer_removed' };",
+    '',
   ],
   ['replay (old key id)', REKEY, 'if (m.oldKid !== ctx.currentKid)', 'if (false)'],
   ['rollback (retired key id)', REKEY, 'if (ctx.retiredKids.has(m.newKid))', 'if (false)'],
@@ -81,8 +75,8 @@ const MUTATIONS = [
   [
     'not a recipient',
     REKEY,
-    'if (!expected.some((d) => d.deviceId === ctx.deviceId))',
-    'if (false)',
+    'if (!self || !got.has(`${self.deviceId}|${self.pubKey}`)) {',
+    'if (false) {',
   ],
   [
     'removed devices are no recipients',
@@ -185,8 +179,8 @@ const MUTATIONS = [
   [
     'transport: a notice far ahead is not taken (S7)',
     TRANSPORT,
-    'if (Date.parse(v.notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) continue;',
-    '',
+    'if (Date.parse(v.notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) {',
+    'if (false) {',
   ],
   [
     'rekey retried once on a removal that raced it (S6, N11)',
