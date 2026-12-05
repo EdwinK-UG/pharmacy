@@ -876,14 +876,6 @@ export class SyncService {
   >();
 
   /**
-   * This device asked to remove an older one and the wait is over (ADR-026). Lost or stolen: it
-   * removes it at the relay's head (never below what this ledger holds of it). Broken or replaced
-   * (the owner's "sync first"): it first sends the older device a signed ask carrying the
-   * request's stamp; that device sends everything and retires itself when quiet. Only if it has
-   * not within the grace window is it removed at the relay's head. Failures back off (a minute,
-   * doubling, at most an hour); a refusal that cannot change is kept and shown on the Devices row.
-   */
-  /**
    * Changes the sync key after a removal this device finished by itself (a removal request that
    * ran its 24 hours): the removed device must not keep reading what is sent from now on, and
    * the tills still following an earlier handoff need the next one (#128 review S8). A failure
@@ -911,6 +903,14 @@ export class SyncService {
     }
   }
 
+  /**
+   * This device asked to remove an older one and the wait is over (ADR-026). Lost or stolen: it
+   * removes it at the relay's head (never below what this ledger holds of it). Broken or replaced
+   * (the owner's "sync first"): it first sends the older device a signed ask carrying the
+   * request's stamp; that device sends everything and retires itself when quiet. Only if it has
+   * not within the grace window is it removed at the relay's head. Failures back off (a minute,
+   * doubling, at most an hour); a refusal that cannot change is kept and shown on the Devices row.
+   */
   private async finishDueRemovals(): Promise<void> {
     const relay = this.deps.relay;
     if (!relay.removeDevice) return;
