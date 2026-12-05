@@ -2887,8 +2887,9 @@ button:hover:not(:disabled):is(
   padding: 0 14px;
   white-space: nowrap;
 }
-/* Receive: the row sits among 30px form fields, so on a larger screen it is 36px (a phone keeps 44). */
-@media (min-width: 640px) {
+/* Receive: the row sits among 30px form fields, so with a mouse on a large screen it is 36px. Any touch
+   screen (a tablet, a touch laptop) and any phone keep the 44px touch size. */
+@media (min-width: 1024px) and (pointer: fine) {
   .ds-scanrow[data-dense] > .ds-btn,
   .ds-scanrow[data-dense] > input {
     min-height: 36px;
@@ -2903,13 +2904,12 @@ button:hover:not(:disabled):is(
     padding: 0;
     width: 44px;
   }
-  .ds-scanrow[data-dense] > .ds-btn {
-    width: 36px;
-  }
 }
-@media (max-width: 639px) {
-  .ds-scanrow[data-dense] > .ds-btn {
-    width: 44px;
+@media (min-width: 1024px) and (pointer: fine) {
+  @container (max-width: 499px) {
+    .ds-scanrow[data-dense] > .ds-btn {
+      width: 36px;
+    }
   }
 }
 /* A small green dot on the Phone button while a phone is connected (icon-only rows show it too). */

@@ -180,3 +180,18 @@ async function expectPackPhotoBelowAndWhole(page: import('@playwright/test').Pag
   // the button text is whole (not cut off or overlapping)
   expect(await photo.evaluate((n) => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
 }
+
+test.describe('touch screens keep the 44px size on Receive (a tablet or a touch laptop)', () => {
+  test.use({ hasTouch: true, isMobile: true });
+  for (const width of [820, 1100]) {
+    test(`Receive scan row at ${String(width)}px with a coarse pointer: field and both buttons 44px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await openApp(page);
+      await goTo(page, 'nav-receiving');
+      expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+      await expectOneRow(page, ['grn-scan-tick', 'grn-scan-camera', 'grn-scan-phone'], 44);
+    });
+  }
+});

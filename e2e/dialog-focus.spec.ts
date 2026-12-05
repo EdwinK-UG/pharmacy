@@ -43,12 +43,15 @@ test('Tender: Escape and Cancel close it and put the focus in the search field',
   const tender = page.getByRole('dialog', { name: 'Tender Payment' });
   await page.getByTestId('open-tender-btn').click();
   await expect(tender).toBeVisible();
+  // the dialog has taken the focus, so its keyboard handlers are in place
+  await expect(tender).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(tender).toHaveCount(0);
   await expect(page.getByTestId('pos-search-input')).toBeFocused();
 
   await page.getByTestId('open-tender-btn').click();
   await expect(tender).toBeVisible();
+  await expect(tender).toBeFocused();
   await tender.getByRole('button', { name: /^Cancel/ }).click();
   await expect(tender).toHaveCount(0);
   await expect(page.getByTestId('pos-search-input')).toBeFocused();
@@ -98,6 +101,27 @@ test('The manager PIN dialog gives the focus back to the Disc button that opened
   const dialog = page.getByTestId('approval-dialog');
   await expect(dialog).toBeVisible();
   await page.getByTestId('approval-cancel').click();
+  await expect(dialog).toHaveCount(0);
+  await expect(disc).toBeFocused();
+});
+
+test('The manager PIN dialog: Escape also gives the focus back to the Disc button', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openApp(page);
+  await seed(page);
+  await seedUsers(page);
+  await switchTo(page, CASHIER.name, CASHIER.pin);
+  await openShiftOnPos(page);
+  await addPanadol(page);
+
+  const disc = page.getByTestId('cart-line-discount').first();
+  await disc.focus();
+  await disc.press('Enter');
+  const dialog = page.getByTestId('approval-dialog');
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(disc).toBeFocused();
 });
