@@ -536,8 +536,9 @@ export class LanSyncService {
       throw new Error('This computer was removed from the pharmacy, so it cannot be the hub.');
     }
     // Windows Firewall lets phones reach the hub on any network (§2a): checked, and when our rule
-    // is missing asked, BEFORE the port opens (#134 MUST: an open port on a Public network must
-    // not wait on a prompt). Only a prompt another window has open is not waited for.
+    // is missing asked, BEFORE the port opens: the port never opens while the owner has not
+    // answered (#134 MUST). That holds for another window's prompt too: its answer is waited for,
+    // up to a minute (#134 review). With the rule there (or blocked), nothing is waited for.
     await this.ensureFirewall(false).catch(() => undefined);
     if (this.stopped) throw new Error('Stopped');
     const info = await shell.start({
@@ -899,8 +900,7 @@ export class LanSyncService {
     // Windows' prompt from an earlier request is still open (another window of the app): the
     // owner answers that one; the line goes once the rule is there (or blocked), or after a minute.
     if (answer === 'asking') {
-      // Followed in the background (the hub does not wait on another window's prompt).
-      this.firewallWatch = this.watchOtherPrompt(shell);
+      await this.watchOtherPrompt(shell);
       return;
     }
     if (answer === 'declined') lastFirewallNo = this.now();
@@ -932,12 +932,9 @@ export class LanSyncService {
     if (!this.stopped) this.publish({ firewall: 'declined' });
   }
 
-  private firewallWatch: Promise<void> | null = null;
-
-  /** Resolves once the firewall check, any prompt, and any watch of another's have ended (tests). */
-  async firewallDone(): Promise<void> {
-    await (this.firewallAsking ?? Promise.resolve());
-    await (this.firewallWatch ?? Promise.resolve());
+  /** Resolves once the firewall check, and any prompt or watch of another's, have ended (tests). */
+  firewallDone(): Promise<void> {
+    return this.firewallAsking ?? Promise.resolve();
   }
 
   /** The owner's "Try again" after declining Windows' prompt, or after it failed. */
