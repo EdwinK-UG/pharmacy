@@ -4,6 +4,12 @@ export interface KvLike {
   get(key: string): Promise<string | null>;
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
   delete(key: string): Promise<void>;
+  /** Keys by prefix (the vendor's removal queue index); optional so older fakes still fit. */
+  list?(options: {
+    prefix: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{ keys: { name: string }[]; list_complete: boolean; cursor?: string }>;
 }
 
 /** The two Durable Object surfaces the Worker uses (so a test can stand in for Cloudflare). */

@@ -300,19 +300,29 @@ export function Modal({
   // wrapper must cover it, and a `backdrop-filter` ancestor (the glass header) must not contain it.
   const host = useContext(LayerContext);
   const scrim = useRef<HTMLDivElement>(null);
+  // The element that had focus when the dialog opened, read once during the first render (before
+  // the dialog or a child's autoFocus takes it). StrictMode runs the effect below twice in development;
+  // reading it here keeps it the opener both times.
+  const [opener] = useState<HTMLElement | null>(() =>
+    typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null,
+  );
   // Focus moves into the dialog when it opens, stays there while Tab is pressed, and goes back to
-  // whatever had it when the dialog closes.
+  // the opener when the dialog closes, unless a caller has put it somewhere else on purpose.
   useEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = scrim.current?.querySelector<HTMLElement>('[role="dialog"]');
     if (dialog && !dialog.contains(document.activeElement)) {
       dialog.setAttribute('tabindex', '-1');
       dialog.focus({ preventScroll: true });
     }
     return () => {
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      const active = document.activeElement;
+      // Focus was lost with the dialog (it is on <body>, or still inside the dialog that is going).
+      const lost = !active || active === document.body || (dialog?.contains(active) ?? false);
+      if (opener?.isConnected && lost) opener.focus({ preventScroll: true });
     };
-  }, []);
+  }, [opener]);
   const trapTab = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'Tab') return;
     const dialog = scrim.current?.querySelector<HTMLElement>('[role="dialog"]');

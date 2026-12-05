@@ -104,6 +104,38 @@ describe('owner removal notices (ADR-026)', () => {
     });
   });
 
+  it('a newer device removes an older one only after the 24-hour wait; a tie goes by list order', () => {
+    const at = new Date(NOW + 10 + 24 * 3600_000).toISOString();
+    const waitFrom = new Date(NOW + 10).toISOString();
+    const pcTarget = { deviceId: pc.deviceId, pubKey: pc.pubKey };
+    expect(mayRemoveDevice(licence, phone.deviceId, pcTarget, 'broken', { waitFrom, at })).toEqual({
+      ok: true,
+    });
+    const early = new Date(NOW + 10 + 24 * 3600_000 - 1).toISOString();
+    expect(
+      mayRemoveDevice(licence, phone.deviceId, pcTarget, 'broken', { waitFrom, at: early }),
+    ).toEqual({ ok: false, reason: 'wait_not_over' });
+    // The wait is in the signed notice: a till refuses one that did not wait.
+    const waited = signRemovalNotice(
+      body({ deviceId: pc.deviceId, pubKey: pc.pubKey, by: phone.deviceId, waitFrom, at }),
+      phoneKeys.secretKeyHex,
+    );
+    expect(verifyRemovalNotice(waited, licence).ok).toBe(true);
+    const hurried = signRemovalNotice(
+      body({ deviceId: pc.deviceId, pubKey: pc.pubKey, by: phone.deviceId, waitFrom, at: early }),
+      phoneKeys.secretKeyHex,
+    );
+    expect(verifyRemovalNotice(hurried, licence)).toEqual({ ok: false, reason: 'wait_not_over' });
+    // Two devices added at the same moment: the one listed first is the older (deterministic).
+    const twin = { deviceId: 'dev-twin', pubKey: 'f'.repeat(64), fingerprintHash: '0'.repeat(64) };
+    const same = issueTestLicenceForDevice(twin, NOW, issueTestLicenceForDevice(pc, NOW));
+    expect(mayRemoveDevice(same, pc.deviceId, twin, 'lost').ok).toBe(true);
+    expect(mayRemoveDevice(same, twin.deviceId, pcTarget, 'lost')).toEqual({
+      ok: false,
+      reason: 'signer_is_newer',
+    });
+  });
+
   it('a TEST build re-signs the test licence without the device, with its bound', () => {
     const next = issueTestLicenceWithoutDevice(
       licence,
@@ -158,6 +190,9 @@ describe('owner removal notices (ADR-026)', () => {
       ok: false,
       reason: 'expired',
     });
+    // A target clock a minute ahead still answers with the skew allowance, not beyond it.
+    expect(verifyRemovalAsk(a, licence, NOW + 11 * 60_000, 2 * 60_000).ok).toBe(true);
+    expect(verifyRemovalAsk(a, licence, NOW + 12 * 60_000, 2 * 60_000).ok).toBe(false);
     expect(verifyRemovalAsk({ ...a, deviceId: tab.deviceId }, licence, NOW)).toEqual({
       ok: false,
       reason: 'bad_signature',
@@ -181,5 +216,45 @@ describe('owner removal notices (ADR-026)', () => {
     expect(
       verifyRemovalAsk(ask({ until: new Date(NOW + 3600_000).toISOString() }), licence, NOW),
     ).toEqual({ ok: false, reason: 'expired' });
+  });
+
+  it('a matured 24-hour request lets the newer device ask the older one (sync first)', () => {
+    const waitFrom = new Date(NOW).toISOString();
+    const body = {
+      v: 1 as const,
+      kind: 'ask' as const,
+      licenceId: licence.licenceId,
+      deviceId: pc.deviceId,
+      pubKey: pc.pubKey,
+      reason: 'replaced' as const,
+      by: phone.deviceId,
+      at: new Date(NOW + 24 * 3600_000).toISOString(),
+      until: new Date(NOW + 24 * 3600_000 + 10 * 60_000).toISOString(),
+      waitFrom,
+    };
+    const a = signRemovalAsk(body, phoneKeys.secretKeyHex);
+    expect(verifyRemovalAsk(a, licence, NOW + 24 * 3600_000 + 1000).ok).toBe(true);
+    // Before the wait is over, or without the stamp, a newer device cannot ask.
+    const early = signRemovalAsk(
+      {
+        ...body,
+        at: new Date(NOW + 3600_000).toISOString(),
+        until: new Date(NOW + 3600_000 + 10 * 60_000).toISOString(),
+      },
+      phoneKeys.secretKeyHex,
+    );
+    expect(verifyRemovalAsk(early, licence, NOW + 3600_000 + 1000)).toEqual({
+      ok: false,
+      reason: 'wait_not_over',
+    });
+    const { waitFrom: _w, ...noStamp } = body;
+    void _w;
+    expect(
+      verifyRemovalAsk(
+        signRemovalAsk(noStamp, phoneKeys.secretKeyHex),
+        licence,
+        NOW + 24 * 3600_000,
+      ),
+    ).toEqual({ ok: false, reason: 'signer_is_newer' });
   });
 });
