@@ -62,6 +62,20 @@ export type DeviceProofResult =
       reason: 'malformed' | 'stale' | 'unknown_device' | 'bad_signature' | 'payload_mismatch';
     };
 
+/**
+ * The time a proof states it was made (ms), read the way `verifyDeviceProof` reads it; null when
+ * the proof is malformed. For a receiver with no trusted clock that takes the proof's own time as
+ * "now" (its freshness comes from elsewhere, e.g. a channel's challenge).
+ */
+export function deviceProofTime(proof: string): number | null {
+  const parts = proof.split('.');
+  if (parts.length < 5) return null;
+  const tsText = parts[parts.length - 4] as string;
+  if (!/^\d{10,16}$/.test(tsText)) return null;
+  const ts = Number(tsText);
+  return Number.isSafeInteger(ts) ? ts : null;
+}
+
 export function verifyDeviceProof(
   proof: string,
   licence: Pick<Licence, 'licenceId' | 'devices'>,

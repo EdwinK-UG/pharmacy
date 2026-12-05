@@ -1234,6 +1234,9 @@ there is internet.
   phone reaches the cloud itself and the cloud confirms them, which it does on its own the next time
   the phone has internet. Nothing to do. The phone still receives others' changes only from the PC
   (local network) or the cloud directly, never through the PC.
+- **After updating the app on the PC** to the version that added this (passing phones' changes on),
+  the PC's local network starts empty once and every device sends its own changes to it again. It
+  takes a few rounds; the cloud and the devices' own data are untouched. Nothing to do.
 - **After the pharmacy's sync key changes** (a device was removed): the PC's local network starts
   again by itself under the new key, empty, with a **new code**: scan it again with each phone (they
   say "The PC's code changed… Scan the code on the PC again"), and each device sends its own changes
