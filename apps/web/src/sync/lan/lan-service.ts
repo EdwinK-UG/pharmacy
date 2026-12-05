@@ -1,0 +1,627 @@
+/**
+ * Sync on the pharmacy's own network (ADR-027): a second engine next to the cloud one, on the same
+ * ledger, with its own rounds (§3: the two never wait for each other; the database runs one
+ * transaction at a time). On the hub PC (the desktop app, switched on) it runs the local relay
+ * (`LanHub`) and syncs with it in-process; on any other device it reaches the hub its signed QR
+ * code named, over WebRTC. The transport is the cloud's, so every check a till makes on the cloud's
+ * batches it makes on the hub's.
+ *
+ * What the LAN says never locks this device or saves a global removal (M5, M6): the LAN transport
+ * gets this device's global notices read-only and no `onNotices`, and every refusal or batch it
+ * will not take is a line under the "Local network" status, never a sync block.
+ */
+import { isScrubPlaceholder, type CommandBus } from '@dawa/core';
+import {
+  createDeviceProof,
+  type Licence,
+  type LicenceDevice,
+  type RemovalNotice,
+} from '@dawa/licensing';
+import {
+  ChannelClosedError,
+  LanHub,
+  LanRemovalNotTakenError,
+  SyncBatchError,
+  SyncEngine,
+  SyncHttpError,
+  bufferedHubStore,
+  channelFetch,
+  channelPair,
+  connectHub,
+  createLanTransport,
+  deriveSyncKeys,
+  headsAgainstLedger,
+  lanFetch,
+  lanLink,
+  lanOpRelay,
+  serveChannel,
+  servePeers,
+  signLanLink,
+  type ChainedSyncOp,
+  type CloudSyncTransport,
+  type LanConnection,
+  type LanHubMarks,
+  type LanHubRecord,
+  type MessageChannelLike,
+  type PeerServer,
+} from '@dawa/sync';
+import { useSyncExternalStore } from 'react';
+import { getDeviceKeys } from '../../licence/device.js';
+import { savedRemovalNotices } from '../remove-device.js';
+import type { LiveRelay } from '../service.js';
+import { desktopHub, type DesktopHub, type HubInfo } from './desktop-hub.js';
+import { hubFor, hubSwitchOn, setHubSwitch } from './lan-link.js';
+
+export interface LanStatus {
+  /** `hub`: this PC is the pharmacy's hub; `client`: this device uses one; `off`: neither. */
+  mode: 'off' | 'hub' | 'client';
+  /** This device can be the hub (the desktop app). */
+  canHost: boolean;
+  /** In step with the hub on the last round (never "synced", §4). Hub: the relay is running. */
+  connected: boolean;
+  /** Hub: tills connected now. */
+  devices: number;
+  lastSyncedAt: number | null;
+  /** The QR code's link (hub only). */
+  link: string | null;
+  /** The hub PC's addresses (shown under the status). */
+  addrs: string[];
+  /** A short line for the owner (a refused code, a refusal on the LAN). Never a sync block. */
+  problem: string | null;
+}
+
+export const LAN_OFF: LanStatus = {
+  mode: 'off',
+  canHost: false,
+  connected: false,
+  devices: 0,
+  lastSyncedAt: null,
+  link: null,
+  addrs: [],
+  problem: null,
+};
+
+/** Shown when the LAN refused this device as removed (M6): it is not locked on the LAN's word. */
+export const LAN_MAYBE_REMOVED =
+  'This device may have been removed. Connect to the internet to check.';
+/** A removal this device holds from the cloud that the hub would not take (M9). */
+export const LAN_REMOVAL_NOT_TAKEN =
+  'The local network did not take a removal. This device keeps syncing through the internet.';
+export const LAN_FULL =
+  'The local network is full. This device keeps syncing through the internet.';
+export const LAN_BAD_BATCH =
+  'A change from the local network did not check out, so it was not used. This device keeps syncing through the internet.';
+export const LAN_FORK =
+  'The local network holds a different history than this device. Contact support.';
+
+let shown: LanStatus = LAN_OFF;
+const listeners = new Set<() => void>();
+function show(next: LanStatus): void {
+  shown = next;
+  for (const l of listeners) l();
+}
+
+/** The one line the owner sees. */
+export function lanStatusLine(s: LanStatus): string {
+  if (s.mode === 'hub') {
+    return `Local network: connected (${String(s.devices)} ${s.devices === 1 ? 'device' : 'devices'})`;
+  }
+  if (s.mode === 'client') {
+    return s.connected ? 'Local network: connected' : 'Local network: not connected';
+  }
+  return 'Local network: off';
+}
+
+export function getLanStatus(): LanStatus {
+  return shown;
+}
+
+export function useLanStatus(): LanStatus {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    getLanStatus,
+    getLanStatus,
+  );
+}
+
+/**
+ * What a failed LAN round means for the status line. `offline`: the hub did not answer (not an
+ * error). Everything else is a line under the status; none of it is a sync block (M6, M9).
+ */
+export function lanRoundFailure(err: unknown): { offline: boolean; problem: string | null } {
+  if (
+    err instanceof ChannelClosedError ||
+    (err instanceof SyncHttpError && err.code === 'network') ||
+    (err instanceof Error && /did not answer|timed out|connection|unreachable/i.test(err.message))
+  ) {
+    return { offline: true, problem: null };
+  }
+  if (err instanceof LanRemovalNotTakenError)
+    return { offline: false, problem: LAN_REMOVAL_NOT_TAKEN };
+  if (err instanceof SyncBatchError) {
+    return {
+      offline: false,
+      problem: err.reason.code === 'beyond_removal' ? LAN_REMOVAL_NOT_TAKEN : LAN_BAD_BATCH,
+    };
+  }
+  if (err instanceof SyncHttpError) {
+    if (err.code === 'device_removed') return { offline: false, problem: LAN_MAYBE_REMOVED };
+    if (err.code === 'quota_exceeded') return { offline: false, problem: LAN_FULL };
+    return { offline: false, problem: err.message };
+  }
+  return { offline: false, problem: err instanceof Error ? err.message : String(err) };
+}
+
+/** The ledger's `sync_local`, as the hub's marks (facts that outlive the hub's file, §1). */
+export function syncLocalMarks(db: LanContext['db']): LanHubMarks {
+  const k = (key: string) => `lan.hub.${key}`;
+  return {
+    get: async (key) =>
+      (
+        await db
+          .selectFrom('sync_local')
+          .select('value')
+          .where('key', '=', k(key))
+          .executeTakeFirst()
+      )?.value ?? null,
+    set: async (key, value) => {
+      if (value === null) {
+        await db.deleteFrom('sync_local').where('key', '=', k(key)).execute();
+        return;
+      }
+      await db
+        .insertInto('sync_local')
+        .values({ key: k(key), value })
+        .onConflict((oc) => oc.column('key').doUpdateSet({ value }))
+        .execute();
+    },
+  };
+}
+
+export interface LanContext {
+  db: ConstructorParameters<typeof SyncEngine>[0];
+  bus: CommandBus;
+  deviceId: string;
+  licence: Licence;
+  licenceJson: string;
+  syncKey: Uint8Array;
+  formerDevices: readonly LicenceDevice[];
+  trustedKeys: readonly string[];
+  allowTestLicence: boolean;
+  /** Other devices' changes arrived (screens refresh). */
+  onRemoteChanges: () => void;
+  /** The origin the QR link opens (the web app's, never the desktop shell's own). */
+  appOrigin: string;
+  /**
+   * The cloud relay, when cloud sync runs here: the hub PC asks it about the notices tills
+   * presented (provisional until the cloud confirms them, M5).
+   */
+  cloud?: () => Pick<LiveRelay, 'removalStatus'> | null;
+  /** Tests: the desktop shell and the WebRTC connect. */
+  shell?: DesktopHub | null;
+  connect?: (r: LanHubRecord) => Promise<MessageChannelLike>;
+  /** Tests: no timers, no publishing to the app's status line. */
+  manual?: boolean;
+  /** Tests: this device's secret key (default: the device key in this browser). */
+  secretKeyHex?: () => string;
+  now?: () => number;
+}
+
+const ROUND_EVERY_MS = 20_000;
+const NUDGE_MS = 1_500;
+/** The marks the app keeps next to the hub's (`sync_local`), not the hub's own. */
+const ERASES_SEEN = 'app.erasesSeen';
+
+async function readOwnOps(
+  db: LanContext['db'],
+  deviceId: string,
+  afterSeq: number,
+  limit: number,
+): Promise<ChainedSyncOp[]> {
+  const rows = await db
+    .selectFrom('ops')
+    .selectAll()
+    .where('device_id', '=', deviceId)
+    .where('seq', '>', afterSeq)
+    .orderBy('seq', 'asc')
+    .limit(limit)
+    .execute();
+  return rows.map((r) => ({
+    id: r.id,
+    tenantId: r.tenant_id,
+    branchId: r.branch_id,
+    deviceId: r.device_id,
+    seq: r.seq,
+    hlc: r.hlc,
+    actorUserId: r.actor_user_id,
+    approverUserId: r.approver_user_id,
+    type: r.type,
+    payload: JSON.parse(r.payload) as unknown,
+    schemaVersion: r.schema_version,
+    prevHash: r.prev_hash,
+    hash: r.hash,
+  }));
+}
+
+export class LanSyncService {
+  private engine: SyncEngine | null = null;
+  private transport: CloudSyncTransport | null = null;
+  private hub: LanHub | null = null;
+  private peers: PeerServer | null = null;
+  private stopFns: Array<() => void> = [];
+  private stopped = false;
+  private running: Promise<void> | null = null;
+  private nudgeTimer: ReturnType<typeof setTimeout> | null = null;
+  private shell: DesktopHub | null;
+  private kid = '';
+  status: LanStatus;
+
+  constructor(private readonly ctx: LanContext) {
+    this.shell = ctx.shell !== undefined ? ctx.shell : desktopHub();
+    this.status = { ...LAN_OFF, canHost: this.shell !== null };
+  }
+
+  private publish(next: Partial<LanStatus>): void {
+    this.status = { ...this.status, ...next };
+    if (!this.ctx.manual || active === this) show(this.status);
+  }
+
+  private now(): number {
+    return (this.ctx.now ?? Date.now)();
+  }
+
+  private secretKeyHex(): string {
+    return (this.ctx.secretKeyHex ?? (() => getDeviceKeys().secretKeyHex))();
+  }
+
+  /** This device's global removal notices (from the cloud or verified before), as kept. */
+  private async globalNotices(): Promise<unknown[]> {
+    return savedRemovalNotices(this.ctx.db).catch(() => []);
+  }
+
+  async start(): Promise<void> {
+    const { ctx } = this;
+    this.publish({});
+    this.kid = (await deriveSyncKeys(ctx.syncKey, ctx.licence.licenceId)).kid;
+    let connection: LanConnection;
+    let hubDeviceId: string;
+    if (this.shell && hubSwitchOn()) {
+      const started = await this.startHub().catch((e: unknown) => {
+        this.publish({ problem: e instanceof Error ? e.message : String(e) });
+        return null;
+      });
+      if (!started) return;
+      connection = started;
+      hubDeviceId = ctx.deviceId;
+    } else {
+      const adoption = await hubFor({
+        licence: ctx.licence,
+        kid: this.kid,
+        ownDeviceId: ctx.deviceId,
+        notices: (await this.globalNotices()) as RemovalNotice[],
+      });
+      if (adoption && 'refused' in adoption) this.publish({ problem: adoption.refused });
+      if (!adoption || !('record' in adoption)) return;
+      const record = adoption.record;
+      const connect = ctx.connect ?? ((r: LanHubRecord) => connectHub(r));
+      connection = lanFetch(
+        () => connect(record),
+        (ch) => channelFetch(ch, { onHead: () => this.nudge() }),
+      );
+      this.stopFns.push(() => connection.close());
+      hubDeviceId = record.hubDeviceId;
+      this.publish({ mode: 'client', addrs: record.addrs });
+    }
+    const transport = await createLanTransport({
+      hubDeviceId,
+      licenceId: ctx.licence.licenceId,
+      kid: this.kid,
+      connection,
+    });
+    await transport.init({
+      // Global notices bound the LAN too (fixed: no page lifts them); nothing the hub serves is
+      // saved as global (no `onNotices`, M5).
+      savedNotices: await this.globalNotices(),
+      syncKey: ctx.syncKey,
+      licenceJson: ctx.licenceJson,
+      licence: ctx.licence,
+      deviceId: ctx.deviceId,
+      signer: (purpose, bind) =>
+        Promise.resolve(
+          createDeviceProof({
+            deviceId: ctx.deviceId,
+            secretKeyHex: this.secretKeyHex(),
+            licenceId: ctx.licence.licenceId,
+            purpose,
+            nowMs: Date.now(),
+            bind,
+          }),
+        ),
+      formerDevices: ctx.formerDevices,
+      removedBounds: ctx.licence.removed ?? [],
+      readOwnOps: (afterSeq, limit) => readOwnOps(ctx.db, ctx.deviceId, afterSeq, limit),
+      isScrubbed: (op) => op.type === 'patient.upserted' && isScrubPlaceholder(op.payload),
+    });
+    this.transport = transport;
+    this.engine = new SyncEngine(ctx.db, ctx.bus, ctx.deviceId, lanOpRelay(transport), {
+      // A new hub epoch re-serves ops this device holds: keep the projection checkpoint (§3).
+      discardCheckpointOnReset: false,
+    });
+    if (ctx.manual) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void this.run();
+    }, ROUND_EVERY_MS);
+    this.stopFns.push(() => clearInterval(timer));
+    void this.run();
+  }
+
+  /** Starts the shell's hub and the relay behind it; returns this PC's own connection to it. */
+  private async startHub(): Promise<LanConnection> {
+    const { ctx } = this;
+    const shell = this.shell as DesktopHub;
+    // A removed hub PC does not serve (§2).
+    if (await this.ownRemoval()) {
+      setHubSwitch(false);
+      throw new Error('This computer was removed from the pharmacy, so it cannot be the hub.');
+    }
+    const info = await shell.start();
+    let own: { notifyHead(c: string): void } | null = null;
+    const hub = new LanHub({
+      store: bufferedHubStore(shell.store),
+      marks: syncLocalMarks(ctx.db),
+      licenceId: ctx.licence.licenceId,
+      kid: this.kid,
+      hubDeviceId: ctx.deviceId,
+      trustedKeys: ctx.trustedKeys,
+      allowTestLicence: ctx.allowTestLicence,
+      onHead: (head) => {
+        this.peers?.notifyHead(head);
+        own?.notifyHead(head);
+      },
+    });
+    this.hub = hub;
+    const handle = (r: Request, c: { challenge: string }) => hub.handle(r, c);
+    this.peers = servePeers(
+      handle,
+      () => hub.newChallenge(),
+      shell,
+      (n) => this.publish({ devices: n }),
+    );
+    // This PC syncs with its own relay through an in-memory channel.
+    const [mine, hubSide] = channelPair();
+    own = serveChannel(hubSide, handle, hub.newChallenge());
+    await this.publishHub(info);
+    let polling = true;
+    this.stopFns.push(() => {
+      polling = false;
+      this.peers?.closeAll();
+      void shell.stop();
+    });
+    void (async () => {
+      while (polling && !this.stopped) {
+        try {
+          for (const e of await shell.next(15_000)) this.peers?.onEvent(e);
+        } catch {
+          await new Promise((r) => setTimeout(r, 2_000));
+        }
+      }
+    })();
+    return lanFetch(
+      () => Promise.resolve(mine),
+      (ch) => channelFetch(ch),
+    );
+  }
+
+  /** Whether this device's own key is removed (the licence, or a global notice). */
+  private async ownRemoval(): Promise<boolean> {
+    const { ctx } = this;
+    const key = ctx.licence.devices.find((d) => d.deviceId === ctx.deviceId)?.pubKey;
+    if (!key) return true;
+    if ((ctx.licence.removed ?? []).some((r) => r.deviceId === ctx.deviceId && r.pubKey === key)) {
+      return true;
+    }
+    return (await this.globalNotices()).some((n) => {
+      const x = n as { deviceId?: unknown; pubKey?: unknown };
+      return x.deviceId === ctx.deviceId && x.pubKey === key;
+    });
+  }
+
+  private async publishHub(info: HubInfo): Promise<void> {
+    const { ctx } = this;
+    const link =
+      info.addrs.length === 0
+        ? null
+        : lanLink(
+            ctx.appOrigin,
+            await signLanLink(
+              {
+                v: 1,
+                licenceId: ctx.licence.licenceId,
+                kid: this.kid,
+                hubDeviceId: ctx.deviceId,
+                addrs: info.addrs,
+                ufrag: info.ufrag,
+                pwd: info.pwd,
+                fingerprint: info.fingerprint,
+                t: this.now(),
+              },
+              this.secretKeyHex(),
+            ),
+          );
+    this.publish({
+      mode: 'hub',
+      connected: true,
+      devices: info.connected,
+      addrs: info.addrs,
+      link,
+      problem:
+        info.addrs.length === 0
+          ? 'This computer is not on a Wi-Fi or local network. Connect it, then turn this on again.'
+          : null,
+    });
+  }
+
+  /** A local change, or the hub's "something new": a round soon. */
+  nudge(): void {
+    if (this.stopped || this.ctx.manual) return;
+    if (this.nudgeTimer) clearTimeout(this.nudgeTimer);
+    this.nudgeTimer = setTimeout(() => void this.run(), NUDGE_MS);
+  }
+
+  /** One round with the hub (one at a time). Never throws. */
+  run(): Promise<void> {
+    this.running ??= this.round().finally(() => {
+      this.running = null;
+    });
+    return this.running;
+  }
+
+  private async round(): Promise<void> {
+    if (this.stopped || !this.engine) return;
+    try {
+      const report = await this.engine.syncOnce();
+      if (report.inserted > 0) this.ctx.onRemoteChanges();
+      if (report.blocked) {
+        // Said under the LAN status only: the cloud's status and its blocks are untouched.
+        this.publish({ connected: false, problem: report.blocked.message });
+        return;
+      }
+      const fork = await this.headsDisagree();
+      if (this.hub) await this.hubUpkeep();
+      this.publish({
+        connected: !fork,
+        lastSyncedAt: this.now(),
+        problem: fork ? LAN_FORK : this.hub && (await this.hub.isStopped()) ? LAN_FULL : null,
+      });
+    } catch (err) {
+      const f = lanRoundFailure(err);
+      this.publish({ connected: this.status.mode === 'hub', problem: f.problem });
+    }
+  }
+
+  /** The relay's heads against this ledger (§4 "connected"): a mismatch is a fork. */
+  private async headsDisagree(): Promise<boolean> {
+    const heads = this.hub ? await this.hub.heads() : await this.transport?.heads();
+    if (!heads) return false;
+    const found = await headsAgainstLedger(heads, async (deviceId, seq) => {
+      const row = await this.ctx.db
+        .selectFrom('ops')
+        .select('hash')
+        .where('device_id', '=', deviceId)
+        .where('seq', '=', seq)
+        .executeTakeFirst();
+      return row?.hash ?? null;
+    });
+    return found.length > 0;
+  }
+
+  /**
+   * The hub PC's part after each round: its global notices go to the hub as final (S20); the
+   * notices tills presented are checked with the cloud, when it answers (M5); erasures its ledger
+   * learned purge the hub (M2, M8); a removal of this PC turns the hub off (§2).
+   */
+  private async hubUpkeep(): Promise<void> {
+    const hub = this.hub;
+    if (!hub) return;
+    for (const n of await this.globalNotices()) await hub.addFinalNotice(n).catch(() => false);
+    const cloud = this.ctx.cloud?.();
+    if (cloud?.removalStatus) {
+      for (const n of await hub.provisionalNotices()) {
+        const st = await cloud.removalStatus(n.deviceId).catch(() => null);
+        if (!st) continue; // no answer: it stays provisional
+        if (st.state === 'removed') {
+          if (st.notice.sig === n.sig) await hub.confirmNotice(n, 'final');
+          else {
+            // The cloud removed it with another notice: that one stands.
+            await hub.confirmNotice(n, 'denied');
+            await hub.addFinalNotice(st.notice);
+          }
+        } else if (st.state === 'none') {
+          await hub.confirmNotice(n, 'denied');
+        }
+        // "waiting" (asked): stays provisional.
+      }
+    }
+    await this.learnErasures(hub);
+    if (await this.ownRemoval()) this.turnOffHub();
+  }
+
+  /** New `patient.erased` ops in this ledger: the ops they scrubbed, as ranges for the hub. */
+  private async learnErasures(hub: LanHub): Promise<void> {
+    const { db } = this.ctx;
+    const marks = syncLocalMarks(db);
+    const seen = new Set<string>(JSON.parse((await marks.get(ERASES_SEEN)) ?? '[]') as string[]);
+    const erases = await db
+      .selectFrom('ops')
+      .select(['id', 'payload'])
+      .where('type', '=', 'patient.erased')
+      .execute();
+    const fresh = erases.filter((e) => !seen.has(e.id));
+    if (fresh.length === 0) return;
+    const ids = fresh.flatMap((e) =>
+      Object.keys(
+        (JSON.parse(e.payload) as { scrubbedOps?: Record<string, string> }).scrubbedOps ?? {},
+      ),
+    );
+    const rows =
+      ids.length === 0
+        ? []
+        : await db.selectFrom('ops').select(['device_id', 'seq']).where('id', 'in', ids).execute();
+    if (rows.length > 0) {
+      await hub.learnErasure(rows.map((r) => [r.device_id, r.seq, r.seq] as const));
+    }
+    for (const e of fresh) seen.add(e.id);
+    await marks.set(ERASES_SEEN, JSON.stringify([...seen]));
+  }
+
+  private turnOffHub(): void {
+    setHubSwitch(false);
+    this.stop();
+    this.publish({
+      ...LAN_OFF,
+      canHost: true,
+      problem: 'This computer was removed from the pharmacy, so the local network is off.',
+    });
+  }
+
+  /** The owner starts a full local network afresh (§1: after the loop guard stopped it). */
+  async startAfresh(): Promise<void> {
+    await this.hub?.startAfresh();
+    this.publish({ problem: null });
+    await this.run();
+  }
+
+  /** The hub's notices still waiting for the cloud (tests, and the hub's own screen). */
+  hubForTests(): LanHub | null {
+    return this.hub;
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.nudgeTimer) clearTimeout(this.nudgeTimer);
+    for (const f of this.stopFns.splice(0)) f();
+    this.publish({ ...LAN_OFF, canHost: this.shell !== null });
+  }
+}
+
+let active: LanSyncService | null = null;
+
+export function getLanService(): LanSyncService | null {
+  return active;
+}
+
+export function startLanService(ctx: LanContext): LanSyncService {
+  active?.stop();
+  active = new LanSyncService(ctx);
+  void active.start();
+  return active;
+}
+
+export function stopLanService(): void {
+  active?.stop();
+  active = null;
+  show(LAN_OFF);
+}

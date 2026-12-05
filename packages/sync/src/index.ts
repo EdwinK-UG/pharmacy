@@ -174,6 +174,7 @@ export {
 } from './lan/hub.js';
 export {
   ChannelClosedError,
+  Inbox,
   FRAME_DATA,
   MAX_IN_FLIGHT,
   MAX_ANSWER_BYTES,

@@ -188,6 +188,11 @@ export function onRemoteChanges(listener: () => void): () => void {
   return () => changeListeners.delete(listener);
 }
 
+/** Another relay's round (the local network, ADR-027) brought other devices' changes in. */
+export function notifyRemoteChanges(): void {
+  for (const l of changeListeners) l();
+}
+
 /** Device ids that must never sync: the fixed fallback used when the browser keeps no data. */
 export function unsyncableDeviceId(deviceId: string): string | null {
   if (deviceId === 'dev-web-local') {

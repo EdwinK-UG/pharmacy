@@ -1,0 +1,538 @@
+/**
+ * The local network in the app (ADR-027): the hub's signed QR link on a device, the status line,
+ * and the LAN sync service as a phone (client) and as the hub PC (behind a stand-in for the desktop
+ * shell), with real ledgers and a real `LanHub`. What the LAN says is a line under its status,
+ * never a sync block, a lock or a global removal (M5, M6, M9). Made-up TEST data only.
+ */
+import { CommandBus } from '@dawa/core';
+import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
+import { NodeSqliteExecutor } from '@dawa/db/node';
+import { createDeviceProof, signRemovalNotice, type RemovalNotice } from '@dawa/licensing';
+import {
+  ChannelClosedError,
+  Inbox,
+  LAN_NOTICES_PATH,
+  LanRemovalNotTakenError,
+  SyncBatchError,
+  SyncCryptoError,
+  SyncHttpError,
+  channelFetch,
+  channelPair,
+  deriveSyncKeys,
+  lanFetch,
+  presentNotices,
+  lanLink,
+  memoryKvBackend,
+  parseLanLink,
+  serveChannel,
+  signLanLink,
+  type LanHub,
+  type LanHubRecord,
+  type MessageChannelLike,
+  type PeerEvent,
+} from '@dawa/sync';
+import { testHub, testPharmacy, type TestDevice, type TestPharmacy } from '@dawa/sync/lan-testkit';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readRemovedMark, saveRemovalNotices, savedRemovalNotices } from '../remove-device.js';
+import type { DesktopHub } from './desktop-hub.js';
+import { consumeLanLink, hubFor, setHubSwitch } from './lan-link.js';
+import {
+  LAN_MAYBE_REMOVED,
+  LAN_OFF,
+  LAN_REMOVAL_NOT_TAKEN,
+  LanSyncService,
+  lanRoundFailure,
+  lanStatusLine,
+  type LanContext,
+} from './lan-service.js';
+
+class MemStorage {
+  private m = new Map<string, string>();
+  getItem(k: string) {
+    return this.m.get(k) ?? null;
+  }
+  setItem(k: string, v: string) {
+    this.m.set(k, v);
+  }
+  removeItem(k: string) {
+    this.m.delete(k);
+  }
+}
+
+beforeEach(() => {
+  const storage = new MemStorage();
+  (globalThis as { window?: unknown }).window = { localStorage: storage };
+  (globalThis as { localStorage?: unknown }).localStorage = storage;
+});
+afterEach(() => {
+  delete (globalThis as { window?: unknown }).window;
+  delete (globalThis as { localStorage?: unknown }).localStorage;
+});
+
+const APP = 'https://app.dawatill.app';
+const noHistory = { replaceState: () => undefined } as unknown as History;
+
+async function kidOf(ph: TestPharmacy): Promise<string> {
+  return (await deriveSyncKeys(ph.syncKey, ph.licence().licenceId)).kid;
+}
+
+/** The hub PC's signed code, as its screen would show it. */
+async function hubCode(ph: TestPharmacy, hubKey: TestDevice, t = Date.now()): Promise<string> {
+  const r = await signLanLink(
+    {
+      v: 1,
+      licenceId: ph.licence().licenceId,
+      kid: await kidOf(ph),
+      hubDeviceId: hubKey.deviceId,
+      addrs: ['192.168.1.20:47820'],
+      ufrag: 'AbCd1234',
+      pwd: 'abcdefghijklmnopqrstuv',
+      fingerprint: 'A'.repeat(43),
+      t,
+    },
+    hubKey.secretKeyHex,
+  );
+  return lanLink(APP, r);
+}
+
+function scan(link: string): void {
+  consumeLanLink(new URL(link) as unknown as Location, noHistory);
+}
+
+describe('the hub’s signed code on a device (ADR-027 §2)', () => {
+  it('takes the link out of the address bar, and keeps it only when the pharmacy’s PC signed it', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const input = {
+      licence: ph.licence(),
+      kid: await kidOf(ph),
+      ownDeviceId: 'phone-01',
+      notices: [],
+    };
+    const link = await hubCode(ph, pcKey);
+    let replaced = '';
+    consumeLanLink(
+      new URL(link) as unknown as Location,
+      {
+        replaceState: (_s: unknown, _t: string, url: string) => (replaced = url),
+      } as unknown as History,
+    );
+    expect(replaced).toBe('/');
+    const adopted = await hubFor(input);
+    expect(adopted && 'record' in adopted && adopted.record.hubDeviceId).toBe('pc-hub01');
+    // Kept for next time.
+    expect(await hubFor(input)).toEqual(adopted);
+
+    // Another sync key, and a code signed by a key that is not the hub's: refused.
+    scan(link);
+    expect(await hubFor({ ...input, kid: 'ffffffffffffffff' })).toMatchObject({
+      refused: expect.stringContaining('another sync key') as unknown,
+    });
+    const forged = parseLanLink(await hubCode(ph, phoneKey)) as LanHubRecord;
+    scan(lanLink(APP, { ...forged, hubDeviceId: 'pc-hub01' }));
+    expect(await hubFor(input)).toMatchObject({
+      refused: 'That code is not signed by a computer of this pharmacy.',
+    });
+    // An older code of the same hub does not replace the newer one.
+    scan(await hubCode(ph, pcKey, Date.now() - 60_000));
+    const still = await hubFor(input);
+    expect(still && 'record' in still && still.record.t).toBe(
+      adopted && 'record' in adopted && adopted.record.t,
+    );
+  });
+
+  it('a removed hub PC’s code is refused and forgotten; a hand-edited record is not trusted', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const [pcKey] = ph.devices as [TestDevice];
+    const kid = await kidOf(ph);
+    scan(await hubCode(ph, pcKey));
+    const input = { licence: ph.licence(), kid, ownDeviceId: 'phone-01', notices: [] };
+    expect(await hubFor(input)).toMatchObject({ record: expect.anything() as unknown });
+    const removed = [{ deviceId: 'pc-hub01', pubKey: pcKey.publicKeyHex }];
+    expect(await hubFor({ ...input, notices: removed })).toEqual({
+      refused: 'That computer was removed from the pharmacy.',
+    });
+    expect(await hubFor(input)).toBeNull(); // forgotten
+    scan(await hubCode(ph, pcKey));
+    await hubFor(input);
+    const key = `dawa.lan.hub.${ph.licence().licenceId}`;
+    const stored = JSON.parse(localStorage.getItem(key) ?? '{}') as LanHubRecord;
+    localStorage.setItem(key, JSON.stringify({ ...stored, ufrag: 'x\r\na=evil' }));
+    expect(await hubFor(input)).toBeNull();
+  });
+
+  it('the status line is plain', () => {
+    expect(lanStatusLine({ ...LAN_OFF, mode: 'hub', devices: 2 })).toBe(
+      'Local network: connected (2 devices)',
+    );
+    expect(lanStatusLine({ ...LAN_OFF, mode: 'hub', devices: 1 })).toBe(
+      'Local network: connected (1 device)',
+    );
+    expect(lanStatusLine({ ...LAN_OFF, mode: 'client', connected: true })).toBe(
+      'Local network: connected',
+    );
+    expect(lanStatusLine({ ...LAN_OFF, mode: 'client' })).toBe('Local network: not connected');
+    expect(lanStatusLine(LAN_OFF)).toBe('Local network: off');
+  });
+
+  it('what a failed LAN round means: never a block, a lock or a global removal', () => {
+    expect(lanRoundFailure(new ChannelClosedError())).toEqual({ offline: true, problem: null });
+    expect(lanRoundFailure(new LanRemovalNotTakenError(['tab-01']))).toEqual({
+      offline: false,
+      problem: LAN_REMOVAL_NOT_TAKEN,
+    });
+    const beyond = new SyncBatchError(
+      new SyncCryptoError('beyond_removal', 'past the bound'),
+      '0:9',
+      '0:8',
+    );
+    expect(lanRoundFailure(beyond)).toEqual({ offline: false, problem: LAN_REMOVAL_NOT_TAKEN });
+    expect(lanRoundFailure(new SyncHttpError(423, 'device_removed', 'removed'))).toEqual({
+      offline: false,
+      problem: LAN_MAYBE_REMOVED,
+    });
+  });
+});
+
+interface Ledger {
+  db: LanContext['db'];
+  bus: CommandBus;
+  device: TestDevice;
+}
+
+const opened: Ledger[] = [];
+const services: LanSyncService[] = [];
+afterEach(async () => {
+  for (const s of services.splice(0)) s.stop();
+  await Promise.all(opened.splice(0).map((l) => l.db.destroy()));
+});
+
+async function ledger(device: TestDevice): Promise<Ledger> {
+  const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+  await runLedgerMigrations(db);
+  const bus = await CommandBus.open(db, device.deviceId, 'unenforced');
+  const l = { db, bus, device };
+  opened.push(l);
+  return l;
+}
+
+function service(ph: TestPharmacy, l: Ledger, over: Partial<LanContext>): LanSyncService {
+  const s = new LanSyncService({
+    db: l.db,
+    bus: l.bus,
+    deviceId: l.device.deviceId,
+    licence: ph.licence(),
+    licenceJson: JSON.stringify(ph.licence()),
+    syncKey: ph.syncKey,
+    formerDevices: [],
+    trustedKeys: [ph.vendor.publicKeyHex],
+    allowTestLicence: false,
+    onRemoteChanges: () => undefined,
+    appOrigin: APP,
+    manual: true,
+    secretKeyHex: () => l.device.secretKeyHex,
+    ...over,
+  });
+  services.push(s);
+  return s;
+}
+
+async function addProduct(l: Ledger, productId: string) {
+  await l.bus.dispatch(
+    {
+      type: 'product.upserted',
+      payload: { productId, fields: { brandName: `Test ${productId}`, regClass: 'OTC' } },
+    },
+    {
+      tenantId: 'ten-local',
+      branchId: 'br-1',
+      deviceId: l.device.deviceId,
+      actorUserId: 'usr-1',
+      nowMs: Date.now(),
+    },
+  );
+}
+
+async function products(l: Ledger): Promise<string[]> {
+  return (await l.db.selectFrom('products').select('id').orderBy('id').execute()).map(
+    (r: { id: string }) => r.id,
+  );
+}
+
+/** A till's end of a channel: what arrives before it listens (the challenge) waits. */
+function tillEnd(send: (d: Uint8Array) => void, onClose: () => void) {
+  const inbox = new Inbox();
+  const ch: MessageChannelLike & { isOpen: boolean; inbox: Inbox } = {
+    isOpen: true,
+    inbox,
+    get onmessage() {
+      return inbox.onmessage;
+    },
+    set onmessage(h) {
+      inbox.onmessage = h;
+    },
+    onclose: null,
+    get open() {
+      return ch.isOpen;
+    },
+    send,
+    close: () => {
+      ch.isOpen = false;
+      onClose();
+    },
+  };
+  return ch;
+}
+
+/**
+ * A stand-in for the desktop shell: the hub's events come from the tills' channels, and what the
+ * hub sends a peer goes to that till.
+ */
+function fakeShell(): DesktopHub & { dial(): MessageChannelLike } {
+  const events: PeerEvent[] = [];
+  const waiters: Array<() => void> = [];
+  const tills = new Map<number, ReturnType<typeof tillEnd>>();
+  let nextPeer = 1;
+  const push = (e: PeerEvent) => {
+    events.push(e);
+    waiters.splice(0).forEach((w) => w());
+  };
+  return {
+    store: memoryKvBackend(),
+    start: () =>
+      Promise.resolve({
+        port: 47820,
+        addrs: ['192.168.1.20:47820'],
+        ufrag: 'AbCd1234',
+        pwd: 'abcdefghijklmnopqrstuv',
+        fingerprint: 'A'.repeat(43),
+        connected: 0,
+      }),
+    stop: () => Promise.resolve(),
+    info: () => Promise.resolve(null),
+    next: async (waitMs) => {
+      if (events.length === 0) {
+        await new Promise<void>((r) => {
+          waiters.push(r);
+          setTimeout(r, Math.min(waitMs, 20));
+        });
+      }
+      return events.splice(0);
+    },
+    send: (peer, data) => {
+      const t = tills.get(peer);
+      queueMicrotask(() => t?.inbox.deliver(data.slice()));
+    },
+    close: (peer) => {
+      const t = tills.get(peer);
+      if (t?.isOpen) {
+        t.isOpen = false;
+        t.onclose?.();
+      }
+    },
+    dial() {
+      const peer = nextPeer++;
+      const ch = tillEnd(
+        (data) => push({ kind: 'message', peer, data: data.slice() }),
+        () => push({ kind: 'closed', peer }),
+      );
+      tills.set(peer, ch);
+      push({ kind: 'connected', peer });
+      return ch;
+    },
+  };
+}
+
+/** A connect that reaches `hub` over an in-memory channel, through `through` (a lying hub). */
+function viaHub(
+  hub: LanHub,
+  through: (r: Request, send: (r: Request) => Promise<Response>) => Promise<Response> = (r, s) =>
+    s(r),
+): () => Promise<MessageChannelLike> {
+  return () => {
+    const [till, hubSide] = channelPair();
+    serveChannel(hubSide, (r, c) => through(r, (rr) => hub.handle(rr, c)), hub.newChallenge());
+    return Promise.resolve(till);
+  };
+}
+
+function removal(
+  ph: TestPharmacy,
+  by: TestDevice,
+  of: TestDevice,
+  lastSeq: number,
+  lastHash: string,
+) {
+  return signRemovalNotice(
+    {
+      v: 1,
+      licenceId: ph.licence().licenceId,
+      deviceId: of.deviceId,
+      pubKey: of.publicKeyHex,
+      lastSeq,
+      lastHash,
+      reason: 'lost',
+      by: by.deviceId,
+      at: '2026-12-05T10:00:00Z',
+    },
+    by.secretKeyHex,
+  );
+}
+
+async function firstOp(l: Ledger) {
+  return l.db
+    .selectFrom('ops')
+    .select(['seq', 'hash'])
+    .where('device_id', '=', l.device.deviceId)
+    .orderBy('seq', 'asc')
+    .executeTakeFirstOrThrow();
+}
+
+describe('LAN sync service (ADR-027)', () => {
+  it('the hub PC and a phone that scanned its signed code keep each other in step', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const pc = await ledger(pcKey);
+    const phone = await ledger(phoneKey);
+    const shell = fakeShell();
+
+    // The PC: the desktop app, switched on as the hub. Its code is signed by its own key.
+    setHubSwitch(true);
+    const hub = service(ph, pc, { shell });
+    await hub.start();
+    setHubSwitch(false);
+    expect(hub.status.mode).toBe('hub');
+    expect(hub.status.addrs).toEqual(['192.168.1.20:47820']);
+    expect(hub.status.link).toMatch(/^https:\/\/app\.dawatill\.app\/\?lan#/);
+
+    // The phone scanned it (not a desktop app).
+    scan(hub.status.link ?? '');
+    const phoneSide = service(ph, phone, {
+      shell: null,
+      connect: () => Promise.resolve(shell.dial()),
+    });
+    await phoneSide.start();
+    expect(phoneSide.status.mode).toBe('client');
+
+    await addProduct(pc, 'prod-pc');
+    await hub.run();
+    await addProduct(phone, 'prod-phone');
+    await phoneSide.run();
+    await hub.run();
+    expect(await products(phone)).toEqual(['prod-pc', 'prod-phone']);
+    expect(await products(pc)).toEqual(['prod-pc', 'prod-phone']);
+    expect(phoneSide.status).toMatchObject({ connected: true, problem: null });
+    expect(hub.status.devices).toBe(1);
+    expect(lanStatusLine(hub.status)).toBe('Local network: connected (1 device)');
+  });
+
+  it('a phone whose hub is off shows "not connected" and keeps its changes', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const phone = await ledger(phoneKey);
+    scan(await hubCode(ph, pcKey));
+    const s = service(ph, phone, {
+      shell: null,
+      connect: () => Promise.reject(new Error('The PC did not answer')),
+    });
+    await s.start();
+    await addProduct(phone, 'prod-offline');
+    await s.run();
+    expect(lanStatusLine(s.status)).toBe('Local network: not connected');
+    expect(s.status.problem).toBeNull();
+    expect(await products(phone)).toEqual(['prod-offline']);
+  });
+
+  it('a hub-signed device_removed on the LAN locks nothing and saves no global notice (M6)', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const phone = await ledger(phoneKey);
+    const hub = testHub(ph);
+    scan(await hubCode(ph, pcKey));
+    const s = service(ph, phone, { shell: null, connect: viaHub(hub) });
+    await s.start();
+    await addProduct(phone, 'prod-1');
+    await s.run();
+    // The hub PC (the oldest device) signs a removal of the phone and gives it to its own hub.
+    const n = removal(ph, pcKey, phoneKey, 1, (await firstOp(phone)).hash);
+    const conn = lanFetch(viaHub(hub), (ch) => channelFetch(ch));
+    await presentNotices(
+      {
+        hubDeviceId: 'pc-hub01',
+        licenceId: ph.licence().licenceId,
+        kid: await kidOf(ph),
+        connection: conn,
+        licenceJson: JSON.stringify(ph.licence()),
+        deviceId: pcKey.deviceId,
+        signer: (purpose, bind) =>
+          Promise.resolve(
+            createDeviceProof({
+              deviceId: pcKey.deviceId,
+              secretKeyHex: pcKey.secretKeyHex,
+              licenceId: ph.licence().licenceId,
+              purpose,
+              nowMs: Date.now(),
+              bind,
+            }),
+          ),
+      },
+      [n],
+    );
+    await addProduct(phone, 'prod-2');
+    await s.run();
+    expect(s.status.problem).toBe(LAN_MAYBE_REMOVED);
+    // Nothing global: no saved notice, no removed mark, and the till keeps selling.
+    expect(await savedRemovalNotices(phone.db)).toEqual([]);
+    expect(
+      readRemovedMark(ph.licence().licenceId, phoneKey.deviceId, phoneKey.publicKeyHex),
+    ).toBeNull();
+    await addProduct(phone, 'prod-3');
+    expect(await products(phone)).toEqual(['prod-1', 'prod-2', 'prod-3']);
+  });
+
+  it('a global removal the hub will not take is a LAN status, never a sync block (M9)', async () => {
+    const ph = await testPharmacy(['pc-hub01', 'phone-01', 'tab-01']);
+    const [pcKey, phoneKey, tabKey] = ph.devices as [TestDevice, TestDevice, TestDevice];
+    const phone = await ledger(phoneKey);
+    const tab = await ledger(tabKey);
+    const hub = testHub(ph);
+    scan(await hubCode(ph, pcKey));
+    // The tab sells twice; the hub holds both.
+    const tabSide = service(ph, tab, { shell: null, connect: viaHub(hub) });
+    await tabSide.start();
+    await addProduct(tab, 'prod-t1');
+    await addProduct(tab, 'prod-t2');
+    await tabSide.run();
+    expect((await hub.heads()).devices['tab-01']).toBeGreaterThan(1);
+    // The phone learned from the cloud that the tab was removed after its first op (global).
+    const n: RemovalNotice = removal(ph, pcKey, tabKey, 1, (await firstOp(tab)).hash);
+    await saveRemovalNotices(phone.db, [n]);
+    // A hub that ignores the notices tills present, and serves the tab's later op.
+    const lying = viaHub(hub, (r, send) =>
+      new URL(r.url).pathname === LAN_NOTICES_PATH
+        ? Promise.resolve(Response.json({ accepted: 0 }))
+        : send(r),
+    );
+    scan(await hubCode(ph, pcKey));
+    const s = service(ph, phone, { shell: null, connect: lying });
+    await s.start();
+    await s.run(); // never throws
+    expect(s.status.problem).toBe(LAN_REMOVAL_NOT_TAKEN);
+    expect(s.status.connected).toBe(false);
+    // Nothing of the tab past its bound got in, and nothing was locked or saved.
+    expect(await products(phone)).not.toContain('prod-t2');
+    expect(
+      readRemovedMark(ph.licence().licenceId, phoneKey.deviceId, phoneKey.publicKeyHex),
+    ).toBeNull();
+    expect(await savedRemovalNotices(phone.db)).toHaveLength(1);
+
+    // An honest hub takes the notice before the pull: the round goes through.
+    scan(await hubCode(ph, pcKey));
+    const honest = service(ph, phone, { shell: null, connect: viaHub(hub) });
+    await honest.start();
+    await honest.run();
+    expect(honest.status).toMatchObject({ connected: true, problem: null });
+    // It dropped what it held past the bound (whole batches: here, all of the tab's).
+    expect((await hub.heads()).devices['tab-01'] ?? 0).toBeLessThanOrEqual(1);
+  });
+});
