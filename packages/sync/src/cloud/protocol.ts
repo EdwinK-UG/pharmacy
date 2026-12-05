@@ -46,6 +46,8 @@ export const SYNC_PATHS = {
   removalAsk: '/v1/sync/removal/ask',
   /** `POST removal/status`: where a removal stands (removed with its notice, waiting, none). */
   removalStatus: '/v1/sync/removal/status',
+  /** `GET rekey?from=<kid>`: the signed key handoffs from that key id on (ADR-026, part c). */
+  rekey: '/v1/sync/rekey',
 } as const;
 
 /** The device proof on every sync request signs this purpose (so a reading proof is useless here). */

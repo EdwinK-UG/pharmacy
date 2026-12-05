@@ -16,7 +16,7 @@ import { getActiveTenantIdentity } from '../tenant.js';
 import { Banner, Button, Modal } from '../ui/components.js';
 import { licenceIncludesSync } from './relay.js';
 import { seatCodeText } from './remove-device.js';
-import { RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
+import { ChangeKeyModal, RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
 import { describeSyncStatus, getSyncService, useSyncStatus } from './service.js';
 import { useStorageSafety } from './storage.js';
 import {
@@ -153,6 +153,7 @@ export function DevicesView() {
   const available = licence !== null && licenceIncludesSync(licence);
   const [removing, setRemoving] = useState<DeviceRow | null>(null);
   const [retiring, setRetiring] = useState(false);
+  const [changingKey, setChangingKey] = useState(false);
   // Removing a device is the owner's (ADR-026); the command layer checks it again.
   const isOwner = auth.user?.role === 'owner' && sync.state !== 'off';
   // Devices the owner removed here or on another device: the cloud already blocks them.
@@ -206,6 +207,16 @@ export function DevicesView() {
             Retire this device
           </Button>
         )}
+        {isOwner && available && !__DAWA_TEST_MODE__ && (
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="change-sync-key"
+            onClick={() => setChangingKey(true)}
+          >
+            Change the sync key
+          </Button>
+        )}
         {sync.offline && sync.detail && (
           <p className="text-xs text-fg-3" data-testid="sync-detail">
             Last error: {sync.detail}
@@ -224,7 +235,7 @@ export function DevicesView() {
               </>
             ) : null}
             . Someone may have photographed the screen. Ask DawaTill to change the pharmacy&rsquo;s
-            sync key once the devices you want are added.
+            sync key (Change the sync key, above) once the devices you want are added.
           </p>
           <Button
             size="sm"
@@ -316,6 +327,7 @@ export function DevicesView() {
         </ul>
       </section>
 
+      {changingKey && <ChangeKeyModal onClose={() => setChangingKey(false)} />}
       {removing && licence && (
         <RemoveDeviceModal licence={licence} target={removing} onClose={() => setRemoving(null)} />
       )}

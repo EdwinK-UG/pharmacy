@@ -19,6 +19,8 @@ export interface SyncSecret {
   key: string;
   /** The licence this key belongs to (a device of another pharmacy must not use it). */
   licenceId: string;
+  /** Key ids this device moved away from after a key change (ADR-026, key handoff). */
+  retired?: string[];
 }
 
 export interface JoinRequest extends SyncSecret {
@@ -31,6 +33,10 @@ export interface JoinRequest extends SyncSecret {
    * device its licence only with it. In the fragment, like the key. Missing when the PC was offline.
    */
   pairing?: string;
+}
+
+export function toB64url(bytes: Uint8Array): string {
+  return b64url(bytes);
 }
 
 function b64url(bytes: Uint8Array): string {

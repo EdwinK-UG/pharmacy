@@ -1,0 +1,329 @@
+/* eslint-disable @typescript-eslint/no-non-null-assertion -- fixtures index arrays they just built */
+import {
+  createDeviceProof,
+  deviceKeyAgreement,
+  generateDeviceKeyPair,
+  signRemovalNotice,
+  type LicenceDevice,
+  type RemovalNotice,
+} from '@dawa/licensing';
+import { describe, expect, it } from 'vitest';
+import { deriveSyncKeys, newSyncKey } from './crypto.js';
+import { fromB64u, toB64u } from './protocol.js';
+import {
+  REKEY_MAX_AGE_MS,
+  buildRekey,
+  openRekey,
+  rekeyRecipients,
+  verifyRekey,
+  type RekeyMessage,
+} from './rekey.js';
+
+/**
+ * The key handoff (ADR-026, part c): what a remaining till accepts, and what it refuses whoever
+ * sent it. Made-up pharmacy and devices.
+ */
+const LIC = 'lic_REKEYTEST001';
+const NOW = Date.UTC(2026, 11, 5, 10);
+const keys = {
+  pc: generateDeviceKeyPair(),
+  tab: generateDeviceKeyPair(),
+  phone: generateDeviceKeyPair(),
+  late: generateDeviceKeyPair(),
+};
+type Name = keyof typeof keys;
+const dev = (name: Name, activatedAt: string): LicenceDevice => ({
+  deviceId: name,
+  pubKey: keys[name].publicKeyHex,
+  fingerprintHash: 'a'.repeat(64),
+  activatedAt,
+});
+const devices = [
+  dev('pc', '2026-12-01T08:00:00Z'),
+  dev('tab', '2026-12-02T08:00:00Z'),
+  dev('phone', '2026-12-03T08:00:00Z'),
+];
+const licence = { licenceId: LIC, devices };
+
+const signerOf =
+  (name: Name, nowMs = NOW) =>
+  (purpose: string, bind: string) =>
+    Promise.resolve(
+      createDeviceProof({
+        deviceId: name,
+        secretKeyHex: keys[name].secretKeyHex,
+        licenceId: LIC,
+        purpose,
+        nowMs,
+        bind,
+      }),
+    );
+const agree = (name: Name) => (eph: Uint8Array) =>
+  Promise.resolve(deviceKeyAgreement(keys[name].secretKeyHex, eph));
+
+/** The PC's notice removing the phone (lost). */
+const phoneGone: RemovalNotice = signRemovalNotice(
+  {
+    v: 1,
+    licenceId: LIC,
+    deviceId: 'phone',
+    pubKey: keys.phone.publicKeyHex,
+    lastSeq: 4,
+    lastHash: 'b'.repeat(64),
+    reason: 'lost',
+    by: 'pc',
+    at: '2026-12-05T09:00:00.000Z',
+  },
+  keys.pc.secretKeyHex,
+);
+
+const OLD_KEY = newSyncKey();
+let oldKid = '';
+
+async function handoff(
+  over: Partial<Parameters<typeof buildRekey>[0]> = {},
+): Promise<{ msg: RekeyMessage; newKey: Uint8Array }> {
+  oldKid ||= (await deriveSyncKeys(OLD_KEY, LIC)).kid;
+  const newKey = over.newKey ?? newSyncKey();
+  const msg = await buildRekey({
+    licenceId: LIC,
+    devices,
+    by: 'pc',
+    oldKid,
+    newKey,
+    nowMs: NOW,
+    notices: [phoneGone],
+    removed: () => false,
+    signer: signerOf('pc'),
+    ...over,
+  });
+  return { msg, newKey };
+}
+
+const check = (msg: unknown, over: Partial<Parameters<typeof verifyRekey>[1]> = {}) =>
+  verifyRekey(msg, {
+    licence,
+    deviceId: 'tab',
+    currentKid: oldKid,
+    retiredKids: new Set(),
+    nowMs: NOW + 60_000,
+    removed: () => false,
+    ...over,
+  });
+
+/** Re-signs a changed body with a device key (a till that signs what it likes). */
+async function resign(msg: RekeyMessage, name: Name, change: Partial<RekeyMessage>) {
+  const { sig: _s, ...body } = { ...msg, ...change };
+  void _s;
+  const { sha256Hex } = await import('./protocol.js');
+  const { canonicalJson } = await import('@dawa/licensing');
+  const bind = await sha256Hex(`dawa-sync-rekey-v1\n${canonicalJson(body)}`);
+  return { ...body, sig: await signerOf(name)('dawa-sync-rekey-v1', bind) } as RekeyMessage;
+}
+
+describe('key handoff: the honest path', () => {
+  it('gives the new key to every remaining till, and never to the removed one', async () => {
+    const { msg, newKey } = await handoff();
+    expect(msg.to.map((r) => r.d)).toEqual(['pc', 'tab']);
+    expect(msg.notices).toEqual([phoneGone]);
+    const v = await check(msg);
+    expect(v.ok).toBe(true);
+    if (!v.ok) return;
+    const opened = await openRekey(v.message, devices[1]!, agree('tab'));
+    expect(toB64u(opened)).toBe(toB64u(newKey));
+    // The PC (the sender) can open its own entry too.
+    expect(toB64u(await openRekey(msg, devices[0]!, agree('pc')))).toBe(toB64u(newKey));
+    // The removed phone is no recipient: it is refused, and cannot open any entry with its key.
+    expect(await check(msg, { deviceId: 'phone' })).toEqual({ ok: false, reason: 'not_recipient' });
+    await expect(openRekey(msg, devices[2]!, agree('phone'))).rejects.toThrow(/not among/);
+    for (const r of msg.to) {
+      await expect(
+        openRekey(msg, { deviceId: r.d, pubKey: r.k }, agree('phone')),
+      ).rejects.toThrow();
+    }
+  });
+
+  it('leaves out a device the vendor added after the message (paired by QR)', async () => {
+    const withLate = [...devices, dev('late', '2026-12-06T08:00:00Z')];
+    const { msg } = await handoff({ devices: withLate });
+    expect(msg.to.map((r) => r.d)).toEqual(['pc', 'tab']);
+    expect((await check(msg, { licence: { licenceId: LIC, devices: withLate } })).ok).toBe(true);
+    expect(
+      await check(msg, { licence: { licenceId: LIC, devices: withLate }, deviceId: 'late' }),
+    ).toEqual({ ok: false, reason: 'not_recipient' });
+    expect(rekeyRecipients(withLate, () => false, NOW).map((d) => d.deviceId)).toEqual([
+      'pc',
+      'tab',
+      'phone',
+    ]);
+  });
+});
+
+describe('key handoff: a lying relay', () => {
+  it('cannot change a single field of the message', async () => {
+    const { msg } = await handoff();
+    const other = await handoff();
+    const tampered: [string, unknown][] = [
+      ['to dropped', { ...msg, to: msg.to.slice(0, 1) }],
+      ['to swapped', { ...msg, to: [msg.to[1], msg.to[0]] }],
+      ['wrapped key from another message', { ...msg, to: [msg.to[0], other.msg.to[1]] }],
+      ['newKid', { ...msg, newKid: other.msg.newKid }],
+      ['eph', { ...msg, eph: other.msg.eph }],
+      ['at', { ...msg, at: new Date(NOW - 1000).toISOString() }],
+      ['notices dropped', { ...msg, notices: [] }],
+      ['by', { ...msg, by: 'tab' }],
+    ];
+    for (const [what, m] of tampered) {
+      const v = await check(m);
+      expect(v.ok, what).toBe(false);
+    }
+  });
+
+  it('cannot make a message up: no listed key signed it', async () => {
+    const { msg } = await handoff();
+    const stranger = generateDeviceKeyPair();
+    const forged = await resign(msg, 'pc', {});
+    expect((await check(forged)).ok).toBe(true);
+    const bySomeone = { ...forged, sig: forged.sig.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A')) };
+    expect(await check(bySomeone)).toEqual({ ok: false, reason: 'bad_signature' });
+    const fromStranger = await buildRekey({
+      licenceId: LIC,
+      devices,
+      by: 'pc',
+      oldKid,
+      newKey: newSyncKey(),
+      nowMs: NOW,
+      notices: [phoneGone],
+      removed: () => false,
+      signer: (purpose, bind) =>
+        Promise.resolve(
+          createDeviceProof({
+            deviceId: 'pc',
+            secretKeyHex: stranger.secretKeyHex,
+            licenceId: LIC,
+            purpose,
+            nowMs: NOW,
+            bind,
+          }),
+        ),
+    });
+    expect(await check(fromStranger)).toEqual({ ok: false, reason: 'bad_signature' });
+    expect(await check({ ...msg, by: 'nobody' })).toEqual({
+      ok: false,
+      reason: 'signer_not_listed',
+    });
+    expect(await check({ ...msg, licenceId: 'lic_OTHERONE0001' })).toEqual({
+      ok: false,
+      reason: 'wrong_licence',
+    });
+    expect(await check({ ...msg, extra: 1 })).toEqual({ ok: false, reason: 'malformed' });
+    expect(await check(null)).toEqual({ ok: false, reason: 'malformed' });
+  });
+
+  it('replays nothing: an old message, or one back to a key id this till left, is refused', async () => {
+    const { msg } = await handoff();
+    // The till already moved on from oldKid: this message is for an earlier key.
+    expect(await check(msg, { currentKid: msg.newKid })).toEqual({ ok: false, reason: 'replay' });
+    expect(await check(msg, { retiredKids: new Set([msg.newKid]) })).toEqual({
+      ok: false,
+      reason: 'rollback',
+    });
+    expect(await check(msg, { nowMs: NOW + REKEY_MAX_AGE_MS + 1 })).toEqual({
+      ok: false,
+      reason: 'too_old',
+    });
+    expect(await check(msg, { nowMs: NOW - 25 * 60 * 60_000 })).toEqual({
+      ok: false,
+      reason: 'from_future',
+    });
+  });
+
+  it('an entry that does not open, or a key that is not the announced one, switches nothing', async () => {
+    const { msg } = await handoff();
+    const flipped = {
+      ...msg.to[1]!,
+      w: toB64u(fromB64u(msg.to[1]!.w).map((b, i) => (i === 0 ? b ^ 1 : b))),
+    };
+    await expect(
+      openRekey({ ...msg, to: [msg.to[0]!, flipped] }, devices[1]!, agree('tab')),
+    ).rejects.toThrow();
+    // A sender that wraps another key than the one it announces: the key id check refuses it.
+    const lie = await handoff();
+    const announced = await handoff();
+    const mixed = await resign(lie.msg, 'pc', { newKid: announced.msg.newKid });
+    const v = await check(mixed);
+    expect(v.ok).toBe(true);
+    if (v.ok) await expect(openRekey(v.message, devices[1]!, agree('tab'))).rejects.toThrow();
+  });
+});
+
+describe('key handoff: a removed or hostile device', () => {
+  it('a removed device cannot rekey: refused when the till knows it, or the message says it', async () => {
+    const { msg } = await buildByPhone();
+    expect(await check(msg, { removed: (d) => d === 'phone' })).toEqual({
+      ok: false,
+      reason: 'signer_removed',
+    });
+  });
+
+  async function buildByPhone() {
+    return handoff({ by: 'phone', signer: signerOf('phone'), notices: [] });
+  }
+
+  it('a message that gives the key to a removed device is refused', async () => {
+    // The sender ignores the notice it carries: the phone is still a recipient.
+    const { msg } = await handoff({ removed: () => false });
+    const leaky = await handoff({ notices: [], removed: () => false });
+    expect(leaky.msg.to.map((r) => r.d)).toEqual(['pc', 'tab', 'phone']);
+    const withNotice = await resign(leaky.msg, 'pc', { notices: [phoneGone] });
+    expect(await check(withNotice)).toEqual({ ok: false, reason: 'coverage' });
+    // The till holds the notice itself.
+    expect(await check(leaky.msg, { removed: (d) => d === 'phone' })).toEqual({
+      ok: false,
+      reason: 'coverage',
+    });
+    expect((await check(msg)).ok).toBe(true);
+  });
+
+  it('a listed device cannot lock another out: leaving out a device not removed is refused', async () => {
+    const { msg } = await handoff({ by: 'tab', signer: signerOf('tab'), notices: [] });
+    const without = await resign(msg, 'tab', { to: msg.to.filter((r) => r.d !== 'pc') });
+    expect(await check(without, { deviceId: 'tab' })).toEqual({ ok: false, reason: 'coverage' });
+    const dup = await resign(msg, 'tab', { to: [...msg.to, msg.to[0]!] });
+    expect(await check(dup)).toEqual({ ok: false, reason: 'coverage' });
+    const otherKey = await resign(msg, 'tab', {
+      to: msg.to.map((r) => (r.d === 'pc' ? { ...r, k: keys.late.publicKeyHex } : r)),
+    });
+    expect(await check(otherKey)).toEqual({ ok: false, reason: 'coverage' });
+  });
+
+  it('a notice that does not verify (made up to leave a device out) refuses the message', async () => {
+    const { msg } = await handoff({ by: 'tab', signer: signerOf('tab'), notices: [] });
+    const fake = { ...phoneGone, deviceId: 'pc', pubKey: keys.pc.publicKeyHex };
+    const bad = await resign(msg, 'tab', {
+      notices: [fake],
+      to: msg.to.filter((r) => r.d !== 'pc'),
+    });
+    expect(await check(bad)).toEqual({ ok: false, reason: 'bad_notice' });
+    // The rule holds too: the newer phone may not remove the older PC, even with its own key.
+    const { sig: _sig, ...noticeBody } = phoneGone;
+    void _sig;
+    const ruleBreaking = signRemovalNotice(
+      { ...noticeBody, deviceId: 'pc', pubKey: keys.pc.publicKeyHex, by: 'phone' },
+      keys.phone.secretKeyHex,
+    );
+    const bad2 = await resign(msg, 'tab', {
+      notices: [ruleBreaking],
+      to: msg.to.filter((r) => r.d !== 'pc'),
+    });
+    expect(await check(bad2)).toEqual({ ok: false, reason: 'bad_notice' });
+  });
+
+  it('refuses a low-order ephemeral key', async () => {
+    const { msg } = await handoff();
+    const zero = await resign(msg, 'pc', { eph: toB64u(new Uint8Array(32)) });
+    const v = await check(zero);
+    expect(v.ok).toBe(true);
+    if (v.ok) await expect(openRekey(v.message, devices[1]!, agree('tab'))).rejects.toThrow();
+  });
+});

@@ -32,6 +32,7 @@ import {
   type RemovalFlowApi,
 } from './remove-device.js';
 import {
+  KEY_CHANGED_MESSAGE,
   getSyncStatus,
   OWNER_REMOVED_MESSAGE,
   SyncService,
@@ -739,5 +740,54 @@ describe('the removal code the owner gives DawaTill (part b)', () => {
       `To free its seat, give DawaTill this code: ${removalCode(notice)}`,
     );
     expect(removalCode(notice)).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
+  });
+});
+
+describe('the sync key changed (ADR-026, key handoff)', () => {
+  const wrongKey = (): never => {
+    throw Object.assign(new Error('This device uses a different sync key. Pair it again.'), {
+      name: 'SyncHttpError',
+      status: 409,
+      code: 'wrong_key',
+    });
+  };
+  async function round(followRekey?: () => Promise<number>) {
+    const ph = await ledger(phone.deviceId);
+    try {
+      const sync = new SyncService({
+        ...ph,
+        deviceId: phone.deviceId,
+        licenceId: licence.licenceId,
+        signed: licence,
+        relay: {
+          relayId: 'cloud:test',
+          kind: 'cloud',
+          push: wrongKey,
+          pull: wrongKey,
+          ...(followRekey ? { followRekey } : {}),
+        },
+        manual: true,
+      });
+      sync.start();
+      await sync.run();
+      const block = getSyncStatus().block;
+      sync.stop();
+      return block;
+    } finally {
+      await ph.db.destroy();
+    }
+  }
+
+  it('follows the handoff and shows no block when it switched', async () => {
+    const follow = vi.fn(() => Promise.resolve(1));
+    expect(await round(follow)).toBeNull();
+    expect(follow).toHaveBeenCalledTimes(1);
+  });
+
+  it('says to add the device again when it cannot follow', async () => {
+    expect((await round(() => Promise.reject(new Error('no key'))))?.message).toBe(
+      KEY_CHANGED_MESSAGE,
+    );
+    expect((await round())?.message).toBe(KEY_CHANGED_MESSAGE);
   });
 });

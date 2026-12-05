@@ -57,6 +57,7 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
   'removal/ask': { methods: ['POST'], limit: 512 },
   'removal/status': { methods: ['POST'], limit: 512 },
   blobs: { methods: ['GET'], limit: 0 },
+  rekey: { methods: ['GET'], limit: 0 },
 };
 
 /** Unauthenticated sync calls per client IP per minute (when no rate-limit binding is set). */

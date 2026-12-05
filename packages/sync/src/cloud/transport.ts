@@ -29,6 +29,15 @@ import {
   type ScrubbedCheck,
   type SyncKeys,
 } from './crypto.js';
+import {
+  MAX_REKEY_CHAIN,
+  buildRekey,
+  openRekey,
+  verifyRekey,
+  type KeyAgreement,
+  type RekeyMessage,
+  type RekeyRefusal,
+} from './rekey.js';
 import { COMPACTION_LOCK, memoryPartSpool, singleFlight, type PartSpool } from './spool.js';
 import {
   BLOB_KEY_RE,
@@ -165,6 +174,27 @@ export interface CloudInit {
    * without listing it, so a till that has not ingested an erasure cannot upload the original.
    */
   isScrubbed?: ScrubbedCheck;
+  /**
+   * The X25519 share of THIS device's key with a rekey message's ephemeral key (ADR-026, key
+   * handoff). Without it the till cannot follow a rekey and is paired again by QR.
+   */
+  keyAgreement?: KeyAgreement;
+  /** Called with the new sync key once this till switched to it: the app must keep it. */
+  onRekey?: (newSyncKey: Uint8Array) => void | Promise<void>;
+  /** Key ids this till moved away from before (it never follows a message back to one). */
+  retiredKids?: readonly string[];
+}
+
+/** A rekey this till could not follow (ADR-026, key handoff): it is paired again by QR. */
+export class RekeyRefusedError extends Error {
+  constructor(readonly reason: RekeyRefusal | 'no_message' | 'cannot_open' | 'no_key_agreement') {
+    super(
+      reason === 'no_message'
+        ? 'The sync key changed, but the cloud holds no key for this device. Pair this device again.'
+        : 'The sync key changed and this device could not take the new one. Pair this device again.',
+    );
+    this.name = 'RekeyRefusedError';
+  }
 }
 
 export class SyncHttpError extends Error {
@@ -225,6 +255,9 @@ interface Ready {
   onNotice?: (notice: RemovalNotice) => void;
   readOwnOps?: CloudInit['readOwnOps'];
   isScrubbed?: ScrubbedCheck;
+  keyAgreement?: KeyAgreement;
+  onRekey?: CloudInit['onRekey'];
+  retiredKids: Set<string>;
 }
 
 export interface PairingStatus {
@@ -390,6 +423,9 @@ export class CloudSyncTransport implements SyncTransport {
       ...(input.onNotice ? { onNotice: input.onNotice } : {}),
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
       ...(input.isScrubbed ? { isScrubbed: input.isScrubbed } : {}),
+      ...(input.keyAgreement ? { keyAgreement: input.keyAgreement } : {}),
+      ...(input.onRekey ? { onRekey: input.onRekey } : {}),
+      retiredKids: new Set(input.retiredKids ?? []),
     };
     // Notices kept from earlier sessions: enforced at once, not saved again.
     this.applyRemovalNotices(input.savedNotices ?? [], false);
@@ -987,17 +1023,13 @@ export class CloudSyncTransport implements SyncTransport {
   ): Promise<{ epoch: string; cursor: string }> {
     for (let attempt = 0; ; attempt++) {
       try {
-        const done = await this.compactOnce(target, opts.scrub);
+        // A rekey carries the signed key handoff for the other tills (ADR-026, part c), made
+        // afresh each attempt: the relay stores it with the commit.
+        const handoff = opts.newSyncKey ? await this.buildHandoff(opts.newSyncKey) : undefined;
+        const done = await this.compactOnce(target, opts.scrub, handoff);
         if (opts.newSyncKey) {
-          this.ready = {
-            ...this.r,
-            keys: target,
-            relayId: await relayIdOf(this.opts.baseUrl, target.tenant, target.kid),
-          };
-          this.acked = null;
-          this.ackedLoaded = false;
-          this.ackedVerified = false;
-          this.outbox = [];
+          await this.switchKey(target);
+          await this.r.onRekey?.(opts.newSyncKey);
         }
         return done;
       } catch (e) {
@@ -1015,9 +1047,111 @@ export class CloudSyncTransport implements SyncTransport {
     return this.compact({ newSyncKey, ...(scrub ? { scrub } : {}) });
   }
 
+  /** The signed handoff of `newKey` to every remaining till (ADR-026, key handoff). */
+  private async buildHandoff(newKey: Uint8Array): Promise<RekeyMessage> {
+    return buildRekey({
+      licenceId: this.r.licence.licenceId,
+      devices: this.r.licence.devices,
+      by: this.r.deviceId,
+      oldKid: this.r.keys.kid,
+      newKey,
+      nowMs: this.now(),
+      notices: [...this.r.notices.values()],
+      removed: (d, k) => this.isRemovedKey(d, k),
+      signer: this.r.signer,
+    });
+  }
+
+  /** A key this till holds a removal for: a verified owner notice, or a licence bound. */
+  private isRemovedKey(deviceId: string, pubKey: string): boolean {
+    const k = `${deviceId}|${pubKey}`;
+    return this.r.notices.has(k) || this.r.bounds.has(k);
+  }
+
+  /** From now on this transport seals and opens under `target` (a fresh relay id and state). */
+  private async switchKey(target: SyncKeys): Promise<void> {
+    this.r.retiredKids.add(this.r.keys.kid);
+    this.ready = {
+      ...this.r,
+      keys: target,
+      relayId: await relayIdOf(this.opts.baseUrl, target.tenant, target.kid),
+    };
+    this.acked = null;
+    this.ackedLoaded = false;
+    this.ackedVerified = false;
+    // Unsent ops live in the ledger: the engine pushes them again under the new key.
+    this.outbox = [];
+  }
+
+  /** The key id this till seals under now. */
+  get kid(): string {
+    return this.r.keys.kid;
+  }
+
+  /** Key ids this till moved away from (the app keeps them with the key). */
+  get retiredKids(): string[] {
+    return [...this.r.retiredKids];
+  }
+
+  /**
+   * Follows the relay's key handoffs from this till's key id (ADR-026, part c), one message at a
+   * time, each checked by `verifyRekey` against this till's licence and removals and opened with
+   * its own device key. Returns how many keys it moved through (0: the relay holds none from this
+   * key id). Throws `RekeyRefusedError` when a message is there but cannot be followed.
+   */
+  async followRekey(): Promise<number> {
+    let moved = 0;
+    for (let round = 0; round < MAX_REKEY_CHAIN; round += 1) {
+      const res = await this.send('GET', `${SYNC_PATHS.rekey}?from=${this.r.keys.kid}`);
+      const chain = ((await res.json()) as { messages?: unknown }).messages;
+      const list = Array.isArray(chain) ? chain : [];
+      if (list.length === 0) {
+        if (moved > 0) return moved;
+        throw new RekeyRefusedError('no_message');
+      }
+      let progressed = false;
+      for (const item of list) {
+        const self = this.r.licence.devices.find((d) => d.deviceId === this.r.deviceId);
+        const v = await verifyRekey(item, {
+          licence: this.r.licence,
+          deviceId: this.r.deviceId,
+          currentKid: this.r.keys.kid,
+          retiredKids: this.r.retiredKids,
+          nowMs: this.now(),
+          removed: (d, k) => this.isRemovedKey(d, k),
+        });
+        if (!v.ok) {
+          // A message for an earlier key id is a replay: skip it; anything else stops here.
+          if (v.reason === 'replay') continue;
+          throw new RekeyRefusedError(v.reason);
+        }
+        if (!this.r.keyAgreement || !self) throw new RekeyRefusedError('no_key_agreement');
+        let key: Uint8Array;
+        try {
+          key = await openRekey(v.message, self, this.r.keyAgreement);
+        } catch {
+          throw new RekeyRefusedError('cannot_open');
+        }
+        // The notices that left devices out bound them here too.
+        this.applyRemovalNotices(v.message.notices);
+        await this.switchKey(await deriveSyncKeys(key, this.r.licence.licenceId));
+        await this.r.onRekey?.(key);
+        key.fill(0);
+        moved += 1;
+        progressed = true;
+      }
+      if (!progressed) {
+        if (moved > 0) return moved;
+        throw new RekeyRefusedError('replay');
+      }
+    }
+    return moved;
+  }
+
   private async compactOnce(
     target: SyncKeys,
     scrub: ((op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>) | undefined,
+    handoff?: RekeyMessage,
   ): Promise<{ epoch: string; cursor: string }> {
     const json = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
     interface Buf {
@@ -1125,7 +1259,7 @@ export class CloudSyncTransport implements SyncTransport {
         await this.send(
           'POST',
           `${SYNC_PATHS.compact}commit?id=${id}`,
-          json({ erased: erasedRanges(erased) }),
+          json({ erased: erasedRanges(erased), ...(handoff ? { rekey: handoff } : {}) }),
         )
       ).json()) as { epoch: string; cursor: string };
     } catch (e) {

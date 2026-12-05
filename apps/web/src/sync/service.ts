@@ -112,6 +112,10 @@ export interface LiveRelay extends OpRelay {
    * it: unverified. Checked with `verifyRemovalAsk` before anything is done.
    */
   removalRequested?(): unknown;
+  /** Follows the cloud's key handoffs to this device's new sync key (ADR-026, part c). */
+  followRekey?(): Promise<number>;
+  /** Changes the pharmacy's sync key and hands it to the other remaining devices. */
+  rekey?(): Promise<void>;
 }
 
 const OFF: SyncStatus = {
@@ -229,6 +233,10 @@ function httpRefusal(
 export const HEADS_EVERY_MS = 10 * 60_000;
 
 /** Shown on a device the owner removed (or retired) in the app (ADR-026). */
+/** The sync key changed and this device could not take the new one (ADR-026, key handoff). */
+export const KEY_CHANGED_MESSAGE =
+  "The pharmacy's sync key changed and this device could not take the new one. Add it again with the QR code from a device that syncs.";
+
 export const OWNER_REMOVED_MESSAGE =
   'This device was removed from the pharmacy, so it can no longer sync. Any sales made here and never sent are lost.';
 
@@ -328,6 +336,22 @@ export class SyncService {
       }
     } catch (err) {
       const batch = batchError(err);
+      // The sync key changed (a device was removed): take the new key from the handoff.
+      if (
+        (batch?.code === 'wrong_key' || httpRefusal(err)?.code === 'wrong_key') &&
+        (await this.tryRekey())
+      ) {
+        return;
+      }
+      if (batch?.code === 'wrong_key' || httpRefusal(err)?.code === 'wrong_key') {
+        publish({
+          state: 'idle',
+          offline: false,
+          block: { reason: 'licence', message: KEY_CHANGED_MESSAGE },
+        });
+        await this.refreshPending();
+        return;
+      }
       if (batch) {
         // A batch from a device this licence does not list yet: a newer revision lists it.
         if (batch.code === 'unknown_device' && (await this.tryNewerLicence())) return;
@@ -568,6 +592,31 @@ export class SyncService {
    * that device at once. Its bound is never below what this ledger already holds of that device.
    * Returns the notice the cloud holds. Throws when the cloud refuses it.
    */
+  /**
+   * Follows the key handoff (ADR-026, part c). True when this device switched: the app keeps the
+   * new key and sync starts again with it.
+   */
+  private async tryRekey(): Promise<boolean> {
+    if (!this.deps.relay.followRekey) return false;
+    try {
+      return (await this.deps.relay.followRekey()) > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Changes the pharmacy's sync key (owner, after a removal): the other remaining devices receive
+   * it end to end and switch by themselves; a removed device never gets it.
+   */
+  async changeSyncKey(): Promise<void> {
+    if (this.stopped || !this.deps.relay.rekey) {
+      throw new Error('Sync is not running on this device. Connect and try again.');
+    }
+    await this.run();
+    await this.deps.relay.rekey();
+  }
+
   async removeDevice(
     target: { deviceId: string; pubKey: string },
     reason: Exclude<RemovalReason, 'retired'>,

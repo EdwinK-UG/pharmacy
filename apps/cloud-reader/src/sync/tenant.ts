@@ -2,6 +2,9 @@ import {
   CLOUD_SYNC_FEATURE,
   CURSOR_RE,
   DEVICE_ID_RE,
+  KID_RE,
+  MAX_REKEY_BYTES,
+  verifyRekey,
   LICENCE_ID_RE,
   SYNC_DEVICE_HEADER,
   SYNC_KID_HEADER,
@@ -405,6 +408,14 @@ export class TenantSync {
       });
     }
     if (op === 'heads' && request.method === 'GET') return reply(200, await core.heads(now));
+    if (op === 'rekey' && request.method === 'GET') {
+      // The signed key handoffs from a key id on (ADR-026, part c), whatever key id this till is
+      // on: a till left behind by a rekey asks here, and checks each one itself.
+      const from = url.searchParams.get('from') ?? '';
+      if (!KID_RE.test(from)) return refuse(400, 'invalid_request', 'Bad key id');
+      const messages = (await core.handoffsFrom(from)).map((j) => JSON.parse(j) as unknown);
+      return reply(200, { messages });
+    }
     if (op === 'held' && request.method === 'GET') {
       const seq = url.searchParams.get('seq') ?? '';
       if (!/^[1-9]\d{0,14}$/.test(seq)) return refuse(400, 'invalid_request', 'Bad seq');
@@ -572,7 +583,46 @@ export class TenantSync {
         ) {
           return refuse(400, 'invalid_request', 'The request is not valid');
         }
-        const r = await core.commitCompaction(id, erased as [string, number, number][], now);
+        // A key change carries its signed handoff (ADR-026, part c): checked here as each till
+        // will check it, against this device's licence and the removals this relay holds.
+        let handoff: { json: string; oldKid: string; newKid: string } | undefined;
+        const rekey = (req as { rekey?: unknown } | null)?.rekey;
+        // Nothing written yet: no key id to hand over from, the first base pins the key.
+        if (rekey !== undefined && (await core.kid(now)) !== null) {
+          const current = (await core.kid(now)) as string;
+          const text = JSON.stringify(rekey);
+          if (text.length > MAX_REKEY_BYTES) {
+            return refuse(400, 'invalid_request', 'The key handoff is not valid');
+          }
+          const removed = new Set(
+            (await core.removalNotices()).map((j) => {
+              const n = JSON.parse(j) as { deviceId: string; pubKey: string };
+              return `${n.deviceId}|${n.pubKey}`;
+            }),
+          );
+          const v = await verifyRekey(rekey, {
+            licence: who.licence,
+            deviceId: device,
+            currentKid: current,
+            retiredKids: new Set(),
+            nowMs: now,
+            removed: (d, k) => removed.has(`${d}|${k}`),
+          });
+          if (!v.ok || v.message.by !== device) {
+            return refuse(
+              400,
+              'invalid_request',
+              `The key handoff is not valid (${v.ok ? 'signed by another device' : v.reason})`,
+            );
+          }
+          handoff = { json: text, oldKid: v.message.oldKid, newKid: v.message.newKid };
+        }
+        const r = await core.commitCompaction(
+          id,
+          erased as [string, number, number][],
+          now,
+          handoff,
+        );
         if (!r.ok) return failure(r);
         // Every till (the compacting one too) hears of a new epoch and starts over.
         this.announce(r.cursor, null);

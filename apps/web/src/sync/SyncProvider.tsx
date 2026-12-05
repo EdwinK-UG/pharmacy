@@ -29,6 +29,7 @@ import {
   onSyncSecretChanged,
   fromB64url,
   loadSyncSecret,
+  toB64url,
   pendingJoin,
   saveSyncSecret,
   setPendingJoin,
@@ -84,6 +85,10 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         formerDevices: former,
         licenceJson: stored.rawJson,
         syncKey: fromB64url(secret.key),
+        retiredKids: secret.retired ?? [],
+        // The key changed (ADR-026, key handoff): keep the new one; sync restarts with it.
+        onRekey: (key, retired) =>
+          void saveSyncSecret({ key: toB64url(key), licenceId: licence.licenceId, retired }),
       });
       if (cancelled) return;
       startSyncService({

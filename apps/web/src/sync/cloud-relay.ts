@@ -6,6 +6,7 @@
 import { isScrubPlaceholder } from '@dawa/core';
 import {
   createDeviceProof,
+  deviceKeyAgreement,
   REMOVAL_ASK_MAX_MS,
   signRemovalAsk,
   verifyLicence,
@@ -17,6 +18,7 @@ import {
   deriveSyncKeys,
   fetchLicenceForDevice,
   memoryStateStore,
+  newSyncKey,
   SYNC_KID_HEADER,
   SYNC_PATHS,
   opfsOrMemorySpool,
@@ -153,6 +155,10 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // An erased patient's upsert is stored as its placeholder (ADR-024): batches list it as
     // scrubbed, so the relay takes it in place of the original it recorded as erased.
     isScrubbed: (op) => op.type === 'patient.upserted' && isScrubPlaceholder(op.payload),
+    // The key handoff (ADR-026, part c): the new key is wrapped to this device's own key.
+    keyAgreement: (eph) => Promise.resolve(deviceKeyAgreement(getDeviceKeys().secretKeyHex, eph)),
+    retiredKids: ctx.retiredKids ?? [],
+    onRekey: (key) => ctx.onRekey?.(key, transport.retiredKids),
   });
   const relay = asOpRelay(transport);
   return {
@@ -213,6 +219,10 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     },
     removalStatus: (deviceId) => transport.removalStatus(deviceId),
     removalRequested: () => transport.removalRequested,
+    followRekey: () => transport.followRekey(),
+    rekey: async () => {
+      await transport.rekey(newSyncKey());
+    },
   };
 }
 
