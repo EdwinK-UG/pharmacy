@@ -1181,5 +1181,6 @@ describe('key handoff: more relay limits (#128 review S5, N7)', () => {
     }
     const state = rig.ns.states.get(`tenant:${TENANT}`)!;
     expect([...state.map.keys()].filter((k) => k.startsWith('K:'))).toHaveLength(16);
-  });
+    // Eighteen real key changes (each a compaction, signed and wrapped): about 5 s on a CI runner.
+  }, 30_000);
 });
