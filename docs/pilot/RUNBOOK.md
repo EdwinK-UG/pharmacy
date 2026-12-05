@@ -1191,6 +1191,22 @@ about 1.3 s on a test computer for a day's changes on a two-year,
 20,000-product pharmacy. The rare full replay (after a restore or an update, or a change older than
 the last checkpoint) took about 2.7 minutes there, and runs only when no cart is open. [VALIDATE] Time it on the pilot PC and the owner's phone and note it here.
 
+**Checking the staging cloud before a test with real phones** (owner or vendor, 1 minute, on a
+computer with Node and this repository): `pnpm install && pnpm build`, then
+
+```bash
+node scripts/staging-sync-smoke.mjs
+```
+
+It plays two made-up devices on the public test licence with a fresh key: a pairing code, the
+phone's licence, 25 changes up and down, the head beacons, and then it wipes its own cloud copy.
+Each step prints `ok …`; the last line is `PASS: cloud sync works end to end against this relay.`
+A `FAIL` line names the step: `the relay answers` means staging is not reachable or sync is
+switched off there (CLOUDFLARE.md C5 and C5b); `authenticates` means the staging Worker's
+`LICENCE_PUBLIC_KEYS` is missing. It touches no pharmacy's data (its own test licence and key).
+`--relay http://127.0.0.1:8788` runs it against a local Worker (`wrangler dev`); CI runs it that way
+on every change.
+
 ## A. Demo script (10 minutes)
 
 Use this to show the owner, staff or a visitor. Do it on a **demo copy** (a second PC or after a
