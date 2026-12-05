@@ -1203,7 +1203,8 @@ phone's licence, 25 changes up and down, the head beacons, and then it wipes its
 Each step prints `ok …`; the last line is `PASS: cloud sync works end to end against this relay.`
 A `FAIL` line names the step: `the relay answers` means staging is not reachable or sync is
 switched off there (CLOUDFLARE.md C5 and C5b); `authenticates` means the staging Worker's
-`LICENCE_PUBLIC_KEYS` is missing. It touches no pharmacy's data (its own test licence and key).
+`LICENCE_PUBLIC_KEYS` is missing or this Worker refuses the test licence. The wipe runs even after a
+`FAIL` (unless `--keep`). It touches no pharmacy's data (its own test licence and key).
 `--relay http://127.0.0.1:8788` runs it against a local Worker (`wrangler dev`); CI runs it that way
 on every change.
 
