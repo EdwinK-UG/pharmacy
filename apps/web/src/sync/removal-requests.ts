@@ -21,12 +21,12 @@ export function requestForThisDevice(
  */
 export async function cancelWithOwnerPin(input: {
   auth: Pick<AuthContextValue, 'user' | 'service' | 'context'>;
-  cancel: (deviceId: string) => Promise<boolean>;
+  cancel: (deviceId: string) => Promise<'cancelled' | 'removed' | 'none'>;
   dispatch: (cmd: unknown, ctx: CommandContext) => Promise<unknown>;
   request: RemovalRequestInfo;
   pin: string;
   now?: () => number;
-}): Promise<'cancelled' | 'wrong_pin'> {
+}): Promise<'cancelled' | 'wrong_pin' | 'removed' | 'none'> {
   const { auth, request } = input;
   const owners =
     auth.user?.role === 'owner'
@@ -40,7 +40,9 @@ export async function cancelWithOwnerPin(input: {
     }
   }
   if (!owner) return 'wrong_pin';
-  await input.cancel(request.deviceId);
+  const outcome = await input.cancel(request.deviceId);
+  // Nothing was cancelled (too late, or it had lapsed): nothing to record.
+  if (outcome !== 'cancelled') return outcome;
   await input
     .dispatch(
       {

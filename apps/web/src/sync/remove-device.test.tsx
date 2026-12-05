@@ -619,7 +619,18 @@ describe('sync first, then remove (the owner, ADR-026)', () => {
           },
           phoneKeys.secretKeyHex,
         );
-      const run = async (served: unknown) => {
+      // The request that ask came from, as this round's list carries it (cancelled: absent).
+      const theRequest: RemovalRequestInfo = {
+        deviceId: pc.deviceId,
+        pubKey: pc.pubKey,
+        by: phone.deviceId,
+        reason: 'replaced',
+        waitFrom,
+        until: NOW,
+        seen: true,
+        expires: NOW + 29 * DAY,
+      };
+      const run = async (served: unknown, listed: RemovalRequestInfo[] = [theRequest]) => {
         const view = new MemoryRelay().view(pc.deviceId);
         const removeDevice = vi.fn(() =>
           Promise.resolve({ deviceId: pc.deviceId } as RemovalNotice),
@@ -638,6 +649,7 @@ describe('sync first, then remove (the owner, ADR-026)', () => {
             pull: (c, l, o) => view.pull(c, l, o),
             removeDevice,
             removalRequested: () => served,
+            removalRequests: () => listed,
           },
           manual: true,
         });
@@ -655,6 +667,11 @@ describe('sync first, then remove (the owner, ADR-026)', () => {
       // Without the stamp, or before the 24 hours, a newer device's ask is refused.
       expect(await run(ask({}))).toHaveLength(0);
       expect(await run(ask({ waitFrom: new Date(NOW - 3600_000).toISOString() }))).toHaveLength(0);
+      // Cancelled after the ask was sent: the request is gone from the list, so the PC never
+      // retires on that ask, whatever a relay still serves (M1).
+      expect(await run(ask({ waitFrom }), [])).toHaveLength(0);
+      // Another request (another requester or stamp) does not stand for this ask.
+      expect(await run(ask({ waitFrom }), [{ ...theRequest, by: 'dev-other' }])).toHaveLength(0);
     } finally {
       await p.db.destroy();
     }
@@ -1044,7 +1061,7 @@ describe('the older device sees the request and can cancel, even while its sync 
         });
       };
       const req = request(phone.deviceId, NOW + DAY);
-      const cancelRemovalRequest = vi.fn(() => Promise.resolve(true));
+      const cancelRemovalRequest = vi.fn(() => Promise.resolve('cancelled' as const));
       const sync = new SyncService({
         ...p,
         deviceId: pc.deviceId,
@@ -1068,7 +1085,7 @@ describe('the older device sees the request and can cancel, even while its sync 
       expect(requestForThisDevice(getSyncStatus().removalRequests, pc.deviceId, pc.pubKey)).toEqual(
         req,
       );
-      expect(await sync.cancelRemovalRequest(pc.deviceId)).toBe(true);
+      expect(await sync.cancelRemovalRequest(pc.deviceId)).toBe('cancelled');
       expect(cancelRemovalRequest).toHaveBeenCalledWith(pc.deviceId);
       expect(getSyncStatus().removalRequests).toEqual([]);
       sync.stop();
@@ -1091,7 +1108,8 @@ describe('the older device sees the request and can cancel, even while its sync 
 
   it('Cancel needs an owner PIN (any owner, staff signed in) and is recorded as that owner', async () => {
     const req = request(phone.deviceId, NOW + DAY);
-    const cancel = vi.fn(() => Promise.resolve(true));
+    let outcome: 'cancelled' | 'removed' | 'none' = 'cancelled';
+    const cancel = vi.fn(() => Promise.resolve(outcome));
     const dispatch = vi.fn(() => Promise.resolve());
     const auth = {
       user: { id: 'usr-cash', role: 'cashier' },
@@ -1125,5 +1143,16 @@ describe('the older device sees the request and can cancel, even while its sync 
       expect.objectContaining({ payload: expect.objectContaining({ stage: 'cancelled' }) }),
       expect.objectContaining({ actorUserId: 'usr-owner' }),
     );
+    // Too late (already removed) or nothing there: said so, and nothing recorded as cancelled.
+    dispatch.mockClear();
+    outcome = 'removed';
+    expect(
+      await cancelWithOwnerPin({ auth, cancel, dispatch, request: req, pin: '2468', now: clock }),
+    ).toBe('removed');
+    outcome = 'none';
+    expect(
+      await cancelWithOwnerPin({ auth, cancel, dispatch, request: req, pin: '2468', now: clock }),
+    ).toBe('none');
+    expect(dispatch).not.toHaveBeenCalled();
   });
 });

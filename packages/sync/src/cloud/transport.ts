@@ -527,13 +527,20 @@ export class CloudSyncTransport implements SyncTransport {
     };
   }
 
-  /** Cancels a pending request to remove a device (true when there was one). */
-  async cancelRemovalRequest(deviceId: string): Promise<boolean> {
+  /**
+   * Cancels a pending request to remove a device (and an ask it authorised). Says what was there:
+   * `cancelled`, `removed` (too late: it is removed already) or `none` (lapsed, or never made).
+   */
+  async cancelRemovalRequest(deviceId: string): Promise<'cancelled' | 'removed' | 'none'> {
     const body = new TextEncoder().encode(JSON.stringify({ deviceId }));
     const r = (await (await this.send('POST', SYNC_PATHS.removalCancel, body)).json()) as {
       cancelled?: unknown;
+      outcome?: unknown;
     };
-    return r.cancelled === true;
+    if (r.outcome === 'cancelled' || r.outcome === 'removed' || r.outcome === 'none') {
+      return r.outcome;
+    }
+    return r.cancelled === true ? 'cancelled' : 'none';
   }
 
   /**

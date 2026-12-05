@@ -454,17 +454,22 @@ may remove an **older** one only after a **24-hour wait** (`REMOVAL_WAIT_MS`):
   round, a blocked or failed one too (a hostile device's unopenable batch stops the sync, not the
   banner), and Cancel is its own call, so it works while sync is blocked. The banner and Devices
   match the request on device id and key.
-- **The target must have been able to see it**: the relay records the target's first pull after the
-  request; until then the request may be finished only a week after it was made
-  (`REMOVAL_UNSEEN_FALLBACK_MS`), so a PC offline for the whole weekend is not removed unseen on
-  Sunday. The dialog says so.
+- **The target must have been able to see it**: the relay notes the pull whose reply first carried
+  the request to the target, and counts it as seen at the target's next authenticated call (it got
+  that reply). The request matures a full 24 hours after that (and never before 24 hours after it
+  was made), or a week after it was made while the target never saw it
+  (`REMOVAL_UNSEEN_FALLBACK_MS`): a PC offline over the weekend gets a whole day with the banner
+  once it is back, not seconds. The dialog says so.
 - **Sync first on this path too** (the owner's rule): once the wait is over, a `lost` request is
   finished at once at the relay's head. For `broken` or `replaced`, the requester first sends a
   signed ask carrying the request's stamp (`waitFrom`; the relay checks it is its own, matured and
   not cancelled, and the target checks `at - waitFrom >= 24 h`). The target sends everything and
   retires itself at its own head when it is quiet with no cart open, under the same checks as any
   ask. Only if it has not within the 10-minute grace does the requester finish at the relay's head
-  (never below what its own ledger holds of the target).
+  (never below what its own ledger holds of the target). **Cancel stops such an ask too**: it
+  deletes the stored ask with the request; the relay serves a stamped ask only while its request
+  stands (matured, not cancelled); and the target answers it only if that very request (requester,
+  key, stamp) is in the list it received in the same round.
 - The finishing notice carries the relay's stamp as `waitFrom`, dated no earlier than the end of the
   wait; the relay checks the stamp is its own, for that requester and key, not cancelled, and
   matured by its clock; every till checks `at - waitFrom >= 24 h`. A refused finish backs off (a

@@ -64,7 +64,7 @@ export function CancelRemovalModal({
   const [pin, setPin] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<string | null>(null);
 
   const cancel = async () => {
     setBusy(true);
@@ -85,7 +85,13 @@ export function CancelRemovalModal({
         setError('Wrong owner PIN.');
         return;
       }
-      setDone(true);
+      setDone(
+        outcome === 'cancelled'
+          ? `Cancelled. ${request.deviceId} stays.`
+          : outcome === 'removed'
+            ? `Too late: ${request.deviceId} was already removed.`
+            : 'There was nothing to cancel: that request had lapsed or was already finished.',
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -104,7 +110,7 @@ export function CancelRemovalModal({
       >
         {done ? (
           <Banner tone="brand" data-testid="cancel-removal-done">
-            Cancelled. {request.deviceId} stays.
+            {done}
           </Banner>
         ) : (
           <>

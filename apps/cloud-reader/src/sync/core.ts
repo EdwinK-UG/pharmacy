@@ -295,6 +295,8 @@ interface RemovalAskRow {
   exp: number;
   /** The signed ask (`signRemovalAsk`). */
   json: string;
+  /** An ask after a 24-hour request: its stamp (served only while that request stands). */
+  waitFrom?: string;
 }
 
 /**
@@ -306,7 +308,12 @@ interface RemovalRequestRow {
   by: string;
   reason: 'lost' | 'broken' | 'replaced';
   from: number;
-  /** When the target (with that key) first pulled after the request: it could see the banner. */
+  /** When a pull first carried the request to the target (its key). */
+  shown?: number;
+  /**
+   * When the target next called after that (so it got the reply and could see the banner): the
+   * 24 hours count from here.
+   */
   seen?: number;
 }
 
@@ -315,11 +322,18 @@ interface RemovalRequestRow {
  * (it could see the banner and cancel) or a week has passed (it stayed offline); not lapsed.
  */
 function requestMatured(r: RemovalRequestRow, now: number): boolean {
-  return (
-    now >= r.from + REMOVAL_WAIT_MS &&
-    (r.seen !== undefined || now >= r.from + REMOVAL_UNSEEN_FALLBACK_MS) &&
-    now < r.from + REMOVAL_REQUEST_TTL_MS
-  );
+  return now >= maturesAt(r) && now < r.from + REMOVAL_REQUEST_TTL_MS;
+}
+
+/**
+ * When a request may be finished: a full 24 hours after the target could see it (and not before
+ * 24 hours after it was made), or a week after it was made while the target never did. One pull
+ * at the last moment does not mature it at once: the target always gets a day with the banner.
+ */
+function maturesAt(r: RemovalRequestRow): number {
+  return r.seen !== undefined
+    ? Math.max(r.from + REMOVAL_WAIT_MS, r.seen + REMOVAL_WAIT_MS)
+    : r.from + REMOVAL_UNSEEN_FALLBACK_MS;
 }
 
 export interface RemovalRequest {
@@ -354,7 +368,7 @@ const requestOf = (deviceId: string, r: RemovalRequestRow): RemovalRequest => ({
   by: r.by,
   reason: r.reason,
   waitFrom: new Date(r.from).toISOString(),
-  until: r.seen !== undefined ? r.from + REMOVAL_WAIT_MS : r.from + REMOVAL_UNSEEN_FALLBACK_MS,
+  until: maturesAt(r),
   seen: r.seen !== undefined,
   expires: r.from + REMOVAL_REQUEST_TTL_MS,
 });
@@ -1545,11 +1559,13 @@ export class TenantSyncCore {
     const held = await this.removalState(target.deviceId, now);
     if (held.state !== 'none') return held;
     const exp = Math.min(until, now + REMOVAL_GRACE_MS + 5 * 60_000);
+    const waitFrom = (JSON.parse(json) as { waitFrom?: string }).waitFrom;
     await this.store.put<RemovalAskRow>(`Y:${target.deviceId}`, {
       pubKey: target.pubKey,
       by,
       exp,
       json,
+      ...(waitFrom !== undefined ? { waitFrom } : {}),
     });
     return { state: 'waiting', until: exp };
   }
@@ -1592,18 +1608,37 @@ export class TenantSyncCore {
   }
 
   /** The target pulled: a request to remove its key could be seen (recorded once). */
-  async markRequestSeen(device: string, pubKey: string | undefined, now: number): Promise<void> {
+  async markRequestShown(device: string, pubKey: string | undefined, now: number): Promise<void> {
     const req = await this.store.get<RemovalRequestRow>(`W:${device}`);
-    if (!req || req.seen !== undefined || req.pubKey !== pubKey) return;
+    if (!req || req.shown !== undefined || req.pubKey !== pubKey) return;
+    await this.store.put<RemovalRequestRow>(`W:${device}`, { ...req, shown: now });
+  }
+
+  /**
+   * The target made another authenticated call after the pull that carried the request: it got
+   * that reply, so it could see the banner. From now on the 24 hours count (`maturesAt`).
+   */
+  async confirmRequestSeen(device: string, pubKey: string | undefined, now: number): Promise<void> {
+    const req = await this.store.get<RemovalRequestRow>(`W:${device}`);
+    if (!req || req.seen !== undefined || req.shown === undefined || req.pubKey !== pubKey) return;
+    if (now < req.shown) return;
     await this.store.put<RemovalRequestRow>(`W:${device}`, { ...req, seen: now });
   }
 
-  /** Cancels a request to remove this device (true when there was one). */
-  async cancelRemovalRequest(deviceId: string): Promise<boolean> {
-    const row = await this.store.get<RemovalRequestRow>(`W:${deviceId}`);
-    if (!row) return false;
-    await this.store.delete(`W:${deviceId}`);
-    return true;
+  /**
+   * Cancels a request to remove this device, and any ask it already authorised (that device
+   * then never retires on it). Says what was there: cancelled, already removed, or nothing.
+   */
+  async cancelRemovalRequest(deviceId: string): Promise<'cancelled' | 'removed' | 'none'> {
+    return this.store.transaction(async (tx) => {
+      const row = await tx.get<RemovalRequestRow>(`W:${deviceId}`);
+      if (!row) return (await tx.get<RemovalRow>(`X:${deviceId}`)) ? 'removed' : 'none';
+      const ask = await tx.get<RemovalAskRow>(`Y:${deviceId}`);
+      const keys = [`W:${deviceId}`];
+      if (ask?.waitFrom !== undefined) keys.push(`Y:${deviceId}`);
+      await tx.delete(keys);
+      return 'cancelled';
+    });
   }
 
   /**
@@ -1621,6 +1656,9 @@ export class TenantSyncCore {
     for (const [k, r] of rows) {
       const deviceId = k.slice(2);
       const byKey = listed.find((d) => d.deviceId === r.by)?.pubKey;
+      // The requester-removed test below is defence in depth: `recordRemoval` already deletes a
+      // removed device's requests in its transaction, and a vendor revision that drops it is caught
+      // by `byKey === undefined`. It covers rows stored before that delete existed.
       const stale =
         now >= r.from + REMOVAL_REQUEST_TTL_MS ||
         !listed.some((d) => d.deviceId === deviceId && d.pubKey === r.pubKey) ||
@@ -1640,9 +1678,18 @@ export class TenantSyncCore {
     now: number,
   ): Promise<string | null> {
     const row = await this.store.get<RemovalAskRow>(`Y:${device}`);
-    return row !== undefined && row.exp > now && (pubKey === undefined || row.pubKey === pubKey)
-      ? row.json
-      : null;
+    if (!row || row.exp <= now || (pubKey !== undefined && row.pubKey !== pubKey)) return null;
+    // An ask after a 24-hour request stands only while that request does (not cancelled, matured).
+    if (
+      row.waitFrom !== undefined &&
+      !(await this.maturedRequest(
+        { deviceId: device, pubKey: row.pubKey, by: row.by, waitFrom: row.waitFrom },
+        now,
+      ))
+    ) {
+      return null;
+    }
+    return row.json;
   }
 
   /** The owner's notice that removed this device's key, as sent; or null. */

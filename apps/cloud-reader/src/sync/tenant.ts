@@ -326,6 +326,8 @@ export class TenantSync {
     }
     if (!core.hit(device, now))
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
+    // A call after the pull that carried a request to remove this device: it got that reply.
+    await core.confirmRequestSeen(device, pubKey, now);
 
     const limit =
       op === 'push' || op === 'compact/part'
@@ -383,7 +385,7 @@ export class TenantSync {
       const asked = await core.removalAsked(device, pubKey, now);
       const removing = asked === null ? null : (JSON.parse(asked) as unknown);
       // This device pulled: a request to remove it could be seen (the finish may then go ahead).
-      await core.markRequestSeen(device, pubKey, now);
+      await core.markRequestShown(device, pubKey, now);
       const removalRequests = await core.removalRequests(now, who.licence.devices);
       return reply(200, {
         ...r,
@@ -505,7 +507,8 @@ export class TenantSync {
       if (!req || typeof req.deviceId !== 'string') {
         return refuse(400, 'invalid_request', 'Name the device');
       }
-      return reply(200, { cancelled: await core.cancelRemovalRequest(req.deviceId) });
+      const outcome = await core.cancelRemovalRequest(req.deviceId);
+      return reply(200, { cancelled: outcome === 'cancelled', outcome });
     }
     if (op === 'removal/status' && request.method === 'POST') {
       const req = jsonOf(body) as { deviceId?: unknown } | null;

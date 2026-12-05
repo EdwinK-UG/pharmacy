@@ -471,6 +471,15 @@ describe('the owner removes a device in the app (ADR-026)', () => {
     const pullAll = async (t: Awaited<ReturnType<SyncRig['client']>>) => {
       for await (const page of t.pull(null)) void page;
     };
+    /**
+     * The PC pulls (the reply carries the request) and then calls again: it got that reply, so
+     * it could see the banner. Returns when that counts from.
+     */
+    const see = async (t: Awaited<ReturnType<SyncRig['client']>>, rig: SyncRig) => {
+      await pullAll(t);
+      await t.heads();
+      return rig.clock.now;
+    };
     const stampOf = (
       r: Awaited<ReturnType<Awaited<ReturnType<SyncRig['client']>>['requestRemoval']>>,
     ) => (r.state === 'requested' ? r.waitFrom : '');
@@ -495,15 +504,12 @@ describe('the owner removes a device in the app (ADR-026)', () => {
         seen: false,
         expires: rig.clock.now + 30 * DAY,
       });
-      // The PC pulls (it shows the banner): from now on the 24 hours count.
+      // The PC pulls (it shows the banner) and calls again: from then on the 24 hours count.
       rig.clock.now += 1000;
+      const seenAt = await see(pc, rig);
       await pullAll(pc);
       expect(pc.removalRequests).toEqual([
-        expect.objectContaining({
-          deviceId: 'dev-1',
-          seen: true,
-          until: Date.parse(waitFrom) + DAY,
-        }),
+        expect.objectContaining({ deviceId: 'dev-1', seen: true, until: seenAt + DAY }),
       ]);
       // Asked again: the same request (the wait does not restart).
       expect(stampOf(await phone.requestRemoval(pcAsTarget, 'broken'))).toBe(waitFrom);
@@ -519,9 +525,15 @@ describe('the owner removes a device in the app (ADR-026)', () => {
           fromPhone({ waitFrom, at: new Date(Date.parse(waitFrom) + 1000).toISOString() }),
         ),
       ).rejects.toMatchObject({ status: 403, code: 'removal_refused' });
-      // A day later: removed.
-      rig.clock.now = Date.parse(waitFrom) + DAY;
-      expect((await phone.postRemoval(early)).duplicate).toBe(false);
+      // A day after it could see it: removed.
+      rig.clock.now = seenAt + DAY;
+      expect(
+        (
+          await phone.postRemoval(
+            fromPhone({ waitFrom, at: new Date(rig.clock.now).toISOString() }),
+          )
+        ).duplicate,
+      ).toBe(false);
       await expect(pc.heads()).rejects.toMatchObject({ status: 423, code: 'device_removed' });
       await pullAll(phone);
       expect(phone.removalRequests).toEqual([]);
@@ -548,15 +560,14 @@ describe('the owner removes a device in the app (ADR-026)', () => {
       const phone = await rig.client('dev-2', KEY);
       const old = stampOf(await phone.requestRemoval(pcAsTarget, 'lost'));
       await pullAll(pc);
-      expect(await pc.cancelRemovalRequest('dev-1')).toBe(true);
-      expect(await pc.cancelRemovalRequest('dev-1')).toBe(false);
+      expect(await pc.cancelRemovalRequest('dev-1')).toBe('cancelled');
+      expect(await pc.cancelRemovalRequest('dev-1')).toBe('none');
       await pullAll(pc);
       expect(pc.removalRequests).toEqual([]);
       rig.clock.now += 1000;
       const fresh = stampOf(await phone.requestRemoval(pcAsTarget, 'lost'));
       expect(fresh).not.toBe(old);
-      await pullAll(pc);
-      rig.clock.now = Date.parse(fresh) + DAY;
+      rig.clock.now = (await see(pc, rig)) + DAY;
       const at = new Date(rig.clock.now).toISOString();
       // The cancelled request's stamp, and one backdated two days: not this relay's stamp.
       for (const waitFrom of [old, new Date(rig.clock.now - 2 * DAY).toISOString()]) {
@@ -577,8 +588,7 @@ describe('the owner removes a device in the app (ADR-026)', () => {
       const phone = await rig.client('dev-2', KEY, three);
       const tablet = await rig.client('dev-3', KEY, three);
       const waitFrom = stampOf(await phone.requestRemoval(pcAsTarget, 'lost'));
-      await pullAll(pc);
-      rig.clock.now = Date.parse(waitFrom) + DAY;
+      rig.clock.now = (await see(pc, rig)) + DAY;
       const byTablet = signedBy(device3.secretKeyHex, {
         ...pcAsTarget,
         by: 'dev-3',
@@ -597,7 +607,7 @@ describe('the owner removes a device in the app (ADR-026)', () => {
       const pc = await rig.client('dev-1', KEY);
       const phone = await rig.client('dev-2', KEY);
       const waitFrom = stampOf(await phone.requestRemoval(pcAsTarget, 'replaced'));
-      await pullAll(pc);
+      await see(pc, rig);
       const askAt = (now: number) =>
         askOf(
           now,
@@ -641,6 +651,109 @@ describe('the owner removes a device in the app (ADR-026)', () => {
         device2.secretKeyHex,
       );
       await expect(phone.askToSend(lapsed)).rejects.toMatchObject({ status: 403 });
+    });
+
+    it('Cancel also stops an ask already sent: the PC is never served it again (M1)', async () => {
+      const rig = syncRig();
+      const pc = await rig.client('dev-1', KEY);
+      const phone = await rig.client('dev-2', KEY);
+      const waitFrom = stampOf(await phone.requestRemoval(pcAsTarget, 'replaced'));
+      rig.clock.now = (await see(pc, rig)) + DAY;
+      const ask = signRemovalAsk(
+        {
+          ...stripSig(
+            askOf(
+              rig.clock.now,
+              { deviceId: 'dev-1', pubKey: device.publicKeyHex, by: 'dev-2' },
+              device2.secretKeyHex,
+            ),
+          ),
+          reason: 'replaced',
+          waitFrom,
+        },
+        device2.secretKeyHex,
+      );
+      expect(await phone.askToSend(ask)).toMatchObject({ state: 'waiting' });
+      await pullAll(pc);
+      expect(pc.removalRequested).toEqual(ask);
+      expect(await pc.cancelRemovalRequest('dev-1')).toBe('cancelled');
+      await pullAll(pc);
+      expect(pc.removalRequested).toBeNull();
+      expect(pc.removalRequests).toEqual([]);
+      const storage = rig.ns.states.get([...rig.ns.states.keys()][0]!)!.storage;
+      expect([...(await storage.list({ prefix: 'Y:' })).keys()]).toEqual([]);
+      // Already removed: Cancel says it is too late.
+      await pc.postRemoval(signedBy(device.secretKeyHex));
+      expect(await pc.cancelRemovalRequest('dev-2')).toBe('removed');
+    });
+
+    it('a sent ask stops being served when its request goes another way (its requester removed)', async () => {
+      const rig = syncRig();
+      const pc = await rig.client('dev-1', KEY);
+      const phone = await rig.client('dev-2', KEY);
+      const waitFrom = stampOf(await phone.requestRemoval(pcAsTarget, 'broken'));
+      rig.clock.now = (await see(pc, rig)) + DAY;
+      const ask = signRemovalAsk(
+        {
+          ...stripSig(
+            askOf(
+              rig.clock.now,
+              { deviceId: 'dev-1', pubKey: device.publicKeyHex, by: 'dev-2' },
+              device2.secretKeyHex,
+            ),
+          ),
+          waitFrom,
+        },
+        device2.secretKeyHex,
+      );
+      await phone.askToSend(ask);
+      // The owner removes the (stolen) phone from the PC: its request goes, and so does its ask.
+      await pc.postRemoval(signedBy(device.secretKeyHex));
+      await pullAll(pc);
+      expect(pc.removalRequested).toBeNull();
+    });
+
+    it('a request past 30 days cannot be finished, even before any listing drops it', async () => {
+      const rig = syncRig();
+      const pc = await rig.client('dev-1', KEY);
+      const phone = await rig.client('dev-2', KEY);
+      const waitFrom = stampOf(await phone.requestRemoval(pcAsTarget, 'lost'));
+      await see(pc, rig);
+      rig.clock.now = Date.parse(waitFrom) + 30 * DAY;
+      await expect(
+        phone.postRemoval(
+          fromPhone({ waitFrom, at: new Date(rig.clock.now).toISOString(), reason: 'lost' }),
+        ),
+      ).rejects.toMatchObject({ status: 409, code: 'removal_refused' });
+    });
+
+    it('one pull late does not mature a request at once: a full day after it could see it (M2)', async () => {
+      const rig = syncRig();
+      const pc = await rig.client('dev-1', KEY);
+      const phone = await rig.client('dev-2', KEY);
+      const waitFrom = stampOf(await phone.requestRemoval(pcAsTarget, 'lost'));
+      const at = () => new Date(rig.clock.now).toISOString();
+      // The PC was offline; it comes back on day 3. A pull alone (its reply may be lost) does not
+      // count as seen; its next call does.
+      rig.clock.now = Date.parse(waitFrom) + 3 * DAY;
+      await pullAll(pc);
+      await pullAll(phone);
+      expect(phone.removalRequests[0]?.seen).toBe(false);
+      const seenAt = await see(pc, rig);
+      await pullAll(phone);
+      expect(phone.removalRequests[0]).toMatchObject({ seen: true, until: seenAt + DAY });
+      rig.clock.now = seenAt + 1000;
+      await expect(
+        phone.postRemoval(fromPhone({ waitFrom, at: at(), reason: 'lost' })),
+      ).rejects.toMatchObject({ status: 409, code: 'removal_refused' });
+      rig.clock.now = seenAt + DAY - 1;
+      await expect(
+        phone.postRemoval(fromPhone({ waitFrom, at: at(), reason: 'lost' })),
+      ).rejects.toMatchObject({ status: 409 });
+      rig.clock.now = seenAt + DAY;
+      expect(
+        (await phone.postRemoval(fromPhone({ waitFrom, at: at(), reason: 'lost' }))).duplicate,
+      ).toBe(false);
     });
 
     it('a removed device or a read-only licence can neither request nor cancel', async () => {

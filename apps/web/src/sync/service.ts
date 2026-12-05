@@ -129,7 +129,7 @@ export interface LiveRelay extends OpRelay {
   ): Promise<
     ({ state: 'requested' } & RemovalRequestInfo) | { state: 'removed'; notice: RemovalNotice }
   >;
-  cancelRemovalRequest?(deviceId: string): Promise<boolean>;
+  cancelRemovalRequest?(deviceId: string): Promise<'cancelled' | 'removed' | 'none'>;
   /** Pending requests to remove an older device, as of the last round. */
   removalRequests?(): readonly RemovalRequestInfo[];
 }
@@ -699,6 +699,19 @@ export class SyncService {
     // A till whose clock runs a little ahead still answers (the relay keeps the strict time).
     const v = verifyRemovalAsk(ask, signed, (this.deps.now ?? Date.now)(), REMOVAL_ASK_SKEW_MS);
     if (!v.ok || v.ask.deviceId !== this.deps.deviceId || v.ask.pubKey !== pubKey) return false;
+    // An ask after a 24-hour request counts only while that very request (requester, key, stamp)
+    // is in this round's list: a cancelled request's ask is never answered, whatever a relay says.
+    if (v.ask.waitFrom !== undefined) {
+      const ask = v.ask;
+      const stands = (this.deps.relay.removalRequests?.() ?? []).some(
+        (r) =>
+          r.deviceId === ask.deviceId &&
+          r.pubKey === ask.pubKey &&
+          r.by === ask.by &&
+          r.waitFrom === ask.waitFrom,
+      );
+      if (!stands) return false;
+    }
     // Only at a quiet moment with no cart open (the next round, still within the ask's time).
     if (this.othersStaying() === 0 || cartIsOpen() || !(this.deps.isIdle ?? tillIsIdle)()) {
       return false;
@@ -808,7 +821,7 @@ export class SyncService {
   }
 
   /** Cancels a pending request to remove a device. */
-  async cancelRemovalRequest(deviceId: string): Promise<boolean> {
+  async cancelRemovalRequest(deviceId: string): Promise<'cancelled' | 'removed' | 'none'> {
     if (this.stopped || !this.deps.relay.cancelRemovalRequest) {
       throw new Error('Sync is not running on this device. Connect and try again.');
     }
