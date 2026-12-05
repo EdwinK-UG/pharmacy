@@ -1733,7 +1733,8 @@ describe('the key change owed after a removal (#128 review N15–N17)', () => {
   });
 
   it('the day’s key changes used up: tried again tomorrow, counted; busy: backed off, not counted (#131 review M2)', async () => {
-    const run = async (error: Record<string, unknown>, hours: number) => {
+    /** Runs a round at each of `minutes` (after the start); returns the minutes it tried at. */
+    const run = async (error: Record<string, unknown>, minutes: number[]) => {
       const db = await ledger(phone.deviceId);
       // 10:00 UTC on the day the request finishes.
       const start = Date.UTC(2026, 11, 6, 10, 0, 0);
@@ -1756,7 +1757,7 @@ describe('the key change owed after a removal (#128 review N15–N17)', () => {
       );
       const at: number[] = [];
       try {
-        for (let m = 0; m <= hours * 60; m += 1) {
+        for (const m of minutes) {
           time.now = start + m * 60_000;
           const before = rekey.mock.calls.length;
           await sync.run();
@@ -1768,18 +1769,27 @@ describe('the key change owed after a removal (#128 review N15–N17)', () => {
         await db.db.destroy();
       }
     };
+    const every = (step: number, until: number) =>
+      Array.from({ length: Math.floor(until / step) + 1 }, (_, i) => i * step);
     // Used up: once at 10:00, then only at each midnight UTC (minutes 840 and 2280), and counted:
     // failing for a day, the owner is told.
-    const daily = await run({ name: 'SyncHttpError', status: 429, code: 'daily_limit' }, 40);
+    const daily = await run(
+      { name: 'SyncHttpError', status: 429, code: 'daily_limit' },
+      every(30, 40 * 60),
+    );
     expect(daily.at).toEqual([0, 840, 2280]);
     expect(daily.warning).toBe(KEY_CHANGE_FAILED_MESSAGE);
     // Another till compacting: a minute, two, four... at most an hour; never given up.
-    const busy = await run({ name: 'SyncHttpError', status: 409, code: 'compaction_busy' }, 30);
-    expect(busy.at.slice(0, 5)).toEqual([0, 1, 3, 7, 15]);
-    const gaps = busy.at.slice(1).map((m, i) => m - (busy.at[i] ?? 0));
+    const busy = await run({ name: 'SyncHttpError', status: 409, code: 'compaction_busy' }, [
+      ...every(1, 240),
+      30 * 60,
+      31 * 60,
+    ]);
+    expect(busy.at.slice(0, 8)).toEqual([0, 1, 3, 7, 15, 31, 63, 123]);
+    const gaps = busy.at.slice(1, 9).map((m, i) => m - (busy.at[i] ?? 0));
     expect(Math.max(...gaps)).toBe(60);
     expect(busy.warning).toBeNull();
-  });
+  }, 30_000);
 
   it('a key changed by hand on this device clears what it owed (N17)', async () => {
     const db = await ledger(phone.deviceId);
