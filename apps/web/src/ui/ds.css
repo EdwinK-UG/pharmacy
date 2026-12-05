@@ -2729,3 +2729,111 @@ button:hover:not(:disabled):is(
     padding: 12px;
   }
 }
+
+/* ------------------------------------------------------------------------------------------ */
+/* PH3: MINIMALISM. Quieter chrome, fewer things shown at once, nothing important hidden.       */
+/* ------------------------------------------------------------------------------------------ */
+
+/* Dose presets (1x3x5 ...) show on the selected line or while its dose field has focus. */
+.cl:not([data-selected='true']) .cl-dose:not(:focus-within) .cl-presets {
+  display: none;
+}
+
+/* Status dots are small calm lights at every width (the filled disc was a large coloured blob). */
+.ds-dot[data-tone] {
+  background: transparent;
+}
+
+/* The header's legal line (name, licence, address) stays, quieter and on one line. */
+.ds-topbar p.ds-hide-tablet {
+  font-size: 11px;
+  line-height: 1.3;
+  opacity: 0.85;
+}
+
+@media (max-width: 639px) {
+  /* Cart line: row 1 name + price, row 2 batch (small grey) + the quantity stepper. Unit,
+     discount and dose open when the line's name is tapped. */
+  .cl-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'name price'
+      'meta step'
+      'unit disc';
+    gap: 2px 8px;
+    align-items: center;
+  }
+  .cl-info,
+  .cl-controls {
+    display: contents;
+  }
+  .cl-name {
+    grid-area: name;
+    min-width: 0;
+    cursor: pointer;
+  }
+  .cl-meta {
+    grid-area: meta;
+    min-width: 0;
+  }
+  .cl-price {
+    grid-area: price;
+    min-width: 0;
+  }
+  .cl-step {
+    grid-area: step;
+    justify-self: end;
+  }
+  .cl-unit,
+  .cl-disc,
+  .cl-dose {
+    display: none;
+  }
+  .cl-unit {
+    grid-area: unit;
+    justify-self: start;
+  }
+  .cl-disc {
+    grid-area: disc;
+    justify-self: end;
+  }
+  .cl[data-open='true'] .cl-unit,
+  .cl[data-open='true'] .cl-disc {
+    display: inline-flex;
+    margin-top: 6px;
+  }
+  .cl[data-open='true'] .cl-dose {
+    display: flex;
+  }
+  /* A quiet hint that the name opens the options. */
+  .cl-name::after {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-left: 8px;
+    border-right: 1.5px solid var(--fg-3);
+    border-bottom: 1.5px solid var(--fg-3);
+    transform: translateY(-2px) rotate(45deg);
+  }
+  .cl[data-open='true'] .cl-name::after {
+    transform: translateY(1px) rotate(-135deg);
+  }
+
+  /* Total bar: a solid surface (no line shows through it), both buttons one height, the total
+     never wraps. */
+  .ds-actionbar {
+    background: var(--glass-solid-2, var(--glass-3));
+  }
+  .ds-actionbar > div:last-child .ds-btn {
+    height: 52px;
+    min-height: 52px;
+    white-space: nowrap;
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+  .ds-actionbar > div:first-child {
+    flex: none;
+  }
+}

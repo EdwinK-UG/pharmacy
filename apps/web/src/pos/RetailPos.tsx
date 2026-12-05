@@ -175,6 +175,8 @@ export function RetailPos({
 }: RetailPosProps) {
   const tenant = useTenantIdentity();
   const phone = useMedia('(max-width: 639px)');
+  // Phone: the cart line whose options (unit, discount, dose) are open. Desktop shows them always.
+  const [openLineKey, setOpenLineKey] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const customerInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -2075,13 +2077,21 @@ export function RetailPos({
                       key={line.lineKey}
                       onClick={() => setSelectedLineIdx(idx)}
                       data-selected={idx === selectedLineIdx ? 'true' : 'false'}
-                      className="ds-row !block !cursor-default border border-hairline bg-glass-0"
+                      data-open={openLineKey === line.lineKey ? 'true' : 'false'}
+                      className="cl ds-row !block !cursor-default border border-hairline bg-glass-0"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-                        <div className="min-w-0">
-                          <span className="font-semibold text-fg-1">{line.brandName}</span>{' '}
-                          <span className="text-xs text-fg-3">{line.strengthLabel}</span>
-                          <div className="text-xs text-fg-3">
+                      <div className="cl-head flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                        <div
+                          className="cl-info min-w-0"
+                          onClick={() =>
+                            setOpenLineKey((k) => (k === line.lineKey ? null : line.lineKey))
+                          }
+                        >
+                          <span className="cl-name">
+                            <span className="font-semibold text-fg-1">{line.brandName}</span>{' '}
+                            <span className="text-xs text-fg-3">{line.strengthLabel}</span>
+                          </span>
+                          <div className="cl-meta text-xs text-fg-3">
                             Batch: {line.batchNo ?? 'UNALLOCATED'}
                             {line.expiryDate
                               ? hasExpiry(line.expiryDate)
@@ -2096,9 +2106,10 @@ export function RetailPos({
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="cl-controls flex flex-wrap items-center gap-1.5">
                           <Button
                             size="sm"
+                            className="cl-unit"
                             onClick={() => cycleLineUnit(idx)}
                             title="Cycle unit (Tab)"
                           >
@@ -2109,31 +2120,34 @@ export function RetailPos({
                             variant="tonal"
                             area="wholesale"
                             data-testid="cart-line-discount"
+                            className="cl-disc"
                             onClick={() => requestLineDiscount(idx)}
                             title="Line discount (Manager PIN)"
                           >
                             Disc
                           </Button>
-                          <Button
-                            size="sm"
-                            aria-label="Decrease quantity"
-                            onClick={() => adjustLineQty(idx, -1)}
-                            className="ds-num !px-3 text-base"
-                          >
-                            -
-                          </Button>
-                          <span className="ds-num w-7 text-center text-base font-bold">
-                            {line.qty}
+                          <span className="cl-step inline-flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              aria-label="Decrease quantity"
+                              onClick={() => adjustLineQty(idx, -1)}
+                              className="ds-num !px-3 text-base"
+                            >
+                              -
+                            </Button>
+                            <span className="ds-num w-7 text-center text-base font-bold">
+                              {line.qty}
+                            </span>
+                            <Button
+                              size="sm"
+                              aria-label="Increase quantity"
+                              onClick={() => adjustLineQty(idx, 1)}
+                              className="ds-num !px-3 text-base"
+                            >
+                              +
+                            </Button>
                           </span>
-                          <Button
-                            size="sm"
-                            aria-label="Increase quantity"
-                            onClick={() => adjustLineQty(idx, 1)}
-                            className="ds-num !px-3 text-base"
-                          >
-                            +
-                          </Button>
-                          <span className="ds-num min-w-24 whitespace-nowrap text-right text-base font-bold text-fg-1 sm:w-28">
+                          <span className="cl-price ds-num min-w-24 whitespace-nowrap text-right text-base font-bold text-fg-1 sm:w-28">
                             {formatUgx(ugx(line.qty * line.unitPriceUgx - line.discountUgx))}
                           </span>
                         </div>
@@ -2141,7 +2155,7 @@ export function RetailPos({
 
                       {/* Dosage shorthand row + presets + suggested qty (medicines only: a cannula has no dose) */}
                       {!line.nonMedicine && (
-                        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                        <div className="cl-dose mt-2 flex flex-wrap items-center gap-2 text-xs">
                           <input
                             type="text"
                             placeholder="Dose e.g. 1x3x5"
@@ -2159,24 +2173,27 @@ export function RetailPos({
                             }}
                             className="ds-input !min-h-9 max-sm:!min-h-11 !w-32 !px-2.5 !text-xs max-sm:!text-base font-mono"
                           />
-                          {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
-                            <Pill
-                              as="button"
-                              key={preset.code}
-                              onClick={() => {
-                                const parsed = parseDosageShorthand(preset.shorthand, unitWord);
-                                updateCart((prev) =>
-                                  updateGroupMeta(prev, lineGroupKey(line), () => ({
-                                    dosageShorthand: preset.shorthand,
-                                    labelInstructions: parsed?.instructions ?? preset.instructions,
-                                    suggestedBaseQty: preset.suggestedBaseQty,
-                                  })),
-                                );
-                              }}
-                            >
-                              {preset.shorthand}
-                            </Pill>
-                          ))}
+                          <span className="cl-presets contents">
+                            {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
+                              <Pill
+                                as="button"
+                                key={preset.code}
+                                onClick={() => {
+                                  const parsed = parseDosageShorthand(preset.shorthand, unitWord);
+                                  updateCart((prev) =>
+                                    updateGroupMeta(prev, lineGroupKey(line), () => ({
+                                      dosageShorthand: preset.shorthand,
+                                      labelInstructions:
+                                        parsed?.instructions ?? preset.instructions,
+                                      suggestedBaseQty: preset.suggestedBaseQty,
+                                    })),
+                                  );
+                                }}
+                              >
+                                {preset.shorthand}
+                              </Pill>
+                            ))}
+                          </span>
                           {line.labelInstructions && (
                             <span className="font-medium text-accent-ink">
                               {line.labelInstructions}
