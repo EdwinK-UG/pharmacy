@@ -87,7 +87,7 @@ async function expectTouchTargets(page: Page, selector: string): Promise<void> {
       for (const el of root.querySelectorAll<HTMLElement>('button, select, input, textarea')) {
         const type = el.getAttribute('type');
         if (type === 'checkbox' || type === 'radio' || type === 'file') continue;
-        // status lights in the header: 20px wide, 44px tall (see ds.css)
+        // status lights in the header: 24px wide (WCAG 2.2 minimum), 44px tall (see ds.css)
         const isDot = el.classList.contains('ds-dot');
         if (el.classList.contains('sr-only')) continue;
         const b = el.getBoundingClientRect();
@@ -96,7 +96,7 @@ async function expectTouchTargets(page: Page, selector: string): Promise<void> {
         if (el.tagName !== 'BUTTON' && fs < 16) {
           out.push(`${el.tagName} ${el.getAttribute('data-testid') ?? ''} font ${String(fs)}px`);
         }
-        if ((!isDot && b.width < 43.5) || b.height < 43.5) {
+        if ((isDot ? b.width < 23.5 : b.width < 43.5) || b.height < 43.5) {
           out.push(
             `${el.tagName} ${el.getAttribute('data-testid') ?? el.textContent?.slice(0, 20) ?? ''} ${String(Math.round(b.width))}x${String(Math.round(b.height))}`,
           );
