@@ -424,7 +424,9 @@ function AddDeviceModal({
             syncKey: secret.key,
           }),
       });
-      if (outcome === 'added') restartSync();
+      // Restart on a retried hand-over too: the licence was installed on an earlier try whose
+      // hand-over failed, so sync is still running on the old revision.
+      if (outcome !== 'not-test') restartSync();
     })().catch((e: unknown) => {
       testJoined.current = null;
       setError(
