@@ -21,6 +21,8 @@ export { lanBaseUrl } from './hub.js';
 
 /** What the hub PC signs its QR link for (a device proof with its own key, ADR-027 §2). */
 export const LAN_LINK_PURPOSE = 'dawa-lan-link-v1';
+/** How far ahead of this device's clock a link's date may be (the PC's clock may run a little fast). */
+const LINK_FUTURE_MS = 5 * 60_000;
 
 /** What a device keeps about its pharmacy's hub (device-local storage, not the ledger). */
 export interface LanHubRecord {
@@ -82,10 +84,15 @@ export async function checkLanLink(
   input: {
     licence: Pick<Licence, 'licenceId' | 'devices' | 'removed'>;
     kid: string;
-    /** Owners' removal notices this device holds (global, and those of this hub's relay). */
+    /** This device's GLOBAL removal notices (a LAN notice never revokes a hub's code, M5). */
     notices?: readonly Pick<RemovalNotice, 'deviceId' | 'pubKey'>[];
+    /** Now (ms), for the link's date: one far in the future would stay "newest" for ever. */
+    now?: number;
   },
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (r.t > (input.now ?? Date.now()) + LINK_FUTURE_MS) {
+    return { ok: false, reason: 'That code is dated in the future. Check the PC’s clock.' };
+  }
   if (r.licenceId !== input.licence.licenceId) {
     return { ok: false, reason: 'That code is for another pharmacy.' };
   }
@@ -122,7 +129,16 @@ function validAddr(a: string): boolean {
   if (!m) return false;
   const nums = m.slice(1, 5).map(Number);
   const port = Number(m[5]);
-  return nums.every((n) => n <= 255) && port >= 1 && port <= 65535;
+  if (!nums.every((n) => n <= 255) || port < 1 || port > 65535) return false;
+  const [o1, o2] = nums as [number, number, number, number];
+  // Only the hub PC's LAN addresses (ADR-027 §2): 10/8, 172.16/12, 192.168/16, and carrier-grade
+  // NAT 100.64/10 (some hotspots hand those out). A link naming any other host is refused.
+  return (
+    o1 === 10 ||
+    (o1 === 172 && o2 >= 16 && o2 <= 31) ||
+    (o1 === 192 && o2 === 168) ||
+    (o1 === 100 && o2 >= 64 && o2 <= 127)
+  );
 }
 
 /** The link in the hub's QR code: `<app>/?lan#v=1&l=…&k=…&h=…&a=…&u=…&p=…&f=…`. */
@@ -345,6 +361,12 @@ export interface LanConnection {
   fetch: (request: Request) => Promise<Response>;
   /** The challenge of the channel requests go on now (connecting if needed). */
   challenge(): Promise<string>;
+  /**
+   * Sends a request signed for `challenge` on that channel only: if the channel was replaced
+   * meanwhile (the hub dropped the till), it fails as `ChannelClosedError` and the next round
+   * signs again, instead of reaching the hub with a stale proof (a misleading licence refusal).
+   */
+  fetchOn?(challenge: string, request: Request): Promise<Response>;
   close(): void;
   readonly connected: boolean;
 }
@@ -371,6 +393,11 @@ export function lanFetch(
   return {
     fetch: async (request) => (await ensure()).fetch(request),
     challenge: async () => (await ensure()).fetch.challenge,
+    fetchOn: async (challenge, request) => {
+      const c = await ensure();
+      if ((await c.fetch.challenge) !== challenge) throw new ChannelClosedError();
+      return c.fetch(request);
+    },
     close() {
       current?.ch.close();
       current = null;

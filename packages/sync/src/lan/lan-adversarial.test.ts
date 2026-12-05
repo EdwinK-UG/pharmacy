@@ -8,9 +8,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveSyncKeys, sealBatch } from '../cloud/crypto.js';
 import { SYNC_PATHS, fromB64u, toB64u, type PullResponse } from '../cloud/protocol.js';
 import { chain } from '../cloud/testkit.js';
-import { SyncBatchError, SyncHttpError, asOpRelay } from '../cloud/transport.js';
-import { LAN_NOTICES_PATH } from './hub.js';
-import { LanRemovalNotTakenError, headsAgainstLedger } from './transport.js';
+import {
+  LanDeviceRefusedError,
+  SyncBatchError,
+  SyncHttpError,
+  asOpRelay,
+} from '../cloud/transport.js';
+import { LAN_NOTICES_PATH, type LanHub } from './hub.js';
+import { SyncEngine, SyncRoundTimeoutError } from '../engine.js';
+import { LanRemovalNotTakenError, headsAgainstLedger, lanOpRelay } from './transport.js';
 import { lanClient, testPharmacy, type TestDevice, type TestPharmacy } from './testkit.js';
 import {
   Switchable,
@@ -69,6 +75,39 @@ async function cursorOf(t: Till): Promise<string | null> {
 }
 
 describe('a lying hub (ADR-027 §4)', () => {
+  it('cannot hold a round past its limit (60 s in the app) with slow answers', async () => {
+    const ph = await testPharmacy(['dev-pc', 'dev-phone', 'dev-tab']);
+    const { hub, pc, phone } = await shop(ph);
+    let wall = 0;
+    hub.through = async (r, send) => {
+      wall += 40_000; // slow answers, one after another
+      return send(r);
+    };
+    const engine = new SyncEngine(
+      phone.db,
+      phone.bus,
+      'dev-phone',
+      lanOpRelay(phone.lanTransport),
+      {
+        pageSize: 2,
+        replay: 'now',
+        discardCheckpointOnReset: false,
+        roundTimeoutMs: 30_000,
+        clock: () => wall,
+      },
+    );
+    const err = await engine.syncOnce().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SyncRoundTimeoutError);
+    // What was applied stays applied; the next rounds go on from there and finish.
+    const after = await engine.position();
+    expect(after.pullCursor).not.toBeNull();
+    for (let i = 0; i < 20; i++) {
+      const r = await engine.syncOnce().catch((e: unknown) => e);
+      if (!(r instanceof SyncRoundTimeoutError)) break;
+    }
+    expect(await count(phone, 'ops')).toBe(await count(pc, 'ops'));
+  });
+
   it('cannot change a byte of a batch: the till refuses it, applies nothing, and keeps its place', async () => {
     const ph = await testPharmacy(['dev-pc', 'dev-phone', 'dev-tab']);
     const { hub, phone } = await shop(ph);
@@ -262,6 +301,9 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
     const { tab, tabNotices } = await removedTab();
     const err = await tab.lan.syncOnce().catch((e: unknown) => e);
     expect((err as SyncHttpError).code).toBe('device_removed');
+    // Its own type: what locks on the cloud's refusal (by the name SyncHttpError) never matches.
+    expect(err).toBeInstanceOf(LanDeviceRefusedError);
+    expect((err as Error).name).toBe('LanDeviceRefusedError');
     // Only "refused on this LAN": nothing global, and the tab still works.
     expect(tabNotices).toEqual([]);
     expect(tab.cloudTransport.removalNotices()).toEqual([]);
@@ -363,6 +405,84 @@ describe('a removed device on the LAN (ADR-027 §4)', () => {
     expect(await count(phoneOnFresh, 'sales')).toBe(1);
     // The next round presents nothing.
     expect((await phoneOnFresh.lan.syncOnce()).blocked).toBeNull();
+  });
+
+  it('a hostile high-bound notice the hub holds for the key: the real global one is presented; refused, it is the LAN status (review M-1)', async () => {
+    const { ph, tab, notice, phoneKey, pcKey, tabKey } = await removedTab();
+    await sell(tab, 'prod-b', 9); // the thief's later sale
+    const ops = await tab.db
+      .selectFrom('ops')
+      .selectAll()
+      .where('device_id', '=', 'dev-tab')
+      .orderBy('seq')
+      .execute();
+    const pushAll = async (hub: LanHub) => {
+      const relay = asOpRelay(await lanClient(hub, ph, tabKey));
+      for (const r of ops) {
+        await relay.push('dev-tab', [
+          {
+            id: r.id,
+            tenantId: r.tenant_id,
+            branchId: r.branch_id,
+            deviceId: r.device_id,
+            seq: r.seq,
+            hlc: r.hlc,
+            actorUserId: r.actor_user_id,
+            approverUserId: r.approver_user_id,
+            type: r.type,
+            payload: JSON.parse(r.payload) as unknown,
+            schemaVersion: r.schema_version,
+            prevHash: r.prev_hash,
+            hash: r.hash,
+          },
+        ]);
+      }
+    };
+    // A hostile writable till got a harmless-looking notice with a huge bound in first.
+    const hostile = signRemovalNotice(
+      {
+        v: 1,
+        licenceId: ph.licence().licenceId,
+        deviceId: 'dev-tab',
+        pubKey: tabKey.publicKeyHex,
+        lastSeq: 1_000_000,
+        lastHash: '',
+        reason: 'lost',
+        by: 'dev-pc',
+        at: '2026-12-05T09:00:00Z',
+      },
+      pcKey.secretKeyHex,
+    );
+    // An honest hub: the phone's real (global) notice still counts as missing, is presented, and
+    // its lower bound is enforced: the round goes on.
+    const honest = new Switchable(newHub(ph));
+    await pushAll(honest.hub);
+    expect(await presentVia(honest, ph, pcKey, [hostile])).toBe(1);
+    const phone = await till(ph, phoneKey, honest, new Switchable(newHub(ph)), T0 + 60, {
+      savedNotices: [notice],
+    });
+    expect((await phone.lan.syncOnce()).blocked).toBeNull();
+    expect((await honest.hub.heads()).devices['dev-tab']).toBe(notice.lastSeq);
+    expect(phone.lanTransport.fixedNoticesMissingFromRelay()).toEqual([]);
+    // A hub that will not take it (and serves the hostile one): the LAN status, not a block.
+    const rogue = new Switchable(newHub(ph));
+    await pushAll(rogue.hub);
+    expect(await presentVia(rogue, ph, pcKey, [hostile])).toBe(1);
+    rogue.through = (r, send) =>
+      new URL(r.url).pathname === LAN_NOTICES_PATH
+        ? Promise.resolve(Response.json({ accepted: 0 }))
+        : send(r);
+    const phone2 = await till(ph, phoneKey, rogue, new Switchable(newHub(ph)), T0 + 60, {
+      savedNotices: [notice],
+    });
+    const err = await phone2.lan.syncOnce().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LanRemovalNotTakenError);
+    expect(err).not.toBeInstanceOf(SyncBatchError);
+    // The hub serves a notice for the key, but not one that covers the real bound: the real one
+    // still counts as missing, so it is presented again on later rounds.
+    expect(phone2.lanTransport.fixedNoticesMissingFromRelay().map((n) => n.sig)).toEqual([
+      notice.sig,
+    ]);
   });
 
   it('a forged or rule-breaking notice served by a hub changes nothing', async () => {

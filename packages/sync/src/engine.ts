@@ -94,6 +94,23 @@ export interface SyncEngineOptions {
    * ledger holds, and an op that sorts before the checkpoint drops it anyway (ADR-025 §7).
    */
   discardCheckpointOnReset?: boolean;
+  /**
+   * A round that has run this long makes no further relay call: the next pull or push throws
+   * `SyncRoundTimeoutError` before it starts (never halfway through a page; what was applied
+   * stays applied). The LAN uses 60 s (ADR-027 §3), so a hub that answers every request just
+   * inside the request timeout cannot hold the engine for ever. Measured with `clock`.
+   */
+  roundTimeoutMs?: number;
+  /** The wall clock for `roundTimeoutMs` (default `Date.now`; `now` may be a test's fixed clock). */
+  clock?: () => number;
+}
+
+/** A round passed its `roundTimeoutMs` (the next round starts where this one stopped). */
+export class SyncRoundTimeoutError extends Error {
+  constructor() {
+    super('The sync round took too long and stopped. It starts again on the next round.');
+    this.name = 'SyncRoundTimeoutError';
+  }
 }
 
 export interface SyncPosition {
@@ -111,6 +128,9 @@ export class SyncEngine {
   private readonly onProgress: SyncEngineOptions['onProgress'];
   private readonly replay: 'now' | 'defer';
   private readonly discardOnReset: boolean;
+  private readonly roundTimeoutMs: number | undefined;
+  private readonly clock: () => number;
+  private deadline: number | null = null;
   private running: Promise<SyncReport> | null = null;
 
   constructor(
@@ -126,6 +146,14 @@ export class SyncEngine {
     this.onProgress = options.onProgress;
     this.replay = options.replay ?? 'defer';
     this.discardOnReset = options.discardCheckpointOnReset ?? true;
+    this.roundTimeoutMs = options.roundTimeoutMs;
+    this.clock = options.clock ?? Date.now;
+  }
+
+  /** The relay, refusing to start a call once the round's deadline has passed. */
+  private get live(): OpRelay {
+    if (this.deadline !== null && this.clock() > this.deadline) throw new SyncRoundTimeoutError();
+    return this.relay;
   }
 
   /** Where this device stands with the relay (zero / null before the first round). */
@@ -162,8 +190,10 @@ export class SyncEngine {
    */
   syncOnce(): Promise<SyncReport> {
     if (!this.running) {
+      this.deadline = this.roundTimeoutMs === undefined ? null : this.clock() + this.roundTimeoutMs;
       this.running = this.round().finally(() => {
         this.running = null;
+        this.deadline = null;
       });
     }
     return this.running;
@@ -284,7 +314,7 @@ export class SyncEngine {
         .select((eb) => eb.fn.max<number>('seq').as('seq'))
         .where('device_id', '=', this.deviceId)
         .executeTakeFirst();
-      const page = await this.relay.pull(pullCursor, this.pageSize, {
+      const page = await this.live.pull(pullCursor, this.pageSize, {
         includeOwnAfterSeq: Number(ownRow?.seq ?? 0),
       });
       report.pulled += page.ops.length;
@@ -293,7 +323,7 @@ export class SyncEngine {
         if (this.discardOnReset) await this.bus.discardCheckpoint();
         // Another log (the relay was compacted or rebuilt): what it holds of this device's chain
         // may be less than this device last sent. An empty push asks; send again from there.
-        const { acceptedSeq } = await this.relay.push(this.deviceId, []);
+        const { acceptedSeq } = await this.live.push(this.deviceId, []);
         const { pushedSeq } = await this.position();
         if (Number.isSafeInteger(acceptedSeq) && acceptedSeq >= 0 && acceptedSeq < pushedSeq) {
           await this.savePosition({ pushedSeq: acceptedSeq });
@@ -430,7 +460,7 @@ export class SyncEngine {
         // backup was taken). An empty push asks how far; anything it holds needs no sending.
         // The relay's answer is trusted here without comparing hashes: a relay holding a different
         // chain for this device is caught later by the head beacons (`fork`, ADR-026).
-        const { acceptedSeq } = await this.relay.push(this.deviceId, []);
+        const { acceptedSeq } = await this.live.push(this.deviceId, []);
         const lastRow = rows[rows.length - 1];
         if (lastRow && acceptedSeq > pushedSeq) {
           await this.savePosition({ pushedSeq: Math.min(acceptedSeq, lastRow.seq) });
@@ -445,7 +475,7 @@ export class SyncEngine {
         };
       }
       const ops = rows.map(rowToChained);
-      const { acceptedSeq, conflict } = await this.relay.push(this.deviceId, ops);
+      const { acceptedSeq, conflict } = await this.live.push(this.deviceId, ops);
       const last = rows[rows.length - 1]?.seq ?? pushedSeq;
       if (!Number.isSafeInteger(acceptedSeq) || acceptedSeq < 0) {
         throw new Error(`The relay acknowledged an invalid position (${String(acceptedSeq)})`);

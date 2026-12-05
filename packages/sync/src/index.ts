@@ -102,6 +102,7 @@ export interface RelayPullResult {
 export {
   MAX_AHEAD_MS,
   SyncEngine,
+  SyncRoundTimeoutError,
   type SyncBlock,
   type SyncBlockReason,
   type SyncEngineOptions,
@@ -139,6 +140,7 @@ export {
   POLL_IDLE_MS,
   relayIdOf,
   SyncBatchError,
+  LanDeviceRefusedError,
   asOpRelay,
   SyncHttpError,
   createCloudTransport,
@@ -202,6 +204,7 @@ export {
   createLanTransport,
   headsAgainstLedger,
   lanOpRelay,
+  newerServedLicence,
   LanRemovalNotTakenError,
   lanRelayId,
   presentNotices,

@@ -132,3 +132,31 @@ describe('LAN sync with the internet down (ADR-027)', () => {
     // lost meanwhile.
   });
 });
+
+describe('a newer licence served by the hub (ADR-027 §4, review M-4)', () => {
+  it('a till on an older revision gets it with its refusal, verifies it, and goes on with it', async () => {
+    const { lanClient, testHub } = await import('./testkit.js');
+    const { newerServedLicence } = await import('./transport.js');
+    const ph = await testPharmacy(['pc-hub01', 'phone-01']);
+    const [pc, phone] = ph.devices as [TestDevice, TestDevice];
+    const hub = testHub(ph);
+    const rev3 = ph.licence({ revision: 3 });
+    await (await lanClient(hub, ph, pc, { licence: rev3 })).pullPage(null);
+    const old = ph.licence();
+    const t = await lanClient(hub, ph, phone, { licence: old });
+    await expect(t.pullPage(null)).rejects.toThrow(/old copy of the licence/);
+    const newer = newerServedLicence(t, {
+      current: old,
+      trustedKeys: [ph.vendor.publicKeyHex],
+    });
+    expect(newer?.licence.revision).toBe(3);
+    // Not from another vendor key, and not one that is not newer.
+    expect(newerServedLicence(t, { current: old, trustedKeys: ['ab'.repeat(32)] })).toBeNull();
+    expect(
+      newerServedLicence(t, { current: rev3, trustedKeys: [ph.vendor.publicKeyHex] }),
+    ).toBeNull();
+    // Installed, the till syncs on the LAN again.
+    const again = await lanClient(hub, ph, phone, { licence: newer?.licence ?? old });
+    expect((await again.pullPage(null)).ops).toEqual([]);
+  });
+});

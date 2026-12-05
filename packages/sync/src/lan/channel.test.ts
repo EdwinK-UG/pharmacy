@@ -115,6 +115,37 @@ describe('channel framing (ADR-027 §3)', () => {
     expect(calls).toBe(1);
   });
 
+  it('holds at most two unfinished requests and 4 MB across them, then cuts the channel off', async () => {
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    const frame = (id: number, size: number) => {
+      const f = new Uint8Array(6 + size);
+      f[0] = 1; // a request frame…
+      new DataView(f.buffer).setUint32(1, id);
+      f[5] = 0; // …never finished
+      return f;
+    };
+    // Three requests started, none finished.
+    const [till, hub] = channelPair();
+    serveChannel(hub, () => Promise.resolve(new Response('{}')), CHALLENGE);
+    till.send(frame(1, 100));
+    till.send(frame(2, 100));
+    await tick();
+    expect(till.open).toBe(true);
+    till.send(frame(3, 100));
+    await tick();
+    expect(till.open).toBe(false);
+    // Two requests whose unfinished parts add up past 4 MB.
+    const [till2, hub2] = channelPair();
+    serveChannel(hub2, () => Promise.resolve(new Response('{}')), CHALLENGE);
+    for (let i = 0; i < 128; i++) till2.send(frame(1, 16 * 1024)); // 2 MB
+    for (let i = 0; i < 128; i++) till2.send(frame(2, 16 * 1024)); // 4 MB in all
+    await tick();
+    expect(till2.open).toBe(true);
+    till2.send(frame(2, 16 * 1024));
+    await tick();
+    expect(till2.open).toBe(false);
+  });
+
   it('gives the till the channel’s challenge, once; a later one cannot replace it', async () => {
     const [till, hub] = channelPair();
     const client = channelFetch(till);
@@ -134,6 +165,36 @@ describe('channel framing (ADR-027 §3)', () => {
     echoServer(hub).notifyHead('0123456789abcdef:7');
     await new Promise((r) => setTimeout(r, 5));
     expect(heads).toEqual(['0123456789abcdef:7']);
+  });
+
+  it('sends a request only on the channel whose challenge it was signed for (lanFetch.fetchOn)', async () => {
+    const challenges = ['a'.repeat(32), 'b'.repeat(32)];
+    let n = 0;
+    const ends: MessageChannelLike[] = [];
+    const conn = lanFetch(
+      () => {
+        const [till, hub] = channelPair();
+        serveChannel(hub, () => Promise.resolve(new Response('{}')), challenges[n++] ?? 'c');
+        ends.push(till);
+        return Promise.resolve(till);
+      },
+      (ch) => channelFetch(ch),
+    );
+    const signedFor = await conn.challenge();
+    expect(signedFor).toBe(challenges[0]);
+    // The hub dropped the till; the connection reconnects on the next request, to a new channel.
+    ends[0]?.close();
+    await expect(
+      conn.fetchOn?.(signedFor, new Request('https://lan-hub.dawatill.invalid/v1/sync/heads')),
+    ).rejects.toBeInstanceOf(ChannelClosedError);
+    // Signed again for the new channel, it goes.
+    const again = await conn.challenge();
+    expect(again).toBe(challenges[1]);
+    const res = await conn.fetchOn?.(
+      again,
+      new Request('https://lan-hub.dawatill.invalid/v1/sync/heads'),
+    );
+    expect(res?.status).toBe(200);
   });
 
   it('reconnects after the channel closes (lanFetch)', async () => {
@@ -195,6 +256,12 @@ describe('the hub’s QR link', () => {
     expect(bad('&k=0123456789abcdef', '&k=nothex')).toBeNull();
     expect(bad('v=1', 'v=2')).toBeNull();
     expect(bad('&t=1765000000000', '&t=soon')).toBeNull();
+    // Only the hub PC's LAN addresses: private or carrier-grade NAT IPv4, never a public host.
+    expect(bad('192.168.1.20', '8.8.8.8')).toBeNull();
+    expect(bad('192.168.1.20', '172.32.0.1')).toBeNull();
+    expect(bad('192.168.1.20', '100.128.0.1')).toBeNull();
+    expect(bad('192.168.1.20', '100.64.3.4')).not.toBeNull();
+    expect(bad('192.168.1.20', '172.20.0.9')).not.toBeNull();
   });
 
   it('is signed by the hub PC: a device accepts only its own pharmacy’s listed, unremoved hub', async () => {
@@ -225,6 +292,14 @@ describe('the hub’s QR link', () => {
     ).toMatchObject({ reason: expect.stringContaining('removed') as unknown });
     // And it survives the trip through a link.
     expect(parseLanLink(lanLink('https://app.dawatill.app', signed))).toEqual(signed);
+    // Dated far in the future (it would stay "newest" for ever): refused; a little ahead is fine.
+    const now = Date.now();
+    const ahead = await signLanLink({ ...unsigned, t: now + 3_600_000 }, pc.secretKeyHex);
+    expect(await checkLanLink(ahead, { licence, kid: ph.kid, now })).toMatchObject({
+      reason: expect.stringContaining('future') as unknown,
+    });
+    const slightly = await signLanLink({ ...unsigned, t: now + 60_000 }, pc.secretKeyHex);
+    expect(await checkLanLink(slightly, { licence, kid: ph.kid, now })).toEqual({ ok: true });
   });
 
   it('describes the hub as ICE-lite with the pinned fingerprint and one address', () => {

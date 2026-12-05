@@ -34,6 +34,8 @@ export const MAX_ANSWER_BYTES = 6 * 1024 * 1024;
 export const MAX_MESSAGE_BYTES = MAX_ANSWER_BYTES;
 /** Requests one till may have unanswered at once (the hub refuses more). */
 export const MAX_IN_FLIGHT = 8;
+/** Unfinished requests a channel may hold at once (a till sends each one whole, back to back). */
+export const MAX_PARTIAL_REQUESTS = 2;
 
 const KIND_REQUEST = 1;
 const KIND_ANSWER = 2;
@@ -101,24 +103,32 @@ function concat(parts: Uint8Array[]): Uint8Array {
 class Assembler {
   constructor(private readonly max: number) {}
   private readonly parts = new Map<number, { chunks: Uint8Array[]; size: number }>();
+  /** Bytes held across every unfinished message. */
+  held = 0;
   /** `null`: still collecting; `'too_large'`: dropped. */
   add(id: number, last: boolean, data: Uint8Array): Uint8Array | null | 'too_large' {
     const p = this.parts.get(id) ?? { chunks: [], size: 0 };
     p.size += data.length;
     if (p.size > this.max) {
+      this.held -= p.size - data.length;
       this.parts.delete(id);
       return 'too_large';
     }
+    this.held += data.length;
     p.chunks.push(data.slice());
     if (!last) {
       this.parts.set(id, p);
       return null;
     }
     this.parts.delete(id);
+    this.held -= p.size;
     return concat(p.chunks);
   }
   pending(): number {
     return this.parts.size;
+  }
+  has(id: number): boolean {
+    return this.parts.has(id);
   }
 }
 
@@ -297,8 +307,15 @@ export function serveChannel(
   channel.onmessage = (raw) => {
     const f = parseFrame(raw);
     if (!f || f.kind !== KIND_REQUEST) return;
-    if (requests.pending() > MAX_IN_FLIGHT && f.data.length > 0) {
-      channel.close(); // a till flooding unfinished requests is cut off
+    // Before anything is authenticated a channel holds at most two unfinished requests and 4 MB
+    // across them (a till sends each request's frames back to back): more is cut off, so a peer
+    // holding the code cannot fill the hub's memory with partial requests.
+    const fresh = !requests.has(f.id);
+    if (
+      (fresh && requests.pending() >= MAX_PARTIAL_REQUESTS) ||
+      requests.held + f.data.length > MAX_REQUEST_BYTES
+    ) {
+      channel.close();
       return;
     }
     const whole = requests.add(f.id, f.last, f.data);
