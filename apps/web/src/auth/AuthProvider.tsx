@@ -17,13 +17,16 @@ import { getAppLedger } from '../db/client.js';
 import { ApprovalPrompt, type ApprovalOutcome, type ApprovalRequest } from './ApprovalPrompt.js';
 import { AuthContext, type AuthContextValue } from './context.js';
 import { FirstRunSetup } from './FirstRunSetup.js';
+import { AwaitingPharmacyData } from './AwaitingPharmacyData.js';
+import { mustNotSetUpOwner } from '../sync/join-guard.js';
+import { loadSyncSecret, pendingJoin } from '../sync/sync-key.js';
 import { isIdleTooLong } from './inactivity.js';
 import { LoginScreen } from './LoginScreen.js';
 import { RestoreCredentialsScreen } from '../backup/RestoreCredentialsScreen.js';
 import { getCurrentUser, sessionContext, setCurrentUser } from './session.js';
 import { hashCosts, LocalStorageAttemptStore } from './storage.js';
 
-type Phase = 'loading' | 'first_run' | 'restore_credentials' | 'ready' | 'error';
+type Phase = 'loading' | 'first_run' | 'awaiting_data' | 'restore_credentials' | 'ready' | 'error';
 
 interface PendingApproval {
   req: ApprovalRequest;
@@ -92,6 +95,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setEverSignedIn(true);
           apply(fresh);
         }
+      }
+      if (!hasUsers && (await belongsToSharedPharmacy())) {
+        // Joined (or joining) a pharmacy whose users have not arrived yet: never a second owner.
+        setPhase('awaiting_data');
+        return;
       }
       setPhase(hasUsers ? 'ready' : 'first_run');
     } catch (err) {
@@ -310,6 +318,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       />
     );
   }
+  if (phase === 'awaiting_data') {
+    return <AwaitingPharmacyData onRetry={load} />;
+  }
   if (phase === 'first_run' || !value) {
     return <FirstRunSetup onCreate={completeFirstRun} />;
   }
@@ -345,4 +356,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       )}
     </AuthContext.Provider>
   );
+}
+
+/** Whether this device is part of a shared pharmacy (see `mustNotSetUpOwner`). */
+async function belongsToSharedPharmacy(): Promise<boolean> {
+  try {
+    const handle = await getAppLedger();
+    const licence = (await handle.bus.readLicence())?.licence;
+    if (!licence) return false;
+    return mustNotSetUpOwner({
+      devices: licence.devices,
+      deviceId: handle.deviceId,
+      hasSyncKey: loadSyncSecret(licence.licenceId) !== null,
+      joining: pendingJoin() !== null,
+    });
+  } catch {
+    return false;
+  }
 }

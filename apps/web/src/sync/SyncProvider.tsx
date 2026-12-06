@@ -205,18 +205,35 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     return () => setJoiningActivity(false);
   }, [joining]);
 
-  // The join is finished once a round completed with nothing blocking it.
+  // The join is finished once a round completed with nothing blocking it AND the pharmacy's users
+  // are here. A round that brought nothing (the other devices not uploaded yet, an empty or refused
+  // history) must not end it: with no users the app would offer to set up a second owner.
+  const [nothingYet, setNothingYet] = useState(false);
   useEffect(() => {
     if (
-      joining &&
-      sync.state === 'idle' &&
-      sync.lastSyncedAt !== null &&
-      !sync.block &&
-      !sync.replayPending
+      !joining ||
+      sync.state !== 'idle' ||
+      sync.lastSyncedAt === null ||
+      sync.block ||
+      sync.replayPending
     ) {
-      setPendingJoin(null);
-      setJoining(null);
+      return;
     }
+    let cancelled = false;
+    void (async () => {
+      const handle = await getAppLedger();
+      const user = await handle.db.selectFrom('users').select('id').limit(1).executeTakeFirst();
+      if (cancelled) return;
+      if (user) {
+        setPendingJoin(null);
+        setJoining(null);
+      } else {
+        setNothingYet(true);
+      }
+    })().catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, [joining, sync.state, sync.lastSyncedAt, sync.block, sync.replayPending]);
 
   if (!joining) {
@@ -275,22 +292,18 @@ export function SyncProvider({ children }: { children: ReactNode }) {
               : `${String(sync.received)} changes received so far…`}
           </p>
         )}
+        {nothingYet && !problem && !sync.block && (
+          <Banner tone="low" data-testid="join-nothing-yet">
+            Nothing has arrived from the pharmacy yet. Make sure another of its devices is online
+            with DawaTill open. This device keeps trying.
+          </Banner>
+        )}
         {(problem ?? sync.block) && (
           <Banner tone="expired">{problem ?? sync.block?.message}</Banner>
         )}
         <div className="flex gap-2">
           <Button variant="secondary" onClick={() => void getSyncService()?.run()}>
             Try again now
-          </Button>
-          <Button
-            variant="ghost"
-            data-testid="cancel-join"
-            onClick={() => {
-              setPendingJoin(null);
-              setJoining(null);
-            }}
-          >
-            Use this device on its own
           </Button>
         </div>
       </div>
