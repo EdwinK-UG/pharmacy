@@ -646,6 +646,61 @@ describe('a contested barcode is refused in every form a scanner sends', () => {
   });
 });
 
+describe('a joining device is never told to install a licence it just installed', () => {
+  it('unknown device while joining: plain words; otherwise the licence hint as before', async () => {
+    const m = new Map<string, string>();
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => m.get(k) ?? null,
+        setItem: (k: string, v: string) => void m.set(k, v),
+        removeItem: (k: string) => void m.delete(k),
+      },
+    };
+    const pc = await ledger('dev-web-pc000001');
+    try {
+      const unknown = (): never => {
+        const err = new Error('Not listed') as Error & { reason: { code: string } };
+        err.name = 'SyncBatchError';
+        err.reason = { code: 'unknown_device' };
+        throw err;
+      };
+      const k = await import('./sync-key.js');
+      const message = async () => {
+        const sync = new SyncService({
+          ...pc,
+          deviceId: 'dev-web-pc000001',
+          relay: {
+            relayId: 'cloud:test',
+            kind: 'cloud',
+            push: () => Promise.resolve({ acceptedSeq: 0 }),
+            pull: unknown,
+          },
+          manual: true,
+        });
+        sync.start();
+        await sync.run();
+        const said = getSyncStatus().block?.message ?? '';
+        sync.stop();
+        return said;
+      };
+      k.setPendingJoin({
+        key: newSyncKey(),
+        licenceId: 'lic_SIM01',
+        fromDevice: 'dev-web-pc000009',
+        pharmacy: 'Sim Pharmacy',
+      });
+      const joining = await message();
+      expect(joining).toMatch(/could not be checked on this device/);
+      expect(joining).not.toMatch(/licence/i);
+      k.setPendingJoin(null);
+      expect(await message()).toMatch(/Install the newest licence/);
+    } finally {
+      delete (globalThis as { window?: unknown }).window;
+      await pc.db.destroy();
+    }
+  });
+});
+
 describe('only a fresh device joins (ADR-025 §6, #88)', () => {
   function withStorage() {
     const m = new Map<string, string>();

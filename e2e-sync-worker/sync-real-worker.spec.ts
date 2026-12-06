@@ -305,6 +305,17 @@ test('a PC and a phone join and sync through the real relay Worker (staging path
   });
   await goTo(pc, 'nav-devices');
   await expect(pc.getByTestId('devices-view')).toContainText(/2 of \d+ seats/);
+  // The PC lists the new phone as synced (its signed beacon holds the pharmacy's data), not as
+  // still waiting for its first sync.
+  await expect
+    .poll(
+      async () => {
+        await pc.getByTestId('sync-now').click();
+        return pc.getByTestId(`device-state-${fresh.deviceId ?? ''}`).textContent();
+      },
+      { timeout: 60_000, intervals: [2_000] },
+    )
+    .toContain('Last change');
 
   // The old key stays refused by the relay, even with a validly signed test licence that lists it
   // again (the test key is public): the owner's removal notice holds for that key for good.

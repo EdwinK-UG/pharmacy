@@ -246,6 +246,14 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
       await transport.publishBeacon(local.view);
       return findings;
     },
+    readBeacons: async () =>
+      (await transport.readBeacons()).map((b) => ({
+        deviceId: b.deviceId,
+        at: b.at,
+        holds: Object.entries(b.devices)
+          .filter(([, h]) => h.seq > 0)
+          .map(([d]) => d),
+      })),
     pairingStatus: (token) => transport.pairingStatus(token),
     removeDevice: (target, reason, heads, wait) =>
       sendRemovalNotice({

@@ -592,7 +592,13 @@ database opens, it wipes the ledger, the device key and id, the sync key, the li
 local network hub's records and the mark (in the desktop app also the native ledger and hub files,
 `device_wipe`), clearing the "wipe pending" note last, so an interrupted wipe finishes at the next
 start and never leaves a half-joined device. The browser then waits for the pharmacy's code; the
-join takes a seat as usual (activation request, or the test licence on a TEST build). **Retire** first sends everything (refused while changes wait, e.g. offline), so nothing is
+join takes a seat as usual (activation request, or the test licence on a TEST build). A device
+that joins after a removal never installed a revision listing the removed device: its key comes
+from the current revision's `removed` entry, with that entry's signed bound, so its ops verify up to
+the bound (they used to stop the new device's first pull as `unknown_device`, and it got nothing).
+The Devices list shows a device as synced only once its signed head beacon holds another device's
+ops (its first round brought the pharmacy's data); until then "waiting for its first sync", and
+after 30 minutes "has not synced yet". **Retire** first sends everything (refused while changes wait, e.g. offline), so nothing is
 lost.
 
 **The vendor follows**: the signed revision that drops the device carries the same bound (the
