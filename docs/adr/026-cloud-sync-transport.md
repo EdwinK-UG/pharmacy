@@ -231,8 +231,9 @@ GB-s a day against the free plan's 13,000 for the whole account.
   server's mark `high` and **`highHash`**, the hash of the device's op at `high`. After an overlap
   (e.g. the reply to 1–3 was lost and the engine re-sends 1–6) the transport compares its own op at
   `high` with `highHash`, locally, in one step however long the history; the chain commits to
-  everything before it. Only when the re-send stops below `high` does it ask `GET held?seq=` for its
-  own batch holding its last op (one reverse lookup in the device's range index) and compare that.
+  earlier ops whose content hashes verify. When the re-send stops below `high`, the transport
+  uses `GET held?seq=` to verify its own batches back from the overlap to genesis. A link-only
+  batch or a prefix that exceeds the lookup cap cannot establish a match.
   Same chain: it continues from `high + 1` and delivers the rest. Different chain:
   `conflict: 'fork'`, even when the relay's mark is above what was sent.
 - **Nothing of an op is stored outside the ledger.** The `SyncTransport.push` path keeps unsent ops in
@@ -594,10 +595,14 @@ local network hub's records and the mark (in the desktop app also the native led
 start and never leaves a half-joined device. The browser then waits for the pharmacy's code; the
 join takes a seat as usual (activation request, or the test licence on a TEST build). A device
 that joins after a removal never installed a revision listing the removed device: its key comes
-from the current revision's `removed` entry. Cloud and LAN pulls hold those batches and their
-cursor until the chain reaches `lastSeq` with the signed `lastHash`. An incomplete or mismatched
-chain stops the pull, so the next attempt starts before the held batches. Devices that knew the
-key from a licence listing keep the per-batch removal check.
+from the current revision's `removed` entry. Cloud and LAN verify the removed chain through
+the relay's per-device range index, retaining hashes until the recomputed hash at `lastSeq`
+matches `lastHash`. Verification is bounded and resumes from its saved checkpoint. Normal pull
+pages verify each of that device's ops against the retained hashes. An incomplete history pins
+the cursor at the first omitted batch while other devices continue to sync. A ledger already
+holding the exact signed bound keeps the per-batch removal check. Erased placeholders cannot
+prove the content hash with the current erasure voucher format. A till with no users and a sync
+key for its installed licence waits for users even if it is the only device listed.
 The Devices list shows a device as synced only once its signed head beacon holds another device's
 ops (its first round brought the pharmacy's data); until then "waiting for its first sync", and
 after 30 minutes "has not synced yet". **Retire** first sends everything (refused while changes wait, e.g. offline), so nothing is

@@ -21,7 +21,12 @@ import { phoneLinkBase, PRODUCTION_APP_ORIGIN, STAGING_APP_ORIGIN } from '../pho
 import { isTauriRuntime } from '../pwa.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
 import { onLanSettingsChanged } from './lan/lan-link.js';
-import { startLanService, stopLanService, type LanContext } from './lan/lan-service.js';
+import {
+  startLanService,
+  stopLanService,
+  useLanStatus,
+  type LanContext,
+} from './lan/lan-service.js';
 import {
   getSyncService,
   notifyRemoteChanges,
@@ -54,6 +59,8 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const [joining, setJoining] = useState(() => pendingJoin());
   const [problem, setProblem] = useState<string | null>(null);
   const sync = useSyncStatus();
+  const lan = useLanStatus();
+  const catchUpProblem = sync.block?.message ?? problem ?? lan.problem;
 
   useEffect(() => {
     let cancelled = false;
@@ -83,12 +90,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       const stored = await readStoredLicence(handle.db);
       if (!stored) return;
       const { formerDevicesFromLedger } = await import('./cloud-relay.js');
-      const former = await formerDevicesFromLedger(
-        handle.db,
-        licence,
-        handle.deviceId,
-        handle.trustedKeys,
-      );
+      const former = await formerDevicesFromLedger(handle.db, licence, handle.trustedKeys);
       const relay = await factory({
         deviceId: handle.deviceId,
         licence,
@@ -130,12 +132,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
           if (!newer) {
             // No newer revision, but the ledger may since hold an older one listing a till that
             // was removed (its old batches still verify): start again with that list.
-            const now = await formerDevicesFromLedger(
-              handle.db,
-              licence,
-              handle.deviceId,
-              handle.trustedKeys,
-            );
+            const now = await formerDevicesFromLedger(handle.db, licence, handle.trustedKeys);
             if (now.length <= former.length) return false;
             setLicenceVersion((v) => v + 1);
             return true;
@@ -292,15 +289,13 @@ export function SyncProvider({ children }: { children: ReactNode }) {
               : `${String(sync.received)} changes received so far…`}
           </p>
         )}
-        {nothingYet && !problem && !sync.block && (
+        {nothingYet && !catchUpProblem && (
           <Banner tone="low" data-testid="join-nothing-yet">
             Nothing has arrived from the pharmacy yet. Make sure another of its devices is online
             with DawaTill open. This device keeps trying.
           </Banner>
         )}
-        {(problem ?? sync.block) && (
-          <Banner tone="expired">{problem ?? sync.block?.message}</Banner>
-        )}
+        {catchUpProblem && <Banner tone="expired">{catchUpProblem}</Banner>}
         <div className="flex gap-2">
           <Button variant="secondary" onClick={() => void getSyncService()?.run()}>
             Try again now

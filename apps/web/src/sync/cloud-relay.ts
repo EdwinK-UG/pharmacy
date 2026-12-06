@@ -35,7 +35,7 @@ import {
   type OpRelay,
 } from '@dawa/sync';
 import type { HubRoute } from './lan/hub-route.js';
-import { ledgerHeads } from './heads.js';
+import { hasRemovedHistoryBound, ledgerHeads } from './heads.js';
 import {
   noticeSaver,
   readTransportState,
@@ -97,24 +97,21 @@ async function readOwnOps(deviceId: string, afterSeq: number, limit: number) {
 /**
  * Devices listed by any licence revision this ledger has installed (the `licence.installed` ops,
  * from every device) but not by the current one: a till removed since. Its batches were signed
- * while it was listed, so they must still verify (ADR-026). A key with a signed removal bound is
- * considered previously known only if this device installed a revision listing it. Each revision
- * is checked against the trusted keys again.
+ * while it was listed, so they must still verify (ADR-026). The signed bound is checked against
+ * this ledger separately. Each revision is checked against the trusted keys again.
  */
 export async function formerDevicesFromLedger(
   db: Awaited<ReturnType<typeof getAppLedger>>['db'],
   current: Pick<Licence, 'devices' | 'licenceId' | 'removed'>,
-  deviceId: string,
   trustedKeys: readonly string[],
   allowTestLicence = __DAWA_TEST_MODE__,
 ): Promise<LicenceDevice[]> {
   const rows = await db
     .selectFrom('ops')
-    .select(['device_id', 'payload'])
+    .select('payload')
     .where('type', '=', 'licence.installed')
     .execute();
   const listed = new Set(current.devices.map((d) => `${d.deviceId}|${d.pubKey}`));
-  const bounded = new Set(current.removed?.map((d) => `${d.deviceId}|${d.pubKey}`));
   const out = new Map<string, LicenceDevice>();
   for (const r of rows) {
     let json: string;
@@ -127,7 +124,6 @@ export async function formerDevicesFromLedger(
     if (!v.ok || v.licence.licenceId !== current.licenceId) continue;
     for (const d of v.licence.devices) {
       const k = `${d.deviceId}|${d.pubKey}`;
-      if (r.device_id !== deviceId && bounded.has(k)) continue;
       if (!listed.has(k)) out.set(k, d);
     }
   }
@@ -145,7 +141,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
   }
   const { db } = await getAppLedger();
   const memory = memoryStateStore();
-  const kept = (key: string) => key === KEY_REMOVALS_STATE;
+  const kept = (key: string) => key === KEY_REMOVALS_STATE || key.startsWith('removed-history:');
   const transport = createCloudTransport({
     baseUrl: relayBaseUrl(),
     // The engine keeps the cursor and the pushed position in the ledger. Only the removals the
@@ -176,6 +172,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // The current revision's removal bounds: a removed key's ops beyond its bound are refused,
     // the same on every till (ADR-026).
     removedBounds: ctx.licence.removed ?? [],
+    hasHistoryBound: (device, seq, hash) => hasRemovedHistoryBound(db, device, seq, hash),
     readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
     // An erased patient's upsert is stored as its placeholder (ADR-024): batches list it as
     // scrubbed, so the relay takes it in place of the original it recorded as erased.

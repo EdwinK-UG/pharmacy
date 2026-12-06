@@ -53,6 +53,8 @@ import {
 import { useSyncExternalStore } from 'react';
 import { getDeviceKeys } from '../../licence/device.js';
 import { savedRemovalNotices } from '../remove-device.js';
+import { readTransportState, writeTransportState } from '../remove-device.js';
+import { hasRemovedHistoryBound } from '../heads.js';
 import type { LiveRelay } from '../service.js';
 import { desktopHub, type DesktopHub, type HubInfo } from './desktop-hub.js';
 import { LAN_MOVED, checkNetwork, holdPageAwake, nextPaint } from './hub-guard.js';
@@ -182,7 +184,14 @@ export function lanRoundFailure(err: unknown): { offline: boolean; problem: stri
   if (err instanceof SyncBatchError) {
     return {
       offline: false,
-      problem: err.reason.code === 'beyond_removal' ? LAN_REMOVAL_NOT_TAKEN : LAN_BAD_BATCH,
+      problem:
+        err.reason.code === 'beyond_removal'
+          ? LAN_REMOVAL_NOT_TAKEN
+          : err.reason.code === 'removed_history_unverifiable'
+            ? 'A removed device’s history contains an erased record whose original hash cannot be checked. Contact DawaTill.'
+            : err.reason.code === 'removed_history_limit'
+              ? 'A sync page exceeded its size limit. Contact DawaTill.'
+              : LAN_BAD_BATCH,
     };
   }
   if (err instanceof SyncHttpError) {
@@ -446,6 +455,10 @@ export class LanSyncService {
       this.publish({ mode: 'client', addrs: record.addrs });
     }
     const transport = await createLanTransport({
+      historyState: {
+        get: (key) => readTransportState(ctx.db, key),
+        set: (key, value) => writeTransportState(ctx.db, key, value),
+      },
       hubDeviceId,
       licenceId: ctx.licence.licenceId,
       kid: this.kid,
@@ -473,6 +486,7 @@ export class LanSyncService {
         ),
       formerDevices: ctx.formerDevices,
       removedBounds: ctx.licence.removed ?? [],
+      hasHistoryBound: (device, seq, hash) => hasRemovedHistoryBound(ctx.db, device, seq, hash),
       readOwnOps: (afterSeq, limit) => readOwnOps(ctx.db, ctx.deviceId, afterSeq, limit),
       isScrubbed: (op) => op.type === 'patient.upserted' && isScrubPlaceholder(op.payload),
     });

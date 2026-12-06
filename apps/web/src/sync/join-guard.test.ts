@@ -3,9 +3,15 @@ import { ownerSetupPhase } from './join-guard.js';
 import { newSyncKey, saveSyncSecret, setPendingJoin } from './sync-key.js';
 
 const noLicence = () => Promise.resolve(null);
-const single = () => Promise.resolve({ licence: { devices: [{ deviceId: 'dev-phone' }] } });
+const single = () =>
+  Promise.resolve({ licence: { licenceId: 'lic_SIM01', devices: [{ deviceId: 'dev-phone' }] } });
 const shared = () =>
-  Promise.resolve({ licence: { devices: [{ deviceId: 'dev-phone' }, { deviceId: 'dev-pc' }] } });
+  Promise.resolve({
+    licence: {
+      licenceId: 'lic_SIM01',
+      devices: [{ deviceId: 'dev-phone' }, { deviceId: 'dev-pc' }],
+    },
+  });
 
 describe('a device of a shared pharmacy never sets up its own owner', () => {
   beforeEach(() => {
@@ -40,6 +46,11 @@ describe('a device of a shared pharmacy never sets up its own owner', () => {
       expect(await ownerSetupPhase(false, readLicence)).toBe('awaiting_data');
     },
   );
+
+  it('lets the installed pharmacy set up an owner when the stored key belongs elsewhere', async () => {
+    saveSyncSecret({ key: newSyncKey(), licenceId: 'lic_OTHER' });
+    expect(await ownerSetupPhase(false, single)).toBe('first_run');
+  });
 
   it('refuses owner setup when the ledger read fails', async () => {
     const readLicence = () => Promise.reject(new Error('Licence read failed'));

@@ -1,3 +1,5 @@
+import { computeOpHash, isScrubPlaceholder, OP_SCHEMA_VERSION } from '@dawa/core';
+import type { SyncBlock } from '../engine.js';
 import {
   TEST_LICENCE_ID,
   verifyRemovalNotice,
@@ -57,6 +59,8 @@ import {
   cursorAfter,
   fromB64u,
   parseCursor,
+  readCapped,
+  ResponseTooLargeError,
   pairingMac,
   scrubbedOffsetsOf,
   sha256Hex,
@@ -64,6 +68,7 @@ import {
   toB64u,
   type HeadsResponse,
   type PullResponse,
+  type PulledBatch,
   type PushResponse,
   type RemovalRequestInfo,
   type SyncErrorBody,
@@ -170,6 +175,18 @@ export class CompactionTooSlowError extends Error {
   }
 }
 
+// Keep only hashes across verification requests. A round can resume a longer proof later.
+const HISTORY_OP_LIMIT = 100_000;
+const HISTORY_PAGES_PER_PULL = 16;
+const HISTORY_BATCH_BYTES = Math.ceil(SYNC_LIMITS.maxBatchBytes / 3) * 4;
+
+interface HistoryProof {
+  hashes: string[];
+}
+
+const GENESIS_HASH = '0'.repeat(64);
+const historyKey = (licenceId: string, device: string) => JSON.stringify([licenceId, device]);
+
 export interface CloudInit {
   /** The tenant sync key (32 bytes). It never leaves the device except by pairing. */
   syncKey: Uint8Array;
@@ -189,6 +206,8 @@ export interface CloudInit {
    * same signed revision, so all refuse the same ops.
    */
   removedBounds?: readonly LicenceRemovedDevice[];
+  /** The local ledger already holds this device's signed bound. */
+  hasHistoryBound?: (device: string, seq: number, hash: string) => Promise<boolean>;
   /**
    * Owners' removal notices this till verified before (kept on disk by the app): checked again
    * and enforced from the start, so a relay that stops serving one cannot lift its bound.
@@ -311,7 +330,8 @@ interface Ready {
   signer: DeviceProofSigner;
   deviceKey: DeviceKeyLookup;
   /** Signed bounds for keys learned only from a removal entry, by device id. */
-  historyBounds: ReadonlyMap<string, { lastSeq: number; lastHash: string }>;
+  historyBounds: ReadonlyMap<string, LicenceRemovedDevice>;
+  hasHistoryBound?: CloudInit['hasHistoryBound'];
   /**
    * `deviceId|pubKey` → the last op that key may sign: the licence's `removedBounds`, then the
    * owners' removal notices this till verified (ADR-026).
@@ -377,6 +397,8 @@ export interface PullPage {
   /** The pharmacy's newest cursor. */
   head: string;
   atomic?: true;
+  historyIssue?: SyncBlock;
+  checkpoint?: string;
 }
 
 interface OpenedPulled {
@@ -394,6 +416,8 @@ interface OpenedPage {
   more: boolean;
   head: string;
   atomic?: true;
+  historyIssue?: SyncBlock;
+  checkpoint?: string;
 }
 
 interface BeaconBody {
@@ -437,6 +461,7 @@ export interface PullOptions {
   includeOwnAfterSeq?: number;
   /** Only this device's own batches (with `includeOwnAfterSeq`). */
   onlyOwn?: boolean;
+  deferredHistory?: Set<string>;
 }
 
 /** Erased ops as ranges `[device, from, to]` (contiguous seqs folded), for the commit. */
@@ -501,11 +526,6 @@ export class CloudSyncTransport implements SyncTransport {
       throw new Error('This device is not listed in the licence');
     }
     const keys = await deriveSyncKeys(input.syncKey, input.licence.licenceId);
-    const knownKeys = new Set(
-      [...(input.formerDevices ?? []), ...input.licence.devices].map(
-        (d) => `${d.deviceId}|${d.pubKey}`,
-      ),
-    );
     const deviceKey = deviceKeysFrom(
       input.formerDevices ?? [],
       input.removedBounds ?? [],
@@ -522,10 +542,14 @@ export class CloudSyncTransport implements SyncTransport {
         (input.removedBounds ?? [])
           .filter(
             (r) =>
-              deviceKey(r.deviceId) === r.pubKey && !knownKeys.has(`${r.deviceId}|${r.pubKey}`),
+              deviceKey(r.deviceId) === r.pubKey &&
+              !input.licence.devices.some(
+                (d) => d.deviceId === r.deviceId && d.pubKey === r.pubKey,
+              ),
           )
-          .map((r) => [r.deviceId, { lastSeq: r.lastSeq, lastHash: r.lastHash }]),
+          .map((r) => [historyKey(input.licence.licenceId, r.deviceId), r]),
       ),
+      ...(input.hasHistoryBound ? { hasHistoryBound: input.hasHistoryBound } : {}),
       bounds: new Map(),
       licenceBounds: new Map(
         (input.removedBounds ?? [])
@@ -930,7 +954,12 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   /** One signed request (a fresh single-use proof per attempt). Throws `SyncHttpError`. */
-  private async once(method: string, pathAndQuery: string, body?: Uint8Array): Promise<Response> {
+  private async once(
+    method: string,
+    pathAndQuery: string,
+    body?: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<Response> {
     const { signer, licenceHeader, keys } = this.r;
     const payload = body ?? new Uint8Array(0);
     const custom = this.opts.proof;
@@ -947,6 +976,7 @@ export class CloudSyncTransport implements SyncTransport {
     try {
       const init: RequestInit = { method, headers };
       if (body) init.body = payload;
+      if (signal) init.signal = signal;
       res = await this.fetchFn(
         new Request(new URL(pathAndQuery, this.opts.baseUrl).toString(), init),
       );
@@ -1025,24 +1055,47 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   /**
-   * Does the relay hold exactly this op of this device? Fetches the device's own batch holding
-   * `op.seq` (one lookup, however long the history) and compares the hash. The chain commits to
-   * every earlier op, so one matching hash proves the whole prefix is the same.
+   * Verify the relay's own-chain overlap back to genesis. Link-only entries cannot establish that
+   * the earlier content is the same, even when the op at the overlap hashes correctly.
    */
   private async holdsSameOp(op: ChainedSyncOp): Promise<boolean> {
-    const res = (await (
-      await this.send('GET', `${SYNC_PATHS.held}?seq=${String(op.seq)}`)
-    ).json()) as { batch: { cursor: string; device: string; data: string } | null };
-    if (!res.batch || res.batch.device !== this.r.deviceId) return false;
-    let opened: { ops: ChainedSyncOp[] };
-    try {
-      opened = await openBatch(this.r.keys, fromB64u(res.batch.data), this.r.deviceKey);
-    } catch (e) {
-      if (e instanceof SyncCryptoError) return false;
-      throw e;
+    if (await this.checkHistoryContents([op])) return false;
+    let seq = op.seq;
+    let hash = op.hash;
+    for (let page = 0; page < HISTORY_PAGES_PER_PULL; page++) {
+      const response = await this.send('GET', `${SYNC_PATHS.held}?seq=${String(seq)}`);
+      let wire: Uint8Array;
+      try {
+        wire = await readCapped(response, HISTORY_BATCH_BYTES + 1024);
+      } catch (err) {
+        if (err instanceof ResponseTooLargeError) return false;
+        throw err;
+      }
+      const res = JSON.parse(new TextDecoder().decode(wire)) as { batch: PulledBatch | null };
+      if (!res.batch || res.batch.device !== this.r.deviceId) return false;
+      let opened: Awaited<ReturnType<typeof openBatch>>;
+      try {
+        opened = await openBatch(this.r.keys, fromB64u(res.batch.data), this.r.deviceKey);
+      } catch (err) {
+        if (err instanceof SyncCryptoError) return false;
+        throw err;
+      }
+      const first = opened.ops[0];
+      const held = opened.ops.find((entry) => entry.seq === seq);
+      if (
+        !first ||
+        !held ||
+        held.hash !== hash ||
+        (seq === op.seq && held.id !== op.id) ||
+        scrubbedOffsetsOf(opened.header).length > 0 ||
+        (await this.checkHistoryContents(opened.ops))
+      )
+        return false;
+      if (first.seq === 1) return first.prevHash === GENESIS_HASH;
+      seq = first.seq - 1;
+      hash = first.prevHash;
     }
-    const held = opened.ops.find((o) => o.seq === op.seq);
-    return held !== undefined && held.hash === op.hash && held.id === op.id;
+    return false;
   }
 
   /**
@@ -1258,58 +1311,250 @@ export class CloudSyncTransport implements SyncTransport {
    * `cursor_ahead`: start again from `null`.
    */
   async pullPage(cursor: string | null, options: PullOptions = {}): Promise<PullPage> {
-    const page = await this.verifiedBatches(cursor, options);
+    const page = await this.verifiedBatches(cursor, options, options.deferredHistory !== undefined);
     return {
       ops: page.batches.flatMap((b) => b.ops),
       cursor: page.next,
       more: page.more,
       head: page.head,
       ...(page.atomic ? { atomic: true as const } : {}),
+      ...(page.historyIssue ? { historyIssue: page.historyIssue } : {}),
+      ...(page.checkpoint !== undefined ? { checkpoint: page.checkpoint } : {}),
     };
   }
 
-  /**
-   * Keep a pull's cursor and batches together until every history introduced by a removal
-   * entry reaches its signed hash. The ledger then checks the ops and commits them with the cursor.
-   */
-  private async verifiedBatches(cursor: string | null, options: PullOptions): Promise<OpenedPage> {
-    const keys = this.r.keys;
-    const bounds = this.r.historyBounds;
-    if (options.onlyOwn || bounds.size === 0) return this.fetchBatches(cursor, options, keys);
-    const batches: OpenedPulled[] = [];
-    const held = new Map<string, ChainedSyncOp>();
-    let after = cursor;
-    let atomic = false;
-    for (;;) {
-      const page = await this.fetchBatches(
-        after,
-        atomic ? { ...options, limit: SYNC_LIMITS.maxPullOps } : options,
-        keys,
-        { held, before: cursor ?? '0' },
-      );
-      atomic ||= page.atomic === true;
-      batches.push(...page.batches);
-      if (held.size === 0)
-        return { ...page, batches, ...(atomic ? { atomic: true as const } : {}) };
-      const next = parseCursor(page.next);
-      const previous = after === null ? null : parseCursor(after);
-      if (
-        !page.more ||
-        !next ||
-        (previous?.epoch && previous.epoch !== next.epoch) ||
-        next.n <= (previous?.n ?? 0)
-      ) {
-        throw new SyncBatchError(
-          new SyncCryptoError(
-            'bad_batch',
-            'Removed device history does not reach its signed bound',
-          ),
-          page.next,
-          cursor ?? '0',
+  /** Link-only entries are not evidence of a content hash. */
+  private async checkHistoryContents(
+    ops: readonly ChainedSyncOp[],
+  ): Promise<SyncCryptoError | null> {
+    for (const op of ops) {
+      if (op.type === 'patient.upserted' && isScrubPlaceholder(op.payload)) {
+        return new SyncCryptoError(
+          'removed_history_unverifiable',
+          'A removed device’s history contains an erased record whose original hash cannot be checked.',
+          op.deviceId,
         );
       }
-      after = page.next;
+      if ((await computeOpHash(op)) !== op.hash) {
+        return new SyncCryptoError(
+          'bad_batch',
+          'Removed device history has an invalid content hash',
+          op.deviceId,
+        );
+      }
     }
+    return null;
+  }
+
+  private historyIssue(reason: SyncBlock['reason'], message: string, deviceId: string): SyncBlock {
+    return { reason, message, deviceId };
+  }
+
+  // One completed proof stays warm across pages without accumulating every device’s history.
+  private historyProofCache: { key: string; proof: HistoryProof } | undefined;
+
+  /** First pass: use the relay's range index to read just this chain, retaining hashes only. */
+  private async proveHistory(
+    key: string,
+    bound: LicenceRemovedDevice,
+    keys: SyncKeys,
+    budget: { pages: number; signal?: AbortSignal },
+  ): Promise<HistoryProof | SyncBlock> {
+    const { deviceId, lastSeq, lastHash } = bound;
+    const limit = () =>
+      this.historyIssue(
+        'removed_history_limit',
+        'A removed device’s history exceeds the verification limit. Contact DawaTill.',
+        deviceId,
+      );
+    if (lastSeq > HISTORY_OP_LIMIT) return limit();
+    const storeKey =
+      'removed-history:' +
+      JSON.stringify([this.r.relayId, key, keys.kid, bound.pubKey, lastSeq, lastHash]);
+    if (this.historyProofCache?.key === storeKey) return this.historyProofCache.proof;
+    const saved = await this.opts.state.get(storeKey);
+    const hashes = saved ? saved.split(',') : [];
+    if (
+      hashes.length > lastSeq ||
+      (hashes.length === lastSeq && hashes[lastSeq - 1] !== lastHash)
+    ) {
+      await this.opts.state.set(storeKey, '');
+      throw new SyncCryptoError(
+        'bad_batch',
+        'Removed device history checkpoint differs at its signed bound',
+        deviceId,
+      );
+    }
+    while (hashes.length < lastSeq) {
+      if (budget.pages >= HISTORY_PAGES_PER_PULL || budget.signal?.aborted) {
+        return this.historyIssue(
+          'removed_history_limit',
+          'Still checking the removed device’s history. The next sync continues from here.',
+          deviceId,
+        );
+      }
+      budget.pages += 1;
+      const seq = hashes.length + 1;
+      let wire: Uint8Array;
+      budget.signal ??= AbortSignal.timeout(20_000);
+      try {
+        const response = await this.once(
+          'GET',
+          `${SYNC_PATHS.held}?seq=${String(seq)}&device=${encodeURIComponent(deviceId)}`,
+          undefined,
+          budget.signal,
+        );
+        wire = await readCapped(response, HISTORY_BATCH_BYTES + 1024);
+      } catch (err) {
+        if (err instanceof ResponseTooLargeError) return limit();
+        if (budget.signal.aborted) {
+          return this.historyIssue(
+            'removed_history_limit',
+            'The removed device’s history check took too long. The next sync continues from here.',
+            deviceId,
+          );
+        }
+        throw err;
+      }
+      const { batch } = JSON.parse(new TextDecoder().decode(wire)) as { batch: PulledBatch | null };
+      if (!batch || batch.device !== deviceId) {
+        return this.historyIssue(
+          'removed_history_incomplete',
+          'The relay has not supplied all of a removed device’s changes up to its signed bound. Try again when its history is available.',
+          deviceId,
+        );
+      }
+      if (batch.data.length > HISTORY_BATCH_BYTES) return limit();
+      const opened = await openBatch(keys, fromB64u(batch.data), this.r.deviceKey);
+      this.checkRemovalBounds(opened.ops);
+      const first = opened.ops[0];
+      if (
+        !first ||
+        opened.header.d !== deviceId ||
+        first.seq !== seq ||
+        first.prevHash !== (hashes[seq - 2] ?? GENESIS_HASH)
+      ) {
+        // A different relay history needs a fresh proof; transient failures keep the checkpoint.
+        await this.opts.state.set(storeKey, '');
+        throw new SyncCryptoError(
+          'bad_batch',
+          'Removed device history breaks the hash chain',
+          deviceId,
+        );
+      }
+      if (scrubbedOffsetsOf(opened.header).length > 0) {
+        throw new SyncCryptoError(
+          'removed_history_unverifiable',
+          'A removed device’s history contains an erased record whose original hash cannot be checked.',
+          deviceId,
+        );
+      }
+      const invalid = await this.checkHistoryContents(opened.ops);
+      if (invalid) throw invalid;
+      if (opened.ops.some((op) => op.schemaVersion > OP_SCHEMA_VERSION)) {
+        return this.historyIssue(
+          'update_app',
+          'Another device has a newer version of the app. Update this device to keep in sync.',
+          deviceId,
+        );
+      }
+      const last = opened.ops[opened.ops.length - 1];
+      if (last?.seq === lastSeq && last.hash !== lastHash) {
+        throw new SyncCryptoError(
+          'beyond_removal',
+          'Removed device history differs at its signed bound',
+          deviceId,
+        );
+      }
+      hashes.push(...opened.ops.map((op) => op.hash));
+      await this.opts.state.set(storeKey, hashes.join(','));
+    }
+    const proof = { hashes };
+    this.historyProofCache = { key: storeKey, proof };
+    return proof;
+  }
+
+  /** Second pass: deliver ordinary relay pages once the relevant hashes are verified. */
+  private async verifiedBatches(
+    cursor: string | null,
+    options: PullOptions,
+    keepGoing = false,
+  ): Promise<OpenedPage> {
+    const keys = this.r.keys;
+    const page = await this.fetchBatches(cursor, options, keys);
+    const bounds = this.r.historyBounds;
+    if (options.onlyOwn || bounds.size === 0) return page;
+    // Cache only the most recent proof. A normal page can interleave several removed devices.
+    let previousProof: { key: string; proof: HistoryProof | SyncBlock } | undefined;
+    const budget = { pages: 0 };
+    const batches: OpenedPulled[] = [];
+    let before = cursor ?? '0';
+    let checkpoint: string | undefined;
+    let historyIssue: SyncBlock | undefined;
+    let atomic = false;
+    for (const batch of page.batches) {
+      const key = historyKey(keys.tenant, batch.device);
+      const bound = bounds.get(key);
+      if (bound && !(await this.r.hasHistoryBound?.(batch.device, bound.lastSeq, bound.lastHash))) {
+        // The same failed device must not block independent batches later in the round.
+        if (options.deferredHistory?.has(batch.device)) {
+          checkpoint ??= before;
+        } else {
+          try {
+            const proof =
+              previousProof?.key === key
+                ? previousProof.proof
+                : await this.proveHistory(key, bound, keys, budget);
+            previousProof = { key, proof };
+            if ('reason' in proof) {
+              if (!keepGoing) {
+                throw new SyncCryptoError(
+                  'removed_history_incomplete',
+                  proof.message,
+                  batch.device,
+                );
+              }
+              options.deferredHistory?.add(batch.device);
+              historyIssue ??= proof;
+              checkpoint ??= before;
+            } else {
+              if (batch.scrubbed.size > 0) {
+                throw new SyncCryptoError(
+                  'removed_history_unverifiable',
+                  'A removed device’s history contains an erased record whose original hash cannot be checked.',
+                  batch.device,
+                );
+              }
+              const invalid = await this.checkHistoryContents(batch.ops);
+              if (invalid) throw invalid;
+              if (batch.ops.some((op) => proof.hashes[op.seq - 1] !== op.hash)) {
+                throw new SyncCryptoError(
+                  'bad_batch',
+                  'Removed device history differs from the verified chain',
+                  batch.device,
+                );
+              }
+              batches.push(batch);
+              atomic = true;
+            }
+          } catch (err) {
+            if (err instanceof SyncCryptoError)
+              throw new SyncBatchError(err, batch.cursor, checkpoint ?? before);
+            throw err;
+          }
+        }
+      } else {
+        batches.push(batch);
+      }
+      before = batch.cursor;
+    }
+    return {
+      ...page,
+      batches,
+      ...(atomic ? { atomic: true as const } : {}),
+      ...(historyIssue ? { historyIssue } : {}),
+      ...(checkpoint !== undefined ? { checkpoint } : {}),
+    };
   }
 
   /** One page of opened, verified batches, with their cursors and signatures. */
@@ -1317,7 +1562,6 @@ export class CloudSyncTransport implements SyncTransport {
     cursor: string | null,
     options: PullOptions,
     keys: SyncKeys,
-    history?: { held: Map<string, ChainedSyncOp>; before: string },
   ): Promise<OpenedPage> {
     const after = cursor ?? '0';
     if (!CURSOR_RE.test(after)) throw new Error('Not a sync cursor');
@@ -1329,7 +1573,27 @@ export class CloudSyncTransport implements SyncTransport {
       q += `&own=${String(Math.max(0, Math.floor(options.includeOwnAfterSeq)))}`;
     }
     if (options.onlyOwn) q += '&only=own';
-    const res = (await (await this.send('GET', q)).json()) as PullResponse & { licence?: unknown };
+    const response = await this.send('GET', q);
+    let res: PullResponse & { licence?: unknown };
+    try {
+      const pageBytes = Math.ceil(SYNC_LIMITS.pullPageBytes / 3) * 4 + 1024 * 1024;
+      res = JSON.parse(
+        new TextDecoder().decode(await readCapped(response, pageBytes)),
+      ) as typeof res;
+      if (res.batches.length > SYNC_LIMITS.pullPageBatches) throw new ResponseTooLargeError();
+    } catch (err) {
+      if (err instanceof ResponseTooLargeError) {
+        throw new SyncBatchError(
+          new SyncCryptoError(
+            'removed_history_limit',
+            'A sync page exceeded its size limit. Contact DawaTill.',
+          ),
+          after,
+          after,
+        );
+      }
+      throw err;
+    }
     if (typeof res.licence === 'string' && res.licence.length <= 64 * 1024) {
       this.servedLicenceJson = res.licence;
     }
@@ -1343,7 +1607,6 @@ export class CloudSyncTransport implements SyncTransport {
     this.pendingRequests = Array.isArray(res.removalRequests) ? res.removalRequests : [];
     const batches: OpenedPulled[] = [];
     let before = after;
-    let atomic = false;
     for (const b of res.batches) {
       try {
         const opened = await openBatch(keys, fromB64u(b.data), this.r.deviceKey);
@@ -1351,23 +1614,6 @@ export class CloudSyncTransport implements SyncTransport {
           throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
         }
         this.checkRemovalBounds(opened.ops);
-        const bound = history && this.r.historyBounds.get(b.device);
-        if (history && bound) {
-          const first = opened.ops[0] as ChainedSyncOp;
-          const last = opened.ops[opened.ops.length - 1] as ChainedSyncOp;
-          const prev = history.held.get(b.device);
-          if (prev && (first.seq !== prev.seq + 1 || first.prevHash !== prev.hash)) {
-            throw new SyncCryptoError(
-              'bad_batch',
-              'Removed device history breaks the hash chain',
-              b.device,
-            );
-          }
-          if (last.seq === bound.lastSeq && last.hash === bound.lastHash)
-            history.held.delete(b.device);
-          else history.held.set(b.device, last);
-          atomic = true;
-        }
         const scrubbed = new Set(
           scrubbedOffsetsOf(opened.header)
             .map((i) => opened.ops[i]?.id)
@@ -1381,10 +1627,7 @@ export class CloudSyncTransport implements SyncTransport {
           scrubbed,
         });
       } catch (e) {
-        if (e instanceof SyncCryptoError) {
-          const safe = history && history.held.size > 0 ? history.before : before;
-          throw new SyncBatchError(e, b.cursor, safe);
-        }
+        if (e instanceof SyncCryptoError) throw new SyncBatchError(e, b.cursor, before);
         throw e;
       }
       before = b.cursor;
@@ -1394,7 +1637,6 @@ export class CloudSyncTransport implements SyncTransport {
       next: res.next,
       more: res.more && res.next !== after,
       head: res.head,
-      ...(atomic ? { atomic: true as const } : {}),
     };
   }
 
@@ -2378,7 +2620,7 @@ export interface CloudOpRelay {
   pull(
     cursor: string | null,
     limit: number,
-    options?: { includeOwnAfterSeq?: number },
+    options?: { includeOwnAfterSeq?: number; deferredHistory?: Set<string> },
   ): Promise<RelayPullResult>;
   /** Calls `onNew(cursor)` when the relay holds something past the cursor `pull` last returned. */
   subscribe(onNew: (cursor: string) => void): () => void;
@@ -2402,6 +2644,7 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
     pull: async (cursor, limit, options = {}) => {
       const opts = {
         limit,
+        deferredHistory: options.deferredHistory ?? new Set<string>(),
         ...(options.includeOwnAfterSeq !== undefined
           ? { includeOwnAfterSeq: options.includeOwnAfterSeq }
           : {}),
@@ -2422,6 +2665,8 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
         more: page.more,
         ...(reset ? { reset: true as const } : {}),
         ...(page.atomic ? { atomic: true as const } : {}),
+        ...(page.historyIssue ? { historyIssue: page.historyIssue } : {}),
+        ...(page.checkpoint !== undefined ? { checkpoint: page.checkpoint } : {}),
       };
     },
   };

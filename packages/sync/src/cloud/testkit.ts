@@ -3,6 +3,7 @@
  * tenant Durable Object (same wire contract, no authentication, so client behaviour can be tested
  * on its own; the real server is tested in apps/cloud-reader).
  */
+import { computeOpHash } from '@dawa/core';
 import type { ChainedSyncOp } from '../index.js';
 import {
   formatCursor,
@@ -11,14 +12,13 @@ import {
   SYNC_LIMITS,
   SYNC_PATHS,
   parseEnvelope,
-  sha256Hex,
   toB64u,
   type PullResponse,
 } from './protocol.js';
 
 export const TEST_TENANT = 'lic_SYNCTEST0001';
 
-/** Made-up ops for `deviceId`, hash-linked (the hash is opaque to the transport). */
+/** Made-up ops for `deviceId`, linked with the same content hashes as the ledger. */
 export async function chain(
   deviceId: string,
   from: number,
@@ -32,8 +32,7 @@ export async function chain(
   for (let i = 0; i < count; i++) {
     const seq = from + i;
     const id = `op-${deviceId}-${String(seq)}`;
-    const hash = await sha256Hex(`${prevHash}|${id}`);
-    ops.push({
+    const op = {
       id,
       tenantId: tenant,
       branchId: 'br-1',
@@ -45,8 +44,9 @@ export async function chain(
       payload: { productId: `p-${String(seq)}`, name: 'Test Paracetamol 500mg' },
       schemaVersion: 1,
       prevHash,
-      hash,
-    });
+    };
+    const hash = await computeOpHash(op);
+    ops.push({ ...op, hash });
     prevHash = hash;
   }
   return ops;
@@ -142,7 +142,8 @@ export class FakeSyncServer {
     }
     if (op === 'held') {
       const seq = Number(url.searchParams.get('seq'));
-      const b = this.batches.find((x) => x.d === device && x.f <= seq && seq <= x.to);
+      const target = url.searchParams.get('device') ?? device;
+      const b = this.batches.find((x) => x.d === target && x.f <= seq && seq <= x.to);
       return this.json(200, {
         batch: b ? { cursor: this.c(b.cursor), device: b.d, data: toB64u(b.bytes) } : null,
       });

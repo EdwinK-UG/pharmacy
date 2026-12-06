@@ -327,13 +327,7 @@ describe('devices of earlier licence revisions', () => {
           })
           .execute();
       }
-      const former = await formerDevicesFromLedger(
-        db,
-        current,
-        pcDev.deviceId,
-        [vendor.publicKeyHex],
-        false,
-      );
+      const former = await formerDevicesFromLedger(db, current, [vendor.publicKeyHex], false);
       expect(former.map((d) => d.deviceId)).toEqual(['dev-web-till0001']);
       const newTill = dev('dev-web-new00001');
       const bounded = lic.reissue(
@@ -354,16 +348,10 @@ describe('devices of earlier licence revisions', () => {
         Date.UTC(2026, 11, 4),
       );
       const trusted = [vendor.publicKeyHex];
-      // The same ledger entry is local to the PC and synced history on a newly joined till.
-      expect(await formerDevicesFromLedger(db, bounded, pcDev.deviceId, trusted, false)).toEqual([
-        oldTill,
-      ]);
-      expect(await formerDevicesFromLedger(db, bounded, newTill.deviceId, trusted, false)).toEqual(
-        [],
-      );
-      expect(await formerDevicesFromLedger(db, current, newTill.deviceId, trusted, false)).toEqual([
-        oldTill,
-      ]);
+      // A verified earlier licence still supplies a verification key. The transport decides
+      // whether the ledger already contains the signed bound.
+      expect(await formerDevicesFromLedger(db, bounded, trusted, false)).toEqual([oldTill]);
+      expect(await formerDevicesFromLedger(db, current, trusted, false)).toEqual([oldTill]);
     } finally {
       await db.destroy();
     }
@@ -454,6 +442,39 @@ describe('deferred replay at idle moments', () => {
 });
 
 describe('removal bound (ADR-026)', () => {
+  it('publishes the incomplete-history finding while the normal pull continues', async () => {
+    const pc = await ledger('dev-web-pc000001');
+    const historyIssue = {
+      reason: 'removed_history_incomplete' as const,
+      deviceId: 'removed-dev',
+      message: 'A removed device’s history ends below its signed bound.',
+    };
+    const sync = new SyncService({
+      ...pc,
+      deviceId: 'dev-web-pc000001',
+      relay: {
+        relayId: 'cloud:test',
+        kind: 'cloud',
+        push: () => Promise.resolve({ acceptedSeq: 0 }),
+        pull: (cursor) =>
+          Promise.resolve(
+            cursor === null
+              ? { ops: [], cursor: '1', more: true, checkpoint: '0', historyIssue }
+              : { ops: [], cursor: '2', more: false },
+          ),
+      },
+      manual: true,
+    });
+    try {
+      sync.start();
+      await sync.run();
+      expect(getSyncStatus().block).toEqual(historyIssue);
+    } finally {
+      sync.stop();
+      await pc.db.destroy();
+    }
+  });
+
   it('changes from a device beyond its removal bound stop sync with plain words', async () => {
     const pc = await ledger('dev-web-pc000001');
     try {

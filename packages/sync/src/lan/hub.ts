@@ -583,8 +583,8 @@ export class LanHub {
       case SYNC_PATHS.pull:
         return this.pull(who, url.searchParams);
       case SYNC_PATHS.held:
-        // As the cloud: only a till that may push asks what the relay holds of its chain.
-        if (!who.canWrite) {
+        // An own overlap check still needs a licence that can push.
+        if (!who.canWrite && !url.searchParams.has('device')) {
           return fail(401, 'licence_invalid', 'The licence is read-only: changes cannot be sent');
         }
         return this.held(who, url.searchParams);
@@ -1038,10 +1038,18 @@ export class LanHub {
     const seqText = q.get('seq') ?? '';
     if (!/^\d{1,15}$/.test(seqText)) return fail(400, 'invalid_request', 'Bad seq');
     const seq = Number(seqText);
+    const target = q.get('device');
+    if (target !== null) {
+      const bound = who.licence.removed?.find((r) => r.deviceId === target);
+      if (!bound || seq > bound.lastSeq || who.licence.devices.some((d) => d.deviceId === target)) {
+        return fail(400, 'invalid_request', 'No removed history at this position');
+      }
+    }
+    const device = target ?? who.deviceId;
     const meta = await this.meta();
     const rows = await this.opts.store.list<RangeRow>({
-      prefix: rangePrefix(meta.epoch, who.deviceId),
-      end: rangeKey(meta.epoch, who.deviceId, seq + 1),
+      prefix: rangePrefix(meta.epoch, device),
+      end: rangeKey(meta.epoch, device, seq + 1),
       reverse: true,
       limit: 1,
     });
@@ -1049,6 +1057,13 @@ export class LanHub {
     if (!range || range.to < seq || range.cursor > meta.head) return json(200, { batch: null });
     const row = await this.opts.store.get<BatchRow>(batchKey(meta.epoch, range.cursor));
     if (!row) return json(200, { batch: null });
+    if (target !== null) {
+      const scrubbed = new Set(row.sc ?? []);
+      const erased = await this.erasedRecord();
+      if (erasedIn(erased, device, row.f, row.to).some((sq) => !scrubbed.has(sq))) {
+        return json(200, { batch: null });
+      }
+    }
     const batch: PulledBatch = {
       cursor: formatCursor(meta.epoch, row.cursor),
       device: row.d,

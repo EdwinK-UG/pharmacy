@@ -1152,7 +1152,9 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
    the agreement.
 5. The phone shows **Getting Titanium Family Medicare's data** with a count, then the sign-in
    screen with the pharmacy's people. Everyone uses their usual PIN. To leave the catch-up screen,
-   close DawaTill and reopen it later. It resumes the join and opens sign-in once the users arrive.
+   close DawaTill. Reopening resumes the join. If you scanned the wrong code, ask your DawaTill
+   administrator before clearing this browser's site data to cancel the join. Clearing site data
+   also deletes this browser's ledger, including any sales that have not synced.
 6. **On an iPhone**, add DawaTill to the Home Screen (Share → Add to Home Screen) and always open
    it from there. Opened in Safari, the iPhone deletes its data after 7 days without use,
    including sales not sent yet. Devices & sync shows this warning.

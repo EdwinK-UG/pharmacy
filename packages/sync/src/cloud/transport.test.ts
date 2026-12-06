@@ -1,5 +1,11 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index arrays they just filled */
-import { CommandBus, computeOpHash, OP_SCHEMA_VERSION } from '@dawa/core';
+import {
+  CommandBus,
+  computeOpHash,
+  OP_SCHEMA_VERSION,
+  patientScrubDigest,
+  scrubbedUpsertPayload,
+} from '@dawa/core';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import { createDeviceProof, generateDeviceKeyPair, type LicenceDevice } from '@dawa/licensing';
@@ -23,6 +29,9 @@ import {
 
 const devA = generateDeviceKeyPair();
 const devB = generateDeviceKeyPair();
+const devC = generateDeviceKeyPair();
+const devD = generateDeviceKeyPair();
+const testKeys = { 'till-A': devA, 'till-B': devB, 'till-C': devC, 'till-D': devD };
 const listed = (deviceId: string, pubKey: string): LicenceDevice => ({
   deviceId,
   pubKey,
@@ -31,7 +40,12 @@ const listed = (deviceId: string, pubKey: string): LicenceDevice => ({
 });
 const LICENCE = {
   licenceId: TEST_TENANT,
-  devices: [listed('till-A', devA.publicKeyHex), listed('till-B', devB.publicKeyHex)],
+  devices: [
+    listed('till-A', devA.publicKeyHex),
+    listed('till-B', devB.publicKeyHex),
+    listed('till-C', devC.publicKeyHex),
+    listed('till-D', devD.publicKeyHex),
+  ],
 };
 const LICENCE_JSON = JSON.stringify({ licenceId: TEST_TENANT, note: 'made-up licence file' });
 const SYNC_KEY = newSyncKey();
@@ -41,7 +55,7 @@ const c = (n: number) => `${E}:${String(n)}`;
 
 async function client(
   server: FakeSyncServer,
-  deviceId: 'till-A' | 'till-B',
+  deviceId: keyof typeof testKeys,
   over: {
     state?: ReturnType<typeof memoryStateStore>;
     webSocket?: (url: string) => WebSocketLike;
@@ -51,6 +65,8 @@ async function client(
     formerDevices?: CloudInit['formerDevices'];
     removedBounds?: CloudInit['removedBounds'];
     transport?: CloudSyncTransport;
+    hasHistoryBound?: CloudInit['hasHistoryBound'];
+    isScrubbed?: CloudInit['isScrubbed'];
     /** Sleeps resolve at once for the first N calls, then never (stops background loops). */
     sleepsAllowed?: number;
   } = {},
@@ -77,13 +93,15 @@ async function client(
       autoRetry: false,
       ...(over.webSocket ? { webSocket: over.webSocket } : {}),
     });
-  const keys = deviceId === 'till-A' ? devA : devB;
+  const keys = testKeys[deviceId];
   await t.init({
     syncKey: over.syncKey ?? SYNC_KEY,
     licenceJson: LICENCE_JSON,
     licence: over.licence ?? LICENCE,
     ...(over.formerDevices ? { formerDevices: over.formerDevices } : {}),
     ...(over.removedBounds ? { removedBounds: over.removedBounds } : {}),
+    ...(over.hasHistoryBound ? { hasHistoryBound: over.hasHistoryBound } : {}),
+    ...(over.isScrubbed ? { isScrubbed: over.isScrubbed } : {}),
     deviceId,
     signer: (purpose, bind) =>
       Promise.resolve(
@@ -398,25 +416,50 @@ describe('cloud transport against an in-memory server', () => {
     'history known only from a removal bound over %s',
     (route) => {
       const now = Date.UTC(2026, 11, 4, 19);
-      async function history() {
+      async function readerRelay(
+        server: FakeSyncServer,
+        options: NonNullable<Parameters<typeof client>[2]>,
+      ) {
+        const transport =
+          route === 'LAN'
+            ? await createLanTransport({
+                hubDeviceId: 'till-A',
+                licenceId: TEST_TENANT,
+                kid: (await deriveSyncKeys(SYNC_KEY, TEST_TENANT)).kid,
+                connection: {
+                  fetch: server.fetch,
+                  challenge: () => Promise.resolve('test-challenge'),
+                },
+                ...(options.state ? { historyState: options.state } : {}),
+              })
+            : undefined;
+        const { t } = await client(server, 'till-A', {
+          licence: withoutB,
+          ...options,
+          ...(transport ? { transport } : {}),
+        });
+        return route === 'LAN' ? lanOpRelay(t) : asOpRelay(t);
+      }
+
+      async function history(deviceId = 'till-B', count = 3) {
         const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
         try {
           await runLedgerMigrations(db);
-          const bus = await CommandBus.open(db, 'till-B', 'unenforced');
+          const bus = await CommandBus.open(db, deviceId, 'unenforced');
           return await Promise.all(
-            [1, 2, 3].map((n) =>
+            Array.from({ length: count }, (_, i) => i + 1).map((n) =>
               bus.dispatch(
                 {
                   type: 'product.upserted',
                   payload: {
-                    productId: `p-${String(n)}`,
+                    productId: `p-${deviceId}-${String(n)}`,
                     fields: { brandName: `Test ${String(n)}` },
                   },
                 },
                 {
                   tenantId: 'ten-local',
                   branchId: 'br-1',
-                  deviceId: 'till-B',
+                  deviceId,
                   actorUserId: 'user-1',
                   nowMs: now,
                 },
@@ -443,30 +486,15 @@ describe('cloud transport against an in-memory server', () => {
         await runLedgerMigrations(db);
         const readOps = async () =>
           (await db.selectFrom('ops').select('seq').orderBy('seq').execute()).map((r) => r.seq);
+        const state = memoryStateStore();
         return {
           db,
           readOps,
+          server,
           complete: () => writer.push(ops),
           async reader(lastHash = ops[2]!.hash) {
-            const transport =
-              route === 'LAN'
-                ? await createLanTransport({
-                    hubDeviceId: 'till-A',
-                    licenceId: TEST_TENANT,
-                    kid: (await deriveSyncKeys(SYNC_KEY, TEST_TENANT)).kid,
-                    connection: {
-                      fetch: server.fetch,
-                      challenge: () => Promise.resolve('test-challenge'),
-                    },
-                  })
-                : undefined;
-            const { t } = await client(server, 'till-A', {
-              licence: withoutB,
-              removedBounds: [removedB(lastHash)],
-              ...(transport ? { transport } : {}),
-            });
+            const relay = await readerRelay(server, { removedBounds: [removedB(lastHash)], state });
             const bus = await CommandBus.open(db, 'till-A', 'unenforced');
-            const relay = route === 'LAN' ? lanOpRelay(t) : asOpRelay(t);
             return new SyncEngine(db, bus, 'till-A', relay, { now: () => now });
           },
         };
@@ -521,7 +549,9 @@ describe('cloud transport against an in-memory server', () => {
         const f = await setup();
         try {
           const engine = await f.reader();
-          await expect(engine.syncOnce()).rejects.toMatchObject({ reason: { code: 'bad_batch' } });
+          expect(await engine.syncOnce()).toMatchObject({
+            blocked: { reason: 'removed_history_incomplete' },
+          });
           expect(await f.readOps()).toEqual([]);
           expect((await engine.position()).pullCursor).toBeNull();
         } finally {
@@ -533,19 +563,337 @@ describe('cloud transport against an in-memory server', () => {
         const f = await setup();
         try {
           const first = await f.reader();
-          await expect(first.syncOnce()).rejects.toBeInstanceOf(SyncBatchError);
+          expect(await first.syncOnce()).toMatchObject({
+            blocked: { reason: 'removed_history_incomplete' },
+          });
+          const requested = f.server.requests.length;
           const restarted = await f.reader();
           await f.complete();
           expect(await restarted.syncOnce()).toMatchObject({ inserted: 3 });
           expect(await restarted.syncOnce()).toMatchObject({ inserted: 0 });
           expect(await f.readOps()).toEqual([1, 2, 3]);
           expect((await restarted.position()).pullCursor).toBe(c(2));
+          const lookups = f.server.requests
+            .slice(requested)
+            .filter((r) => r.path.includes('/held?'));
+          expect(
+            lookups.map((r) => new URL(r.path, 'https://sync.test').searchParams.get('seq')),
+          ).toEqual(['3']);
         } finally {
           await f.db.destroy();
         }
       });
+
+      it.each(['terminal', 'self-vouched', 'vouched by a listed device'] as const)(
+        'refuses a %s erased placeholder in the removed history',
+        async (variant) => {
+          const server = new FakeSyncServer();
+          const a: ChainedSyncOp[] = await history();
+          const original = a[variant === 'terminal' ? 2 : 1]!;
+          const createdAt = new Date(now).toISOString();
+          const placeholder = {
+            ...original,
+            type: 'patient.upserted',
+            payload: scrubbedUpsertPayload('pat-test', createdAt),
+          };
+          a[original.seq - 1] = placeholder;
+          const erase = {
+            type: 'patient.erased',
+            payload: {
+              patientId: 'pat-test',
+              erasedAt: createdAt,
+              basis: 'patient_request',
+              scrubbedOps: { [original.id]: await patientScrubDigest('pat-test', createdAt) },
+            },
+          };
+          if (variant === 'self-vouched') {
+            const op = { ...a[2]!, ...erase };
+            a[2] = { ...op, hash: await computeOpHash(op) };
+          }
+          if (variant === 'vouched by a listed device') {
+            const op = { ...(await history('till-C', 1))[0]!, ...erase };
+            const writer = (await client(server, 'till-C')).t;
+            const hashed = { ...op, hash: await computeOpHash(op) };
+            await writer.pushOnce([hashed]);
+          }
+          const writer = (
+            await client(server, 'till-B', {
+              isScrubbed: (op) => op.id === placeholder.id,
+            })
+          ).t;
+          await writer.pushOnce(a);
+          const relay = await readerRelay(server, {
+            licence: {
+              ...withoutB,
+              devices: [...withoutB.devices, listed('till-C', devC.publicKeyHex)],
+            },
+            removedBounds: [removedB(a[2]!.hash)],
+          });
+          await expect(relay.pull(null, 30)).rejects.toMatchObject({
+            reason: { code: 'removed_history_unverifiable' },
+            before: variant === 'vouched by a listed device' ? c(1) : '0',
+          });
+        },
+      );
+
+      it('refuses a link-only placeholder even when its own contents hash to the supplied value', async () => {
+        const server = new FakeSyncServer();
+        const [first] = await chain('till-B', 1, 1);
+        const op = {
+          ...first!,
+          type: 'patient.upserted',
+          payload: scrubbedUpsertPayload('pat-test', undefined),
+        };
+        const hashed = { ...op, hash: await computeOpHash(op) };
+        await (await client(server, 'till-B')).t.pushOnce([hashed]);
+        const relay = await readerRelay(server, {
+          removedBounds: [{ ...removedB(hashed.hash), lastSeq: 1 }],
+        });
+        await expect(relay.pull(null, 30)).rejects.toMatchObject({
+          reason: { code: 'removed_history_unverifiable' },
+        });
+      });
+
+      it('checks the link between individually verified batches', async () => {
+        const server = new FakeSyncServer();
+        server.pageBatches = 1;
+        const writer = (await client(server, 'till-B')).t;
+        const prefix = await chain('till-B', 1, 1);
+        const suffix = await chain('till-B', 2, 2, '1'.repeat(64));
+        await writer.pushOnce(prefix);
+        // Fixtures from two independent stores, each with its own valid range.
+        const other = new FakeSyncServer();
+        other.heads.set('till-B', 1);
+        other.hashes.set('till-B', suffix[0]!.prevHash);
+        await (await client(other, 'till-B')).t.pushOnce(suffix);
+        server.batches.push({ ...other.batches[0]!, cursor: 2 });
+        const relay = await readerRelay(server, { removedBounds: [removedB(suffix[1]!.hash)] });
+        await expect(relay.pull(null, 30)).rejects.toMatchObject({
+          message: 'Removed device history breaks the hash chain',
+          before: '0',
+        });
+      });
+
+      it('recomputes the content hash of the terminal op during the first pass', async () => {
+        const server = new FakeSyncServer();
+        const delivery = new FakeSyncServer();
+        const ops = await chain('till-B', 1, 3);
+        const bound = removedB(ops[2]!.hash);
+        await (await client(delivery, 'till-B')).t.pushOnce(ops);
+        ops[2]!.payload = { productId: 'test', name: 'Updated test fixture' };
+        await (await client(server, 'till-B')).t.pushOnce(ops);
+        const index = server.fetch;
+        server.fetch = (request) =>
+          new URL(request.url).pathname.endsWith('/pull')
+            ? delivery.fetch(request)
+            : index(request);
+        const relay = await readerRelay(server, { removedBounds: [bound] });
+        await expect(relay.pull(null, 30)).rejects.toMatchObject({
+          message: 'Removed device history has an invalid content hash',
+        });
+      });
+
+      it.each(['different hash', 'different content'] as const)(
+        'rejects a delivery page with %s after verifying the indexed batches',
+        async (difference) => {
+          const indexed = new FakeSyncServer();
+          const delivery = new FakeSyncServer();
+          const ops = await chain('till-B', 1, 3);
+          await (await client(indexed, 'till-B')).t.pushOnce(ops);
+          const changed = { ...ops[0]!, payload: { name: 'Other test fixture' } };
+          if (difference === 'different hash') changed.hash = await computeOpHash(changed);
+          await (await client(delivery, 'till-B')).t.pushOnce([changed]);
+          const fetch = indexed.fetch;
+          indexed.fetch = (request) =>
+            new URL(request.url).pathname.endsWith('/pull')
+              ? delivery.fetch(request)
+              : fetch(request);
+          const relay = await readerRelay(indexed, { removedBounds: [removedB(ops[2]!.hash)] });
+          await expect(relay.pull(null, 30)).rejects.toMatchObject({
+            reason: { code: 'bad_batch' },
+            message:
+              difference === 'different hash'
+                ? 'Removed device history differs from the verified chain'
+                : 'Removed device history has an invalid content hash',
+          });
+        },
+      );
+
+      it('uses the exact local bound even when this relay stops short', async () => {
+        const server = new FakeSyncServer();
+        const ops = await chain('till-B', 1, 3);
+        await (await client(server, 'till-B')).t.pushOnce(ops.slice(0, 1));
+        const bound = removedB(ops[2]!.hash);
+        const relay = await readerRelay(server, {
+          removedBounds: [bound],
+          formerDevices: [listed('till-B', devB.publicKeyHex)],
+          hasHistoryBound: (device, seq, hash) =>
+            Promise.resolve(
+              device === bound.deviceId && seq === bound.lastSeq && hash === bound.lastHash,
+            ),
+        });
+        expect(await relay.pull(null, 30)).toMatchObject({ ops: ops.slice(0, 1), cursor: c(1) });
+        expect(server.requests.some((r) => r.path.includes('/held?'))).toBe(false);
+      });
+
+      it('checks two removals separately and delivers independent changes past an incomplete history', async () => {
+        const server = new FakeSyncServer();
+        server.pageBatches = 2;
+        const b = await history();
+        const cOps = await history('till-C');
+        const active = await history('till-D', 2);
+        const writerB = (await client(server, 'till-B')).t;
+        const writerC = (await client(server, 'till-C')).t;
+        const writerD = (await client(server, 'till-D')).t;
+        await writerB.pushOnce(b.slice(0, 1));
+        await writerC.pushOnce(cOps.slice(0, 1));
+        await writerD.pushOnce(active.slice(0, 1));
+        await writerC.pushOnce(cOps.slice(1));
+        await writerD.pushOnce(active.slice(1));
+        const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+        try {
+          await runLedgerMigrations(db);
+          const relay = await readerRelay(server, {
+            licence: {
+              ...withoutB,
+              devices: [...withoutB.devices, listed('till-D', devD.publicKeyHex)],
+            },
+            removedBounds: [
+              removedB(b[2]!.hash),
+              { ...removedB(cOps[2]!.hash), deviceId: 'till-C', pubKey: devC.publicKeyHex },
+            ],
+          });
+          const engine = new SyncEngine(
+            db,
+            await CommandBus.open(db, 'till-A', 'unenforced'),
+            'till-A',
+            relay,
+            { now: () => now },
+          );
+          expect(await engine.syncOnce()).toMatchObject({
+            inserted: 5,
+            blocked: { reason: 'removed_history_incomplete', deviceId: 'till-B' },
+          });
+          expect((await engine.position()).pullCursor).toBeNull();
+          await writerB.pushOnce(b.slice(1));
+          expect(await engine.syncOnce()).toMatchObject({ inserted: 3, blocked: null });
+          expect((await engine.position()).pullCursor).toBe(c(6));
+        } finally {
+          await db.destroy();
+        }
+      });
+
+      it('delivers a dependent change in relay order once the removed chain is verified', async () => {
+        const server = new FakeSyncServer();
+        server.pageBatches = 2;
+        const ops = await history();
+        const writer = (await client(server, 'till-B')).t;
+        await writer.pushOnce(ops.slice(0, 1));
+        const author = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+        const receiver = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+        try {
+          await runLedgerMigrations(author);
+          await runLedgerMigrations(receiver);
+          const bus = await CommandBus.open(author, 'till-D', 'unenforced');
+          await bus.ingestRemoteOps([ops[0]!], now);
+          const dependent = await bus.dispatch(
+            {
+              type: 'batch.received',
+              payload: {
+                productId: 'p-till-B-1',
+                batchId: 'received',
+                batchNo: 'TEST-1',
+                expiryDate: '2029-01-31',
+                costPerBaseUnit: 100,
+                receivedAt: new Date(now + 1_000).toISOString(),
+                qtyBase: 10,
+                movementId: 'movement',
+              },
+            },
+            {
+              tenantId: 'ten-local',
+              branchId: 'br-1',
+              deviceId: 'till-D',
+              actorUserId: 'user-1',
+              nowMs: now + 1_000,
+            },
+          );
+          await (await client(server, 'till-D')).t.pushOnce([dependent]);
+          await writer.pushOnce(ops.slice(1));
+          const relay = await readerRelay(server, {
+            licence: {
+              ...withoutB,
+              devices: [...withoutB.devices, listed('till-D', devD.publicKeyHex)],
+            },
+            removedBounds: [removedB(ops[2]!.hash)],
+          });
+          const engine = new SyncEngine(
+            receiver,
+            await CommandBus.open(receiver, 'till-A', 'unenforced'),
+            'till-A',
+            relay,
+            { now: () => now + 1_000 },
+          );
+          expect(await engine.syncOnce()).toMatchObject({ inserted: 4, blocked: null });
+          expect(await receiver.selectFrom('batches').select('id').execute()).toEqual([
+            { id: 'received' },
+          ]);
+        } finally {
+          await Promise.all([author.destroy(), receiver.destroy()]);
+        }
+      });
+
+      it('caps lookups per pull and resumes the first pass after a restart', async () => {
+        const server = new FakeSyncServer();
+        server.pageBatches = 2;
+        const state = memoryStateStore();
+        const ops = await chain('till-B', 1, 18);
+        const writer = (await client(server, 'till-B')).t;
+        for (const op of ops) await writer.pushOnce([op]);
+        const options = { removedBounds: [{ ...removedB(ops[17]!.hash), lastSeq: 18 }], state };
+        const relay = await readerRelay(server, options);
+        expect(await relay.pull(null, 30)).toMatchObject({
+          ops: [],
+          checkpoint: '0',
+          more: true,
+          historyIssue: { reason: 'removed_history_limit' },
+        });
+        const n = server.requests.length;
+        const restarted = await readerRelay(server, options);
+        expect(await restarted.pull(null, 30)).toMatchObject({
+          ops: ops.slice(0, 2),
+          cursor: c(2),
+          more: true,
+        });
+        const lookups = server.requests.slice(n).filter((r) => r.path.includes('/held?'));
+        expect(
+          lookups.map((r) => new URL(r.path, 'https://sync.test').searchParams.get('seq')),
+        ).toEqual(['17', '18']);
+      });
     },
   );
+
+  it('refuses an own overlap whose returned batch content does not match the hash', async () => {
+    const server = new FakeSyncServer();
+    const ops = await chain('till-A', 1, 3);
+    const stored = ops.map((op) => ({ ...op }));
+    stored[0]!.payload = { name: 'Other fixture content' };
+    await (await client(server, 'till-A')).t.pushOnce(stored);
+    const { t } = await client(server, 'till-A');
+    expect(await t.pushOnce(ops.slice(0, 1))).toMatchObject({ conflict: 'fork' });
+  });
+
+  it('checks the earlier batches before accepting an own overlap', async () => {
+    const server = new FakeSyncServer();
+    const ops = await chain('till-A', 1, 3);
+    const writer = (await client(server, 'till-A')).t;
+    await writer.pushOnce([
+      { ...ops[0]!, payload: { name: 'Earlier test fixture content' } } as ChainedSyncOp,
+    ]);
+    await writer.pushOnce(ops.slice(1));
+    const { t } = await client(server, 'till-A');
+    expect(await t.pushOnce(ops.slice(0, 2))).toMatchObject({ conflict: 'fork' });
+  });
 
   it('ignores signed beacons from a device no longer on the licence', async () => {
     const server = new FakeSyncServer();
