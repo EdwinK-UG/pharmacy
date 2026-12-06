@@ -13,6 +13,7 @@ import {
   signRemovalRequest,
   type RemovalAsk,
   verifyLicence,
+  type Licence,
   type LicenceDevice,
 } from '@dawa/licensing';
 import {
@@ -96,22 +97,24 @@ async function readOwnOps(deviceId: string, afterSeq: number, limit: number) {
 /**
  * Devices listed by any licence revision this ledger has installed (the `licence.installed` ops,
  * from every device) but not by the current one: a till removed since. Its batches were signed
- * while it was listed, so they must still verify (ADR-026). Each revision is checked against the
- * trusted keys again; one that does not verify adds nothing.
+ * while it was listed, so they must still verify (ADR-026). A key with a signed removal bound is
+ * considered previously known only if this device installed a revision listing it. Each revision
+ * is checked against the trusted keys again.
  */
 export async function formerDevicesFromLedger(
   db: Awaited<ReturnType<typeof getAppLedger>>['db'],
-  current: readonly LicenceDevice[],
-  licenceId: string,
+  current: Pick<Licence, 'devices' | 'licenceId' | 'removed'>,
+  deviceId: string,
   trustedKeys: readonly string[],
   allowTestLicence = __DAWA_TEST_MODE__,
 ): Promise<LicenceDevice[]> {
   const rows = await db
     .selectFrom('ops')
-    .select('payload')
+    .select(['device_id', 'payload'])
     .where('type', '=', 'licence.installed')
     .execute();
-  const listed = new Set(current.map((d) => `${d.deviceId}|${d.pubKey}`));
+  const listed = new Set(current.devices.map((d) => `${d.deviceId}|${d.pubKey}`));
+  const bounded = new Set(current.removed?.map((d) => `${d.deviceId}|${d.pubKey}`));
   const out = new Map<string, LicenceDevice>();
   for (const r of rows) {
     let json: string;
@@ -121,9 +124,10 @@ export async function formerDevicesFromLedger(
       continue;
     }
     const v = verifyLicence(json, trustedKeys, { allowTestLicence });
-    if (!v.ok || v.licence.licenceId !== licenceId) continue;
+    if (!v.ok || v.licence.licenceId !== current.licenceId) continue;
     for (const d of v.licence.devices) {
       const k = `${d.deviceId}|${d.pubKey}`;
+      if (r.device_id !== deviceId && bounded.has(k)) continue;
       if (!listed.has(k)) out.set(k, d);
     }
   }

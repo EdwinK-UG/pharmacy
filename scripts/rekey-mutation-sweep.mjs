@@ -27,6 +27,7 @@ const TENANT = 'apps/cloud-reader/src/sync/tenant.ts';
 const SERVICE = 'apps/web/src/sync/service.ts';
 const SYNC_KEY = 'apps/web/src/sync/sync-key.ts';
 const NOTICE = 'packages/licensing/src/removal-notice.ts';
+const CLOUD_RELAY = 'apps/web/src/sync/cloud-relay.ts';
 const JOIN_GUARD = 'apps/web/src/sync/join-guard.ts';
 
 /**
@@ -663,6 +664,12 @@ const JOIN_MUTATIONS = [
     '',
   ],
   [
+    'pull: keep the bound when an earlier licence came from another device',
+    CLOUD_RELAY,
+    'if (r.device_id !== deviceId && bounded.has(k)) continue;',
+    '',
+  ],
+  [
     'paste: apply the scanned link’s different-pharmacy check',
     SYNC_KEY,
     "return acceptJoinLink(join) ? 'accepted' : 'different_pharmacy';",
@@ -736,7 +743,7 @@ const testsPass = () =>
 const joinTestsPass = (file) =>
   ((file !== TRANSPORT && file !== ENGINE) ||
     run(process.execPath, [vitest, 'run', 'src/cloud/transport.test.ts'], 'packages/sync')) &&
-  (file !== SYNC_KEY ||
+  ((file !== SYNC_KEY && file !== CLOUD_RELAY) ||
     run(process.execPath, [vitest, 'run', 'src/sync/sync.test.ts'], 'apps/web')) &&
   (file !== JOIN_GUARD ||
     run(process.execPath, [vitest, 'run', 'src/sync/join-guard.test.ts'], 'apps/web'));

@@ -85,8 +85,8 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       const { formerDevicesFromLedger } = await import('./cloud-relay.js');
       const former = await formerDevicesFromLedger(
         handle.db,
-        licence.devices,
-        licence.licenceId,
+        licence,
+        handle.deviceId,
         handle.trustedKeys,
       );
       const relay = await factory({
@@ -132,8 +132,8 @@ export function SyncProvider({ children }: { children: ReactNode }) {
             // was removed (its old batches still verify): start again with that list.
             const now = await formerDevicesFromLedger(
               handle.db,
-              licence.devices,
-              licence.licenceId,
+              licence,
+              handle.deviceId,
               handle.trustedKeys,
             );
             if (now.length <= former.length) return false;

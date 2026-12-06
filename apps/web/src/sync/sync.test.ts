@@ -329,12 +329,41 @@ describe('devices of earlier licence revisions', () => {
       }
       const former = await formerDevicesFromLedger(
         db,
-        current.devices,
-        current.licenceId,
+        current,
+        pcDev.deviceId,
         [vendor.publicKeyHex],
         false,
       );
       expect(former.map((d) => d.deviceId)).toEqual(['dev-web-till0001']);
+      const newTill = dev('dev-web-new00001');
+      const bounded = lic.reissue(
+        current,
+        {
+          devices: [pcDev, newTill],
+          removed: [
+            {
+              deviceId: oldTill.deviceId,
+              pubKey: oldTill.pubKey,
+              lastSeq: 1,
+              lastHash: 'b'.repeat(64),
+              removedAt: '2026-12-03T08:00:00.000Z',
+            },
+          ],
+        },
+        vendor.secretKeyHex,
+        Date.UTC(2026, 11, 4),
+      );
+      const trusted = [vendor.publicKeyHex];
+      // The same ledger entry is local to the PC and synced history on a newly joined till.
+      expect(await formerDevicesFromLedger(db, bounded, pcDev.deviceId, trusted, false)).toEqual([
+        oldTill,
+      ]);
+      expect(await formerDevicesFromLedger(db, bounded, newTill.deviceId, trusted, false)).toEqual(
+        [],
+      );
+      expect(await formerDevicesFromLedger(db, current, newTill.deviceId, trusted, false)).toEqual([
+        oldTill,
+      ]);
     } finally {
       await db.destroy();
     }
