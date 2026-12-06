@@ -586,8 +586,13 @@ written even if the dialog was closed during the wait.
 **The removed device** gets 423 `device_removed` with the notice and, once it verifies, shows a
 full-screen "This device was removed" (or "…is retired") in place of the till, so it records no sale
 that would be lost; its ledger stays on it. The mark is kept for that key only, and the relay
-refuses that key for good: the device rejoins only set up afresh as a new device (a new key), which
-the screen says. **Retire** first sends everything (refused while changes wait, e.g. offline), so nothing is
+refuses that key for good: the device rejoins only set up afresh as a new device (a new key). The
+screen's **Set up as a new device** (typed confirmation) does that: at the next start, before the
+database opens, it wipes the ledger, the device key and id, the sync key, the licence copy, the
+local network hub's records and the mark (in the desktop app also the native ledger and hub files,
+`device_wipe`), clearing the "wipe pending" note last, so an interrupted wipe finishes at the next
+start and never leaves a half-joined device. The browser then waits for the pharmacy's code; the
+join takes a seat as usual (activation request, or the test licence on a TEST build). **Retire** first sends everything (refused while changes wait, e.g. offline), so nothing is
 lost.
 
 **The vendor follows**: the signed revision that drops the device carries the same bound (the

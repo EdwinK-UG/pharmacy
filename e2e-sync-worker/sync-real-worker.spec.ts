@@ -5,11 +5,22 @@
  * test licence; the PC adds it to the test licence once it claims the code and hands the revision
  * to the relay; the phone fetches it with "Get my licence". Then the owner removes the phone from the
  * PC as broken (ADR-026, "sync first, then remove"): the phone, back online, sends a change it made
- * offline and removes itself; it locks, and the PC re-signs the test licence without it.
+ * offline and removes itself; it locks, and the PC re-signs the test licence without it. Then the
+ * removed phone is set up as a new device: it wipes itself, scans a new code from the PC, joins
+ * with a new key and syncs again, while its old key stays refused by the relay.
  * Made-up data only.
  */
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { goTo } from '../e2e/nav-helpers.js';
+import { createDeviceProof } from '../packages/licensing/dist/index.js';
+import { issueTestLicenceForDevice } from '../packages/licensing/dist/test-issuer.js';
+import {
+  createCloudTransport,
+  memoryStateStore,
+  SyncHttpError,
+} from '../packages/sync/dist/index.js';
+
+const RELAY = 'http://127.0.0.1:8788';
 
 const OWNER = { name: 'Olivia Owner', pin: '1234', password: 'owner-pass-1' };
 
@@ -41,6 +52,43 @@ async function signIn(page: Page): Promise<void> {
   await page.getByTestId('login-pin').fill(OWNER.pin);
   await page.getByTestId('login-submit').click();
   await expect(page.getByTestId('session-user')).toHaveText(OWNER.name, { timeout: 30_000 });
+}
+
+/** Shows a new "add a device" code on the PC and returns its link (the old one was used). */
+async function addDeviceLink(pc: Page): Promise<string> {
+  await goTo(pc, 'nav-devices');
+  await pc.getByTestId('add-device').click();
+  await pc.getByText('Cannot scan? Show the link').click();
+  await expect(pc.getByTestId('add-device-link')).toHaveValue(/&k=.+&p=/, { timeout: 60_000 });
+  return pc.getByTestId('add-device-link').inputValue();
+}
+
+/** The phone opens the link (as the camera would) and joins: licence, agreement, sign-in. */
+async function joinByLink(pc: Page, phone: Page, link: string): Promise<void> {
+  await phone.goto(link.replace(/^https?:\/\/[^/]+/, ''));
+  await expect(phone.getByTestId('join-banner')).toBeVisible({ timeout: 30_000 });
+  // The PC sees the claim, adds the phone to the test licence (so the dialog says it is on the
+  // licence) and hands the revision to the relay.
+  await expect(pc.getByTestId('add-device-added')).toBeVisible({ timeout: 60_000 });
+  // The phone fetches the new revision, which lists it (the PC may take a moment to post it).
+  await expect
+    .poll(
+      async () => {
+        // Once the licence is in, the button is gone (the agreement screen shows).
+        if (await phone.getByTestId('join-get-licence').isVisible()) {
+          await phone.getByTestId('join-get-licence').click();
+        }
+        return phone.getByTestId('eula-agree').isVisible();
+      },
+      { timeout: 60_000, intervals: [1_000, 2_000] },
+    )
+    .toBe(true);
+  await phone.getByTestId('eula-agree').check();
+  await phone.getByTestId('eula-name').fill(OWNER.name);
+  await phone.getByTestId('eula-accept').click();
+  // It downloads the pharmacy and offers sign-in with the PC's owner (no first-run setup).
+  await expect(phone.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 120_000 });
+  await signIn(phone);
 }
 
 /** Presses Sync now until the status says Synced (the other side may still be uploading). */
@@ -75,42 +123,13 @@ test('a PC and a phone join and sync through the real relay Worker (staging path
   });
 
   // Add a device: the code registers a pairing token with the real Worker.
-  await goTo(pc, 'nav-devices');
-  await pc.getByTestId('add-device').click();
-  await pc.getByText('Cannot scan? Show the link').click();
-  await expect(pc.getByTestId('add-device-link')).toHaveValue(/&k=.+&p=/, { timeout: 60_000 });
-  const link = await pc.getByTestId('add-device-link').inputValue();
+  const link = await addDeviceLink(pc);
 
   // --- The phone opens the link (a fresh TEST build: no test licence of its own). ---
   const phoneCtx = await browser.newContext({ viewport: { width: 412, height: 915 } });
   await cheapHashes(phoneCtx);
   const phone = await phoneCtx.newPage();
-  await phone.goto(link.replace(/^https?:\/\/[^/]+/, ''));
-  await expect(phone.getByTestId('join-banner')).toBeVisible({ timeout: 30_000 });
-
-  // The PC sees the claim, adds the phone to the test licence (so the dialog says it is on the
-  // licence) and hands the revision to the relay.
-  await expect(pc.getByTestId('add-device-added')).toBeVisible({ timeout: 60_000 });
-  // The phone fetches the new revision, which lists it (the PC may take a moment to post it).
-  await expect
-    .poll(
-      async () => {
-        // Once the licence is in, the button is gone (the agreement screen shows).
-        if (await phone.getByTestId('join-get-licence').isVisible()) {
-          await phone.getByTestId('join-get-licence').click();
-        }
-        return phone.getByTestId('eula-agree').isVisible();
-      },
-      { timeout: 60_000, intervals: [1_000, 2_000] },
-    )
-    .toBe(true);
-  await phone.getByTestId('eula-agree').check();
-  await phone.getByTestId('eula-name').fill(OWNER.name);
-  await phone.getByTestId('eula-accept').click();
-
-  // It downloads the pharmacy and offers sign-in with the PC's owner (no first-run setup).
-  await expect(phone.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 120_000 });
-  await signIn(phone);
+  await joinByLink(pc, phone, link);
   await phone.getByTestId('nav-products').click();
   await expect(phone.getByTestId('catalogue-list')).toContainText('Panadol', { timeout: 30_000 });
 
@@ -220,6 +239,111 @@ test('a PC and a phone join and sync through the real relay Worker (staging path
   await syncUntil(pc, async () =>
     /Synced/.test((await pc.getByTestId('sync-status-text').textContent()) ?? ''),
   );
+
+  // --- The removed phone is set up as a new device and joins again with the pharmacy's code. ---
+  const old = await phone.evaluate(() => ({
+    keys: JSON.parse(localStorage.getItem('dawa.device.key.v1') ?? 'null') as {
+      secretKeyHex: string;
+      publicKeyHex: string;
+    } | null,
+    deviceId: localStorage.getItem('dawa.deviceId'),
+    sync: JSON.parse(localStorage.getItem('dawa.sync.v1') ?? 'null') as {
+      key: string;
+      licenceId: string;
+    } | null,
+  }));
+  expect(old.keys && old.deviceId && old.sync).toBeTruthy();
+  await phone.getByTestId('fresh-start-open').click();
+  // Removed after sending everything: its sales are already on the PC.
+  await expect(phone.getByTestId('fresh-start-confirm')).toContainText(
+    'Its sales are already on the pharmacy',
+  );
+  await expect(phone.getByTestId('fresh-start-go')).toBeDisabled();
+  await phone.getByTestId('fresh-start-input').fill('reset');
+  await phone.getByTestId('fresh-start-go').click();
+  // Wiped: it waits for the pharmacy's code, with nothing of the old device left.
+  await expect(phone.getByTestId('await-join-screen')).toBeVisible({ timeout: 30_000 });
+  const after = await phone.evaluate(() => Object.keys(localStorage).sort());
+  expect(after).toEqual(['dawa.device.awaitJoin']);
+
+  // The PC shows a new code; the phone scans it and joins as a new device (a new seat on the test
+  // licence, added by the PC as the vendor would).
+  const again = await addDeviceLink(pc);
+  await joinByLink(pc, phone, again);
+  const fresh = await phone.evaluate(() => ({
+    pub: (
+      JSON.parse(localStorage.getItem('dawa.device.key.v1') ?? '{}') as { publicKeyHex?: string }
+    ).publicKeyHex,
+    deviceId: localStorage.getItem('dawa.deviceId'),
+  }));
+  expect(fresh.pub).toBeTruthy();
+  expect(fresh.pub).not.toBe(old.keys?.publicKeyHex);
+  expect(fresh.deviceId).not.toBe(old.deviceId);
+  await expect(phone.getByTestId('device-removed-screen')).toHaveCount(0);
+  // It has the pharmacy's data, the change it sent before it was removed included.
+  await phone.getByTestId('nav-products').click();
+  await expect(phone.getByTestId('catalogue-list')).toContainText('Sim Last Sale Syrup', {
+    timeout: 60_000,
+  });
+  // And it syncs: a change made on it now reaches the PC.
+  await phone.getByTestId('quick-add-product-btn').click();
+  await phone.getByTestId('qa-brand').fill('Sim New Device Drops');
+  await phone.getByTestId('qa-generic').selectOption('gen-paracetamol');
+  await phone.getByTestId('qa-strength').fill('5');
+  await phone.getByTestId('qa-price').fill('1500');
+  await phone.getByTestId('qa-submit').click();
+  await syncUntil(phone, async () =>
+    /Synced/.test((await phone.getByTestId('sync-status-text').textContent()) ?? ''),
+  );
+  await pc.getByTestId('add-device-close').click();
+  await syncUntil(pc, async () => {
+    await pc.getByTestId('nav-products').click();
+    return (
+      (await pc.getByTestId('catalogue-list').textContent())?.includes('Sim New Device Drops') ??
+      false
+    );
+  });
+  await goTo(pc, 'nav-devices');
+  await expect(pc.getByTestId('devices-view')).toContainText(/2 of \d+ seats/);
+
+  // The old key stays refused by the relay, even with a validly signed test licence that lists it
+  // again (the test key is public): the owner's removal notice holds for that key for good.
+  const keys = old.keys;
+  const deviceId = old.deviceId;
+  const sync = old.sync;
+  if (!keys || !deviceId || !sync) throw new Error('the old device was not read');
+  const relisted = issueTestLicenceForDevice(
+    { deviceId, pubKey: keys.publicKeyHex, fingerprintHash: '0'.repeat(64) },
+    Date.now(),
+  );
+  const transport = createCloudTransport({
+    baseUrl: RELAY,
+    state: memoryStateStore(),
+    autoRetry: false,
+  });
+  await transport.init({
+    syncKey: new Uint8Array(Buffer.from(sync.key, 'base64url')),
+    licenceJson: JSON.stringify(relisted),
+    licence: relisted,
+    deviceId,
+    signer: (purpose, bind) =>
+      Promise.resolve(
+        createDeviceProof({
+          deviceId,
+          secretKeyHex: keys.secretKeyHex,
+          licenceId: relisted.licenceId,
+          purpose,
+          nowMs: Date.now(),
+          bind,
+        }),
+      ),
+  });
+  const refused = await transport.heads().then(
+    () => null,
+    (e: unknown) => e,
+  );
+  expect(refused).toBeInstanceOf(SyncHttpError);
+  expect((refused as SyncHttpError).code).toBe('device_removed');
 
   await pcCtx.close();
   await phoneCtx.close();
