@@ -203,7 +203,11 @@ owner action and does not record an access per patient.
 - **The photo and its record are written in one transaction** (`recordPrescription`: the image row is
   inserted inside the op's own transaction, after the permission check and before the guards), so a
   refused or failed record leaves no photo behind. A start-up sweep (`sweepOrphanPrescriptionImages`)
-  removes any photo no prescription refers to (a crash, or an older build).
+  removes a photo nothing refers to (a crash, or an older build), and is deliberately hard to trigger
+  by mistake because a deleted photo cannot be rebuilt (it is not in the ledger): it never touches a
+  photo younger than a day; it also checks the `imageSha256` named by the `prescription.recorded`
+  **ops**, not only the projection; and it does nothing while the projection has fewer prescriptions
+  than the ledger has `prescription.recorded` ops (a failed or partial rebuild).
 - **The archive copy is smaller than what is read.** The cloud read uses the 1600 px image; the copy
   kept is shrunk to about 1200 px and stepped down (quality 0.8, 0.65, then 1000 px and 800 px) until
   it is at most about **380 KB** (`archive-copy.ts`). It is stored as **base64 TEXT**, not a BLOB,
@@ -235,12 +239,22 @@ provider's servers **[VALIDATE]: the DPPA cross-border basis (adequacy or the pa
 consent, s.19) and the provider's data-processing terms with counsel before the pilot uses it.**
 
 What each layer enforces, exactly (it is not all in one place, and the Worker cannot check consent):
-- **The client enforces consent before anything is uploaded.** `readPrescriptionInCloud` cannot be
-  called without a guard that reads the patient's cloud-reading consent **from the ledger** (and that
-  the record is not erased). It checks immediately before the photos are sent
+- **The client enforces consent before anything is uploaded.** The screens read through
+  `readPrescriptionForPatient`, which binds the check to the app's own ledger
+  (`readCloudReadingConsent`: the patient's cloud-reading consent, and that the record is not
+  erased). It has no parameter that can answer for the patient (only the photos, the licence
+  identity, the patient and the transport options), so a caller cannot pass its own check. The gate
+  itself lives in `readPrescriptionInCloud`, which only code inside `apps/web/src/reading/` may
+  import: a lint rule rejects importing it from anywhere else (by name, with or without the file
+  extension, as a namespace, with a dynamic `import()`) and rejects re-exporting the cloud client
+  (inside `reading/` too). Lint is a guard against mistakes, not a security boundary. It checks immediately before the photos are sent
   (`consent_required`: no network call is made) and again when the answer is back
   (`consent_withdrawn`: the answer is dropped and the form opens empty, as manual entry, with a
-  notice). Tests: no request without consent; withdrawal while the read runs.
+  notice). Tests: no request without consent; withdrawal while the read runs. If consent is withdrawn
+  **after** the read arrived but before Confirm, the command layer refuses the cloud-sourced record
+  and the screen offers **Keep as manual entry**: what was read is cleared, the photos stay beside
+  the form, and the pharmacist types it. Tests: the refusal keeps its `cloud_consent_required` code through the
+  bus (core), "keep as manual" leaves no read data (unit), and the whole sequence runs in the browser.
 - **The command bus only stops a cloud-sourced record without consent.** It refuses
   `prescription.recorded` with `source: cloud` for a patient without the consent (or with no
   patient). `source` is **self-declared by the client**, not proof: it is derived from the read
@@ -295,7 +309,10 @@ fully dispensed, repeats with interval). **Indelible, signed and "not already di
 pharmacist's own ticks**: the reader never ticks them (it only hints that it saw a signature), and
 the software cannot know a paper was supplied elsewhere. Before Confirm the screen looks for a
 prescription this patient already has with the **same date and prescriber or the same medicines** and
-shows "possible duplicate: supplied n of m". If the name read from the prescription shares no word
+shows "possible duplicate: supplied n of m". "Same medicines" tolerates spelling variants
+(letters and digits only; at most one edit, only for names of 7 or more letters, the first three letters and the
+last letter the same, short names and names with a digit exact; so Amoxicillin and Ampicillin,
+Prednisone and Prednisolone, Nifedipine and Nimodipine are different medicines), advice only. If the name read from the prescription shares no word
 with the selected patient, an amber warning says so. The checklist **advises and never blocks**
 (PLAN §3.1 principle 6: every regulatory rule is an owner setting, off by default); saving needs only
 one medicine. Nothing is saved before **Confirm**. On Confirm the photo and the prescription are
