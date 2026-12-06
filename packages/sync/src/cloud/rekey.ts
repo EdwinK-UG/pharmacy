@@ -262,6 +262,11 @@ export async function verifyRekey(
     removed: RemovedCheck;
     /** This message becomes the newest: a removed recipient is refused here (the relay's check). */
     tip?: boolean;
+    /**
+     * Whether the signer of a carried notice counts as removed (its notices are then ignored);
+     * `removed` when not given. A chain judges it by its own order (`verifyRekeyChain`).
+     */
+    signerGone?: RemovedCheck;
   },
 ): Promise<RekeyCheck> {
   const m = shape(input);
@@ -280,7 +285,8 @@ export async function verifyRekey(
     await bindOf(body),
   );
   if (!proof.ok || proof.deviceId !== m.by) return { ok: false, reason: 'bad_signature' };
-  const noticed = carriedRemovals(m, ctx);
+  const ignored = new Set<string>();
+  const noticed = carriedRemovals(m, ctx, undefined, ctx.signerGone ?? ctx.removed, ignored);
   if (noticed === null) return { ok: false, reason: 'bad_notice' };
   // The signer must not be removed at all: a removed key's handoff is never followed.
   if (noticed.has(`${signer.deviceId}|${signer.pubKey}`)) {
@@ -296,7 +302,9 @@ export async function verifyRekey(
   const at = Date.parse(m.at);
   if (at > ctx.nowMs + REKEY_MAX_AHEAD_MS) return { ok: false, reason: 'from_future' };
   if (ctx.nowMs - at > REKEY_MAX_AGE_MS) return { ok: false, reason: 'too_old' };
-  const known: RemovedCheck = (d, k) => noticed.has(`${d}|${k}`) || ctx.removed(d, k);
+  // A device whose carried notice was ignored (its signer removed) is not required either way.
+  const known: RemovedCheck = (d, k) =>
+    noticed.has(`${d}|${k}`) || ignored.has(`${d}|${k}`) || ctx.removed(d, k);
   const expected = rekeyRecipients(ctx.licence.devices, known, at);
   const got = new Set(m.to.map((r) => `${r.d}|${r.k}`));
   const listed = new Map(ctx.licence.devices.map((d) => [`${d.deviceId}|${d.pubKey}`, d]));
@@ -332,8 +340,16 @@ function carriedRemovals(
   m: RekeyMessage,
   ctx: { licence: { licenceId: string; devices: Devices }; nowMs: number },
   settled?: Set<string>,
+  /**
+   * Whether a signer of a carried notice is known to be removed (removal-notice hardening): its
+   * notices are ignored, and their devices go to `ignored` (neither required as recipients nor
+   * taken as removed here). Also when the same message carries that signer's own removal.
+   */
+  signerGone?: RemovedCheck,
+  ignored?: Set<string>,
 ): Set<string> | null {
   const noticed = new Set<string>();
+  const verified: RemovalNotice[] = [];
   for (const n of m.notices) {
     const v = verifyRemovalNotice(n, ctx.licence);
     if (!v.ok) {
@@ -346,9 +362,25 @@ function carriedRemovals(
       }
       continue;
     }
-    // Dated more than a day ahead of this till: never supersedable, so not taken (#128 S7).
+    // Dated more than a day ahead of this till: never supersedable, so not taken (#128 review S7).
     if (Date.parse(v.notice.at) > ctx.nowMs + REKEY_MAX_AHEAD_MS) return null;
-    noticed.add(`${v.notice.deviceId}|${v.notice.pubKey}`);
+    verified.push(v.notice);
+  }
+  const inMessage = new Set(verified.map((n) => `${n.deviceId}|${n.pubKey}`));
+  for (const n of verified) {
+    const key = `${n.deviceId}|${n.pubKey}`;
+    if (n.by !== n.deviceId) {
+      const signer = ctx.licence.devices.find((d) => d.deviceId === n.by);
+      const signerKey = signer ? `${signer.deviceId}|${signer.pubKey}` : '';
+      if (
+        signer &&
+        (inMessage.has(signerKey) || (signerGone?.(signer.deviceId, signer.pubKey) ?? false))
+      ) {
+        ignored?.add(key);
+        continue;
+      }
+    }
+    noticed.add(key);
   }
   return noticed;
 }
@@ -374,27 +406,84 @@ export async function verifyRekeyChain(
   list: readonly unknown[],
   ctx: Omit<Parameters<typeof verifyRekey>[1], 'tip'>,
 ): Promise<RekeyChainCheck> {
-  const messages: RekeyMessage[] = [];
-  const left = new Set(ctx.retiredKids);
-  let kid = ctx.currentKid;
-  let replays = 0;
-  for (const item of list) {
-    const v = await verifyRekey(item, { ...ctx, currentKid: kid, retiredKids: left });
-    if (!v.ok) {
-      if (v.reason === 'replay') {
-        replays += 1;
-        continue;
+  /**
+   * Walks the chain from this till's key id, judging the signers of carried notices with
+   * `gone(i)` for the i-th link followed. Returns the links followed, or why not.
+   */
+  const walk = async (
+    gone: (i: number) => RemovedCheck,
+  ): Promise<{ ok: true; messages: RekeyMessage[]; kid: string } | RekeyChainCheck> => {
+    const messages: RekeyMessage[] = [];
+    const left = new Set(ctx.retiredKids);
+    let kid = ctx.currentKid;
+    let replays = 0;
+    // Removals the links followed so far carried: a later link need not hand those devices the
+    // key (an earlier link of the chain removed them).
+    const sofar = new Set<string>();
+    for (const item of list) {
+      const i = messages.length;
+      const v = await verifyRekey(item, {
+        ...ctx,
+        currentKid: kid,
+        retiredKids: left,
+        removed: (d, k) => ctx.removed(d, k) || sofar.has(`${d}|${k}`),
+        signerGone: gone(i),
+      });
+      if (!v.ok) {
+        if (v.reason === 'replay') {
+          replays += 1;
+          continue;
+        }
+        return { ok: false, reason: v.reason };
       }
-      return { ok: false, reason: v.reason };
+      messages.push(v.message);
+      // Also those whose notice was ignored here: tolerated either way in the links after.
+      const ignored = new Set<string>();
+      for (const k of carriedRemovals(v.message, ctx, undefined, gone(i), ignored) ?? []) {
+        sofar.add(k);
+      }
+      for (const k of ignored) sofar.add(k);
+      left.add(kid);
+      kid = v.message.newKid;
     }
-    messages.push(v.message);
-    left.add(kid);
-    kid = v.message.newKid;
-  }
-  if (messages.length === 0) return { ok: false, reason: replays > 0 ? 'replay' : 'no_message' };
+    if (messages.length === 0) return { ok: false, reason: replays > 0 ? 'replay' : 'no_message' };
+    return { ok: true, messages, kid };
+  };
+  // A notice carried by link i and signed by a device this till knows was removed counts only
+  // when a LATER link of the chain carries that device's removal: by the chain's order it was
+  // signed before (removal-notice hardening). Which links are followed does not depend on that,
+  // so they are found first, trusting no such notice; then judged with the order.
+  // Every signer of a carried notice taken as removed: such notices are ignored, their devices
+  // tolerated either way, so no link is refused for them here.
+  const found = await walk(() => () => true);
+  if (!found.ok || !('kid' in found)) return found as RekeyChainCheck;
+  const removedIn = found.messages.map(
+    (m) => new Set(m.notices.map((n) => `${n.deviceId}|${n.pubKey}`)),
+  );
+  const signerKeyOf = (m: RekeyMessage) => {
+    const d = ctx.licence.devices.find((x) => x.deviceId === m.by);
+    return d ? `${d.deviceId}|${d.pubKey}` : null;
+  };
+  const gone =
+    (i: number): RemovedCheck =>
+    (d, k) => {
+      const key = `${d}|${k}`;
+      if (removedIn.slice(0, i).some((s) => s.has(key))) return true;
+      if (!ctx.removed(d, k)) return false;
+      // The chain's order shows only when the maker of link i held the notice: it counts when
+      // that maker is not a device known to be removed (so not the notice's own signer either),
+      // and a later link carries the signer's removal (#135 review M1).
+      const maker = signerKeyOf(found.messages[i] as RekeyMessage);
+      const [md, mk] = maker === null ? ['', ''] : maker.split('|');
+      const honestMaker = maker !== null && !ctx.removed(md as string, mk as string);
+      return !(honestMaker && removedIn.slice(i + 1).some((s) => s.has(key)));
+    };
+  const judged = await walk(gone);
+  if (!judged.ok || !('kid' in judged)) return judged as RekeyChainCheck;
+  const { messages, kid } = judged;
   // Every removal this till knows of: its own (notices, bounds) and the chain's, settled or not.
   const everCarried = new Set<string>();
-  for (const m of messages) {
+  for (const [index, m] of messages.entries()) {
     // A link signed by a device whose removal an EARLIER link of the chain carries: the device
     // signed it after the chain says it was removed (#128 review N18). By the chain's own order,
     // with no clock: a device that rekeyed and was removed later (its notice in a later link)
@@ -403,7 +492,7 @@ export async function verifyRekeyChain(
     if (signer && everCarried.has(`${signer.deviceId}|${signer.pubKey}`)) {
       return { ok: false, reason: 'signer_removed' };
     }
-    for (const k of carriedRemovals(m, ctx, everCarried) ?? []) everCarried.add(k);
+    for (const k of carriedRemovals(m, ctx, everCarried, gone(index)) ?? []) everCarried.add(k);
   }
   const tip = messages[messages.length - 1] as RekeyMessage;
   // The final key was made by a device known to be removed (this till's notices and bounds, or
@@ -415,6 +504,20 @@ export async function verifyRekeyChain(
       ctx.removed(tipSigner.deviceId, tipSigner.pubKey))
   ) {
     return { ok: false, reason: 'signer_removed' };
+  }
+  // A device whose removal the final link carries but this till ignored (its signer removed) is
+  // not left out by it: only earlier links may (#135 review S2).
+  const tipIgnored = new Set<string>();
+  carriedRemovals(tip, ctx, undefined, gone(messages.length - 1), tipIgnored);
+  const tipTo = new Set(tip.to.map((r) => `${r.d}|${r.k}`));
+  const stillKnown: RemovedCheck = (d, k) => everCarried.has(`${d}|${k}`) || ctx.removed(d, k);
+  if (
+    rekeyRecipients(ctx.licence.devices, stillKnown, Date.parse(tip.at)).some((d) => {
+      const key = `${d.deviceId}|${d.pubKey}`;
+      return tipIgnored.has(key) && !tipTo.has(key);
+    })
+  ) {
+    return { ok: false, reason: 'coverage' };
   }
   if (tip.to.some((r) => everCarried.has(`${r.d}|${r.k}`) || ctx.removed(r.d, r.k))) {
     return { ok: false, reason: 'chain_incomplete', tipKid: kid };

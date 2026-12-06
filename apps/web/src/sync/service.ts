@@ -114,7 +114,8 @@ export interface LiveRelay extends OpRelay {
     reason: RemovalReason,
     /** `own`: retiring, this device's own head; `localView`: what this ledger holds of it. */
     heads?: { own?: ChainHead; localView?: ChainHead | null },
-    wait?: { waitFrom: string; until: number },
+    /** A newer device after its 24-hour request: the relay's stamp, the end, the signed request. */
+    wait?: { waitFrom: string; until: number; request?: unknown },
   ): Promise<RemovalNotice>;
   /** The owners' removal notices this till has verified. */
   removalNotices?(): RemovalNotice[];
@@ -125,6 +126,8 @@ export interface LiveRelay extends OpRelay {
     until: number,
     /** A newer device after its 24-hour request: the relay's stamp of it. */
     waitFrom?: string,
+    /** ...and its signed request (the ask carries it, removal-notice hardening). */
+    request?: unknown,
   ): Promise<{ state: 'waiting'; until: number } | { state: 'removed'; notice: RemovalNotice }>;
   /** Where the removal of a device stands at the cloud. */
   removalStatus?(
@@ -734,9 +737,17 @@ export class SyncService {
     const key = this.ownKey();
     if (!signed || !key || input === undefined) return null;
     const v = verifyRemovalNotice(input, signed);
-    return v.ok && v.notice.deviceId === this.deps.deviceId && v.notice.pubKey === key
-      ? v.notice
-      : null;
+    if (!v.ok || v.notice.deviceId !== this.deps.deviceId || v.notice.pubKey !== key) return null;
+    // Signed by a device this one knows was removed: no proof (removal-notice hardening). A
+    // removed key can sign anything, and the relay that serves it is not trusted for order.
+    if (v.notice.by !== v.notice.deviceId) {
+      const signer = signed.devices.find((d) => d.deviceId === v.notice.by);
+      const removed = (this.deps.relay.removalNotices?.() ?? []).some(
+        (n) => n.deviceId === signer?.deviceId && n.pubKey === signer.pubKey,
+      );
+      if (removed) return null;
+    }
+    return v.notice;
   }
 
   /** Notices kept in the ledger, verified again against the licence (bounds for other keys). */
@@ -1154,7 +1165,13 @@ export class SyncService {
       try {
         if (r.reason !== 'lost' && relay.askToSend && relay.removalStatus) {
           if (st.askedUntil === undefined) {
-            const a = await relay.askToSend(target, r.reason, now + REMOVAL_GRACE_MS, r.waitFrom);
+            const a = await relay.askToSend(
+              target,
+              r.reason,
+              now + REMOVAL_GRACE_MS,
+              r.waitFrom,
+              r.request,
+            );
             if (a.state === 'waiting') this.finishing.set(key, { ...st, askedUntil: a.until });
             else {
               this.finishing.delete(key);
@@ -1178,7 +1195,7 @@ export class SyncService {
           target,
           r.reason,
           { localView },
-          { waitFrom: r.waitFrom, until: r.until },
+          { waitFrom: r.waitFrom, until: r.until, request: r.request },
         );
         this.finishing.delete(key);
         // The removed device still has the sync key: change it, as the owner does (#128 S8).

@@ -1178,6 +1178,11 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
   **When a phone or computer is lost, stolen or replaced**: ask the vendor to remove it from the
   licence, then change the pharmacy's sync key (rekey), so the old device's copy of the key no
   longer opens anything new. Re-add the devices you keep with a new code.
+- **"This removal does not carry the signed request its 24-hour wait began with…"** when a
+  newer device finishes removing an older one: the request was made by an app version from before
+  requests were signed (removal-notice hardening). Ask to remove the device again from the newer
+  device; the 24-hour wait starts again. (Cloud sync was not in production before this change, so
+  no pharmacy should see it.)
 - **Sync warning: Another device saw different changes in the cloud…** (or "The cloud served an
   older record…", or "The cloud has not sent this device changes…"): every till compares what it
   holds with what the others report, every 10 minutes. Selling goes on. Call support with the

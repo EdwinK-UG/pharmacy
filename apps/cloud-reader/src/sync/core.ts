@@ -322,6 +322,11 @@ interface RemovalRequestRow {
   by: string;
   reason: 'lost' | 'broken' | 'replaced';
   from: number;
+  /**
+   * The requesting device's signed request (JSON, removal-notice hardening): the finishing notice
+   * and the ask carry this very request.
+   */
+  request?: string;
   /** When a pull first carried the request to the target (its key). */
   shown?: number;
   /**
@@ -363,6 +368,8 @@ export interface RemovalRequest {
   seen: boolean;
   /** When the request lapses unless finished (ms). */
   expires: number;
+  /** The requesting device's signed request, to be carried by the notice (and an ask). */
+  request?: unknown;
 }
 
 export type RemovalState =
@@ -372,9 +379,15 @@ export type RemovalState =
 
 const sameRequest = (
   r: RemovalRequestRow,
-  n: { by: string; pubKey: string; waitFrom?: string },
+  n: { by: string; pubKey: string; waitFrom?: string; request?: unknown },
 ): boolean =>
-  r.by === n.by && r.pubKey === n.pubKey && new Date(r.from).toISOString() === n.waitFrom;
+  r.by === n.by &&
+  r.pubKey === n.pubKey &&
+  new Date(r.from).toISOString() === n.waitFrom &&
+  // The very request this relay took (removal-notice hardening).
+  r.request !== undefined &&
+  (JSON.parse(r.request) as { sig?: unknown }).sig ===
+    (n.request as { sig?: unknown } | undefined)?.sig;
 
 const requestOf = (deviceId: string, r: RemovalRequestRow): RemovalRequest => ({
   deviceId,
@@ -385,6 +398,7 @@ const requestOf = (deviceId: string, r: RemovalRequestRow): RemovalRequest => ({
   until: maturesAt(r),
   seen: r.seen !== undefined,
   expires: r.from + REMOVAL_REQUEST_TTL_MS,
+  ...(r.request !== undefined ? { request: JSON.parse(r.request) as unknown } : {}),
 });
 
 /** 423 with the signed notice: the till locks only once it has verified it (never on the code). */
@@ -1556,6 +1570,7 @@ export class TenantSyncCore {
       lastHash: string;
       by: string;
       waitFrom?: string;
+      request?: unknown;
     },
     json: string,
     listed: ReadonlyArray<{ deviceId: string; pubKey: string }>,
@@ -1649,6 +1664,8 @@ export class TenantSyncCore {
     by: string,
     reason: RemovalRequestRow['reason'],
     now: number,
+    /** The requesting device's signed request (JSON), verified by the caller. */
+    request: string,
   ): Promise<{ state: 'removed'; notice: string } | ({ state: 'requested' } & RemovalRequest)> {
     const x = await this.store.get<RemovalRow>(`X:${target.deviceId}`);
     if (x && x.pubKey === target.pubKey) return { state: 'removed', notice: x.json };
@@ -1657,9 +1674,10 @@ export class TenantSyncCore {
       !row ||
       row.pubKey !== target.pubKey ||
       row.by !== by ||
+      row.request === undefined ||
       now >= row.from + REMOVAL_REQUEST_TTL_MS
     ) {
-      row = { pubKey: target.pubKey, by, reason, from: now };
+      row = { pubKey: target.pubKey, by, reason, from: now, request };
       await this.store.put<RemovalRequestRow>(`W:${target.deviceId}`, row);
     }
     return { state: 'requested', ...requestOf(target.deviceId, row) };
@@ -1670,7 +1688,7 @@ export class TenantSyncCore {
    * ask the older one to send everything first (the owner's "sync first", ADR-026).
    */
   async maturedRequest(
-    target: { deviceId: string; pubKey: string; by: string; waitFrom: string },
+    target: { deviceId: string; pubKey: string; by: string; waitFrom: string; request?: unknown },
     now: number,
   ): Promise<boolean> {
     const req = await this.store.get<RemovalRequestRow>(`W:${target.deviceId}`);
@@ -1762,7 +1780,13 @@ export class TenantSyncCore {
     if (
       row.waitFrom !== undefined &&
       !(await this.maturedRequest(
-        { deviceId: device, pubKey: row.pubKey, by: row.by, waitFrom: row.waitFrom },
+        {
+          deviceId: device,
+          pubKey: row.pubKey,
+          by: row.by,
+          waitFrom: row.waitFrom,
+          request: (JSON.parse(row.json) as { request?: unknown }).request,
+        },
         now,
       ))
     ) {

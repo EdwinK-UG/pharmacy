@@ -492,6 +492,170 @@ describe('key handoff: a lying relay', () => {
   });
 });
 
+describe('removal notices signed by a device known to be removed (hardening)', () => {
+  /** The PC retires itself; a notice "by the PC" removing the tablet (a removed key can sign). */
+  const pcRetired = (at: number) =>
+    signRemovalNotice(
+      {
+        v: 1,
+        licenceId: TENANT,
+        deviceId: 'dev-1',
+        pubKey: device.publicKeyHex,
+        lastSeq: 0,
+        lastHash: '',
+        reason: 'retired',
+        by: 'dev-1',
+        at: new Date(at).toISOString(),
+      },
+      device.secretKeyHex,
+    );
+  const tabByPc = (at: number) =>
+    signRemovalNotice(
+      {
+        v: 1,
+        licenceId: TENANT,
+        deviceId: 'dev-3',
+        pubKey: device3.publicKeyHex,
+        lastSeq: 0,
+        lastHash: '',
+        reason: 'lost',
+        by: 'dev-1',
+        at: new Date(at).toISOString(),
+      },
+      device.secretKeyHex,
+    );
+  const held = (t: CloudSyncTransport) =>
+    t
+      .removalNotices()
+      .map((n) => n.deviceId)
+      .sort();
+
+  it('a notice by a device this till knows was removed is ignored, wherever the relay puts it', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const now = rig.clock.now;
+    const k0 = newSyncKey();
+    // Known before.
+    const a = await till(rig, 'dev-2', k0);
+    await a.t.applyRemovalNotices([pcRetired(now)]);
+    await a.t.applyRemovalNotices([tabByPc(now)]);
+    expect(held(a.t)).toEqual(['dev-1']);
+    expect(a.t.noticesSignedByRemoved).toBe(1);
+    // In the same page, before or after the removal: the relay's order proves nothing.
+    for (const page of [
+      [tabByPc(now), pcRetired(now)],
+      [pcRetired(now), tabByPc(now)],
+    ]) {
+      const b = await till(rig, 'dev-2', k0);
+      await b.t.applyRemovalNotices(page);
+      expect(held(b.t)).toEqual(['dev-1']);
+    }
+    // Held before the signer's removal was known: kept.
+    const c = await till(rig, 'dev-2', k0);
+    await c.t.applyRemovalNotices([tabByPc(now)]);
+    await c.t.applyRemovalNotices([pcRetired(now)]);
+    expect(held(c.t)).toEqual(['dev-1', 'dev-3']);
+  });
+
+  it('kept notices are judged in the order this till took them', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const now = rig.clock.now;
+    const k0 = newSyncKey();
+    const first = await till(rig, 'dev-2', k0, { notices: [tabByPc(now), pcRetired(now)] });
+    expect(held(first.t)).toEqual(['dev-1', 'dev-3']);
+    const after = await till(rig, 'dev-2', k0, { notices: [pcRetired(now), tabByPc(now)] });
+    expect(held(after.t)).toEqual(['dev-1']);
+  });
+});
+
+describe('a followed chain and notices of a removed signer (#135 review M1)', () => {
+  const lic4 = () => JSON.parse(LICENCE4) as Licence;
+  const notice = (by: Id, target: Id, at: number) =>
+    signRemovalNotice(
+      {
+        v: 1,
+        licenceId: TENANT,
+        deviceId: target,
+        pubKey: lic4().devices.find((d) => d.deviceId === target)!.pubKey,
+        lastSeq: 0,
+        lastHash: '',
+        reason: 'lost',
+        by,
+        at: new Date(at).toISOString(),
+      },
+      SECRETS[by]!,
+    );
+  const link = (by: Id, oldKid: string, notices: RemovalNotice[], at: number) =>
+    buildRekey({
+      licenceId: TENANT,
+      devices: lic4().devices,
+      by,
+      oldKid,
+      newKey: newSyncKey(),
+      nowMs: at,
+      notices,
+      removed: () => false,
+      signer: (purpose, bind) =>
+        Promise.resolve(
+          createDeviceProof({
+            deviceId: by,
+            secretKeyHex: SECRETS[by]!,
+            licenceId: TENANT,
+            purpose,
+            nowMs: at,
+            bind,
+          }),
+        ),
+    });
+  /** Till D (offline throughout) knows B was removed, then follows `chain` as served. */
+  async function follow(rig: SyncRig, k0: Uint8Array, chain: RekeyMessage[], bGone: RemovalNotice) {
+    const serve = lyingFetch(rig, (path, json) =>
+      path.endsWith('/rekey') ? { messages: chain } : json,
+    );
+    const d = await till(rig, 'dev-4', k0, { licence: LICENCE4, fetch: serve, notices: [bGone] });
+    const followed = await codeOf(d.t.followRekey());
+    return {
+      followed,
+      held: d.t
+        .removalNotices()
+        .map((n) => n.deviceId)
+        .sort(),
+      t: d.t,
+    };
+  }
+
+  it('B’s removal of C, carried by A before A removed B: D follows and takes it', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const now = rig.clock.now;
+    const k0 = newSyncKey();
+    const cByB = notice('dev-2', 'dev-3', now);
+    const bByA = notice('dev-1', 'dev-2', now + 60_000);
+    // A held B's removal of C and changed the key (L1); then A removed B and changed it (L2).
+    const l1 = await link('dev-1', await kidOf(k0), [cByB], now);
+    const l2 = await link('dev-1', l1.newKid, [cByB, bByA], now + 60_000);
+    const d = await follow(rig, k0, [l1, l2], bByA);
+    expect(d.followed).toBe('ok');
+    expect(d.held).toEqual(['dev-2', 'dev-3']);
+  });
+
+  it('B’s own link carrying B’s removal of C, after B was removed: D ignores it', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const now = rig.clock.now;
+    const k0 = newSyncKey();
+    const cByB = notice('dev-2', 'dev-3', now + 120_000);
+    const bByA = notice('dev-1', 'dev-2', now);
+    // A relay that checks nothing serves B's link (made after its removal), then A's.
+    const l1 = await link('dev-2', await kidOf(k0), [cByB], now + 120_000);
+    expect(l1.to.map((r) => r.d)).not.toContain('dev-3');
+    const l2 = await link('dev-1', l1.newKid, [bByA], now + 180_000);
+    expect(l2.to.map((r) => r.d)).toContain('dev-3');
+    const d = await follow(rig, k0, [l1, l2], bByA);
+    // D ends on A's key, and C is not bounded on B's word.
+    expect(d.followed).toBe('ok');
+    expect(d.t.kid).toBe(l2.newKid);
+    expect(d.held).toEqual(['dev-2']);
+  });
+});
+
 describe('key handoff: the relay keeps the key id and the message together', () => {
   it('refuses a key change without its handoff, or with one signed by another device', async () => {
     const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
@@ -1017,5 +1181,6 @@ describe('key handoff: more relay limits (#128 review S5, N7)', () => {
     }
     const state = rig.ns.states.get(`tenant:${TENANT}`)!;
     expect([...state.map.keys()].filter((k) => k.startsWith('K:'))).toHaveLength(16);
-  });
+    // Eighteen real key changes (each a compaction, signed and wrapped): about 5 s on a CI runner.
+  }, 30_000);
 });

@@ -12,6 +12,7 @@ import {
   removalCode,
   signRemovalAsk,
   signRemovalNotice,
+  signRemovalRequest,
   verifyLicence,
   verifyRemovalNotice,
   TEST_LICENCE_ID,
@@ -109,6 +110,21 @@ const boundError = (high: number) =>
   Object.assign(new Error('moved'), { code: 'removal_bound', high, highHash: h(high) });
 
 const DAY = 24 * 3600_000;
+/** The phone's signed request to remove the PC, made when the wait began. */
+const phoneRequest = (reason: 'lost' | 'broken' | 'replaced', at: string) =>
+  signRemovalRequest(
+    {
+      v: 1,
+      kind: 'request',
+      licenceId: licence.licenceId,
+      deviceId: pc.deviceId,
+      pubKey: pc.pubKey,
+      reason,
+      by: phone.deviceId,
+      at,
+    },
+    phoneKeys.secretKeyHex,
+  );
 const request = (
   by: string,
   until: number,
@@ -122,6 +138,7 @@ const request = (
   until,
   seen: true,
   expires: until - DAY + 30 * DAY,
+  request: phoneRequest(reason, new Date(until - DAY).toISOString()),
 });
 
 describe('sending the removal notice', () => {
@@ -181,7 +198,7 @@ describe('a device the owner removed', () => {
       ...(notice !== undefined ? { notice } : {}),
     });
   };
-  async function afterRefusal(notice?: unknown) {
+  async function afterRefusal(notice?: unknown, known: RemovalNotice[] = []) {
     const ph = await ledger(phone.deviceId);
     const marks: number[] = [];
     const off = onRemovedMark(() => marks.push(1));
@@ -192,7 +209,13 @@ describe('a device the owner removed', () => {
         deviceId: phone.deviceId,
         licenceId: licence.licenceId,
         signed: licence,
-        relay: { relayId: 'cloud:test', kind: 'cloud', push: refuse, pull: refuse },
+        relay: {
+          relayId: 'cloud:test',
+          kind: 'cloud',
+          push: refuse,
+          pull: refuse,
+          removalNotices: () => known,
+        },
         manual: true,
       });
       sync.start();
@@ -221,6 +244,29 @@ describe('a device the owner removed', () => {
       },
       secret,
     );
+
+  it('never locks on a notice signed by a device it knows was removed (hardening)', async () => {
+    const pcRetired = signRemovalNotice(
+      {
+        v: 1,
+        licenceId: licence.licenceId,
+        deviceId: pc.deviceId,
+        pubKey: pc.pubKey,
+        lastSeq: 0,
+        lastHash: '',
+        reason: 'retired',
+        by: pc.deviceId,
+        at: new Date(NOW).toISOString(),
+      },
+      pcKeys.secretKeyHex,
+    );
+    expect(await afterRefusal(removing(), [pcRetired])).toEqual({
+      message: UNPROVEN_REMOVAL_MESSAGE,
+      locked: false,
+    });
+    // The same notice while the PC is not known removed: it locks (as before).
+    expect((await afterRefusal(removing())).locked).toBe(true);
+  });
 
   it('locks only on a signed notice for its own key (M1)', async () => {
     expect(await afterRefusal(removing())).toEqual({
@@ -629,6 +675,7 @@ describe('sync first, then remove (the owner, ADR-026)', () => {
             by: phone.deviceId,
             at: new Date(NOW).toISOString(),
             until: new Date(NOW + 10 * 60_000).toISOString(),
+            ...('waitFrom' in over ? { request: phoneRequest('replaced', waitFrom) } : {}),
             ...over,
           },
           phoneKeys.secretKeyHex,
@@ -900,7 +947,7 @@ describe('a newer device removing an older one (24-hour wait)', () => {
       reason: 'broken',
       // This phone's clock is a minute slow: the notice is still dated at the end of the wait.
       now: () => NOW + DAY - 60_000,
-      wait: { waitFrom, until: NOW + DAY },
+      wait: { waitFrom, until: NOW + DAY, request: phoneRequest('broken', waitFrom) },
     });
     expect(sent).toBe(notice);
     expect(notice).toMatchObject({ waitFrom, at: new Date(NOW + DAY).toISOString() });
@@ -952,7 +999,11 @@ describe('a newer device removing an older one (24-hour wait)', () => {
         pcTarget,
         'lost',
         { localView: null },
-        { waitFrom: new Date(NOW).toISOString(), until: NOW + DAY },
+        {
+          waitFrom: new Date(NOW).toISOString(),
+          until: NOW + DAY,
+          request: phoneRequest('lost', new Date(NOW).toISOString()),
+        },
       );
     } finally {
       await r.done();
@@ -1048,12 +1099,13 @@ describe('a newer device removing an older one (24-hour wait)', () => {
     try {
       r.time.now = NOW + DAY;
       await r.sync.run();
-      // The ask carries the request's stamp; nothing is removed yet.
+      // The ask carries the request's stamp and its signed request; nothing is removed yet.
       expect(askToSend).toHaveBeenCalledWith(
         pcTarget,
         'replaced',
         NOW + DAY + 10 * 60_000,
         new Date(NOW).toISOString(),
+        phoneRequest('replaced', new Date(NOW).toISOString()),
       );
       expect(removeDevice).not.toHaveBeenCalled();
       // Within the grace window: only its status is asked.

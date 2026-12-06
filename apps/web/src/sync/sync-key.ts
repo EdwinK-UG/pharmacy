@@ -149,14 +149,25 @@ export function joinUrl(base: string, req: JoinRequest): string {
   });
   if (req.pairing) frag.set('p', req.pairing);
   if (req.removed && req.removed.length > 0) {
-    frag.set('r', req.removed.slice(0, MAX_JOIN_REMOVALS).join(','));
+    // Space-separated: a device id may hold any printable character but a space.
+    frag.set(
+      'r',
+      req.removed
+        .filter((x) => REMOVED_RE.test(x))
+        .slice(0, MAX_JOIN_REMOVALS)
+        .join(' '),
+    );
   }
   return `${base.replace(/\/+$/, '')}/?${JOIN_PARAM}#${frag.toString()}`;
 }
 
 const PAIRING_RE = /^[A-Za-z0-9_-]{16,64}$/;
-/** A removed device as a pairing code carries it: `deviceId|pubKey`. */
-const REMOVED_RE = /^[A-Za-z0-9_-]{1,100}\|[0-9a-f]{64}$/;
+/**
+ * A removed device as a pairing code carries it: `deviceId|pubKey`, the device id in the full
+ * alphabet the relay takes (`DEVICE_ID_RE`: any printable character but a space, `|` included:
+ * the key at the end anchors it).
+ */
+const REMOVED_RE = /^[\x21-\x7e]{1,100}\|[0-9a-f]{64}$/;
 /** At most this many in a code (the same bound as the transport's). */
 const MAX_JOIN_REMOVALS = 16;
 
@@ -173,7 +184,7 @@ export function parseJoin(search: string, hash: string): JoinRequest | null {
   if (!isValidKey(key)) return null;
   const pairing = frag.get('p') ?? '';
   const removed = (frag.get('r') ?? '')
-    .split(',')
+    .split(' ')
     .filter((x) => REMOVED_RE.test(x))
     .slice(0, MAX_JOIN_REMOVALS);
   return {

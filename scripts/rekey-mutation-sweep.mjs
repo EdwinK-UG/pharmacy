@@ -25,6 +25,7 @@ const CORE = 'apps/cloud-reader/src/sync/core.ts';
 const TENANT = 'apps/cloud-reader/src/sync/tenant.ts';
 const SERVICE = 'apps/web/src/sync/service.ts';
 const SYNC_KEY = 'apps/web/src/sync/sync-key.ts';
+const NOTICE = 'packages/licensing/src/removal-notice.ts';
 
 /**
  * [name, file, exact text, replacement]. Left out as equivalent (no behaviour changes, so no test
@@ -180,7 +181,7 @@ const MUTATIONS = [
   [
     'transport: a notice far ahead is not taken (S7)',
     TRANSPORT,
-    'if (Date.parse(v.notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) {',
+    'if (Date.parse(notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) {',
     'if (false) {',
   ],
   [
@@ -211,14 +212,14 @@ const MUTATIONS = [
   [
     'carried notices count as removals',
     REKEY,
-    'const known: RemovedCheck = (d, k) => noticed.has(`${d}|${k}`) || ctx.removed(d, k);',
-    'const known: RemovedCheck = (d, k) => ctx.removed(d, k);',
+    'noticed.has(`${d}|${k}`) || ignored.has(`${d}|${k}`) || ctx.removed(d, k);',
+    'ignored.has(`${d}|${k}`) || ctx.removed(d, k);',
   ],
   [
     "till's own removals count",
     REKEY,
-    'const known: RemovedCheck = (d, k) => noticed.has(`${d}|${k}`) || ctx.removed(d, k);',
-    'const known: RemovedCheck = (d, k) => noticed.has(`${d}|${k}`);',
+    'noticed.has(`${d}|${k}`) || ignored.has(`${d}|${k}`) || ctx.removed(d, k);',
+    'noticed.has(`${d}|${k}`) || ignored.has(`${d}|${k}`);',
   ],
   [
     'coverage: every expected device (nobody locked out)',
@@ -259,7 +260,7 @@ const MUTATIONS = [
   [
     'chain: removals carried anywhere in it count',
     REKEY,
-    'for (const k of carriedRemovals(m, ctx, everCarried) ?? []) everCarried.add(k);',
+    'for (const k of carriedRemovals(m, ctx, everCarried, gone(index)) ?? []) everCarried.add(k);',
     '',
   ],
   [
@@ -527,14 +528,122 @@ const MUTATIONS = [
   [
     'app: a pairing code carries only removed devices (#131 review S4)',
     SYNC_KEY,
-    '    .filter((x) => REMOVED_RE.test(x))\n',
-    '',
+    "    .split(' ')\n    .filter((x) => REMOVED_RE.test(x))\n",
+    "    .split(' ')\n",
   ],
   [
     'app: a pairing code carries at most 16 (#131 review S4)',
     SYNC_KEY,
     '    .slice(0, MAX_JOIN_REMOVALS);',
     ';',
+  ],
+  // Removal-notice hardening: the signed request, and notices signed by a removed device.
+  ['request: by the device that removes', NOTICE, '    req.request.by !== by ||\n', ''],
+  ['request: for that device', NOTICE, '    req.request.deviceId !== target.deviceId ||\n', ''],
+  ['request: for that key', NOTICE, '    req.request.pubKey !== target.pubKey ||\n', ''],
+  ['request: for that reason', NOTICE, '    req.request.reason !== reason ||\n', ''],
+  [
+    'request: the stamp is no earlier than the request',
+    NOTICE,
+    'Date.parse(timing.waitFrom) < Date.parse(req.request.at) - REMOVAL_NOTICE_SKEW_MS',
+    'false',
+  ],
+  [
+    'request: signed by its device',
+    NOTICE,
+    'if (!verifyBytes(signer.pubKey, requestBytes(body), sigBytes)) {',
+    'if (false) {',
+  ],
+  [
+    'request: bound to the licence',
+    NOTICE,
+    "if (request.licenceId !== licence.licenceId) return { ok: false, reason: 'wrong_licence' };",
+    '',
+  ],
+  [
+    'relay: the notice carries the very request it holds',
+    CORE,
+    '  (JSON.parse(r.request) as { sig?: unknown }).sig ===\n    (n.request as { sig?: unknown } | undefined)?.sig;',
+    '  true;',
+  ],
+  [
+    'relay: a request only from the device that signed it',
+    TENANT,
+    'if (req.by !== device) {',
+    'if (false) {',
+  ],
+  [
+    'relay: a request dated by a right clock',
+    TENANT,
+    'if (Math.abs(Date.parse(req.at) - now) > REMOVAL_NOTICE_SKEW_MS) {',
+    'if (false) {',
+  ],
+  [
+    'transport: a notice by a removed signer is ignored',
+    TRANSPORT,
+    'if (!opts.held?.has(noticeId(notice)) && this.signerRemoved(notice, inList)) {',
+    'if (false) {',
+  ],
+  [
+    'transport: a removal anywhere in the page counts',
+    TRANSPORT,
+    ': new Set(verified.map((n) => `${n.deviceId}|${n.pubKey}`));',
+    ': new Set<string>();',
+  ],
+  [
+    'transport: kept notices in the order taken',
+    TRANSPORT,
+    'const inList = opts.ordered\n',
+    'const inList = false\n',
+  ],
+  [
+    'chain: a carried notice by a removed signer is ignored',
+    REKEY,
+    '(inMessage.has(signerKey) || (signerGone?.(signer.deviceId, signer.pubKey) ?? false))',
+    'inMessage.has(signerKey)',
+  ],
+  [
+    'chain: ... or one whose removal the same link carries',
+    REKEY,
+    '(inMessage.has(signerKey) || (signerGone?.(signer.deviceId, signer.pubKey) ?? false))',
+    '(signerGone?.(signer.deviceId, signer.pubKey) ?? false)',
+  ],
+  [
+    'chain: an earlier notice counts when a later link carries its signer removal',
+    REKEY,
+    'return !(honestMaker && removedIn.slice(i + 1).some((s) => s.has(key)));',
+    'return true;',
+  ],
+  [
+    'chain: a notice after an earlier link removed its signer is ignored',
+    REKEY,
+    'if (removedIn.slice(0, i).some((s) => s.has(key))) return true;',
+    '',
+  ],
+  [
+    'chain: a later link may leave out a device an earlier one removed',
+    REKEY,
+    'removed: (d, k) => ctx.removed(d, k) || sofar.has(`${d}|${k}`),',
+    'removed: ctx.removed,',
+  ],
+  ['app: never locks on a notice by a removed signer', SERVICE, 'if (removed) return null;', ''],
+  [
+    'chain: the final link may not leave out an ignored notice’s device',
+    REKEY,
+    'return tipIgnored.has(key) && !tipTo.has(key);',
+    'return false;',
+  ],
+  [
+    'chain: the order counts only a link by a device not known to be removed',
+    REKEY,
+    'const honestMaker = maker !== null && !ctx.removed(md as string, mk as string);',
+    'const honestMaker = maker !== null;',
+  ],
+  [
+    'transport: chain order only from a link by a device not known to be removed',
+    TRANSPORT,
+    'const honestMaker = maker !== undefined && !this.isRemovedKey(maker.deviceId, maker.pubKey);',
+    'const honestMaker = maker !== undefined;',
   ],
 ];
 
@@ -557,6 +666,7 @@ const run = (cmd, args, cwd) => {
 const build = (pkg) =>
   run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noCheck'], `packages/${pkg}`);
 const testsPass = () =>
+  run(process.execPath, [vitest, 'run', 'src/removal-notice.test.ts'], 'packages/licensing') &&
   run(process.execPath, [vitest, 'run', 'src/cloud/rekey.test.ts'], 'packages/sync') &&
   run(
     process.execPath,
@@ -566,6 +676,7 @@ const testsPass = () =>
       'src/sync/rekey-handoff.test.ts',
       'src/sync/vendor-queue.test.ts',
       'src/sync/lifecycle-followup.test.ts',
+      'src/sync/removal.test.ts',
     ],
     'apps/cloud-reader',
   ) &&
