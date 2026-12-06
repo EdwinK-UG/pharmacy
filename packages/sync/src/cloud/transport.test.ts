@@ -783,6 +783,28 @@ describe('cloud transport against an in-memory server', () => {
         }
       });
 
+      it('reports a missing removed history without pinning the cursor for other devices', async () => {
+        const server = new FakeSyncServer();
+        const active = await chain('till-D', 1, 2);
+        await (await client(server, 'till-D')).t.pushOnce(active);
+        const relay = await readerRelay(server, {
+          licence: {
+            ...withoutB,
+            devices: [...withoutB.devices, listed('till-D', devD.publicKeyHex)],
+          },
+          removedBounds: [removedB('f'.repeat(64))],
+          hasHistoryBound: () => Promise.resolve(false),
+        });
+        const page = await relay.pull(null, 30);
+        expect(page).toMatchObject({
+          ops: active,
+          cursor: c(1),
+          more: false,
+          historyIssue: { reason: 'removed_history_incomplete', deviceId: 'till-B' },
+        });
+        expect(page.checkpoint).toBeUndefined();
+      });
+
       it('delivers a dependent change in relay order once the removed chain is verified', async () => {
         const server = new FakeSyncServer();
         server.pageBatches = 2;

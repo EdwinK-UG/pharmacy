@@ -705,6 +705,12 @@ const JOIN_MUTATIONS = [
     '',
   ],
   [
+    'pull: report a removed device that supplied no history',
+    TRANSPORT,
+    'if (keepGoing && !page.more && !historyIssue && this.r.hasHistoryBound) {',
+    'if (false) {',
+  ],
+  [
     'pull: keep syncing when removed history is incomplete',
     ENGINE,
     'if (page.historyIssue) {',

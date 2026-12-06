@@ -1353,6 +1353,14 @@ export class CloudSyncTransport implements SyncTransport {
   // One completed proof stays warm across pages without accumulating every device’s history.
   private historyProofCache: { key: string; proof: HistoryProof } | undefined;
 
+  private incompleteHistory(deviceId: string): SyncBlock {
+    return this.historyIssue(
+      'removed_history_incomplete',
+      'The relay has not supplied all of a removed device’s changes up to its signed bound. Try again when its history is available.',
+      deviceId,
+    );
+  }
+
   /** First pass: use the relay's range index to read just this chain, retaining hashes only. */
   private async proveHistory(
     key: string,
@@ -1417,13 +1425,7 @@ export class CloudSyncTransport implements SyncTransport {
         throw err;
       }
       const { batch } = JSON.parse(new TextDecoder().decode(wire)) as { batch: PulledBatch | null };
-      if (!batch || batch.device !== deviceId) {
-        return this.historyIssue(
-          'removed_history_incomplete',
-          'The relay has not supplied all of a removed device’s changes up to its signed bound. Try again when its history is available.',
-          deviceId,
-        );
-      }
+      if (!batch || batch.device !== deviceId) return this.incompleteHistory(deviceId);
       if (batch.data.length > HISTORY_BATCH_BYTES) return limit();
       const opened = await openBatch(keys, fromB64u(batch.data), this.r.deviceKey);
       this.checkRemovalBounds(opened.ops);
@@ -1547,6 +1549,23 @@ export class CloudSyncTransport implements SyncTransport {
         batches.push(batch);
       }
       before = batch.cursor;
+    }
+    // No batch from a removed till can also mean its history stops at zero on this relay.
+    if (keepGoing && !page.more && !historyIssue && this.r.hasHistoryBound) {
+      for (const bound of bounds.values()) {
+        if (
+          bound.lastSeq === 0 ||
+          batches.some(
+            (b) =>
+              b.device === bound.deviceId &&
+              b.ops.some((op) => op.seq === bound.lastSeq && op.hash === bound.lastHash),
+          ) ||
+          (await this.r.hasHistoryBound(bound.deviceId, bound.lastSeq, bound.lastHash))
+        )
+          continue;
+        historyIssue = this.incompleteHistory(bound.deviceId);
+        break;
+      }
     }
     return {
       ...page,
