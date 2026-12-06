@@ -316,6 +316,8 @@ function httpRefusal(
 
 /** How often a till publishes and compares head beacons (ADR-026). */
 export const HEADS_EVERY_MS = 10 * 60_000;
+/** How often the Devices list's beacons are read from the relay, at most. */
+export const BEACONS_EVERY_MS = 60_000;
 
 /** The sync key changed and this device could not take the new one (ADR-026, key handoff). */
 export const KEY_CHANGED_MESSAGE =
@@ -427,11 +429,33 @@ export class SyncService {
   }
 
   /** One round now. Resolves when it is done; never throws. */
-  /** The tills' head beacons (see `LiveRelay.readBeacons`), or null when they cannot be read. */
+  /**
+   * The tills' head beacons (see `LiveRelay.readBeacons`), or null when they cannot be read. Read
+   * from the relay at most once a minute (one request per beacon): the Devices list asks after
+   * every round, and rounds can come every few seconds (the relay limits requests per minute).
+   */
   async beacons(): Promise<Array<{ deviceId: string; at: number; holds: string[] }> | null> {
     if (this.stopped || !this.deps.relay.readBeacons) return null;
+    const now = (this.deps.now ?? Date.now)();
+    if (this.beaconCache && now - this.beaconCache.at < BEACONS_EVERY_MS) {
+      return this.beaconCache.value;
+    }
+    this.beaconCache = { at: now, value: this.readingBeacons() };
+    return this.beaconCache.value;
+  }
+
+  private beaconCache: {
+    at: number;
+    value: Promise<Array<{ deviceId: string; at: number; holds: string[] }> | null>;
+  } | null = null;
+
+  private async readingBeacons(): Promise<Array<{
+    deviceId: string;
+    at: number;
+    holds: string[];
+  }> | null> {
     try {
-      return await this.deps.relay.readBeacons();
+      return (await this.deps.relay.readBeacons?.()) ?? null;
     } catch {
       return null;
     }

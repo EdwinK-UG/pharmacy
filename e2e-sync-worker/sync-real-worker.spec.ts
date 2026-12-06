@@ -313,7 +313,8 @@ test('a PC and a phone join and sync through the real relay Worker (staging path
         await pc.getByTestId('sync-now').click();
         return pc.getByTestId(`device-state-${fresh.deviceId ?? ''}`).textContent();
       },
-      { timeout: 60_000, intervals: [2_000] },
+      // The list reads the beacons at most once a minute.
+      { timeout: 150_000, intervals: [5_000] },
     )
     .toContain('Last change');
 

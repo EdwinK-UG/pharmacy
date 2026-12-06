@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import {
   describeSyncStatus,
   getSyncStatus,
+  BEACONS_EVERY_MS,
   HEADS_EVERY_MS,
   onRemoteChanges,
   REMOVED_DEVICE_MESSAGE,
@@ -643,6 +644,42 @@ describe('a contested barcode is refused in every form a scanner sends', () => {
     // Another code is not refused.
     expect(isContestedBarcode('6009900000024')).toBe(false);
     setContestedForTest([]);
+  });
+});
+
+describe("the Devices list's beacons", () => {
+  it('are read from the relay at most once a minute, however often the list asks', async () => {
+    const pc = await ledger('dev-web-pc000001');
+    try {
+      let now = 1_000_000;
+      let reads = 0;
+      const sync = new SyncService({
+        ...pc,
+        deviceId: 'dev-web-pc000001',
+        relay: {
+          relayId: 'cloud:test',
+          kind: 'cloud',
+          push: () => Promise.resolve({ acceptedSeq: 0 }),
+          pull: () => Promise.resolve({ ops: [], cursor: '0', more: false }),
+          readBeacons: () => {
+            reads++;
+            return Promise.resolve([{ deviceId: 'dev-web-ph000002', at: now, holds: [] }]);
+          },
+        },
+        manual: true,
+        now: () => now,
+      });
+      for (let i = 0; i < 20; i++) await sync.beacons();
+      expect(reads).toBe(1);
+      now += BEACONS_EVERY_MS - 1;
+      await sync.beacons();
+      expect(reads).toBe(1);
+      now += 1;
+      expect(await sync.beacons()).toEqual([{ deviceId: 'dev-web-ph000002', at: now, holds: [] }]);
+      expect(reads).toBe(2);
+    } finally {
+      await pc.db.destroy();
+    }
   });
 });
 
