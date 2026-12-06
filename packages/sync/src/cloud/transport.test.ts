@@ -529,6 +529,43 @@ describe('cloud transport against an in-memory server', () => {
         }
       });
 
+      it('commits a verified page as a unit when a later change on it cannot be admitted', async () => {
+        const server = new FakeSyncServer();
+        server.pageBatches = 2;
+        const ops = await history();
+        await (await client(server, 'till-B')).t.pushOnce(ops);
+        const [sample] = await history('till-D', 1);
+        const future = { ...sample!, schemaVersion: OP_SCHEMA_VERSION + 1 };
+        await (
+          await client(server, 'till-D')
+        ).t.pushOnce([{ ...future, hash: await computeOpHash(future) } as ChainedSyncOp]);
+        const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+        try {
+          await runLedgerMigrations(db);
+          const relay = await readerRelay(server, {
+            licence: {
+              ...withoutB,
+              devices: [...withoutB.devices, listed('till-D', devD.publicKeyHex)],
+            },
+            removedBounds: [removedB(ops[2]!.hash)],
+          });
+          const engine = new SyncEngine(
+            db,
+            await CommandBus.open(db, 'till-A', 'unenforced'),
+            'till-A',
+            relay,
+            { now: () => now },
+          );
+          expect(await engine.syncOnce()).toMatchObject({
+            inserted: 0,
+            blocked: { reason: 'update_app' },
+          });
+          expect((await engine.position()).pullCursor).toBeNull();
+        } finally {
+          await db.destroy();
+        }
+      });
+
       it('refuses all held batches when the hash at the bound differs', async () => {
         const f = await setup();
         try {
