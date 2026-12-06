@@ -306,10 +306,24 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   await phoneCtx.close();
 });
 
-test('the join link with a damaged key does nothing; the app starts as usual', async ({ page }) => {
-  await page.goto('/?join#l=lic_X&f=dev&n=Sim&k=short');
+test('a join link that lost its secret part says so; nothing is set up until the person chooses', async ({
+  page,
+}) => {
+  // Damaged key, and a link whose `#...` part was dropped on the way (some QR readers do).
+  for (const url of ['/?join#l=lic_X&f=dev&n=Sim&k=short', '/?join']) {
+    await page.goto(url);
+    await expect(page.getByTestId('join-link-incomplete')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('join-banner')).toHaveCount(0);
+    await expect(page.getByTestId('activation-screen')).toHaveCount(0);
+    expect(new URL(page.url()).search).toBe('');
+  }
+  // A pasted link that is still incomplete is refused, with nothing set up.
+  await page.getByTestId('join-link-paste').fill('https://example.invalid/?join#l=lic_X&k=short');
+  await page.getByTestId('join-link-paste-go').click();
+  await expect(page.getByRole('alert')).toContainText('not a complete link');
+  // On its own: the app starts as usual.
+  await page.getByTestId('join-link-alone').click();
   await expect(page.getByTestId('activation-screen')).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId('join-banner')).toHaveCount(0);
 });
 
 test('the PC cannot reach the cloud: the code says so, and the phone is told to paste the licence', async ({

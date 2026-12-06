@@ -18,6 +18,7 @@ import {
 } from './sync/fresh-start.js';
 import {
   consumeJoinLink,
+  joinLinkIncomplete,
   parseJoin,
   pendingJoin,
   eraseAndJoinPending,
@@ -93,12 +94,25 @@ if (blocked) {
   // below: the wipe clears local storage, and the join must survive it (and only this one: a join
   // left from before the wipe is not carried over).
   const scannedJoin = parseJoin(window.location.search, window.location.hash);
+  // A join link whose secret part was lost on the way (some QR readers and browsers drop the `#...`
+  // part): say so, before anything opens, rather than start as a device of its own.
+  const incompleteJoin = joinLinkIncomplete(window.location.search, window.location.hash);
+  if (incompleteJoin) window.history.replaceState(null, '', window.location.pathname || '/');
   // Opened from an "add a device" QR code (ADR-025 §6): keep the sync key on this device and take
   // it out of the address bar before anything else runs.
   consumeJoinLink(window.location, window.history);
   // Opened from the hub PC's QR code (ADR-027): keep where the hub is, out of the address bar.
   consumeLanLink(window.location, window.history);
   const start = async () => {
+    if (incompleteJoin) {
+      const { IncompleteJoinLink } = await import('./sync/JoinLinkScreens.js');
+      createRoot(rootEl).render(
+        <StrictMode>
+          <IncompleteJoinLink />
+        </StrictMode>,
+      );
+      return;
+    }
     // "Set up as a new device" (a removed or retired device, ADR-026): wipe everything this device
     // holds BEFORE anything opens the database. If it cannot finish, the note stays and NOTHING
     // opens: a database opened now could be a new empty one beside the old device's key, half of

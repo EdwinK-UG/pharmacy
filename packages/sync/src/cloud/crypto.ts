@@ -288,7 +288,9 @@ export async function sealBatch(
 /** Looks up a device's Ed25519 public key (current licence, plus earlier revisions the app kept). */
 export type DeviceKeyLookup = (deviceId: string) => string | undefined;
 
-export function deviceKeysFrom(...lists: readonly (readonly LicenceDevice[])[]): DeviceKeyLookup {
+export function deviceKeysFrom(
+  ...lists: readonly (readonly Pick<LicenceDevice, 'deviceId' | 'pubKey'>[])[]
+): DeviceKeyLookup {
   const m = new Map<string, string>();
   for (const list of lists) for (const d of list) m.set(d.deviceId, d.pubKey);
   return (id) => m.get(id);

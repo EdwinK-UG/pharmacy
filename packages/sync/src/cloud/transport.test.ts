@@ -357,6 +357,16 @@ describe('cloud transport against an in-memory server', () => {
     expect((await pullUntilRefused(await afterRemoval(formerB, []))).seen).toEqual([
       1, 2, 3, 4, 5, 6,
     ]);
+    // A till that joined AFTER the removal never installed a revision listing till-B: the
+    // current revision's bound alone gives its key, so its ops verify up to the bound, and no
+    // further (it used to stop at the first batch as an unknown device, so a device joining a
+    // pharmacy with a removed device got none of its history).
+    expect(
+      await pullUntilRefused(await afterRemoval([], [{ lastSeq: 3, lastHash }])),
+    ).toMatchObject({ refused: 'beyond_removal', before: c(1) });
+    expect(
+      await pullUntilRefused(await afterRemoval([], [{ lastSeq: 3, lastHash: 'f'.repeat(64) }])),
+    ).toEqual({ seen: [], refused: 'beyond_removal', before: '0' });
     // A key no revision ever listed: refused as an unknown device.
     expect((await pullUntilRefused(await afterRemoval([], []))).refused).toBe('unknown_device');
   });

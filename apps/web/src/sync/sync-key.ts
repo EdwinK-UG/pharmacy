@@ -197,6 +197,26 @@ export function parseJoin(search: string, hash: string): JoinRequest | null {
   };
 }
 
+/**
+ * A join link that arrived without a usable fragment (the key, licence and pairing code): `?join`
+ * is there but the rest was lost or damaged on the way (some QR readers and browsers drop or cut the
+ * `#...` part when they hand a link over). Such a page must not start as a device of its own (a
+ * TEST build would sign itself a licence and offer owner setup): it says the link is incomplete.
+ */
+export function joinLinkIncomplete(search: string, hash: string): boolean {
+  return new URLSearchParams(search).has(JOIN_PARAM) && parseJoin(search, hash) === null;
+}
+
+/** A pasted join link (the whole address as the PC shows it). Null when it is not a usable one. */
+export function parsePastedJoin(text: string): JoinRequest | null {
+  try {
+    const u = new URL(text.trim());
+    return parseJoin(u.search, u.hash);
+  } catch {
+    return null;
+  }
+}
+
 const REFUSAL_KEY = 'dawa.sync.joinRefused';
 const ERASE_JOIN_KEY = 'dawa.sync.eraseAndJoin';
 

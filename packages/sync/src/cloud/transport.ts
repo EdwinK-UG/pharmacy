@@ -495,7 +495,14 @@ export class CloudSyncTransport implements SyncTransport {
       licenceHeader: toB64u(new TextEncoder().encode(input.licenceJson)),
       deviceId: input.deviceId,
       signer: input.signer,
-      deviceKey: deviceKeysFrom(input.formerDevices ?? [], input.licence.devices),
+      // A removed device's key comes from the current revision's `removed` list too, with its
+      // signed bound (below): a device that joined after the removal never installed a revision
+      // that listed it, yet must verify its ops up to the bound, as every other till does.
+      deviceKey: deviceKeysFrom(
+        input.formerDevices ?? [],
+        input.removedBounds ?? [],
+        input.licence.devices,
+      ),
       bounds: new Map(),
       licenceBounds: new Map(
         (input.removedBounds ?? [])

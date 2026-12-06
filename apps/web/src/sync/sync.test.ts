@@ -18,7 +18,14 @@ import {
   type SyncStatus,
 } from './service.js';
 import { describeHeadFindings, heldBeyondRemoval, ledgerHeads } from './heads.js';
-import { isValidKey, joinUrl, newSyncKey, parseJoin } from './sync-key.js';
+import {
+  isValidKey,
+  joinLinkIncomplete,
+  joinUrl,
+  newSyncKey,
+  parseJoin,
+  parsePastedJoin,
+} from './sync-key.js';
 
 describe('join link', () => {
   it('carries the key only in the fragment and reads back exactly', () => {
@@ -963,5 +970,34 @@ describe('test builds: a failed hand-over to the relay is retried (review #108)'
     expect(
       (JSON.parse(posted[0] ?? '{}') as typeof current).devices.map((d) => d.deviceId),
     ).toContain('dev-web-ph000002');
+  });
+});
+
+describe('a join link that lost its secret part', () => {
+  const key = newSyncKey();
+  const url = joinUrl('https://app.dawatill.app/', {
+    key,
+    licenceId: 'lic_TEST01',
+    fromDevice: 'dev-web-pc01',
+    pharmacy: 'Sim Pharmacy',
+    pairing: 'Abcdefghijklmnop1234',
+  });
+  const u = new URL(url);
+
+  it('is incomplete when the fragment was dropped or cut, never when it is whole', () => {
+    expect(joinLinkIncomplete(u.search, u.hash)).toBe(false);
+    expect(joinLinkIncomplete(u.search, '')).toBe(true);
+    expect(joinLinkIncomplete(u.search, u.hash.slice(0, u.hash.indexOf('k=') + 6))).toBe(true);
+    expect(joinLinkIncomplete(u.search, '#l=lic_TEST01&k=short')).toBe(true);
+    // Not a join link at all: nothing to say.
+    expect(joinLinkIncomplete('', '')).toBe(false);
+    expect(joinLinkIncomplete('?spike=1', u.hash)).toBe(false);
+  });
+
+  it('a pasted whole link joins; a pasted incomplete one or other text does not', () => {
+    expect(parsePastedJoin(`  ${url}  `)).toEqual(parseJoin(u.search, u.hash));
+    expect(parsePastedJoin(`${u.origin}/?join`)).toBeNull();
+    expect(parsePastedJoin('not a link')).toBeNull();
+    expect(parsePastedJoin('')).toBeNull();
   });
 });
