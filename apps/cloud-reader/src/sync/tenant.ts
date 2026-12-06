@@ -27,6 +27,7 @@ import {
   mayRemoveDevice,
   verifyRemovalAsk,
   verifyRemovalNotice,
+  verifyRemovalRequest,
   type Licence,
 } from '@dawa/licensing';
 import { authenticate } from '../entitlement.js';
@@ -148,6 +149,8 @@ function removalRefusal(reason: string): string {
       return 'Use Retire this device on the device itself';
     case 'target_not_listed':
       return 'That device is not on this licence';
+    case 'no_request':
+      return 'This removal does not carry the signed request its 24-hour wait began with. Ask to remove the device again.';
     case 'superseded':
       return "That removal is dated before the device was added back. If it was not added back, check this device's date and time.";
     default:
@@ -360,12 +363,10 @@ export class TenantSync {
           ? SYNC_LIMITS.maxBlobBytes
           : op === 'pairing' || op === 'pairing/status' || op === 'compact/begin' || op === 'wipe'
             ? 256
-            : op === 'removal'
+            : // A notice, an ask or a request may carry the signed request a 24-hour wait began with.
+              op === 'removal' || op === 'removal/ask' || op === 'removal/request'
               ? 2048
-              : op === 'removal/ask' ||
-                  op === 'removal/status' ||
-                  op === 'removal/request' ||
-                  op === 'removal/cancel'
+              : op === 'removal/status' || op === 'removal/cancel'
                 ? 512
                 : op === 'compact/commit'
                   ? COMMIT_BODY_BYTES
@@ -503,7 +504,13 @@ export class TenantSync {
       if (
         v.ask.waitFrom !== undefined &&
         !(await core.maturedRequest(
-          { deviceId: v.ask.deviceId, pubKey: v.ask.pubKey, by: device, waitFrom: v.ask.waitFrom },
+          {
+            deviceId: v.ask.deviceId,
+            pubKey: v.ask.pubKey,
+            by: device,
+            waitFrom: v.ask.waitFrom,
+            request: v.ask.request,
+          },
           now,
         ))
       ) {
@@ -530,23 +537,30 @@ export class TenantSync {
     if (op === 'removal/request' && request.method === 'POST') {
       // A newer device asks to remove an older one (ADR-026): it may after 24 hours, unless the
       // older device (or any other) cancels. A device that may remove it at once is told so.
-      const req = jsonOf(body) as { deviceId?: unknown; pubKey?: unknown; reason?: unknown } | null;
-      const reason = req?.reason;
-      if (
-        !req ||
-        typeof req.deviceId !== 'string' ||
-        typeof req.pubKey !== 'string' ||
-        (reason !== 'lost' && reason !== 'broken' && reason !== 'replaced')
-      ) {
-        return refuse(400, 'invalid_request', 'Name the device and the reason');
+      // The request is signed by THIS device (after the owner PIN there) and bound to the licence
+      // (removal-notice hardening): the notice that finishes it carries it.
+      const sent = (jsonOf(body) as { request?: unknown } | null)?.request;
+      const signed = verifyRemovalRequest(sent, who.licence);
+      if (!signed.ok) return refuse(400, 'invalid_request', 'Not a signed removal request');
+      const req = signed.request;
+      if (req.by !== device) {
+        return refuse(403, 'removal_refused', 'A device sends only the requests it signed');
       }
+      if (Math.abs(Date.parse(req.at) - now) > REMOVAL_NOTICE_SKEW_MS) {
+        return refuse(
+          403,
+          'removal_refused',
+          "This device's clock is wrong. Set its date and time, then try again.",
+        );
+      }
+      const reason = req.reason;
       const target = { deviceId: req.deviceId, pubKey: req.pubKey };
       const may = mayRemoveDevice(who.licence, device, target, reason);
       if (may.ok) return refuse(409, 'removal_refused', 'No wait needed: remove it directly');
       if (may.reason !== 'signer_is_newer') {
         return refuse(403, 'removal_refused', removalRefusal(may.reason));
       }
-      const r = await core.requestRemoval(target, device, reason, now);
+      const r = await core.requestRemoval(target, device, reason, now, JSON.stringify(req));
       if (r.state === 'requested') this.tellRemoving(target.deviceId, now);
       return reply(
         200,
@@ -614,7 +628,7 @@ export class TenantSync {
     if (op.startsWith('compact/') && request.method === 'POST') {
       const id = url.searchParams.get('id') ?? '';
       if (op === 'compact/begin') {
-        const req = jsonOf(body) as { kid?: unknown } | null;
+        const req = jsonOf(body) as { kid?: unknown; check?: unknown } | null;
         if (!req || typeof req.kid !== 'string') {
           return refuse(400, 'invalid_request', 'The request is not valid');
         }
@@ -633,7 +647,9 @@ export class TenantSync {
             'A test licence cannot change its sync key. Pair again with a new key.',
           );
         }
-        const r = await core.beginCompaction(device, req.kid, now);
+        const check = req.check === true;
+        const r = await core.beginCompaction(device, req.kid, now, check);
+        if (r.ok && check) return reply(200, { check: true });
         return r.ok ? reply(200, { id: r.id, upTo: r.upTo }) : failure(r);
       }
       if (op === 'compact/part') {

@@ -263,7 +263,7 @@ plus 16 MB (capped at the 256 MB store); a pharmacy may upload **three such base
 compaction and two retries) and **begin 8 compactions a day, of which at most 3 rekeys**. For the
 reference pharmacy that is a base of at most about 99 MB and 297 MB a day: a first-time compaction
 and a rekey on the same day both fit. A base may hold only what the relay holds: devices in its
-heads, up to their heads. Past the budget the relay answers `429` (`rate_limited` for begins,
+heads, up to their heads. Past the budget the relay answers `429` (`daily_limit` for begins,
 `quota_exceeded` for parts) and the engine tries again the next day. Request counters are kept in the
 object's memory (they reset if the object is evicted; the daily upload count and the storage total
 are stored). Bodies are read as a stream and abandoned past the limit; a declared length over the
@@ -493,6 +493,42 @@ tills cannot see real time, so this rests on the relay, like the other availabil
 a stolen device that is **older** and online can cancel every request to remove it, and remove
 newer devices itself: only the vendor's licence revision removes it then.
 
+**Removal-notice hardening.** Two further checks on every till:
+
+- **The signed request.** A newer device's request is signed by that device (after the owner PIN
+  there), bound to the licence, and carries only the target's id and key, the reason, the
+  requesting device and its `at` (`signRemovalRequest`; no personal data). The relay takes it only
+  from the device that signed it, with `at` within five minutes of its clock, keeps it with the
+  request, and serves it with the pending requests. The notice that finishes the request, and an
+  ask after it, carry that signed request: `mayRemoveDevice` refuses a "newer removes older"
+  removal without one by the same device, for the same device, key and reason, whose `at` is no
+  later than the relay's stamp (`waitFrom`) plus five minutes (`no_request`); the relay also
+  requires the very request it holds. **What the tills can and cannot check** (#135 review S1,
+  N1): the request and the notice are signed by the same device, so its `at`, the notice's
+  `waitFrom` and `at` are all that device's word; a till checks that they are consistent and that
+  the request binds the licence, the device, its key and the reason, but it cannot verify the
+  24-hour wait. That rests on the relay (it stamps `waitFrom`, checks `at` against its clock, and
+  requires the request it stored), and for a device since removed on the rule above. Likewise a
+  request carries no nonce: that it was not cancelled is the relay's word too. A notice
+  without a request is refused: requests made by an earlier version are made again (the RUNBOOK
+  says so; cloud sync was not in production then).
+- **Notices signed by a removed device.** A removed key can sign anything, and the relay is not
+  trusted for order. A till ignores another device's removal signed by a device it knows was
+  removed (a notice it holds, a licence bound, a removal it signed), unless it held that notice
+  before it learned of the signer's removal. In a page the relay serves, a removal anywhere in
+  the page counts against its signer (the relay orders the page); the till's own kept notices are
+  judged in the order it took them. In a key handoff chain, such a notice counts when a **later**
+  link carries its signer's removal and the link carrying the notice was made by another device
+  that is not known to be removed (the chain's order shows when that maker held it; a link made by
+  the signer itself shows nothing, #135 review M1). An earlier link may then leave the device of
+  an ignored notice out or not; the final link may not leave it out (#135 review S2); a device never locks on a notice signed by a device it knows was removed. **The
+  trade-off** (chosen over recording every signed removal in the signer's own ledger, which would
+  order them for good but needs a new system op on every removal path): an honest removal made by
+  a device that was itself removed later, which a till first sees together with or after that
+  device's removal, is ignored there. Tills can then differ on it until the key change after a
+  removal (S8, its handoff carries the notices its maker holds) or the vendor's revision settles
+  it (a revision that drops the signer makes its notices unverifiable everywhere anyway).
+
 **At the relay** (`POST removal`, authenticated like any write): the notice must verify against
 the licence the request presents and be signed by the requesting device. In one transaction the
 stated bound must be the relay's head of that device (else 409 `removal_bound` with the head in
@@ -684,8 +720,10 @@ most 16 messages, oldest first. A removed device is refused it like everything e
 **At each remaining till** (`verifyRekey`, then `openRekey`; the relay is trusted for nothing):
 
 1. well formed, for this licence, signed by `by` with the key this licence lists for it;
-2. `by` is not removed (no verified notice the till holds or the message carries, no licence
-   bound), whenever it was removed; a carried notice that a later licence revision settled (its
+2. `by` is not removed: never by a notice the message itself carries; and, for the newest
+   handoff (the relay's check at commit, and the tip of a till's chain), not by a verified notice
+   the till holds or a licence bound either, whenever it was removed. An earlier link of a chain
+   signed by a device removed only later is judged over the chain (below, #128 review N18); a carried notice that a later licence revision settled (its
    device no longer listed, or added back) is ignored, any other that does not verify, or is
    dated more than a day ahead of the till, refuses the message. (A notice whose signer a later
    revision dropped while its target is still listed no longer bounds the target here, exactly as
@@ -720,7 +758,14 @@ however the till knows of the removal: that device holds only the earlier key, u
 is written once the chain is followed, so the final key alone decides. (Requiring a later message
 to carry the device's notice, as a first version of the rule did, refused an honest chain of two
 removals minutes apart once the vendor's revision had dropped the second device: its carried
-notice is then settled and says nothing, #128 review M4.) A chain that ends handing the key to a known-removed device
+notice is then settled and says nothing, #128 review M4.) **The signers of a chain** (#128 review N18): the final key must not have been made by a device
+known to be removed (it holds that key, and no honest link can follow from it), or the chain is
+refused (`signer_removed`); and no link may be signed by a device whose removal an **earlier**
+link of the chain carries: by the chain's own order, with no clock, it signed after it was
+removed. A device that changed the key and was removed only later (its notice in a later link)
+made only an earlier key, under which nothing is written once the chain is followed: that chain
+is followed, also by a till that already holds the device's notice (before, such a till refused
+it and had to be paired again). A chain that ends handing the key to a known-removed device
 (the relay cut it short, hid a removal from the rekeying till, or the owner's next key change has
 not happened yet) is `chain_incomplete`: nothing is switched, the till stays offline and waits for
 the next link, and nobody has to pair again. After 30 minutes of waiting it tells the owner what
@@ -750,10 +795,45 @@ message, and the till follows it again (the same key comes out).
 broken or replaced device sent everything and retired itself: it still holds the key on its disk,
 and a replaced device is sold or handed on. The same when a removal request finishes by itself:
 the requesting device, having removed the older one after the 24 hours (or seen it send everything
-and retire), changes the key in that sync round, and tries again in a later round, with a backoff,
-if that fails; a restart forgets this, and then the wait above tells the owner (#128 review S8).
-A device that retires itself from its own Devices page does not rekey (it is the one leaving):
-the owner's next key change covers it, and the tills that need it say so after 30 minutes. The removal dialog says "Changing the
+and retire), changes the key in that sync round, and tries again in a later round, with a backoff, if that
+fails (#128 review S8). What it owes is kept on disk, so an app restart in between does not
+forget it (N15).
+
+**One key change per removal, decided by order, not by clock** (#131 review M1). Each till keeps,
+for its current key only, the removals that the verified handoff introducing that key carried
+(its own rekey's, or the last one it followed). That handoff was built after each of them and
+leaves each device out; a removed device cannot be paired again with the key by QR unless the
+vendor adds it back (`removalSuperseded`). So a key change owed for a removal is dropped, before
+or after its delay, once the current key's handoff carried that removal, whoever made it. When the
+key came another way (by QR: nothing is known), the key is changed. Who held a key is never used:
+a device paired by QR with the current key is in no handoff.
+
+**After a self-retirement** (Devices, "Retire this device") the retiring device changes no key (it
+is the one leaving). Every remaining device owes the key change when it first sees the
+retirement, staggered by activation (N16, #131 review S2): the device activated first after ten
+minutes, the next after twenty, and so on; each drops it once the current key's handoff carried
+the retirement. A retirement that answered an ask is followed by the asking device's own key
+change (S8), so normally nobody else makes one; if the first device is off, the next one does.
+Retirements a device finds on its first round (after an upgrade, a reinstall, a new pairing) are
+owed the same way (#131 review S1): a device paired by QR inherits what the pairing device knew of the key:
+the code carries its removals (`r=` in the fragment, at most 16), and the new device counts only
+those it verifies itself, with its own notices and bounds (#131 review S4). Whatever the row says,
+from a switch or a pairing code, only removals this till itself holds as removed count (S5).
+
+**Giving up** (N17, #131 review S3, M2). A failure is tried again with a backoff (a minute,
+doubling, at most an hour); a dropped line, a server error, another till compacting or too many
+requests this minute is not counted. The day's key changes (or compactions) used up is a
+`429 daily_limit`: tried again only after midnight UTC, when the relay's day turns, and counted. A
+till asks the relay first with `compact/begin` `{ check: true }`, which runs the day's counts and
+the "another till compacting" check and begins nothing, so a refusal costs one small request,
+not a read of the whole history (a relay without the check begins for real; the till then reads
+after that begin, as before). Failing for a day, it is given up
+and the owner is told on that device: "The sync key could not be changed after a device was
+removed. On this device, open Devices and press Change the sync key." The warning clears once the
+key id changes, on any device (by hand here, or another device's key change). It shows only on
+the device that owed it (its status line and Devices); the owner learns of it elsewhere only
+through the tills that need the next key (the 30-minute message above). Changing the key by hand
+also settles what this device owed, with one key change, not two. The removal dialog says "Changing the
 sync key…" and then, plainly, whether it worked. **Devices & sync → Change the sync key** (owner,
 owner PIN) does it any time (after a failure, or after a contested pairing code). Decided by the
 licence, not the build: never on the public test licence (it cannot rekey, above), whose devices
@@ -791,12 +871,14 @@ was stored; the relay refusing a key change without its handoff or with another 
 mutation sweep** (`node scripts/rekey-mutation-sweep.mjs`) disables each guard of the handoff in
 turn (verifyRekey, openRekey, the recipients rule, the transport's follow and relay clock, the
 relay's checks, size limit, clock window and trim, the app's handling of transient errors, its
-wait for an unfinished chain and its key change after a finished removal request) and runs the
-rekey, queue and web removal tests: 60 of 60 are caught (the chain rule with each way a till knows
-of a removal, the relay clock bound and every check named above included). Three more are left out as equivalent (no
+wait for an unfinished chain, the key change it owes after a removal (kept on disk, after a
+retirement, given up after a day), and, since the removal-notice hardening, the signed request and the notices of removed signers) and runs the rekey, queue, relay and licensing removal and web removal tests: 117 of
+117 are caught (the chain rule with each way a till knows of a removal, the chain's signers, the
+relay clock bound and every check named above included). Four more are left out as equivalent (no
 behaviour changes: a signer check the proof check already makes, the all-zero X25519 check
-`@noble/curves` already makes, and the licence-bound part of the check when building a handoff,
-since a licence bounds only keys it no longer lists). Each sweep so far also found gaps in the
+`@noble/curves` already makes, the licence-bound part of the check when building a handoff,
+since a licence bounds only keys it no longer lists, and the filter on the removals kept at a key
+switch, which the same filter when they are read back already makes). Each sweep so far also found gaps in the
 tests, all now tested: the key id of an opened key; a handoff carrying its own signer's removal;
 a superseded removal refused here rather than by the relay; the retry after a racing removal; a
 handoff leaving out a device known removed; a recipient activated after `at`; a removal carried
@@ -806,6 +888,17 @@ without that revision's bounds, at the relay and on its own; a final handoff sti
 removed device, settled by the revision or not, refused; a finished removal request changing the
 key (retried with a backoff, never on the test licence); the owner told after 30 minutes of
 waiting, and the wait ending by itself on the next key.
+
+Also tested (#128 review N15–N18, #131 review): the key change owed surviving a restart; after a
+device retired itself, the remaining devices changing the key in activation order, once, and none
+of them when the current key's handoff carried the retirement; a device paired by QR after the
+last handoff and then retired getting its key change; retirements found on a first round owed
+unless the key keeps them out; a finished removal request skipped only when the key keeps that
+device out; giving up only after a day, dropped lines not counted, the warning kept across a
+restart and cleared when the key id changes; a key changed by hand settling what was owed with one
+key change; a chain whose earlier link was signed by a device
+removed later followed, with or without its notice held; a link signed after an earlier link
+carried its signer's removal refused.
 
 **The LAN (ADR-027).** Rekeys never go over the LAN. Once the app runs the LAN transport, a key
 change taken from the cloud must also restart the LAN transport under the new key (SyncProvider

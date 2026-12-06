@@ -11,6 +11,8 @@ const PENDING = 'dawa.lan.pending';
 const recordKey = (licenceId: string) => `dawa.lan.hub.${licenceId}`;
 const HUB_ON = 'dawa.lan.hubOn';
 const PER_ADDRESS = 'dawa.lan.tillsPerAddress';
+const FIREWALL_DECLINED = 'dawa.lan.firewallDeclined';
+const OFF_REASON = 'dawa.lan.hubOffReason';
 const changed = new Set<() => void>();
 
 function storage(): Storage | null {
@@ -62,6 +64,10 @@ function read(key: string): LanHubRecord | null {
   }
 }
 
+/** A hub code from before the pharmacy's key changed: the PC shows a new one. */
+export const LAN_CODE_ROTATED =
+  'The PC’s code changed with the pharmacy’s new sync key. Scan the code on the PC again.';
+
 export type HubAdoption = { record: LanHubRecord } | { refused: string } | null;
 
 /**
@@ -76,18 +82,17 @@ export async function hubFor(input: {
   ownDeviceId: string;
   notices: readonly Pick<RemovalNotice, 'deviceId' | 'pubKey'>[];
   /**
-   * Key ids this device moved away from by following the pharmacy's key handoff (ADR-026). A hub's
-   * code signed under one of them still names that hub (its identity survives the key change, and
-   * the hub serves under the new key): it is kept, not "pair again" (#128 review N14).
+   * Key ids this device moved away from by following the pharmacy's key handoff (ADR-026). The hub
+   * gets a new identity under the new key (#130 review N4: a removed device that held the old code
+   * cannot reach it), so a code under one of them is refused with "scan again", not "pair again".
    */
   retiredKids?: readonly string[];
 }): Promise<HubAdoption> {
   const s = storage();
-  const check = (r: LanHubRecord) =>
-    checkLanLink(r, {
-      ...input,
-      kid: r.kid !== input.kid && (input.retiredKids ?? []).includes(r.kid) ? r.kid : input.kid,
-    });
+  const check = async (r: LanHubRecord) =>
+    r.kid !== input.kid && (input.retiredKids ?? []).includes(r.kid)
+      ? { ok: false as const, reason: LAN_CODE_ROTATED }
+      : checkLanLink(r, input);
   const key = recordKey(input.licence.licenceId);
   const kept = read(key);
   const pending = read(PENDING);
@@ -125,9 +130,24 @@ export function hubSwitchOn(): boolean {
 }
 
 export function setHubSwitch(on: boolean): void {
-  if (on) storage()?.setItem(HUB_ON, '1');
-  else storage()?.removeItem(HUB_ON);
+  if (on) {
+    storage()?.setItem(HUB_ON, '1');
+    storage()?.removeItem(OFF_REASON);
+  } else storage()?.removeItem(HUB_ON);
   notify();
+}
+
+/**
+ * Why the hub turned itself off (this PC was removed, or it joined another network): said until
+ * the owner turns it on again, across the restart that turning it off causes.
+ */
+export function hubOffReason(): string | null {
+  return storage()?.getItem(OFF_REASON) ?? null;
+}
+
+export function turnHubOffBecause(why: string): void {
+  storage()?.setItem(OFF_REASON, why.slice(0, 300));
+  setHubSwitch(false);
 }
 
 /**
@@ -137,6 +157,16 @@ export function setHubSwitch(on: boolean): void {
 export function tillsPerAddress(): number {
   const n = Number(storage()?.getItem(PER_ADDRESS) ?? '2');
   return Number.isInteger(n) && n >= 1 && n <= 16 ? n : 2;
+}
+
+/** The owner declined Windows' prompt to let phones reach the hub: not asked again by itself. */
+export function firewallDeclined(): boolean {
+  return storage()?.getItem(FIREWALL_DECLINED) === '1';
+}
+
+export function setFirewallDeclined(declined: boolean): void {
+  if (declined) storage()?.setItem(FIREWALL_DECLINED, '1');
+  else storage()?.removeItem(FIREWALL_DECLINED);
 }
 
 export function setTillsPerAddress(n: number): void {

@@ -24,6 +24,8 @@ const TRANSPORT = 'packages/sync/src/cloud/transport.ts';
 const CORE = 'apps/cloud-reader/src/sync/core.ts';
 const TENANT = 'apps/cloud-reader/src/sync/tenant.ts';
 const SERVICE = 'apps/web/src/sync/service.ts';
+const SYNC_KEY = 'apps/web/src/sync/sync-key.ts';
+const NOTICE = 'packages/licensing/src/removal-notice.ts';
 
 /**
  * [name, file, exact text, replacement]. Left out as equivalent (no behaviour changes, so no test
@@ -56,10 +58,10 @@ const MUTATIONS = [
     'if (false) {',
   ],
   [
-    'signer removed (held, any time)',
+    'signer removed (held, any time): refused as the newest',
     REKEY,
-    "if (ctx.removed(signer.deviceId, signer.pubKey)) return { ok: false, reason: 'signer_removed' };",
-    '',
+    'if (ctx.tip === true && ctx.removed(signer.deviceId, signer.pubKey)) {',
+    'if (false) {',
   ],
   ['replay (old key id)', REKEY, 'if (m.oldKid !== ctx.currentKid)', 'if (false)'],
   ['rollback (retired key id)', REKEY, 'if (ctx.retiredKids.has(m.newKid))', 'if (false)'],
@@ -179,7 +181,7 @@ const MUTATIONS = [
   [
     'transport: a notice far ahead is not taken (S7)',
     TRANSPORT,
-    'if (Date.parse(v.notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) {',
+    'if (Date.parse(notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) {',
     'if (false) {',
   ],
   [
@@ -210,14 +212,14 @@ const MUTATIONS = [
   [
     'carried notices count as removals',
     REKEY,
-    'const known: RemovedCheck = (d, k) => noticed.has(`${d}|${k}`) || ctx.removed(d, k);',
-    'const known: RemovedCheck = (d, k) => ctx.removed(d, k);',
+    'noticed.has(`${d}|${k}`) || ignored.has(`${d}|${k}`) || ctx.removed(d, k);',
+    'ignored.has(`${d}|${k}`) || ctx.removed(d, k);',
   ],
   [
     "till's own removals count",
     REKEY,
-    'const known: RemovedCheck = (d, k) => noticed.has(`${d}|${k}`) || ctx.removed(d, k);',
-    'const known: RemovedCheck = (d, k) => noticed.has(`${d}|${k}`);',
+    'noticed.has(`${d}|${k}`) || ignored.has(`${d}|${k}`) || ctx.removed(d, k);',
+    'noticed.has(`${d}|${k}`) || ignored.has(`${d}|${k}`);',
   ],
   [
     'coverage: every expected device (nobody locked out)',
@@ -258,7 +260,7 @@ const MUTATIONS = [
   [
     'chain: removals carried anywhere in it count',
     REKEY,
-    'for (const k of carriedRemovals(m, ctx, everCarried) ?? []) everCarried.add(k);',
+    'for (const k of carriedRemovals(m, ctx, everCarried, gone(index)) ?? []) everCarried.add(k);',
     '',
   ],
   [
@@ -309,36 +311,339 @@ const MUTATIONS = [
     '          this.keyWaitSince = null;\n          publish({ block: null });',
     '          publish({ block: null });',
   ],
-  [
-    'app: a removal request finished at the head changes the key (S8)',
-    SERVICE,
-    '        this.finishing.delete(key);\n        // The removed device still has the sync key: change it, as the owner does (#128 S8).\n        this.rekeyDue ??= { next: 0, tries: 0 };',
-    '        this.finishing.delete(key);',
-  ],
-  [
-    'app: a device that retired on the ask changes the key (S8)',
-    SERVICE,
-    '              this.finishing.delete(key);\n              this.rekeyDue ??= { next: 0, tries: 0 };\n            }\n            continue;\n          }\n          if (now < st.askedUntil) {',
-    '              this.finishing.delete(key);\n            }\n            continue;\n          }\n          if (now < st.askedUntil) {',
-  ],
-  [
-    'app: a device that retired in the window changes the key (S8)',
-    SERVICE,
-    '              // It sent everything and retired itself: it still has the key (#128 S8).\n              this.finishing.delete(key);\n              this.rekeyDue ??= { next: 0, tries: 0 };',
-    '              this.finishing.delete(key);',
-  ],
   ['app: a failed key change backs off (S8)', SERVICE, 'if (now < due.next) return;', ''],
-  [
-    'app: a done key change is not repeated (S8)',
-    SERVICE,
-    '      await relay.rekey();\n      this.rekeyDue = null;',
-    '      await relay.rekey();',
-  ],
   [
     'app: the test licence changes no key (S8)',
     SERVICE,
     '!canChangeSyncKey({ licenceId: this.deps.licenceId })',
     'false',
+  ],
+  [
+    'chain: a link signed after an earlier link carried its removal (N18)',
+    REKEY,
+    'if (signer && everCarried.has(`${signer.deviceId}|${signer.pubKey}`)) {',
+    'if (false) {',
+  ],
+  [
+    'chain: the final key was not made by a removed device (N18)',
+    REKEY,
+    '    tipSigner &&\n',
+    '    false &&\n',
+  ],
+  [
+    'chain: an earlier link by a device removed later is followed (N18)',
+    REKEY,
+    'if (ctx.tip === true && ctx.removed(signer.deviceId, signer.pubKey)) {',
+    'if (ctx.removed(signer.deviceId, signer.pubKey)) {',
+  ],
+  [
+    'app: the key change owed is kept on disk (N15)',
+    SERVICE,
+    '    await writeKeyChange(this.deps.db, next);\n',
+    '',
+  ],
+  [
+    'app: the key change owed is read back (N15)',
+    SERVICE,
+    'this.keyChange ??= await readKeyChange(this.deps.db);',
+    'this.keyChange ??= { due: null, failed: false, seenRetired: null };',
+  ],
+  [
+    'app: a retired device is not the one to change it (N16)',
+    SERVICE,
+    '      .filter((d) => !removed.has(`${d.deviceId}|${d.pubKey}`))\n      .sort(',
+    '      .sort(',
+  ],
+  [
+    'app: a removal request finished at the head changes the key (S8)',
+    SERVICE,
+    '        this.finishing.delete(key);\n        // The removed device still has the sync key: change it, as the owner does (#128 S8).\n        await this.owesKeyChange([`${r.deviceId}|${r.pubKey}`]).catch(() => undefined);',
+    '        this.finishing.delete(key);',
+  ],
+  [
+    'app: a device that retired on the ask changes the key (S8)',
+    SERVICE,
+    '            else {\n              this.finishing.delete(key);\n              await this.owesKeyChange([`${r.deviceId}|${r.pubKey}`]).catch(() => undefined);',
+    '            else {\n              this.finishing.delete(key);',
+  ],
+  [
+    'app: a device that retired in the window changes the key (S8)',
+    SERVICE,
+    '              // It sent everything and retired itself: it still has the key (#128 S8).\n              this.finishing.delete(key);\n              await this.owesKeyChange([`${r.deviceId}|${r.pubKey}`]).catch(() => undefined);',
+    '              this.finishing.delete(key);',
+  ],
+  [
+    'app: a done key change is not repeated (S8)',
+    SERVICE,
+    '      await relay.rekey();\n      await this.saveKeyChange({ ...s, due: null, failed: null });',
+    '      await relay.rekey();',
+  ],
+  [
+    'app: a retirement makes the remaining devices owe a key change (N16)',
+    SERVICE,
+    'if (rank >= 0) await this.owesKeyChange(fresh, RETIRED_REKEY_DELAY_MS * (rank + 1));',
+    '',
+  ],
+  [
+    'app: staggered by activation (#131 S2)',
+    SERVICE,
+    'RETIRED_REKEY_DELAY_MS * (rank + 1)',
+    'RETIRED_REKEY_DELAY_MS',
+  ],
+  ['app: not at once after a retirement (#131)', SERVICE, 'next: now + delayMs', 'next: now'],
+  [
+    'app: a retired device is not ranked (N16)',
+    SERVICE,
+    '      .filter((d) => !removed.has(`${d.deviceId}|${d.pubKey}`))\n      .sort(',
+    '      .sort(',
+  ],
+  ['app: a retirement is handled once (N16)', SERVICE, '      .filter((k) => !seen.has(k));', ';'],
+  [
+    'app: a key whose handoff carried the removal costs no key change (#131 M1)',
+    SERVICE,
+    '    if (await this.keyKeepsOut(due.devices)) {',
+    '    if (false) {',
+  ],
+  [
+    'app: unknown (a key by QR) still changes the key (#131 M1)',
+    SERVICE,
+    'return carried != null && devices.every',
+    'return devices.every',
+  ],
+  [
+    'app: every removed device must be kept out (#131 M1)',
+    SERVICE,
+    'devices.every((k) => carried.includes(k))',
+    'devices.some((k) => carried.includes(k))',
+  ],
+  [
+    'app: gives up only after a day (#131 S3)',
+    SERVICE,
+    'now - since >= REKEY_GIVE_UP_MS',
+    'tries >= 6',
+  ],
+  [
+    'app: a dropped line is not counted (#131 S3)',
+    SERVICE,
+    '      if (transient) {',
+    '      if (false) {',
+  ],
+  [
+    'app: the warning clears once the key changes anywhere (#131 S3)',
+    SERVICE,
+    'if (s.failed !== null && kid !== undefined && kid !== s.failed) {',
+    'if (false) {',
+  ],
+  [
+    'app: a key changed by hand clears what was owed (N17)',
+    SERVICE,
+    '    if (s && (s.due || s.failed !== null)) {',
+    '    if (false) {',
+  ],
+  [
+    'app: changing the key by hand makes no owed one first',
+    SERVICE,
+    '    if (!due || this.changingByHand) return;',
+    '    if (!due) return;',
+  ],
+  [
+    'transport: keeps the removals the new key\u2019s handoff carried (#131 M1)',
+    TRANSPORT,
+    'const removed = (notices ?? [])',
+    "const removed = ([] as RekeyMessage['notices'])",
+  ],
+  [
+    'transport: only for the current key (#131 N1)',
+    TRANSPORT,
+    'if (v.kid !== this.r.keys.kid || !Array.isArray(v.removed)) return null;',
+    'if (!Array.isArray(v.removed)) return null;',
+  ],
+  [
+    'transport: its own rekey records what it carried (#131 M1)',
+    TRANSPORT,
+    'this.committedNotices = handoff?.notices ?? null;',
+    '',
+  ],
+  [
+    'transport: a followed handoff records what it carried (#131 M1)',
+    TRANSPORT,
+    '(v.messages[i] as RekeyMessage).notices,',
+    'null,',
+  ],
+  [
+    'relay: a check begins nothing (#131 review M2)',
+    CORE,
+    "if (check) return { ok: true as const, id: '', upTo: '' };",
+    '',
+  ],
+  [
+    'relay: a check says so (#131 review M2)',
+    TENANT,
+    'if (r.ok && check) return reply(200, { check: true });',
+    '',
+  ],
+  [
+    'transport: checks before the history is read (#131 review M2)',
+    TRANSPORT,
+    "json({ upTo: '0', kid: target.kid, check: true }),",
+    "json({ upTo: '0', kid: target.kid }),",
+  ],
+  [
+    'transport: the day used up is not a passing problem (#131 review M2)',
+    TRANSPORT,
+    "if (this.code === 'daily_limit') return false;",
+    '',
+  ],
+  [
+    'app: the day used up waits for tomorrow (#131 review M2)',
+    SERVICE,
+    'next: daily ? tomorrow',
+    'next: false ? tomorrow',
+  ],
+  ['app: the day used up is counted (#131 review M2)', SERVICE, '        !daily &&\n', ''],
+  [
+    'app: another till compacting is backed off, not counted (#131 review M2)',
+    SERVICE,
+    "          err.code === 'compaction_busy' ||\n",
+    '',
+  ],
+  [
+    'app: dropped lines back off (#131 review M2)',
+    SERVICE,
+    'next: now + Math.min(60 * 60_000, 60_000 * 2 ** (drops - 1))',
+    'next: now + 60_000',
+  ],
+  [
+    'transport: counts only removals it holds when read (#131 review S4, S5)',
+    TRANSPORT,
+    'return d !== undefined && k !== undefined && this.isRemovedKey(d, k);',
+    'return d !== undefined && k !== undefined;',
+  ],
+  [
+    'transport: a pairing code never replaces what the till knows of its key (#131 review S4)',
+    TRANSPORT,
+    'if ((JSON.parse(raw) as { kid?: unknown }).kid === this.r.keys.kid) return;',
+    '',
+  ],
+  [
+    'app: a pairing code carries only removed devices (#131 review S4)',
+    SYNC_KEY,
+    "    .split(' ')\n    .filter((x) => REMOVED_RE.test(x))\n",
+    "    .split(' ')\n",
+  ],
+  [
+    'app: a pairing code carries at most 16 (#131 review S4)',
+    SYNC_KEY,
+    '    .slice(0, MAX_JOIN_REMOVALS);',
+    ';',
+  ],
+  // Removal-notice hardening: the signed request, and notices signed by a removed device.
+  ['request: by the device that removes', NOTICE, '    req.request.by !== by ||\n', ''],
+  ['request: for that device', NOTICE, '    req.request.deviceId !== target.deviceId ||\n', ''],
+  ['request: for that key', NOTICE, '    req.request.pubKey !== target.pubKey ||\n', ''],
+  ['request: for that reason', NOTICE, '    req.request.reason !== reason ||\n', ''],
+  [
+    'request: the stamp is no earlier than the request',
+    NOTICE,
+    'Date.parse(timing.waitFrom) < Date.parse(req.request.at) - REMOVAL_NOTICE_SKEW_MS',
+    'false',
+  ],
+  [
+    'request: signed by its device',
+    NOTICE,
+    'if (!verifyBytes(signer.pubKey, requestBytes(body), sigBytes)) {',
+    'if (false) {',
+  ],
+  [
+    'request: bound to the licence',
+    NOTICE,
+    "if (request.licenceId !== licence.licenceId) return { ok: false, reason: 'wrong_licence' };",
+    '',
+  ],
+  [
+    'relay: the notice carries the very request it holds',
+    CORE,
+    '  (JSON.parse(r.request) as { sig?: unknown }).sig ===\n    (n.request as { sig?: unknown } | undefined)?.sig;',
+    '  true;',
+  ],
+  [
+    'relay: a request only from the device that signed it',
+    TENANT,
+    'if (req.by !== device) {',
+    'if (false) {',
+  ],
+  [
+    'relay: a request dated by a right clock',
+    TENANT,
+    'if (Math.abs(Date.parse(req.at) - now) > REMOVAL_NOTICE_SKEW_MS) {',
+    'if (false) {',
+  ],
+  [
+    'transport: a notice by a removed signer is ignored',
+    TRANSPORT,
+    'if (!opts.held?.has(noticeId(notice)) && this.signerRemoved(notice, inList)) {',
+    'if (false) {',
+  ],
+  [
+    'transport: a removal anywhere in the page counts',
+    TRANSPORT,
+    ': new Set(verified.map((n) => `${n.deviceId}|${n.pubKey}`));',
+    ': new Set<string>();',
+  ],
+  [
+    'transport: kept notices in the order taken',
+    TRANSPORT,
+    'const inList = opts.ordered\n',
+    'const inList = false\n',
+  ],
+  [
+    'chain: a carried notice by a removed signer is ignored',
+    REKEY,
+    '(inMessage.has(signerKey) || (signerGone?.(signer.deviceId, signer.pubKey) ?? false))',
+    'inMessage.has(signerKey)',
+  ],
+  [
+    'chain: ... or one whose removal the same link carries',
+    REKEY,
+    '(inMessage.has(signerKey) || (signerGone?.(signer.deviceId, signer.pubKey) ?? false))',
+    '(signerGone?.(signer.deviceId, signer.pubKey) ?? false)',
+  ],
+  [
+    'chain: an earlier notice counts when a later link carries its signer removal',
+    REKEY,
+    'return !(honestMaker && removedIn.slice(i + 1).some((s) => s.has(key)));',
+    'return true;',
+  ],
+  [
+    'chain: a notice after an earlier link removed its signer is ignored',
+    REKEY,
+    'if (removedIn.slice(0, i).some((s) => s.has(key))) return true;',
+    '',
+  ],
+  [
+    'chain: a later link may leave out a device an earlier one removed',
+    REKEY,
+    'removed: (d, k) => ctx.removed(d, k) || sofar.has(`${d}|${k}`),',
+    'removed: ctx.removed,',
+  ],
+  ['app: never locks on a notice by a removed signer', SERVICE, 'if (removed) return null;', ''],
+  [
+    'chain: the final link may not leave out an ignored notice’s device',
+    REKEY,
+    'return tipIgnored.has(key) && !tipTo.has(key);',
+    'return false;',
+  ],
+  [
+    'chain: the order counts only a link by a device not known to be removed',
+    REKEY,
+    'const honestMaker = maker !== null && !ctx.removed(md as string, mk as string);',
+    'const honestMaker = maker !== null;',
+  ],
+  [
+    'transport: chain order only from a link by a device not known to be removed',
+    TRANSPORT,
+    'const honestMaker = maker !== undefined && !this.isRemovedKey(maker.deviceId, maker.pubKey);',
+    'const honestMaker = maker !== undefined;',
   ],
 ];
 
@@ -361,13 +666,25 @@ const run = (cmd, args, cwd) => {
 const build = (pkg) =>
   run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noCheck'], `packages/${pkg}`);
 const testsPass = () =>
+  run(process.execPath, [vitest, 'run', 'src/removal-notice.test.ts'], 'packages/licensing') &&
   run(process.execPath, [vitest, 'run', 'src/cloud/rekey.test.ts'], 'packages/sync') &&
   run(
     process.execPath,
-    [vitest, 'run', 'src/sync/rekey-handoff.test.ts', 'src/sync/vendor-queue.test.ts'],
+    [
+      vitest,
+      'run',
+      'src/sync/rekey-handoff.test.ts',
+      'src/sync/vendor-queue.test.ts',
+      'src/sync/lifecycle-followup.test.ts',
+      'src/sync/removal.test.ts',
+    ],
     'apps/cloud-reader',
   ) &&
-  run(process.execPath, [vitest, 'run', 'src/sync/remove-device.test.tsx'], 'apps/web');
+  run(
+    process.execPath,
+    [vitest, 'run', 'src/sync/remove-device.test.tsx', 'src/sync/sync.test.ts'],
+    'apps/web',
+  );
 
 if (!testsPass()) {
   console.error('The rekey tests fail before any mutation: fix them first.');

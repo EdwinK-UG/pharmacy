@@ -33,6 +33,12 @@ export interface JoinRequest extends SyncSecret {
    * device its licence only with it. In the fragment, like the key. Missing when the PC was offline.
    */
   pairing?: string;
+  /**
+   * The removals the current key's handoff carried, as the showing device knew them
+   * (`deviceId|pubKey`): this device owes no key change for those (#131 review S4). It still
+   * counts only those it verifies itself.
+   */
+  removed?: string[];
 }
 
 export function toB64url(bytes: Uint8Array): string {
@@ -142,10 +148,28 @@ export function joinUrl(base: string, req: JoinRequest): string {
     k: req.key,
   });
   if (req.pairing) frag.set('p', req.pairing);
+  if (req.removed && req.removed.length > 0) {
+    // Space-separated: a device id may hold any printable character but a space.
+    frag.set(
+      'r',
+      req.removed
+        .filter((x) => REMOVED_RE.test(x))
+        .slice(0, MAX_JOIN_REMOVALS)
+        .join(' '),
+    );
+  }
   return `${base.replace(/\/+$/, '')}/?${JOIN_PARAM}#${frag.toString()}`;
 }
 
 const PAIRING_RE = /^[A-Za-z0-9_-]{16,64}$/;
+/**
+ * A removed device as a pairing code carries it: `deviceId|pubKey`, the device id in the full
+ * alphabet the relay takes (`DEVICE_ID_RE`: any printable character but a space, `|` included:
+ * the key at the end anchors it).
+ */
+const REMOVED_RE = /^[\x21-\x7e]{1,100}\|[0-9a-f]{64}$/;
+/** At most this many in a code (the same bound as the transport's). */
+const MAX_JOIN_REMOVALS = 16;
 
 /** Reads a join link (the page's own search and hash). Null when it is not one or is damaged. */
 export function parseJoin(search: string, hash: string): JoinRequest | null {
@@ -159,12 +183,17 @@ export function parseJoin(search: string, hash: string): JoinRequest | null {
   const key = frag.get('k') ?? '';
   if (!isValidKey(key)) return null;
   const pairing = frag.get('p') ?? '';
+  const removed = (frag.get('r') ?? '')
+    .split(' ')
+    .filter((x) => REMOVED_RE.test(x))
+    .slice(0, MAX_JOIN_REMOVALS);
   return {
     licenceId,
     key,
     fromDevice: frag.get('f') ?? q.get('from') ?? '',
     pharmacy: (frag.get('n') ?? q.get('name') ?? '').slice(0, 120),
     ...(PAIRING_RE.test(pairing) ? { pairing } : {}),
+    ...(removed.length > 0 ? { removed } : {}),
   };
 }
 

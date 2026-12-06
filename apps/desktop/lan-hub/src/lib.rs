@@ -12,6 +12,7 @@
 //! a peer cap, a message-size cap, a per-peer byte budget, an outgoing-queue cap and a connect
 //! timeout.
 
+pub mod identity_file;
 pub mod queue;
 pub mod store;
 

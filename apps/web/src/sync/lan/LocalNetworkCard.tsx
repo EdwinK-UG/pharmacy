@@ -40,6 +40,37 @@ export function LocalNetworkCard() {
           {s.problem}
         </Banner>
       )}
+      {s.firewall === 'asking' && (
+        <p className="text-sm text-fg-2" data-testid="lan-firewall-asking">
+          So that phones can reach this computer on any network, Windows will now ask &ldquo;Do you
+          want to allow this app to make changes to your device?&rdquo; Choose Yes.
+        </p>
+      )}
+      {(s.firewall === 'declined' || s.firewall === 'failed') && (
+        <Banner tone="low" data-testid={`lan-firewall-${s.firewall}`}>
+          {s.firewall === 'declined'
+            ? 'Windows Firewall was not allowed: phones may not reach this computer on some networks.'
+            : 'Windows could not add the firewall rule: phones may not reach this computer on some networks.'}{' '}
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="lan-firewall-retry"
+            onClick={() => void getLanService()?.allowFirewall()}
+          >
+            Try again
+          </Button>
+        </Banner>
+      )}
+      {s.firewall === 'wait' && (
+        <p className="text-sm text-fg-2" data-testid="lan-firewall-wait">
+          Wait a moment, then press Try again.
+        </p>
+      )}
+      {s.firewall === 'blocked' && (
+        <Banner tone="low" data-testid="lan-firewall-blocked">
+          Windows is blocking phones. Allow DawaTill in Windows Firewall.
+        </Banner>
+      )}
       {s.mode === 'hub' && s.problem === LAN_FULL && (
         <Button
           size="sm"

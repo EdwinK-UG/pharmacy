@@ -44,7 +44,15 @@ import { readRemovedMark, saveRemovalNotices, savedRemovalNotices } from '../rem
 import type { DesktopHub } from './desktop-hub.js';
 import { SyncService, describeSyncStatus, getSyncStatus, type LiveRelay } from '../service.js';
 import { hubRoute, type HubRoute } from './hub-route.js';
-import { consumeLanLink, hubFor, setHubSwitch } from './lan-link.js';
+import { LAN_MOVED } from './hub-guard.js';
+import {
+  LAN_CODE_ROTATED,
+  consumeLanLink,
+  hubFor,
+  hubSwitchOn,
+  setFirewallDeclined,
+  setHubSwitch,
+} from './lan-link.js';
 import {
   LAN_MAYBE_REMOVED,
   LAN_OFF,
@@ -57,6 +65,7 @@ import {
   startLanService,
   stopLanService,
   type LanContext,
+  type LanStatus,
 } from './lan-service.js';
 
 class MemStorage {
@@ -866,12 +875,18 @@ describe('LAN sync service (ADR-027)', () => {
     }
   });
 
-  it('after a key change the LAN starts again under the new key, and a phone keeps its hub code (#128 review N14)', async () => {
+  it('after a key change the LAN starts again under the new key with a new identity; phones scan the new code (#128 N14, #130 N4)', async () => {
     const ph = await testPharmacy(['pc-hub01', 'phone-01']);
     const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
     const pc = await ledger(pcKey);
     const phone = await ledger(phoneKey);
     const shell = fakeShell();
+    const scopes: Array<string | undefined> = [];
+    const start = shell.start.bind(shell);
+    shell.start = (opts) => {
+      scopes.push(opts?.scope);
+      return start(opts);
+    };
     setHubSwitch(true);
     const hub = service(ph, pc, { shell });
     await hub.start();
@@ -887,12 +902,12 @@ describe('LAN sync service (ADR-027)', () => {
     await hub.run();
     expect(await products(pc)).toEqual(['prod-before']);
     const oldEpoch = (await (hub.hubForTests() as LanHub).heads()).epoch;
-    const oldLink = hub.status.link ?? '';
 
     // The cloud handed both devices a new key (#128): the app saves it and starts sync again,
     // the LAN with it (SyncProvider's effect runs again on the new secret).
     const syncKey = newSyncKey();
     const oldKid = (await deriveSyncKeys(ph.syncKey, ph.licence().licenceId)).kid;
+    const newKid = (await deriveSyncKeys(syncKey, ph.licence().licenceId)).kid;
     const rekeyed: TestPharmacy = { ...ph, syncKey };
     await hub.stop();
     await phoneSide.stop();
@@ -900,29 +915,272 @@ describe('LAN sync service (ADR-027)', () => {
     const hub2 = service(rekeyed, pc, { shell, retiredKids: [oldKid] });
     await hub2.start();
     setHubSwitch(false);
+    // The shell is asked for the hub of this pharmacy under the new key: a new identity (N4).
+    expect(scopes).toEqual([
+      `${ph.licence().licenceId}|${oldKid}`,
+      `${ph.licence().licenceId}|${newKid}`,
+    ]);
     expect((await (hub2.hubForTests() as LanHub).heads()).epoch).not.toBe(oldEpoch);
-    // The phone's kept code names the hub under the key it handed off from: still used.
+    // The phone's kept code is from before the key change: "scan again", not "pair again".
     const phone2 = service(rekeyed, phone, {
       shell: null,
       connect: () => Promise.resolve(shell.dial()),
       retiredKids: [oldKid],
     });
     await phone2.start();
-    expect(phone2.status).toMatchObject({ mode: 'client', problem: null });
-    await addProduct(phone, 'prod-after');
-    await phone2.run();
-    await hub2.run();
-    expect(phone2.status).toMatchObject({ connected: true, problem: null });
-    expect(await products(pc)).toEqual(['prod-after', 'prod-before']);
+    expect(phone2.status).toMatchObject({ mode: 'off', problem: LAN_CODE_ROTATED });
     await phone2.stop();
-    // Without the handoff behind it (not a key this device left), the old code is refused.
-    const stranger = service(rekeyed, phone, {
+    // It scans the PC's new code, and the two keep in step under the new key.
+    scan(hub2.status.link ?? '');
+    const phone3 = service(rekeyed, phone, {
       shell: null,
       connect: () => Promise.resolve(shell.dial()),
+      retiredKids: [oldKid],
     });
-    scan(oldLink); // the code from before the key change
-    await stranger.start();
-    expect(stranger.status.problem).toMatch(/another sync key/);
+    await phone3.start();
+    expect(phone3.status).toMatchObject({ mode: 'client', problem: null });
+    await addProduct(phone, 'prod-after');
+    await phone3.run();
+    await hub2.run();
+    expect(phone3.status).toMatchObject({ connected: true, problem: null });
+    expect(await products(pc)).toEqual(['prod-after', 'prod-before']);
+  });
+
+  it('Windows Firewall: one short line, then Windows asks; declined, failed and blocked are said apart; one prompt at a time (ADR-027 §2a)', async () => {
+    const ph = await testPharmacy(['pc-hub01']);
+    const pc = await ledger(ph.devices[0] as TestDevice);
+    const shell = fakeShell();
+    let rule: 'allowed' | 'missing' | 'blocked' = 'missing';
+    let answer: 'allowed' | 'declined' | 'fail' | 'other' = 'declined';
+    const seenWhileAsking: Array<LanStatus['firewall']> = [];
+    let asked = 0;
+    let open = 0;
+    let hub: LanSyncService | null = null;
+    Object.assign(shell, {
+      firewallStatus: () => Promise.resolve(rule),
+      allowFirewall: async () => {
+        asked += 1;
+        open += 1;
+        seenWhileAsking.push(hub?.status.firewall ?? null);
+        await new Promise((r) => setTimeout(r, 20));
+        open -= 1;
+        if (answer === 'fail') throw new Error('netsh failed');
+        if (answer === 'other') return 'asking';
+        if (answer === 'allowed') rule = 'allowed';
+        return answer;
+      },
+    });
+    let now = Date.UTC(2026, 11, 5, 9);
+    try {
+      setHubSwitch(true);
+      hub = service(ph, pc, { shell, now: () => now });
+      await hub.start();
+      await hub.firewallDone();
+      // Asked once, with the line on screen first; declined: said, and the hub runs all the same.
+      expect(asked).toBe(1);
+      expect(seenWhileAsking).toEqual(['asking']);
+      expect(hub.status).toMatchObject({ mode: 'hub', firewall: 'declined' });
+      // "Try again" right after a "No": not asked again yet (no prompt loop), and said.
+      vi.useFakeTimers({ toFake: ['setTimeout'] });
+      try {
+        await hub.allowFirewall();
+        expect(asked).toBe(1);
+        expect(hub.status.firewall).toBe('wait');
+        vi.advanceTimersByTime(5_000);
+        expect(hub.status.firewall).toBe('declined');
+      } finally {
+        vi.useRealTimers();
+      }
+      await hub.stop();
+      // The next start does not ask again by itself.
+      const again = service(ph, pc, { shell, now: () => now });
+      await again.start();
+      await again.firewallDone();
+      expect(asked).toBe(1);
+      expect(again.status.firewall).toBe('declined');
+      // Later, "Try again", and netsh fails: said apart from a "No".
+      now += 60_000;
+      answer = 'fail';
+      await again.allowFirewall();
+      expect(asked).toBe(2);
+      expect(again.status.firewall).toBe('failed');
+      // Another window's prompt is open: this one shows the asking line until that one ends.
+      answer = 'other';
+      vi.useFakeTimers({ toFake: ['setTimeout'] });
+      try {
+        const pending = again.allowFirewall();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(again.status.firewall).toBe('asking');
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(again.status.firewall).toBe('asking'); // still open
+        rule = 'allowed'; // the owner said Yes there
+        await vi.advanceTimersByTimeAsync(2_000);
+        await pending;
+        expect(again.status.firewall).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+      rule = 'missing';
+      // Two presses at once: one prompt.
+      answer = 'allowed';
+      await Promise.all([again.allowFirewall(), again.allowFirewall()]);
+      expect(asked).toBe(4);
+      expect(again.status.firewall).toBeNull();
+      await again.stop();
+      // Allowed: never asked again.
+      const third = service(ph, pc, { shell, now: () => now });
+      await third.start();
+      await third.firewallDone();
+      expect(asked).toBe(4);
+      expect(third.status.firewall).toBeNull();
+      await third.stop();
+      // A rule blocks the program: said as such, and no prompt (ours would not help).
+      rule = 'blocked';
+      const fourth = service(ph, pc, { shell, now: () => now });
+      await fourth.start();
+      await fourth.firewallDone();
+      expect(asked).toBe(4);
+      expect(fourth.status.firewall).toBe('blocked');
+      expect(open).toBe(0);
+    } finally {
+      setHubSwitch(false);
+    }
+  });
+
+  it('the hub opens its port only once the owner answered Windows; another window’s prompt holds it too; a hub that did not start asks nothing (#134 MUST)', async () => {
+    const ph = await testPharmacy(['pc-hub01']);
+    const pc = await ledger(ph.devices[0] as TestDevice);
+    const shell = fakeShell();
+    const realStart = shell.start.bind(shell);
+    let starts = 0;
+    let answer: (a: 'allowed' | 'declined' | 'asking') => void = () => undefined;
+    let asked = 0;
+    let failStart = false;
+    let rule: 'missing' | 'allowed' = 'missing';
+    Object.assign(shell, {
+      start: (opts: Parameters<DesktopHub['start']>[0]) => {
+        starts += 1;
+        return failStart ? Promise.reject(new Error('port in use')) : realStart(opts);
+      },
+      firewallStatus: () => Promise.resolve(rule),
+      allowFirewall: () => {
+        asked += 1;
+        return new Promise<'allowed' | 'declined' | 'asking'>((r) => (answer = r));
+      },
+    });
+    try {
+      setHubSwitch(true);
+      const hub = service(ph, pc, { shell });
+      const started = hub.start();
+      await until(() => asked === 1);
+      await new Promise((r) => setTimeout(r, 50));
+      // Windows is asking: the port is not open yet.
+      expect(starts).toBe(0);
+      expect(hub.status.firewall).toBe('asking');
+      answer('declined');
+      await started;
+      expect(starts).toBe(1);
+      expect(hub.status).toMatchObject({ mode: 'hub', firewall: 'declined' });
+      await hub.stop();
+      // Another window's prompt is open: its answer is waited for too (the rule still missing).
+      setFirewallDeclined(false);
+      const second = service(ph, pc, { shell });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'requestAnimationFrame'] });
+      try {
+        const started2 = second.start();
+        // Real work (keys, the ledger) runs before Windows is asked: wait for it in real time,
+        // the fake clock stepping along (vi.waitFor advances it on each check).
+        await vi.waitFor(
+          () => {
+            if (asked < 2) throw new Error('not asked yet');
+          },
+          { timeout: 10_000, interval: 20 },
+        );
+        answer('asking');
+        // The watch looks every 2 s: well past that, the port is still not open.
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(starts).toBe(1);
+        expect(second.status.firewall).toBe('asking');
+        rule = 'allowed'; // the owner said Yes in the other window
+        await vi.advanceTimersByTimeAsync(2_000);
+        await started2;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(starts).toBe(2);
+      expect(second.status).toMatchObject({ mode: 'hub', firewall: null });
+      await second.stop();
+      rule = 'missing';
+      // A hub that did not start: "Try again" asks nothing.
+      failStart = true;
+      setFirewallDeclined(true);
+      // (Its clock long after the last "No": no cooldown hides a missing guard.)
+      const third = service(ph, pc, { shell, now: () => Date.now() + 3_600_000 });
+      await third.start();
+      expect(third.status.mode).not.toBe('hub');
+      const before = asked;
+      await third.allowFirewall();
+      expect(asked).toBe(before);
+    } finally {
+      setHubSwitch(false);
+      setFirewallDeclined(false);
+    }
+  });
+
+  it('the hub turns itself off when the PC joins another network, and says why; a new address on the same network does not (ADR-027 §2a)', async () => {
+    const ph = await testPharmacy(['pc-hub01']);
+    const pc = await ledger(ph.devices[0] as TestDevice);
+    const shell = fakeShell();
+    const start = shell.start.bind(shell);
+    let gateway = 'gw 192.168.1.1 aa:bb:cc:dd:ee:01';
+    Object.assign(shell, {
+      start: async (opts: Parameters<DesktopHub['start']>[0]) => ({
+        ...(await start(opts)),
+        network: gateway,
+      }),
+      networkIdentity: () => Promise.resolve(gateway),
+    });
+    const locks: string[] = [];
+    const nav = navigator as Navigator & { locks?: unknown };
+    Object.defineProperty(nav, 'locks', {
+      configurable: true,
+      value: {
+        request: (name: string, f: () => Promise<unknown>) => {
+          locks.push(`held ${name}`);
+          return f().then(() => locks.push(`released ${name}`));
+        },
+      },
+    });
+    try {
+      setHubSwitch(true);
+      const hub = service(ph, pc, { shell });
+      await hub.start();
+      // The page holds its Web Lock while the hub runs.
+      expect(locks).toEqual(['held dawa-lan-hub']);
+      await hub.upkeep();
+      expect(hub.status.mode).toBe('hub');
+      // The PC moved to another network (another gateway): off, said, and the switch is off.
+      gateway = 'gw 192.168.43.1';
+      await hub.upkeep();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(hub.status).toMatchObject({ mode: 'off', problem: LAN_MOVED });
+      expect(hubSwitchOn()).toBe(false);
+      expect(locks).toEqual(['held dawa-lan-hub', 'released dawa-lan-hub']);
+      // The app restarts the LAN service when the switch goes off: the reason stays said...
+      const after = service(ph, pc, { shell });
+      await after.start();
+      expect(after.status.problem).toBe(LAN_MOVED);
+      await after.stop();
+      // ...until the owner turns it on again.
+      setHubSwitch(true);
+      setHubSwitch(false);
+      const later = service(ph, pc, { shell });
+      await later.start();
+      expect(later.status.problem).toBeNull();
+    } finally {
+      delete (nav as { locks?: unknown }).locks;
+      setHubSwitch(false);
+    }
   });
 
   it('the hub PC and a phone that scanned its signed code keep each other in step', async () => {

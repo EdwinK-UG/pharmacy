@@ -18,6 +18,8 @@ export interface RelayContext {
   retiredKids?: readonly string[];
   /** The sync key changed (this device rekeyed, or followed a handoff): keep the new one. */
   onRekey?: (newSyncKey: Uint8Array, retiredKids: string[]) => void;
+  /** Joined by QR: the removals the pairing device knew the current key keeps out (#131 S4). */
+  inheritedRemovals?: readonly string[];
 }
 
 export type RelayFactory = (ctx: RelayContext) => Promise<LiveRelay>;

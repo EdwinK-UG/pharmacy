@@ -6,12 +6,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dawa_lan_hub::identity_file::load_scoped;
 use dawa_lan_hub::queue::EventQueue;
 use dawa_lan_hub::store::{ListQuery, Store};
 use dawa_lan_hub::{lan_addresses, Config, Hub, Identity, DEFAULT_PORT};
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, State};
+
+use crate::lan_host::{
+    allow_through_firewall, firewall_state, network_identity, AllowOutcome, KeepAwake,
+};
+
+/// The hub binds the first free port of `DEFAULT_PORT..DEFAULT_PORT + HUB_PORTS`.
+const HUB_PORTS: u16 = 4;
 
 /// Events waiting for the page, at most this many bytes (beyond it the oldest messages go).
 const QUEUE_BYTES: usize = 64 * 1024 * 1024;
@@ -42,6 +50,12 @@ struct Running {
     hub: Hub,
     identity: Identity,
     max_sessions_per_ip: usize,
+    /// The pharmacy and sync key it serves (its identity belongs to them).
+    scope: String,
+    /// The network the hub was started on (its default gateway), to notice a move to another one.
+    network: Option<String>,
+    /// The PC stays awake while the hub runs (dropped, and so released, when it stops).
+    _awake: KeepAwake,
 }
 
 #[derive(Serialize, Clone)]
@@ -56,6 +70,8 @@ pub struct HubInfo {
     fingerprint: String,
     /// Tills connected now.
     connected: usize,
+    /// The network the hub was started on (`lan_network_identity` then), if known.
+    network: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -74,6 +90,24 @@ fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// What Windows Firewall does for the hub: `allowed`, `missing`, `blocked` (a rule blocks this
+/// program), or `unknown` (not Windows, or it cannot be told).
+#[tauri::command(async)]
+pub fn lan_firewall_status() -> &'static str {
+    firewall_state().as_str()
+}
+
+/// Adds the firewall rule through one Windows permission prompt: `allowed`, `declined`, or `asking`
+/// (a prompt from an earlier request is still open); an error when it could not be added.
+#[tauri::command(async)]
+pub fn lan_firewall_allow() -> Result<&'static str, String> {
+    Ok(match allow_through_firewall(DEFAULT_PORT, HUB_PORTS)? {
+        AllowOutcome::Allowed => "allowed",
+        AllowOutcome::Declined => "declined",
+        AllowOutcome::AlreadyAsking => "asking",
+    })
+}
+
 fn info_of(r: &Running) -> HubInfo {
     let port = r.hub.local_addr().port();
     HubInfo {
@@ -86,6 +120,7 @@ fn info_of(r: &Running) -> HubInfo {
         pwd: r.identity.pwd.clone(),
         fingerprint: r.identity.fingerprint_b64u(),
         connected: r.hub.connected(),
+        network: r.network.clone(),
     }
 }
 
@@ -96,14 +131,24 @@ pub fn lan_hub_start(
     app: AppHandle,
     state: State<'_, LanState>,
     max_sessions_per_ip: Option<usize>,
+    scope: Option<String>,
 ) -> Result<HubInfo, String> {
     let cap = max_sessions_per_ip.unwrap_or(2).clamp(1, 16);
+    let scope = scope.unwrap_or_default();
+    if scope.len() > 200
+        || !scope
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-|.:".contains(c))
+    {
+        return Err("Not a pharmacy scope".into());
+    }
     let mut guard = state.hub.lock().map_err(|e| e.to_string())?;
     if let Some(r) = guard.as_ref() {
-        if r.max_sessions_per_ip == cap {
+        if r.max_sessions_per_ip == cap && r.scope == scope {
             return Ok(info_of(r));
         }
-        // Another tills-per-address setting: start again with it.
+        // Another tills-per-address setting, or another pharmacy or sync key (a new identity,
+        // review S1): start again with it.
         if let Some(old) = guard.take() {
             old.hub.stop();
         }
@@ -116,20 +161,10 @@ pub fn lan_hub_start(
         (*g << 32) | 1
     };
     let file = data_dir(&app)?.join("lan-hub-identity.txt");
-    let identity = match std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|t| Identity::from_text(&t))
-    {
-        Some(id) => id,
-        None => {
-            let id = Identity::generate();
-            std::fs::write(&file, id.to_text()).map_err(|e| e.to_string())?;
-            id
-        }
-    };
+    let identity = load_scoped(&file, &scope).map_err(|e| e.to_string())?;
     let mut last_err = String::new();
     // The usual port, or the next few when another program holds it.
-    for port in DEFAULT_PORT..DEFAULT_PORT + 4 {
+    for port in DEFAULT_PORT..DEFAULT_PORT + HUB_PORTS {
         let q = queue.clone();
         let config = Config {
             bind: std::net::SocketAddr::from(([0, 0, 0, 0], port)),
@@ -144,6 +179,9 @@ pub fn lan_hub_start(
                     hub,
                     identity,
                     max_sessions_per_ip: cap,
+                    scope: scope.clone(),
+                    network: network_identity(),
+                    _awake: KeepAwake::start(),
                 };
                 let info = info_of(&running);
                 *guard = Some(running);
@@ -166,6 +204,13 @@ pub fn lan_hub_stop(state: State<'_, LanState>) -> Result<(), String> {
     // Nothing of the stopped hub is left for a later one: a fresh, empty queue.
     *state.queue.lock().map_err(|e| e.to_string())? = Arc::new(EventQueue::new(QUEUE_BYTES));
     Ok(())
+}
+
+/// Which network the PC is on now (its default gateway), or null: the page turns the hub off when
+/// it differs from the one the hub was started on (ADR-027 §2a).
+#[tauri::command(async)]
+pub fn lan_network_identity() -> Option<String> {
+    network_identity()
 }
 
 #[tauri::command(async)]

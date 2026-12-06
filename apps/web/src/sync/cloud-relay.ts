@@ -10,6 +10,8 @@ import {
   REMOVAL_ASK_MAX_MS,
   REMOVAL_WAIT_MS,
   signRemovalAsk,
+  signRemovalRequest,
+  type RemovalAsk,
   verifyLicence,
   type LicenceDevice,
 } from '@dawa/licensing';
@@ -20,6 +22,7 @@ import {
   fetchLicenceForDevice,
   lanProxyFetch,
   memoryStateStore,
+  KEY_REMOVALS_STATE,
   newSyncKey,
   SYNC_KID_HEADER,
   SYNC_PATHS,
@@ -32,7 +35,13 @@ import {
 } from '@dawa/sync';
 import type { HubRoute } from './lan/hub-route.js';
 import { ledgerHeads } from './heads.js';
-import { noticeSaver, savedRemovalNotices, sendRemovalNotice } from './remove-device.js';
+import {
+  noticeSaver,
+  readTransportState,
+  savedRemovalNotices,
+  sendRemovalNotice,
+  writeTransportState,
+} from './remove-device.js';
 import { getAppLedger } from '../db/client.js';
 import { getDeviceKeys } from '../licence/device.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
@@ -130,10 +139,19 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // sync starts; this skips itself while another tab is compacting (#98).
     void sweepOpfsSpool().catch(() => undefined);
   }
+  const { db } = await getAppLedger();
+  const memory = memoryStateStore();
+  const kept = (key: string) => key === KEY_REMOVALS_STATE;
   const transport = createCloudTransport({
     baseUrl: relayBaseUrl(),
-    // The engine keeps the cursor and the pushed position in the ledger; nothing is stored here.
-    state: memoryStateStore(),
+    // The engine keeps the cursor and the pushed position in the ledger. Only the removals the
+    // current sync key's handoff carried are kept here across app starts (a removal it carried
+    // needs no second key change, #131).
+    state: {
+      get: (key) => (kept(key) ? readTransportState(db, key) : memory.get(key)),
+      set: (key, value) =>
+        kept(key) ? writeTransportState(db, key, value) : memory.set(key, value),
+    },
     // Bound: a browser refuses `fetch` called on another object ("Illegal invocation").
     fetch: (request) => fetch(request),
     webSocket: (url) => new WebSocket(url) as never,
@@ -141,7 +159,6 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // can reach 256 MB (#98).
     spool: opfsOrMemorySpool,
   });
-  const { db } = await getAppLedger();
   await transport.init({
     // Removal notices verified before (ADR-026): enforced from the start; new ones are kept.
     savedNotices: await savedRemovalNotices(db).catch(() => []),
@@ -164,6 +181,9 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     retiredKids: ctx.retiredKids ?? [],
     onRekey: (key) => ctx.onRekey?.(key, transport.retiredKids),
   });
+  if (ctx.inheritedRemovals && ctx.inheritedRemovals.length > 0) {
+    await transport.inheritKeyRemovals(ctx.inheritedRemovals).catch(() => undefined);
+  }
   const relay = asOpRelay(transport);
   // The same relay reached through the hub PC (ADR-027 §5): a transport of its own, made once per
   // hub connection, that sends only this device's pushes over it. Nothing it is told is kept
@@ -243,7 +263,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
       }),
     removalNotices: () => transport.removalNotices(),
     // The ask is signed here (owner PIN taken in the dialog); the target verifies it.
-    askToSend: (target, reason, until, waitFrom) => {
+    askToSend: (target, reason, until, waitFrom, request) => {
       const now = transport.relayNow();
       return transport.askToSend(
         signRemovalAsk(
@@ -264,6 +284,9 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
               Math.min(now + Math.max(0, until - Date.now()), now + REMOVAL_ASK_MAX_MS),
             ).toISOString(),
             ...(waitFrom ? { waitFrom } : {}),
+            ...(waitFrom && request !== undefined
+              ? { request: request as RemovalAsk['request'] }
+              : {}),
           },
           getDeviceKeys().secretKeyHex,
         ),
@@ -273,10 +296,29 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     removalRequested: () => transport.removalRequested,
     noticesDatedAhead: () => transport.noticesDatedAhead,
     followRekey: () => transport.followRekey(),
+    keyRemovals: () => transport.keyRemovals(),
+    keyId: () => transport.kid,
     rekey: async () => {
       await transport.rekey(newSyncKey());
     },
-    requestRemoval: (target, reason) => transport.requestRemoval(target, reason),
+    // Signed here (owner PIN taken in the dialog), bound to the licence, dated by the relay's
+    // clock; the relay keeps it, and the notice that finishes it carries it.
+    requestRemoval: (target, reason) =>
+      transport.requestRemoval(
+        signRemovalRequest(
+          {
+            v: 1,
+            kind: 'request',
+            licenceId: ctx.licence.licenceId,
+            deviceId: target.deviceId,
+            pubKey: target.pubKey,
+            reason,
+            by: ctx.deviceId,
+            at: new Date(transport.relayNow()).toISOString(),
+          },
+          getDeviceKeys().secretKeyHex,
+        ),
+      ),
     cancelRemovalRequest: (deviceId) => transport.cancelRemovalRequest(deviceId),
     removalRequests: () => transport.removalRequests,
   };
