@@ -97,6 +97,8 @@ export interface RelayPullResult {
   cursor: string;
   more: boolean;
   reset?: true;
+  /** Apply the entire verified page with its cursor, or keep it all for the next pull. */
+  atomic?: true;
 }
 
 export {

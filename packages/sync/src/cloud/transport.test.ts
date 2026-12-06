@@ -1,8 +1,13 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures index arrays they just filled */
+import { CommandBus, computeOpHash, OP_SCHEMA_VERSION } from '@dawa/core';
+import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
+import { NodeSqliteExecutor } from '@dawa/db/node';
 import { createDeviceProof, generateDeviceKeyPair, type LicenceDevice } from '@dawa/licensing';
 import { describe, expect, it } from 'vitest';
+import { SyncEngine } from '../engine.js';
 import type { ChainedSyncOp } from '../index.js';
-import { newSyncKey } from './crypto.js';
+import { createLanTransport, lanOpRelay } from '../lan/transport.js';
+import { deriveSyncKeys, newSyncKey } from './crypto.js';
 import { SYNC_LICENCE_HEADER, fromB64u } from './protocol.js';
 import { FakeSyncServer, TEST_TENANT, chain } from './testkit.js';
 import {
@@ -11,6 +16,7 @@ import {
   asOpRelay,
   createCloudTransport,
   memoryStateStore,
+  type CloudInit,
   type CloudSyncTransport,
   type WebSocketLike,
 } from './transport.js';
@@ -41,6 +47,10 @@ async function client(
     webSocket?: (url: string) => WebSocketLike;
     readOwnOps?: (after: number, limit: number) => Promise<ChainedSyncOp[]>;
     syncKey?: Uint8Array;
+    licence?: CloudInit['licence'];
+    formerDevices?: CloudInit['formerDevices'];
+    removedBounds?: CloudInit['removedBounds'];
+    transport?: CloudSyncTransport;
     /** Sleeps resolve at once for the first N calls, then never (stops background loops). */
     sleepsAllowed?: number;
   } = {},
@@ -51,25 +61,29 @@ async function client(
 }> {
   const sleeps: number[] = [];
   const state = over.state ?? memoryStateStore();
-  const t = createCloudTransport({
-    baseUrl: 'https://sync.test',
-    state,
-    fetch: server.fetch,
-    sleep: (ms) => {
-      sleeps.push(ms);
-      return sleeps.length <= (over.sleepsAllowed ?? Infinity)
-        ? Promise.resolve()
-        : new Promise<void>(() => undefined);
-    },
-    random: () => 0.5,
-    autoRetry: false,
-    ...(over.webSocket ? { webSocket: over.webSocket } : {}),
-  });
+  const t =
+    over.transport ??
+    createCloudTransport({
+      baseUrl: 'https://sync.test',
+      state,
+      fetch: server.fetch,
+      sleep: (ms) => {
+        sleeps.push(ms);
+        return sleeps.length <= (over.sleepsAllowed ?? Infinity)
+          ? Promise.resolve()
+          : new Promise<void>(() => undefined);
+      },
+      random: () => 0.5,
+      autoRetry: false,
+      ...(over.webSocket ? { webSocket: over.webSocket } : {}),
+    });
   const keys = deviceId === 'till-A' ? devA : devB;
   await t.init({
     syncKey: over.syncKey ?? SYNC_KEY,
     licenceJson: LICENCE_JSON,
-    licence: LICENCE,
+    licence: over.licence ?? LICENCE,
+    ...(over.formerDevices ? { formerDevices: over.formerDevices } : {}),
+    ...(over.removedBounds ? { removedBounds: over.removedBounds } : {}),
     deviceId,
     signer: (purpose, bind) =>
       Promise.resolve(
@@ -86,6 +100,15 @@ async function client(
   });
   return { t, sleeps, state };
 }
+
+const removedB = (lastHash: string) => ({
+  deviceId: 'till-B',
+  pubKey: devB.publicKeyHex,
+  lastSeq: 3,
+  lastHash,
+  removedAt: '2026-12-04T20:00:00Z',
+});
+const withoutB = { ...LICENCE, devices: [listed('till-A', devA.publicKeyHex)] };
 
 async function pullAll(t: CloudSyncTransport, cursor: string | null) {
   const ops: ChainedSyncOp[] = [];
@@ -369,6 +392,187 @@ describe('cloud transport against an in-memory server', () => {
     ).toEqual({ seen: [], refused: 'beyond_removal', before: '0' });
     // A key no revision ever listed: refused as an unknown device.
     expect((await pullUntilRefused(await afterRemoval([], []))).refused).toBe('unknown_device');
+  });
+
+  describe.each(['cloud', 'LAN'] as const)(
+    'history known only from a removal bound over %s',
+    (route) => {
+      const now = Date.UTC(2026, 11, 4, 19);
+      async function history() {
+        const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+        try {
+          await runLedgerMigrations(db);
+          const bus = await CommandBus.open(db, 'till-B', 'unenforced');
+          return await Promise.all(
+            [1, 2, 3].map((n) =>
+              bus.dispatch(
+                {
+                  type: 'product.upserted',
+                  payload: {
+                    productId: `p-${String(n)}`,
+                    fields: { brandName: `Test ${String(n)}` },
+                  },
+                },
+                {
+                  tenantId: 'ten-local',
+                  branchId: 'br-1',
+                  deviceId: 'till-B',
+                  actorUserId: 'user-1',
+                  nowMs: now,
+                },
+              ),
+            ),
+          );
+        } finally {
+          await db.destroy();
+        }
+      }
+
+      async function setup(newerSchema = false) {
+        const ops = await history();
+        if (newerSchema) {
+          const last = ops[2]!;
+          last.schemaVersion = OP_SCHEMA_VERSION + 1;
+          last.hash = await computeOpHash(last);
+        }
+        const server = new FakeSyncServer();
+        server.pageBatches = 1;
+        const writer = (await client(server, 'till-B')).t;
+        await writer.push(ops.slice(0, 2));
+        const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+        await runLedgerMigrations(db);
+        const readOps = async () =>
+          (await db.selectFrom('ops').select('seq').orderBy('seq').execute()).map((r) => r.seq);
+        return {
+          db,
+          readOps,
+          complete: () => writer.push(ops),
+          async reader(lastHash = ops[2]!.hash) {
+            const transport =
+              route === 'LAN'
+                ? await createLanTransport({
+                    hubDeviceId: 'till-A',
+                    licenceId: TEST_TENANT,
+                    kid: (await deriveSyncKeys(SYNC_KEY, TEST_TENANT)).kid,
+                    connection: {
+                      fetch: server.fetch,
+                      challenge: () => Promise.resolve('test-challenge'),
+                    },
+                  })
+                : undefined;
+            const { t } = await client(server, 'till-A', {
+              licence: withoutB,
+              removedBounds: [removedB(lastHash)],
+              ...(transport ? { transport } : {}),
+            });
+            const bus = await CommandBus.open(db, 'till-A', 'unenforced');
+            const relay = route === 'LAN' ? lanOpRelay(t) : asOpRelay(t);
+            return new SyncEngine(db, bus, 'till-A', relay, { now: () => now });
+          },
+        };
+      }
+
+      it('applies all batches in order once the signed bound matches', async () => {
+        const f = await setup();
+        try {
+          await f.complete();
+          const engine = await f.reader();
+          expect(await engine.syncOnce()).toMatchObject({ inserted: 3 });
+          expect(await f.readOps()).toEqual([1, 2, 3]);
+          expect((await engine.position()).pullCursor).toBe(c(2));
+        } finally {
+          await f.db.destroy();
+        }
+      });
+
+      it('keeps the whole history when the ledger cannot admit its final op', async () => {
+        const f = await setup(true);
+        try {
+          await f.complete();
+          const engine = await f.reader();
+          expect(await engine.syncOnce()).toMatchObject({
+            blocked: { reason: 'update_app' },
+            inserted: 0,
+          });
+          expect(await f.readOps()).toEqual([]);
+          expect((await engine.position()).pullCursor).toBeNull();
+        } finally {
+          await f.db.destroy();
+        }
+      });
+
+      it('refuses all held batches when the hash at the bound differs', async () => {
+        const f = await setup();
+        try {
+          await f.complete();
+          const engine = await f.reader('f'.repeat(64));
+          await expect(engine.syncOnce()).rejects.toMatchObject({
+            reason: { code: 'beyond_removal' },
+            before: '0',
+          });
+          expect(await f.readOps()).toEqual([]);
+          expect((await engine.position()).pullCursor).toBeNull();
+        } finally {
+          await f.db.destroy();
+        }
+      });
+
+      it('keeps the cursor and applies nothing when the relay stops short of the signed bound', async () => {
+        const f = await setup();
+        try {
+          const engine = await f.reader();
+          await expect(engine.syncOnce()).rejects.toMatchObject({ reason: { code: 'bad_batch' } });
+          expect(await f.readOps()).toEqual([]);
+          expect((await engine.position()).pullCursor).toBeNull();
+        } finally {
+          await f.db.destroy();
+        }
+      });
+
+      it('re-pulls held batches after a restart and applies the complete history once', async () => {
+        const f = await setup();
+        try {
+          const first = await f.reader();
+          await expect(first.syncOnce()).rejects.toBeInstanceOf(SyncBatchError);
+          const restarted = await f.reader();
+          await f.complete();
+          expect(await restarted.syncOnce()).toMatchObject({ inserted: 3 });
+          expect(await restarted.syncOnce()).toMatchObject({ inserted: 0 });
+          expect(await f.readOps()).toEqual([1, 2, 3]);
+          expect((await restarted.position()).pullCursor).toBe(c(2));
+        } finally {
+          await f.db.destroy();
+        }
+      });
+    },
+  );
+
+  it('ignores signed beacons from a device no longer on the licence', async () => {
+    const server = new FakeSyncServer();
+    const { t: writer } = await client(server, 'till-B');
+    await writer.publishBeacon({ 'till-A': { seq: 1, hash: 'f'.repeat(64) } });
+    const fetch = server.fetch;
+    server.fetch = (r) =>
+      new URL(r.url).pathname.endsWith('/blobs')
+        ? Promise.resolve(
+            Response.json({
+              blobs: [...server.blobs.keys()].map((key) => ({ key, device: 'till-B' })),
+            }),
+          )
+        : fetch(r);
+    const { t: reader } = await client(server, 'till-A', {
+      licence: withoutB,
+      removedBounds: [removedB('f'.repeat(64))],
+    });
+    const local = {
+      headOf: () => ({ seq: 1, hash: 'a'.repeat(64) }),
+      hashAt: () => 'a'.repeat(64),
+    };
+    const { t: stillListed } = await client(server, 'till-A');
+    expect(await stillListed.compareBeacons(local)).toMatchObject([
+      { kind: 'fork', reportedBy: 'till-B' },
+    ]);
+    expect(await reader.compareBeacons(local)).toEqual([]);
   });
 
   it('stores and fetches encrypted blobs, signed by their writer with a version', async () => {

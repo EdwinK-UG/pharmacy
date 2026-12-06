@@ -1151,7 +1151,8 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
    someone may have photographed it, so tell the owner. Or paste the licence you sent. Then accept
    the agreement.
 5. The phone shows **Getting Titanium Family Medicare's data** with a count, then the sign-in
-   screen with the pharmacy's people. Everyone uses their usual PIN.
+   screen with the pharmacy's people. Everyone uses their usual PIN. To leave the catch-up screen,
+   close DawaTill and reopen it later. It resumes the join and opens sign-in once the users arrive.
 6. **On an iPhone**, add DawaTill to the Home Screen (Share → Add to Home Screen) and always open
    it from there. Opened in Safari, the iPhone deletes its data after 7 days without use,
    including sales not sent yet. Devices & sync shows this warning.
@@ -1219,7 +1220,8 @@ The shop's Windows PC can keep the devices in step over the shop's own Wi-Fi whe
 internet. On the PC: **Devices & sync → Local network → Turn on**, then scan the code it shows with
 each phone (or "Cannot scan? Show the link" for another computer). Each device then shows
 **Local network: connected**; the PC shows how many are connected. The cloud still syncs whenever
-there is internet.
+there is internet. A LAN-only device may show **Added, but it has not synced yet** in Devices &
+sync because that list uses cloud status.
 
 - **Reserve the PC's address on the router** (DHCP reservation), so phones keep finding it. If the
   PC's address changes, scan the code again.

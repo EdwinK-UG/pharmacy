@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Button, Input } from '../ui/components.js';
-import { parsePastedJoin, setPendingJoin } from './sync-key.js';
+import { consumePastedJoinLink } from './sync-key.js';
 
 /**
  * Opened from an "add a device" link that lost its secret part on the way (joinLinkIncomplete).
@@ -9,7 +9,7 @@ import { parsePastedJoin, setPendingJoin } from './sync-key.js';
  */
 export function IncompleteJoinLink() {
   const [text, setText] = useState('');
-  const [bad, setBad] = useState(false);
+  const [error, setError] = useState('');
   return (
     <div className="ds-fullscreen" data-testid="join-link-incomplete">
       <div className="ds-card mx-auto max-w-md space-y-3 p-6 text-sm text-fg-2">
@@ -25,14 +25,14 @@ export function IncompleteJoinLink() {
           value={text}
           onChange={(e) => {
             setText(e.target.value);
-            setBad(false);
+            setError('');
           }}
           autoComplete="off"
           spellCheck={false}
         />
-        {bad && (
+        {error && (
           <p role="alert" className="text-red-700">
-            That is not a complete link. Copy the whole link and try again.
+            {error}
           </p>
         )}
         <div className="flex flex-wrap gap-2">
@@ -40,13 +40,13 @@ export function IncompleteJoinLink() {
             data-testid="join-link-paste-go"
             disabled={text.trim() === ''}
             onClick={() => {
-              const join = parsePastedJoin(text);
-              if (!join) {
-                setBad(true);
-                return;
+              const result = consumePastedJoinLink(text);
+              if (result === 'accepted') window.location.replace('/');
+              else if (result === 'different_pharmacy') {
+                setError('That code is for another pharmacy. Nothing was changed.');
+              } else {
+                setError('That is not a complete link. Copy the whole link and try again.');
               }
-              setPendingJoin(join);
-              window.location.replace('/');
             }}
           >
             Join

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Mutation sweep over the key handoff's guards (ADR-026, part c). Each mutation disables one
- * guard (or weakens one bound); the rekey tests must then fail. Prints caught/total and every
+ * Mutation sweep over the key handoff and join guards (ADR-026). Each mutation disables one
+ * guard (or weakens one bound); a test must then fail. Prints caught/total and every
  * mutation that survived. Restores every file, whatever happens.
  *
  *   node scripts/rekey-mutation-sweep.mjs
@@ -21,11 +21,13 @@ const tsc = join(dirname(require.resolve('typescript/package.json')), 'bin/tsc')
 
 const REKEY = 'packages/sync/src/cloud/rekey.ts';
 const TRANSPORT = 'packages/sync/src/cloud/transport.ts';
+const ENGINE = 'packages/sync/src/engine.ts';
 const CORE = 'apps/cloud-reader/src/sync/core.ts';
 const TENANT = 'apps/cloud-reader/src/sync/tenant.ts';
 const SERVICE = 'apps/web/src/sync/service.ts';
 const SYNC_KEY = 'apps/web/src/sync/sync-key.ts';
 const NOTICE = 'packages/licensing/src/removal-notice.ts';
+const JOIN_GUARD = 'apps/web/src/sync/join-guard.ts';
 
 /**
  * [name, file, exact text, replacement]. Left out as equivalent (no behaviour changes, so no test
@@ -647,6 +649,51 @@ const MUTATIONS = [
   ],
 ];
 
+const JOIN_MUTATIONS = [
+  [
+    'pull: hold history known only from a removal until its signed bound',
+    TRANSPORT,
+    'if (options.onlyOwn || bounds.size === 0) return this.fetchBatches(cursor, options, keys);',
+    'return this.fetchBatches(cursor, options, keys);',
+  ],
+  [
+    'pull: apply verified removal history in one transaction',
+    ENGINE,
+    'if (block && page.atomic) return block;',
+    '',
+  ],
+  [
+    'paste: apply the scanned link’s different-pharmacy check',
+    SYNC_KEY,
+    "return acceptJoinLink(join) ? 'accepted' : 'different_pharmacy';",
+    "setPendingJoin(join); return 'accepted';",
+  ],
+  [
+    'owner setup: refuse a device with a sync key',
+    JOIN_GUARD,
+    'loadSyncSecret(undefined, true) !== null || ',
+    '',
+  ],
+  [
+    'owner setup: refuse a device with a pending join',
+    JOIN_GUARD,
+    ' || pendingJoin(true) !== null',
+    '',
+  ],
+  [
+    'owner setup: refuse when a read fails',
+    JOIN_GUARD,
+    '// A failed read cannot establish that this is a fresh device.\n    return true;',
+    'return false;',
+  ],
+  [
+    'owner setup: send a joining device without users to catch-up',
+    JOIN_GUARD,
+    "if (await belongsToSharedPharmacy(readLicence)) return 'awaiting_data';",
+    '',
+  ],
+];
+
 const read = (f) => readFileSync(join(root, f), 'utf8');
 const run = (cmd, args, cwd) => {
   try {
@@ -686,13 +733,22 @@ const testsPass = () =>
     'apps/web',
   );
 
-if (!testsPass()) {
-  console.error('The rekey tests fail before any mutation: fix them first.');
+const joinTestsPass = (file) =>
+  ((file !== TRANSPORT && file !== ENGINE) ||
+    run(process.execPath, [vitest, 'run', 'src/cloud/transport.test.ts'], 'packages/sync')) &&
+  (file !== SYNC_KEY ||
+    run(process.execPath, [vitest, 'run', 'src/sync/sync.test.ts'], 'apps/web')) &&
+  (file !== JOIN_GUARD ||
+    run(process.execPath, [vitest, 'run', 'src/sync/join-guard.test.ts'], 'apps/web'));
+
+if (!testsPass() || ![TRANSPORT, SYNC_KEY, JOIN_GUARD].every(joinTestsPass)) {
+  console.error('The sweep tests fail before any mutation: fix them first.');
   process.exit(2);
 }
 const survived = [];
 let caught = 0;
-for (const [name, file, find, replace] of MUTATIONS) {
+for (const mutation of [...MUTATIONS, ...JOIN_MUTATIONS]) {
+  const [name, file, find, replace] = mutation;
   const original = read(file);
   if (!original.includes(find)) {
     console.error(`SKIPPED (text not found): ${name}`);
@@ -705,7 +761,8 @@ for (const [name, file, find, replace] of MUTATIONS) {
     // A package the relay uses through its dist is rebuilt (a build error is a catch too).
     const rebuilt =
       pkg === null ? true : build(pkg) && (pkg === 'licensing' ? build('sync') : true);
-    const killed = !rebuilt || !testsPass();
+    const join = JOIN_MUTATIONS.includes(mutation);
+    const killed = join ? rebuilt && !joinTestsPass(file) : !rebuilt || !testsPass();
     if (killed) caught += 1;
     else survived.push(name);
     console.log(`${killed ? 'caught  ' : 'SURVIVED'}  ${name}`);
@@ -714,6 +771,8 @@ for (const [name, file, find, replace] of MUTATIONS) {
   }
 }
 for (const pkg of ['licensing', 'sync']) build(pkg);
-console.log(`\n${String(caught)}/${String(MUTATIONS.length)} mutated guards caught by the tests.`);
+console.log(
+  `\n${String(caught)}/${String(MUTATIONS.length + JOIN_MUTATIONS.length)} mutated guards caught by the tests.`,
+);
 if (survived.length > 0) console.log(`Survived: ${survived.join('; ')}`);
 process.exitCode = survived.length > 0 ? 1 : 0;

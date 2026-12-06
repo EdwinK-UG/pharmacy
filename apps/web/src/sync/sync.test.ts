@@ -844,6 +844,23 @@ describe('only a fresh device joins (ADR-025 §6, #88)', () => {
     }
   });
 
+  it('the incomplete-link paste takes only a link for the pharmacy already on the device', async () => {
+    const done = withStorage();
+    try {
+      const k = await import('./sync-key.js');
+      const j = join();
+      k.saveSyncSecret({ key: newSyncKey(), licenceId: j.licenceId });
+      const link = (licenceId: string) => joinUrl('https://sync.test/', { ...j, licenceId });
+      expect(k.consumePastedJoinLink(link('lic_OTHER'))).toBe('different_pharmacy');
+      expect(k.pendingJoin()).toBeNull();
+      expect(k.consumePastedJoinLink('https://sync.test/?join')).toBe('incomplete');
+      expect(k.consumePastedJoinLink(link(j.licenceId))).toBe('accepted');
+      expect(k.pendingJoin()).toEqual(j);
+    } finally {
+      done();
+    }
+  });
+
   it('a device holding another pharmacy key does not take a join link', async () => {
     const done = withStorage();
     try {

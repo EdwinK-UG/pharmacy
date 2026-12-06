@@ -461,6 +461,7 @@ export class SyncEngine {
         continue;
       }
       const { accept, block } = await this.admit(page.ops);
+      if (block && page.atomic) return block;
       // Own ops coming back from the relay are already there: no need to send them again.
       const ownSeen = accept.reduce(
         (m, o) => (o.deviceId === this.deviceId ? Math.max(m, o.seq) : m),

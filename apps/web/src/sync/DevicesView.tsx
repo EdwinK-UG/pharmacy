@@ -146,7 +146,11 @@ export function DevicesView() {
       // Whether each device really got the pharmacy's data (its signed beacon on the relay).
       const beacons = (await getSyncService()?.beacons()) ?? null;
       const devices = l?.devices ?? [];
-      const firstActivatedAt = devices.map((d) => d.activatedAt).sort()[0] ?? null;
+      const firstActivatedAt =
+        devices
+          .map((d) => d.activatedAt)
+          .filter((at) => at !== null)
+          .sort()[0] ?? null;
       const nowMs = Date.now();
       setRows(
         devices.map((d) => ({
