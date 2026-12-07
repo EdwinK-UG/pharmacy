@@ -25,6 +25,7 @@ import {
 import { runLedgerMigrations } from '@dawa/db';
 import { sql } from 'kysely';
 import { addProduct, setupHarness, type TestHarness } from './test-harness.js';
+import { allOps } from './sync-sim.testkit.js';
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 
@@ -1459,6 +1460,78 @@ describe('M13 permissions: cost and profit only with costs.view', () => {
       expect(await readDashboardAccess(h.db, 'cash')).toEqual({ canView: false });
     } finally {
       h.close();
+    }
+  });
+
+  it('publishes dashboard access changes after a committed ledger page or completed replay', async () => {
+    const local = await staffed();
+    const remote = await setupHarness('reports-till-2');
+    const changes: number[] = [];
+    const stop = local.bus.subscribeAccessChanges(() => changes.push(local.bus.getAccessVersion()));
+    try {
+      const now = Date.UTC(2026, 11, 5);
+      const setBackupAccess = (h: TestHarness, allowed: boolean, nowMs: number) =>
+        h.bus.dispatch(
+          {
+            type: 'role.permissions_set',
+            payload: {
+              role: 'pharmacist',
+              allow: allowed ? ['reports.view', 'backup.manage'] : ['reports.view'],
+              request: [],
+            },
+          },
+          h.ctx({ actorUserId: 'own', nowMs }),
+        );
+      const version = local.bus.getAccessVersion();
+      await setBackupAccess(local, true, now);
+      expect(changes).toEqual([version + 1]);
+      await remote.bus.ingestRemoteOps(await allOps(local.db), now);
+      const revoke = await setBackupAccess(remote, false, now + 1_000);
+
+      await expect(
+        local.bus.ingestRemoteOps([revoke], now + 1_000, {
+          afterApply: async () => {
+            throw new Error('Test transaction aborted');
+          },
+        }),
+      ).rejects.toThrow('Test transaction aborted');
+      expect(changes).toEqual([version + 1]);
+      expect(await readDashboardAccess(local.db, 'pharm')).toMatchObject({ canManageBackup: true });
+
+      await local.bus.ingestRemoteOps([revoke], now + 1_000);
+      expect(changes).toEqual([version + 1, version + 2]);
+      expect(await readDashboardAccess(local.db, 'pharm')).toMatchObject({
+        canView: true,
+        canManageBackup: false,
+      });
+      expect(await local.bus.ingestRemoteOps([revoke], now + 1_000)).toMatchObject({ inserted: 0 });
+      expect(await local.bus.replayIfDue()).toBe(false);
+
+      const restore = await setBackupAccess(remote, true, now + 2_000);
+      await local.bus.dispatch(
+        {
+          type: 'product.upserted',
+          payload: { productId: 'other-product', fields: { brandName: 'Example stock' } },
+        },
+        local.ctx({ actorUserId: 'own', nowMs: now + 3_000 }),
+      );
+      expect(
+        await local.bus.ingestRemoteOps([restore], now + 3_000, { replay: 'defer' }),
+      ).toMatchObject({
+        inserted: 1,
+        replayDue: true,
+      });
+      expect(changes).toEqual([version + 1, version + 2]);
+      expect(await readDashboardAccess(local.db, 'pharm')).toMatchObject({
+        canManageBackup: false,
+      });
+      expect(await local.bus.replayIfDue()).toBe(true);
+      expect(changes).toEqual([version + 1, version + 2, version + 3]);
+      expect(await readDashboardAccess(local.db, 'pharm')).toMatchObject({ canManageBackup: true });
+    } finally {
+      stop();
+      remote.close();
+      local.close();
     }
   });
 

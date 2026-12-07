@@ -7,9 +7,9 @@ import {
   type DailySalesSummary,
   type DashboardAccess,
 } from '@dawa/core';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useBackupStatus } from '../backup/status.js';
-import { getAppLedger } from '../db/client.js';
+import { getAppLedger, type AppLedgerHandle } from '../db/client.js';
 import { formatDay, formatStamp, groupDigits } from '../reports/format.js';
 import { describeSyncStatus, useSyncStatus } from '../sync/service.js';
 import { Button, GlassPanel } from '../ui/components.js';
@@ -22,6 +22,8 @@ import {
 } from './preferences.js';
 
 const STAFF_LIMIT = 6;
+const noAccessSubscription = () => () => {};
+const initialAccessVersion = () => 0;
 
 type Destination = 'reports' | 'audit' | 'devices' | 'backup';
 
@@ -81,6 +83,7 @@ export function DashboardView({
   stockVersion: number;
   onOpen: (destination: Destination) => void;
 }) {
+  const [ledger, setLedger] = useState<AppLedgerHandle | null>();
   const [cards, setCards] = useState(() => loadDashboardCards(userId));
   const [period, setPeriod] = useState<'today' | 'yesterday'>('today');
   const [refresh, setRefresh] = useState(0);
@@ -90,7 +93,12 @@ export function DashboardView({
     access: DashboardAccess | null;
   } | null>(null);
   const { changed: backupVersion } = useBackupStatus();
-  const accessRequest = `${userId}:${stockVersion}:${backupVersion}`;
+  const accessVersion = useSyncExternalStore(
+    ledger?.bus.subscribeAccessChanges ?? noAccessSubscription,
+    ledger?.bus.getAccessVersion ?? initialAccessVersion,
+    initialAccessVersion,
+  );
+  const accessRequest = `${userId}:${stockVersion}:${backupVersion}:${accessVersion}`;
   const access = checkedAccess?.request === accessRequest ? checkedAccess.access : null;
   const showSales = cards.includes('net-sales');
   const showCount = cards.includes('sales-count');
@@ -100,14 +108,29 @@ export function DashboardView({
   const showSummary = access?.canView === true && (showSales || showCount || showStaff);
   const [today, setToday] = useState(() => toKampalaIsoDate(Date.now()));
   const day = period === 'today' ? today : addDaysIso(today, -1);
-  const request = `${day}:${stockVersion}:${refresh}:${String(showStaff)}`;
+  const request = `${day}:${stockVersion}:${refresh}:${accessVersion}:${String(showStaff)}`;
   const summary = snapshot?.request === request ? snapshot.summary : null;
   const isLoading = showSummary && snapshot?.request !== request;
 
   useEffect(() => {
     let cancelled = false;
-    void getAppLedger()
-      .then(({ db }) => readDashboardAccess(db, userId))
+    void getAppLedger().then(
+      (handle) => {
+        if (!cancelled) setLedger(handle);
+      },
+      () => {
+        if (!cancelled) setLedger(null);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!ledger) return;
+    let cancelled = false;
+    void readDashboardAccess(ledger.db, userId)
       .then((result) => {
         if (!cancelled) setCheckedAccess({ request: accessRequest, access: result });
       })
@@ -117,7 +140,7 @@ export function DashboardView({
     return () => {
       cancelled = true;
     };
-  }, [accessRequest, userId]);
+  }, [accessRequest, ledger, userId]);
 
   useEffect(() => {
     if (!showSummary) return;
@@ -133,12 +156,9 @@ export function DashboardView({
   }, [showSummary, today]);
 
   useEffect(() => {
-    if (!showSummary) return;
+    if (!showSummary || !ledger) return;
     let cancelled = false;
-    void getAppLedger()
-      .then(({ db }) =>
-        dailySalesSummary(db, { day, actorUserId: userId, includeStaff: showStaff }),
-      )
+    void dailySalesSummary(ledger.db, { day, actorUserId: userId, includeStaff: showStaff })
       .then((result) => {
         if (!cancelled) setSnapshot({ request, summary: result, loadedAt: Date.now() });
       })
@@ -148,7 +168,7 @@ export function DashboardView({
     return () => {
       cancelled = true;
     };
-  }, [day, request, showStaff, showSummary, userId]);
+  }, [day, ledger, request, showStaff, showSummary, userId]);
 
   function toggleCard(id: DashboardCardId) {
     const next = cards.includes(id) ? cards.filter((card) => card !== id) : [...cards, id];
@@ -158,7 +178,7 @@ export function DashboardView({
 
   if (access?.canView !== true) {
     let message = 'Loading dashboard…';
-    if (checkedAccess?.request === accessRequest) {
+    if (ledger === null || checkedAccess?.request === accessRequest) {
       message =
         access === null
           ? 'Could not open the dashboard.'
