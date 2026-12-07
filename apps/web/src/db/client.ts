@@ -6,6 +6,7 @@ import {
   sweepOrphanPrescriptionImages,
   rebuildProjections,
   seedBaseCatalogue,
+  type StartOverSnapshot,
 } from '@dawa/core';
 import {
   createDawaDb,
@@ -34,6 +35,33 @@ export interface AppLedgerHandle {
   reopenBus: () => Promise<CommandBus>;
   /** The licence public keys this build trusts (sync re-verifies older licence revisions). */
   trustedKeys: readonly string[];
+}
+
+/** Uses the same SQLite schema and command bus as the real seed, with no files or OPFS handles. */
+export async function checkStartOverInMemory(
+  bus: CommandBus,
+  snapshot: StartOverSnapshot,
+  audit: Parameters<CommandBus['seedStartOver']>[1],
+): Promise<void> {
+  const worker = new Worker(new URL('../spikes/sqlite.worker.ts', import.meta.url), {
+    type: 'module',
+  });
+  const executor = new SqliteWasmWorkerExecutor(worker);
+  try {
+    await executor.open(':memory:');
+  } catch (err) {
+    worker.terminate();
+    throw err;
+  }
+  const scratch = createDawaDb<LedgerDatabase>(executor);
+  try {
+    await runLedgerMigrations(scratch, {
+      rebuild: async (db) => void (await rebuildProjections(db)),
+    });
+    await bus.checkStartOverSeed(scratch, snapshot, audit);
+  } finally {
+    await scratch.destroy();
+  }
 }
 
 const DEVICE_ID_STORAGE_KEY = 'dawa.deviceId';
@@ -146,7 +174,10 @@ export function runOwedErasures(): Promise<{ failed: string[] }> {
   return owedRun;
 }
 
-export function getAppLedger(): Promise<AppLedgerHandle> {
+export function getAppLedger(startOver?: {
+  snapshot: StartOverSnapshot;
+  audit: Parameters<CommandBus['seedStartOver']>[1];
+}): Promise<AppLedgerHandle> {
   if (!ledgerPromise) {
     ledgerPromise = (async () => {
       // Test builds only: a requested "erase practice data" runs now, before anything opens the file.
@@ -186,6 +217,25 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
           allowTestLicence: __DAWA_TEST_MODE__,
         });
       const bus = await openBus();
+      const handle: AppLedgerHandle = {
+        db,
+        bus,
+        deviceId,
+        trustedKeys: trusted,
+        reopenBus: async () => {
+          handle.bus = await openBus();
+          return handle.bus;
+        },
+      };
+      if (startOver) {
+        try {
+          await bus.seedStartOver(startOver.snapshot, startOver.audit);
+          return handle;
+        } catch (err) {
+          await db.destroy();
+          throw err;
+        }
+      }
 
       // A join link is followed only on a fresh device, for its own licence (ADR-025 §6).
       if (pendingJoin()) {
@@ -226,16 +276,6 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
         // Photos no prescription refers to (a crash between writing and recording): best effort.
         void sweepOrphanPrescriptionImages(db).catch(() => undefined);
       });
-      const handle: AppLedgerHandle = {
-        db,
-        bus,
-        deviceId,
-        trustedKeys: trusted,
-        reopenBus: async () => {
-          handle.bus = await openBus();
-          return handle.bus;
-        },
-      };
       return handle;
     })().catch((err: unknown) => {
       ledgerPromise = null;

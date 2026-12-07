@@ -334,6 +334,7 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
     case 'backup.completed':
       // The latest backup per destination (ties broken by backup id): a maximum.
       return [[`backup:${s('destination')}`, 'add']];
+    case 'ledger.started_over':
     case 'eula.accepted':
       return [];
     case 'duty.started':

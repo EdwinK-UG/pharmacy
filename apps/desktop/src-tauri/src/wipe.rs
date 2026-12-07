@@ -9,6 +9,7 @@
 //! any temporary file a write left beside it). Kept: settings that belong to the PC rather than to
 //! the device's place in the pharmacy (the e-mail settings, the update state).
 
+use std::io::Write;
 use std::path::Path;
 use tauri::{AppHandle, Manager, State};
 
@@ -18,6 +19,60 @@ use crate::lan::{close_for_wipe, LanState};
 const DATABASES: [&str; 2] = ["dawa-ledger.sqlite3", "lan-hub.sqlite"];
 const SIDE_FILES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
 const IDENTITY: &str = "lan-hub-identity.txt";
+const START_OVER: &str = "dawa-start-over.json";
+const START_OVER_TEMP: &str = "dawa-start-over.tmp";
+
+fn snapshot_file(
+    dir: &Path,
+    action: &str,
+    contents: Option<&str>,
+) -> Result<String, std::io::Error> {
+    let file = dir.join(START_OVER);
+    match action {
+        "read" => std::fs::read_to_string(file),
+        "remove" => {
+            for path in [file, dir.join(START_OVER_TEMP)] {
+                match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(String::new())
+        }
+        "write" => {
+            let contents = contents.ok_or_else(|| std::io::Error::other("Missing setup"))?;
+            std::fs::create_dir_all(dir)?;
+            let tmp = dir.join(START_OVER_TEMP);
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut writer = options.open(&tmp)?;
+            writer.write_all(contents.as_bytes())?;
+            writer.sync_all()?;
+            drop(writer);
+            std::fs::rename(tmp, file)?;
+            #[cfg(unix)]
+            std::fs::File::open(dir)?.sync_all()?;
+            Ok(String::new())
+        }
+        _ => Err(std::io::Error::other("Unknown start-over file action")),
+    }
+}
+
+#[tauri::command(async)]
+pub fn start_over_snapshot(
+    app: AppHandle,
+    action: String,
+    contents: Option<String>,
+) -> Result<String, String> {
+    let dir = app.path().app_data_dir().map_err(|err| err.to_string())?;
+    snapshot_file(&dir, &action, contents.as_deref()).map_err(|err| err.to_string())
+}
 
 /// Whether `name` is a file this wipe removes.
 fn is_wiped(name: &str) -> bool {
@@ -147,5 +202,19 @@ mod tests {
         ] {
             assert!(!is_wiped(n), "{n}");
         }
+    }
+
+    #[test]
+    fn start_over_setup_survives_wipe_and_can_be_cleaned_up_twice() {
+        let d = dir("start-over");
+        std::fs::write(d.join("dawa-ledger.sqlite3"), "old ledger").expect("write");
+        snapshot_file(&d, "write", Some("[{\"setup\":true}]")).expect("save setup");
+        assert!(wipe_dir(&d).is_empty());
+        assert_eq!(names(&d), vec![START_OVER]);
+        assert_eq!(snapshot_file(&d, "read", None).unwrap(), "[{\"setup\":true}]");
+        snapshot_file(&d, "remove", None).expect("delete setup");
+        snapshot_file(&d, "remove", None).expect("already deleted");
+        assert!(names(&d).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

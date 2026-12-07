@@ -32,6 +32,7 @@ import {
   type LicenceReadout,
 } from './licence-gate.js';
 import { loadSettings } from './settings.js';
+import { START_OVER_SETUP_OPS, type StartOverSnapshot } from './start-over.js';
 import {
   guardOpeningSectionFinished,
   guardOpeningStockCounted,
@@ -223,6 +224,72 @@ export class CommandBus {
      */
     within?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
   ): Promise<Op<T>> {
+    if (cmd.type === 'ledger.started_over') throw new Error('Use the start-over recovery flow.');
+    return this.dispatchCommand(cmd, ctx, within);
+  }
+
+  /** Re-seeds an empty ledger once. An interruption before commit leaves it empty. */
+  async seedStartOver(
+    snapshot: StartOverSnapshot,
+    audit: LedgerOpPayloadMap['ledger.started_over'],
+  ): Promise<void> {
+    await this.db.transaction().execute(async (trx) => {
+      const head = await trx
+        .selectFrom('ops')
+        .select(['type', 'payload'])
+        .orderBy('seq', 'desc')
+        .executeTakeFirst();
+      if (head) {
+        if (
+          head.type === 'ledger.started_over' &&
+          (JSON.parse(head.payload) as { resetId?: string }).resetId === audit.resetId
+        )
+          return;
+        throw new Error('Start over can only restore setup to an empty ledger.');
+      }
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId: this.deviceId,
+        actorUserId: snapshot.ownerId,
+        nowMs: Date.parse(audit.at),
+      };
+      await this.dispatchCommand(
+        { type: 'licence.installed', payload: snapshot.licence },
+        ctx,
+        undefined,
+        trx,
+      );
+      for (const cmd of snapshot.setup) {
+        if (!START_OVER_SETUP_OPS.has(cmd.type) || cmd.type === 'licence.installed')
+          throw new Error('The start-over snapshot contains data that cannot be kept.');
+        await this.dispatchCommand(cmd, ctx, undefined, trx);
+      }
+      await this.dispatchCommand(
+        { type: 'ledger.started_over', payload: audit },
+        ctx,
+        undefined,
+        trx,
+      );
+    });
+  }
+
+  /** Rehearse the exact seed with this till's identity and licence policy on a scratch database. */
+  async checkStartOverSeed(
+    scratch: Kysely<LedgerDatabase>,
+    snapshot: StartOverSnapshot,
+    audit: LedgerOpPayloadMap['ledger.started_over'],
+  ): Promise<void> {
+    const bus = await CommandBus.open(scratch, this.deviceId, this.licence);
+    await bus.seedStartOver(snapshot, audit);
+  }
+
+  private async dispatchCommand<T extends LedgerOpType>(
+    cmd: LedgerCommand<T>,
+    ctx: CommandContext,
+    within?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
+    transaction?: Transaction<LedgerDatabase>,
+  ): Promise<Op<T>> {
     if (ctx.deviceId !== this.deviceId) {
       throw new Error(
         `CommandContext deviceId (${ctx.deviceId}) does not match CommandBus deviceId (${this.deviceId})`,
@@ -231,7 +298,7 @@ export class CommandBus {
 
     let validatedPayload = validateOpPayload(cmd.type, cmd.payload);
 
-    return this.db.transaction().execute(async (trx) => {
+    const write = async (trx: Transaction<LedgerDatabase>) => {
       if (!this.seeded) {
         await this.seedClockFromDb(trx);
       }
@@ -659,7 +726,8 @@ export class CommandBus {
 
       await applyOpToProjections(trx, op);
       return op;
-    });
+    };
+    return transaction ? write(transaction) : this.db.transaction().execute(write);
   }
 
   /**

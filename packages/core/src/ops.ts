@@ -1209,6 +1209,15 @@ export const PrescriptionItemsMatchedPayloadSchema = z.object({
 export const OP_PAYLOAD_SCHEMAS = {
   'backup.completed': BackupCompletedPayloadSchema,
   'ledger.restored': LedgerRestoredPayloadSchema,
+  'ledger.started_over': z.object({
+    resetId: z.string().min(1),
+    ownerName: z.string().min(1).max(60),
+    at: z.string().min(1),
+    backupChecksum: z.union([
+      z.string().regex(/^(sha256:)?[a-f0-9]{64}$/),
+      z.literal('none (test)'),
+    ]),
+  }),
   'licence.installed': LicenceInstalledPayloadSchema,
   'eula.accepted': EulaAcceptedPayloadSchema,
   'generic.upserted': GenericUpsertedPayloadSchema,

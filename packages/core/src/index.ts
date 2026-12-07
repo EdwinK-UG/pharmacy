@@ -538,3 +538,10 @@ export * from './patient-queries.js';
 export * from './prescription-queries.js';
 export * from './rx-checklist.js';
 export * from './patient-maintenance.js';
+
+export {
+  buildStartOverSnapshot,
+  hasStartOverSyncHistory,
+  type StartOverMode,
+  type StartOverSnapshot,
+} from './start-over.js';
