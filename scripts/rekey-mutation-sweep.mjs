@@ -695,6 +695,12 @@ const JOIN_MUTATIONS = [
     '',
   ],
   [
+    'erase: retain all verified witnesses for the same pinned op',
+    TRANSPORT,
+    'JSON.stringify([...authors, op.deviceId])',
+    'JSON.stringify([op.deviceId])',
+  ],
+  [
     'erase: only trust evidence connected to the signed endpoint',
     TRANSPORT,
     `            batch.scrubbed.has(op.id) ||

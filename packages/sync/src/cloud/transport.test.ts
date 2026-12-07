@@ -946,6 +946,61 @@ describe('cloud transport against an in-memory server', () => {
         });
       });
 
+      it('keeps other verified witnesses when one author is later removed', async () => {
+        const server = new FakeSyncServer();
+        server.pageBatches = 2;
+        const state = memoryStateStore();
+        const f = await pinnedEraseFixture('after');
+        const second = { ...f.erase, id: 'erase-by-d', deviceId: 'till-D' };
+        const signedD = { ...second, hash: await computeOpHash(second) };
+        await (
+          await client(server, 'till-B', { isScrubbed: (op) => op.id === f.placeholder.id })
+        ).t.pushOnce(f.removed);
+        await (await client(server, 'till-C')).t.pushOnce([f.erase]);
+        await (await client(server, 'till-D')).t.pushOnce([signedD]);
+        const options = {
+          licence: {
+            ...withoutB,
+            devices: [
+              ...withoutB.devices,
+              listed('till-C', devC.publicKeyHex),
+              listed('till-D', devD.publicKeyHex),
+            ],
+          },
+          removedBounds: [f.bound],
+          state,
+        };
+        expect(await (await readerRelay(server, options)).pull(null, 1)).toMatchObject({
+          ops: f.removed,
+        });
+
+        server.batches.splice(1);
+        const notice = signRemovalNotice(
+          {
+            v: 1,
+            licenceId: TEST_TENANT,
+            deviceId: 'till-D',
+            pubKey: devD.publicKeyHex,
+            lastSeq: signedD.seq,
+            lastHash: signedD.hash,
+            by: 'till-A',
+            reason: 'lost',
+            at: removedB(f.bound.lastHash).removedAt,
+          },
+          devA.secretKeyHex,
+        );
+        const fetch = server.fetch;
+        server.fetch = async (request) => {
+          const response = await fetch(request);
+          if (!new URL(request.url).pathname.endsWith('/pull')) return response;
+          return Response.json({ ...((await response.json()) as object), removals: [notice] });
+        };
+        expect(await (await readerRelay(server, options)).pull(null, 1)).toMatchObject({
+          ops: f.removed,
+          cursor: c(1),
+        });
+      });
+
       it('does not use an erase whose later content does not verify to the signed batch end', async () => {
         const server = new FakeSyncServer();
         const f = await pinnedEraseFixture('after');

@@ -1379,7 +1379,7 @@ export class CloudSyncTransport implements SyncTransport {
   private historyAuthors(): string {
     return canonicalJson(
       this.r.licence.devices
-        .filter((d) => this.listedAuthor(d.deviceId))
+        .filter((d) => !this.isRemovedKey(d.deviceId, d.pubKey))
         .map((d) => [d.deviceId, d.pubKey]),
     );
   }
@@ -1394,6 +1394,11 @@ export class CloudSyncTransport implements SyncTransport {
     return sha256Hex(canonicalJson([id, patientId, digest, hash, prevHash]));
   }
 
+  private async historyEraseAuthors(key: string): Promise<string[]> {
+    const saved = await this.opts.state.get(`${this.historyScope()}:erase:${key}`);
+    return saved ? (JSON.parse(saved) as string[]) : [];
+  }
+
   private async rememberHistoryErase(op: ChainedSyncOp): Promise<void> {
     const parsed = PatientErasedPayloadSchema.safeParse(op.payload);
     if (!parsed.success) return;
@@ -1402,7 +1407,13 @@ export class CloudSyncTransport implements SyncTransport {
       const digest = scrubbedOps[id];
       if (digest === undefined) continue;
       const key = await this.eraseKey(id, patientId, digest, link.hash, link.prevHash);
-      await this.opts.state.set(`${this.historyScope()}:erase:${key}`, op.deviceId);
+      const authors = await this.historyEraseAuthors(key);
+      if (!authors.includes(op.deviceId)) {
+        await this.opts.state.set(
+          `${this.historyScope()}:erase:${key}`,
+          JSON.stringify([...authors, op.deviceId]),
+        );
+      }
     }
   }
 
@@ -1441,8 +1452,8 @@ export class CloudSyncTransport implements SyncTransport {
 
   private async hasHistoryErase(target: HistoryEraseTarget): Promise<boolean> {
     const { opId, witnessKey } = target;
-    const author = await this.opts.state.get(`${this.historyScope()}:erase:${witnessKey}`);
-    if (author && this.listedAuthor(author)) return true;
+    if ((await this.historyEraseAuthors(witnessKey)).some((author) => this.listedAuthor(author)))
+      return true;
     const local = (await this.r.readHistoryErases?.(opId)) ?? [];
     for (const { deviceId, payload } of local) {
       if (!this.listedAuthor(deviceId)) continue;
