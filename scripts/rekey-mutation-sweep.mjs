@@ -44,6 +44,12 @@ const JOIN_PROGRESS = 'apps/web/src/sync/join-progress.ts';
  */
 const MUTATIONS = [
   [
+    'wipe clears old device sequences before a fresh ledger pushes',
+    CORE,
+    '        heads: {},\n        usedBytes: 0,\n        kid: forgetKey ? null : meta.kid,',
+    '        heads: meta.heads,\n        usedBytes: 0,\n        kid: forgetKey ? null : meta.kid,',
+  ],
+  [
     'malformed message',
     REKEY,
     "if (!m) return { ok: false, reason: 'malformed' };",
