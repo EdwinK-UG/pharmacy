@@ -1227,6 +1227,27 @@ describe('cloud transport against an in-memory server', () => {
         ).toEqual(['2', '2']);
       });
 
+      it('rechecks an incomplete prefix replaced in a new relay epoch', async () => {
+        const advance = useRetryClock();
+        const server = new FakeSyncServer();
+        const state = memoryStateStore();
+        const ops = await history();
+        const writer = (await client(server, 'till-B')).t;
+        await writer.pushOnce(await chain('till-B', 1, 1));
+        const options = { removedBounds: [removedB(ops[2]!.hash)], state };
+        const relay = await readerRelay(server, options);
+        expect(await relay.pull(null, 30)).toMatchObject({
+          ops: [],
+          historyIssue: { reason: 'removed_history_incomplete' },
+        });
+        const epoch = 'f'.repeat(16);
+        server.wipe(epoch);
+        await writer.pushOnce(ops);
+        advance(1);
+        const restarted = await readerRelay(server, options);
+        expect(await restarted.pull(null, 30)).toMatchObject({ ops, cursor: `${epoch}:1` });
+      });
+
       it('checks two removals separately and holds later changes in relay order', async () => {
         const advance = useRetryClock();
         const server = new FakeSyncServer();

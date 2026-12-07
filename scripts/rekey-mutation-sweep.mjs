@@ -728,6 +728,12 @@ const JOIN_MUTATIONS = [
     'if (false) {',
   ],
   [
+    'pull: rebuild an incompatible incomplete prefix after a relay reset',
+    TRANSPORT,
+    'if (position.through > 0 && position.epoch !== expectedEpoch) {',
+    'if (false) {',
+  ],
+  [
     'pull: limit indexed batches per page',
     TRANSPORT,
     'budget.pages >= HISTORY_PAGES_PER_PULL || ',
@@ -739,6 +745,7 @@ const JOIN_MUTATIONS = [
     `      await state.append(
         position,
         opened.ops.map((op) => op.hash),
+        expectedEpoch,
       );`,
     '',
   ],

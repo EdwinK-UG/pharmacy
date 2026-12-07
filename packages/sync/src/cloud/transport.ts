@@ -1675,6 +1675,12 @@ export class CloudSyncTransport implements SyncTransport {
       const offset = seq - (containing.ops[0]?.seq ?? seq + 1);
       const first = containing.ops[offset];
       if (!first || first.seq !== seq || first.prevHash !== position.hash) {
+        // A rebuilt relay can replace an incomplete prefix. Keep a prefix that still links.
+        if (position.through > 0 && position.epoch !== expectedEpoch) {
+          position = { through: 0, hash: GENESIS_HASH };
+          await state.save(position);
+          continue;
+        }
         await wait('fork');
         throw brokenLink();
       }
@@ -1707,8 +1713,9 @@ export class CloudSyncTransport implements SyncTransport {
       await state.append(
         position,
         opened.ops.map((op) => op.hash),
+        expectedEpoch,
       );
-      position = { through: last.seq, hash: last.hash };
+      position = { through: last.seq, hash: last.hash, epoch: expectedEpoch };
     }
     return state;
   }

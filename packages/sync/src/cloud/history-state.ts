@@ -7,6 +7,7 @@ const HASH_RANGE_SIZE = 256;
 export interface HistoryPosition {
   through: number;
   hash: string;
+  epoch?: string;
   retry?: { at: number; attempts: number; missing: 'batch' | 'erase' | 'fork' };
 }
 
@@ -38,7 +39,7 @@ export class HistoryState {
   }
 
   /** A crash can leave extra hashes after the checkpoint. The next write replaces that suffix. */
-  async append(position: HistoryPosition, hashes: readonly string[]): Promise<void> {
+  async append(position: HistoryPosition, hashes: readonly string[], epoch: string): Promise<void> {
     for (let i = 0; i < hashes.length; ) {
       const seq = position.through + i;
       const offset = seq % HASH_RANGE_SIZE;
@@ -52,7 +53,7 @@ export class HistoryState {
     }
     const last = hashes.at(-1);
     if (last !== undefined) {
-      await this.save({ through: position.through + hashes.length, hash: last });
+      await this.save({ through: position.through + hashes.length, hash: last, epoch });
     }
   }
 
