@@ -689,6 +689,12 @@ const JOIN_MUTATIONS = [
     '',
   ],
   [
+    'erase: enforce notices from lookahead before trusting an author',
+    TRANSPORT,
+    'await this.applyPullNotices(page);',
+    '',
+  ],
+  [
     'erase: only trust evidence connected to the signed endpoint',
     TRANSPORT,
     `            batch.scrubbed.has(op.id) ||
@@ -708,6 +714,12 @@ const JOIN_MUTATIONS = [
     TRANSPORT,
     'first.prevHash !== position.hash',
     'false',
+  ],
+  [
+    'pull: detect a relay reset when an indexed batch is missing',
+    TRANSPORT,
+    'if (currentEpoch && currentEpoch !== expectedEpoch) {',
+    'if (false) {',
   ],
   [
     'pull: limit indexed batches per page',

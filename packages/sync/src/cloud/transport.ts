@@ -1376,6 +1376,14 @@ export class CloudSyncTransport implements SyncTransport {
     );
   }
 
+  private historyAuthors(): string {
+    return canonicalJson(
+      this.r.licence.devices
+        .filter((d) => this.listedAuthor(d.deviceId))
+        .map((d) => [d.deviceId, d.pubKey]),
+    );
+  }
+
   private eraseKey(
     id: string,
     patientId: string,
@@ -1487,6 +1495,7 @@ export class CloudSyncTransport implements SyncTransport {
           held.after,
         );
       }
+      await this.applyPullNotices(page);
       const batches = await this.openPullBatches(
         page.batches.filter((b) => this.listedAuthor(b.device)),
         held.scan.after,
@@ -1559,16 +1568,11 @@ export class CloudSyncTransport implements SyncTransport {
     return null;
   }
 
-  private historyState(bound: LicenceRemovedDevice): HistoryState {
-    return new HistoryState(
-      this.opts.state,
-      `${this.historyScope()}:proof:${JSON.stringify([
-        bound.deviceId,
-        bound.pubKey,
-        bound.lastSeq,
-        bound.lastHash,
-      ])}`,
+  private async historyState(bound: LicenceRemovedDevice, authors: string): Promise<HistoryState> {
+    const key = await sha256Hex(
+      canonicalJson([bound.deviceId, bound.pubKey, bound.lastSeq, bound.lastHash, authors]),
     );
+    return new HistoryState(this.opts.state, `${this.historyScope()}:proof:${key}`);
   }
 
   /** Walk only this device's indexed chain and persist bounded rows of hashes as it verifies. */
@@ -1586,7 +1590,8 @@ export class CloudSyncTransport implements SyncTransport {
         deviceId,
       );
     if (lastSeq > HISTORY_OP_LIMIT) return limit();
-    const state = this.historyState(bound);
+    const authors = this.historyAuthors();
+    const state = await this.historyState(bound, authors);
     let position = await state.position();
     if (
       position.through > lastSeq ||
@@ -1599,11 +1604,14 @@ export class CloudSyncTransport implements SyncTransport {
         deviceId,
       );
     }
+    const brokenLink = () =>
+      new SyncCryptoError('bad_batch', 'Removed device history breaks the hash chain', deviceId);
     if (position.retry && this.now() < position.retry.at) {
+      if (position.retry.missing === 'fork') throw brokenLink();
       if (position.retry.missing === 'erase') throw this.unverifiedErase(deviceId);
       return this.incompleteHistory(deviceId);
     }
-    const wait = async (missing: 'batch' | 'erase') => {
+    const wait = async (missing: 'batch' | 'erase' | 'fork') => {
       const attempts = (position.retry?.attempts ?? 0) + 1;
       await state.save({
         ...position,
@@ -1652,19 +1660,19 @@ export class CloudSyncTransport implements SyncTransport {
           'The relay changed while checking removed history',
         );
       }
-      const opened = await this.openPullBatch(batch, this.r.keys);
-      const first = opened.ops[0];
+      const containing = await this.openPullBatch(batch, this.r.keys);
+      const offset = seq - (containing.ops[0]?.seq ?? seq + 1);
+      const first = containing.ops[offset];
       if (!first || first.seq !== seq || first.prevHash !== position.hash) {
-        await state.save({ through: 0, hash: GENESIS_HASH });
-        throw new SyncCryptoError(
-          'bad_batch',
-          'Removed device history breaks the hash chain',
-          deviceId,
-        );
+        await wait('fork');
+        throw brokenLink();
       }
+      // A compacted relay may return a larger range containing our next seq.
+      const opened = { ...containing, ops: containing.ops.slice(offset) };
       try {
         const issue = await this.checkHistoryContents(opened, held, persist, budget);
         if (issue) return issue;
+        if (this.historyAuthors() !== authors) return this.checkingHistory(deviceId);
       } catch (err) {
         if (err instanceof SyncCryptoError && err.code === 'removed_history_unverifiable')
           await wait('erase');
@@ -1764,6 +1772,7 @@ export class CloudSyncTransport implements SyncTransport {
       const page = await this.openWire(await this.fetchWire(cursor, options), cursor);
       if (held && parseCursor(held.scan.head)?.epoch !== parseCursor(page.head)?.epoch) held = null;
       await this.rememberHistoryErases(page.batches);
+      const authors = this.historyAuthors();
       let atomic = false;
       for (const batch of page.batches) {
         const bound = this.r.historyBounds.get(historyKey(this.r.keys.tenant, batch.device));
@@ -1784,6 +1793,15 @@ export class CloudSyncTransport implements SyncTransport {
           if (issue) {
             if (keepGoing) return stop(issue, page.head);
             throw new SyncCryptoError('removed_history_incomplete', issue.message, batch.device);
+          }
+          if (this.historyAuthors() !== authors) {
+            const sourceChanged = this.checkingHistory(batch.device);
+            if (keepGoing) return stop(sourceChanged, page.head);
+            throw new SyncCryptoError(
+              'removed_history_incomplete',
+              sourceChanged.message,
+              batch.device,
+            );
           }
           if (!(await proof.matches(batch.ops))) {
             throw new SyncCryptoError(
@@ -1909,17 +1927,21 @@ export class CloudSyncTransport implements SyncTransport {
     return res;
   }
 
-  private async openWire(res: PullWire, cursor: string | null): Promise<OpenedPage> {
-    const after = cursor ?? '0';
-    if (typeof res.licence === 'string' && res.licence.length <= 64 * 1024) {
-      this.servedLicenceJson = res.licence;
-    }
+  private async applyPullNotices(res: PullWire): Promise<void> {
     // Before the batches: a notice bounds the removed key's ops in this very page.
     // With `replaceNotices`, a page without a set leaves the notices as they are (no change).
     if (Array.isArray(res.removals)) {
       if (this.opts.replaceNotices) await this.replaceRemovalNotices(res.removals);
       else await this.applyRemovalNotices(res.removals);
     }
+  }
+
+  private async openWire(res: PullWire, cursor: string | null): Promise<OpenedPage> {
+    const after = cursor ?? '0';
+    if (typeof res.licence === 'string' && res.licence.length <= 64 * 1024) {
+      this.servedLicenceJson = res.licence;
+    }
+    await this.applyPullNotices(res);
     this.removalAsk = res.removing ?? null;
     this.pendingRequests = Array.isArray(res.removalRequests) ? res.removalRequests : [];
     const batches = await this.openPullBatches(res.batches, after, this.r.keys);

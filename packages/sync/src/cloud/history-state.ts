@@ -7,7 +7,7 @@ const HASH_RANGE_SIZE = 256;
 export interface HistoryPosition {
   through: number;
   hash: string;
-  retry?: { at: number; attempts: number; missing: 'batch' | 'erase' };
+  retry?: { at: number; attempts: number; missing: 'batch' | 'erase' | 'fork' };
 }
 
 export const GENESIS_HASH = '0'.repeat(64);
