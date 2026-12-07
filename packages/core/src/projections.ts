@@ -2831,6 +2831,8 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'ledger.started_over':
+      return;
     case 'ledger.restored': {
       const p = validateOpPayload('ledger.restored', op.payload);
       await trx

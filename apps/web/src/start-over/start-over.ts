@@ -1,0 +1,166 @@
+import { buildStartOverSnapshot, generateUlid, sha256Hex, type StartOverMode } from '@dawa/core';
+import { TEST_LICENCE_ID } from '@dawa/licensing';
+import { getAppLedger, getTauriInvoke } from '../db/client.js';
+import { wipeBrowserForStartOver } from '../demo/reset.js';
+import {
+  START_OVER_FILE,
+  START_OVER_NOTE,
+  resumeStartOver,
+  stageStartOver,
+  type StartOverDriver,
+  type StartOverNote,
+} from './journal.js';
+
+const IDENTITY_KEYS = new Set([
+  START_OVER_NOTE,
+  'dawa.device.key.v1',
+  'dawa.deviceId',
+  'dawa.backup.keyset.v1',
+]);
+const SETUP_KEYS = new Set([
+  'dawa.print.settings.v1',
+  'dawa.appearance.v1',
+  'dawa.scanner.gs1SeparatorSubstitute',
+  'dawa.reading.device',
+  'dawa.reader.flags',
+]);
+
+export function startOverShared(
+  ls: Pick<Storage, 'getItem' | 'length' | 'key'> = localStorage,
+): boolean {
+  if (
+    [
+      'dawa.sync.v1',
+      'dawa.sync.joining.v1',
+      'dawa.sync.eraseAndJoin',
+      'dawa.lan.pending',
+      'dawa.lan.hubOn',
+    ].some((k) => ls.getItem(k) !== null)
+  )
+    return true;
+  for (let i = 0; i < ls.length; i++) {
+    if (ls.key(i)?.startsWith('dawa.lan.hub.')) return true;
+  }
+  return false;
+}
+
+function clearResetStorage(mode: StartOverMode): void {
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const key = localStorage.key(i);
+    if (key && !IDENTITY_KEYS.has(key) && (mode !== 'keep' || !SETUP_KEYS.has(key)))
+      localStorage.removeItem(key);
+  }
+}
+
+function driver(): StartOverDriver {
+  const invoke = getTauriInvoke();
+  return {
+    readNote: () => {
+      const raw = localStorage.getItem(START_OVER_NOTE);
+      if (raw === null) return null;
+      const note = JSON.parse(raw) as StartOverNote;
+      if (
+        !['wipe', 'seed', 'cleanup'].includes(note.step) ||
+        !['keep', 'everything'].includes(note.mode) ||
+        !note.id ||
+        !Number.isFinite(Date.parse(note.at))
+      )
+        throw new Error('The start-over request could not be read.');
+      return note;
+    },
+    saveNote: (note) => localStorage.setItem(START_OVER_NOTE, JSON.stringify(note)),
+    clearNote: () => localStorage.removeItem(START_OVER_NOTE),
+    writeSnapshot: async (text) => {
+      if (invoke) {
+        await invoke('start_over_snapshot', { action: 'write', contents: text });
+        return;
+      }
+      const root = await navigator.storage.getDirectory();
+      const file = await root.getFileHandle(START_OVER_FILE, { create: true });
+      const writer = await file.createWritable();
+      await writer.write(text);
+      await writer.close();
+    },
+    readSnapshot: async () => {
+      if (invoke) return invoke<string>('start_over_snapshot', { action: 'read' });
+      const root = await navigator.storage.getDirectory();
+      return (await (await root.getFileHandle(START_OVER_FILE)).getFile()).text();
+    },
+    deleteSnapshot: async () => {
+      if (invoke) {
+        await invoke('start_over_snapshot', { action: 'remove' });
+        return;
+      }
+      if (typeof navigator.storage?.getDirectory !== 'function') return;
+      const root = await navigator.storage.getDirectory();
+      try {
+        await root.removeEntry(START_OVER_FILE);
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === 'NotFoundError')) throw err;
+      }
+    },
+    digest: sha256Hex,
+    wipe: async (mode) => {
+      if (invoke) {
+        const left = await invoke<string[]>('device_wipe');
+        if (left.length)
+          throw new Error('Close other DawaTill windows to finish erasing this device.');
+      }
+      const left = await wipeBrowserForStartOver(START_OVER_FILE, () => clearResetStorage(mode));
+      if (left.length)
+        throw new Error('Close other DawaTill windows to finish erasing this device.');
+    },
+    seed: async (snapshot, note) => {
+      await getAppLedger({
+        snapshot,
+        audit: {
+          resetId: note.id,
+          ownerName: note.ownerName,
+          at: note.at,
+          backupChecksum: note.backupChecksum,
+        },
+      });
+    },
+  };
+}
+
+export async function requestStartOver(
+  mode: StartOverMode,
+  ownerId: string,
+  backupChecksum: string,
+) {
+  await withStartOverLock(async () => {
+    if (startOverShared()) throw new Error('This device syncs with your other devices.');
+    const { db, bus } = await getAppLedger();
+    const now = Date.now();
+    const licence = await bus.readLicence(now);
+    if (!licence?.licence || (mode === 'keep' && !licence.status.canWrite))
+      throw new Error('A writable licence is needed to start over and keep setup.');
+    if (
+      !/^(sha256:)?[a-f0-9]{64}$/.test(backupChecksum) &&
+      !(
+        __DAWA_TEST_MODE__ &&
+        licence.licence.licenceId === TEST_LICENCE_ID &&
+        backupChecksum === 'none (test)'
+      )
+    )
+      throw new Error('Save a backup file first.');
+    const snapshot = await buildStartOverSnapshot(db, ownerId, mode);
+    if (startOverShared()) throw new Error('This device syncs with your other devices.');
+    await stageStartOver(driver(), mode, snapshot, {
+      id: generateUlid(now),
+      at: new Date(now).toISOString(),
+      backupChecksum,
+    });
+  });
+  window.location.reload();
+}
+
+export function runPendingStartOver(): Promise<void> {
+  return withStartOverLock(() => resumeStartOver(driver()));
+}
+
+async function withStartOverLock(work: () => Promise<void>): Promise<void> {
+  if (navigator.locks) await navigator.locks.request(START_OVER_NOTE, work);
+  else await work();
+}

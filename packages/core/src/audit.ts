@@ -103,6 +103,7 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'eula.accepted': 'licence',
   'backup.completed': 'backup',
   'ledger.restored': 'backup',
+  'ledger.started_over': 'backup',
 };
 
 /** Alert engine chatter is hidden from the default view (it is still in the ledger). */
@@ -240,6 +241,10 @@ export function describeOp(type: string, payload: unknown): string {
       const b = p as LedgerOpPayloadMap['backup.completed'];
       return `Backup finished (${b.destination === 'gdrive' ? 'Google Drive' : 'file'}), ${String(b.opCount)} records, ${String(b.bytes)} bytes`;
     }
+    case 'ledger.started_over': {
+      const r = p as LedgerOpPayloadMap['ledger.started_over'];
+      return `Data erased and started over by ${r.ownerName} on ${r.at}. Backup checksum ${r.backupChecksum}.`;
+    }
     case 'ledger.restored': {
       const r = p as LedgerOpPayloadMap['ledger.restored'];
       return `Restored from a ${r.source.destination === 'gdrive' ? 'Google Drive' : 'file'} backup made ${r.source.createdAt} (${String(r.opCount)} records). PINs and passwords were not part of the backup and were set again`;
@@ -350,6 +355,12 @@ export async function listAuditEntries(
   const users = await db.selectFrom('users').select(['id', 'display_name']).execute();
   const names = new Map(users.map((u) => [u.id, u.display_name]));
   const nameOf = (id: string): string => names.get(id) ?? id;
+  const reset = await db
+    .selectFrom('ops')
+    .select(['device_id', 'seq'])
+    .where('type', '=', 'ledger.started_over')
+    .orderBy('hlc', 'desc')
+    .executeTakeFirst();
 
   const wantedTypes = (Object.keys(CATEGORY_BY_TYPE) as LedgerOpType[]).filter((t) => {
     const c = CATEGORY_BY_TYPE[t];
@@ -370,6 +381,11 @@ export async function listAuditEntries(
       .orderBy('hlc', 'desc')
       .orderBy('id', 'desc')
       .limit(PAGE);
+    if (reset) {
+      q = q.where((eb) =>
+        eb.or([eb('device_id', '!=', reset.device_id), eb('seq', '>=', reset.seq)]),
+      );
+    }
     if (filter.actorUserId) q = q.where('actor_user_id', '=', filter.actorUserId);
     if (filter.approvedOnly) q = q.where('approver_user_id', 'is not', null);
     if (cursor) {

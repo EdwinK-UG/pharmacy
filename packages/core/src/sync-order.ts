@@ -24,7 +24,7 @@ import type { Op } from './ops.js';
  * The op envelope version this build writes and understands. A synced op with a higher version
  * comes from a newer app: it is not applied (the device is asked to update), never guessed at.
  */
-export const OP_SCHEMA_VERSION = 1;
+export const OP_SCHEMA_VERSION = 2;
 
 /** An op from a newer app (unknown type or envelope version): never applied with today's rules. */
 export class OpFromNewerAppError extends Error {
@@ -334,6 +334,7 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
     case 'backup.completed':
       // The latest backup per destination (ties broken by backup id): a maximum.
       return [[`backup:${s('destination')}`, 'add']];
+    case 'ledger.started_over':
     case 'eula.accepted':
       return [];
     case 'duty.started':

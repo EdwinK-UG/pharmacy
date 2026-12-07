@@ -393,6 +393,7 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'duty.ended': () => [],
     'backup.completed': () => [need('backup.manage', 'Record a backup')],
     'ledger.restored': () => [need('backup.manage', 'Restore from a backup')],
+    'ledger.started_over': () => [need('backup.manage', 'Start over')],
     'licence.installed': () => [need('settings.manage', 'Install or renew the licence')],
     'eula.accepted': () => [need('settings.manage', 'Accept the licence agreement')],
   };

@@ -1,4 +1,4 @@
-import { saveFile } from '../files/save-file.js';
+import { fileSha256, saveFile } from '../files/save-file.js';
 import { testStamp } from '../test-build.js';
 import {
   AuthService,
@@ -100,13 +100,14 @@ export async function setUpBackupKeys(
 }
 
 /** "Back up now": an encrypted `.dawabak` file. Needs no internet. */
-export function backupToFile(): Promise<{
+export function backupToFile(verifyDownload = false): Promise<{
   fileName: string;
   bytes: number;
   opCount: number;
   contentDigest: string;
   /** The full path on this computer (desktop app); null when the browser downloaded it. */
   savedTo: string | null;
+  downloadDigest: string | null;
 }> {
   return serial(async () => {
     const taken = await createFileBackup(await env('user'));
@@ -118,6 +119,8 @@ export function backupToFile(): Promise<{
       bytes: taken.bytes.length,
       opCount: taken.meta.opCount,
       contentDigest: taken.meta.contentDigest,
+      downloadDigest:
+        verifyDownload && !saved.savedTo ? await fileSha256(taken.bytes as BufferSource) : null,
     };
   });
 }

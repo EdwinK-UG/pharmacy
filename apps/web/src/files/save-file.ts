@@ -45,6 +45,11 @@ export function browserDownload(fileName: string, bytes: Uint8Array, mime: strin
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+export async function fileSha256(bytes: BufferSource): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 function defaultEnv(): SaveEnv {
   return {
     invoke: getTauriInvoke() as unknown as RawInvoke | null,

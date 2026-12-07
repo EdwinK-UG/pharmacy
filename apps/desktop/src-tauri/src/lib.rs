@@ -96,7 +96,8 @@ pub fn run() {
             lan::lan_store_get,
             lan::lan_store_list,
             lan::lan_store_commit,
-            wipe::device_wipe
+            wipe::device_wipe,
+            wipe::start_over_snapshot
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

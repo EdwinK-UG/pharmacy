@@ -1371,3 +1371,15 @@ backup), not in the middle of a real trading day.
    only with the passphrase or recovery key.
 10. **Close (30 s).** Say what is next: collecting 40 invoices and 60 pack photos with consent
     (§10), and the speed measurements (§11).
+
+### Start over on a standalone till
+
+As the owner, open **Backups → Data → Start over…**. Choose whether to keep setup or erase
+everything. Save a backup file in the dialog and keep it somewhere safe. In a browser, select the
+downloaded file to confirm it. Patient records and prescriptions may have to be kept by law.
+
+Type the pharmacy name exactly, enter your PIN, and select **Erase and start over**. Keep setup
+to retain the product catalogue, suppliers, users, settings, price lists and wholesale customers
+with zero balances. Stock, sales, shifts and other transactions are cleared. Both choices keep the
+licence and backup keys. Wait for the app to restart. If the process is interrupted, reopen
+DawaTill to continue. This action is available only on a till that does not sync.
