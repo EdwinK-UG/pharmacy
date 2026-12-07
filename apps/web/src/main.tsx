@@ -106,14 +106,17 @@ if (blocked) {
   consumeLanLink(window.location, window.history);
   const start = async () => {
     if (startOverPending()) {
-      const { runPendingStartOver } = await import('./start-over/start-over.js');
+      const { runPendingStartOver, ResetDeclined } = await import('./start-over/start-over.js');
       try {
         await runPendingStartOver();
         window.location.reload();
       } catch (err) {
         const { StartOverStuck } = await import('./start-over/StartOverView.js');
         createRoot(rootEl).render(
-          <StartOverStuck message={err instanceof Error ? err.message : String(err)} />,
+          <StartOverStuck
+            message={err instanceof Error ? err.message : String(err)}
+            declined={err instanceof ResetDeclined && !startOverPending()}
+          />,
         );
       }
       return;

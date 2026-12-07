@@ -1005,3 +1005,27 @@ records), its snapshots, and the integrity of what each till applies.
   after an erasure, not routinely.
 - Desktop TEST builds must not point sync at staging unless the desktop CSP lists
   `reader-staging.dawatill.app` (it does not today).
+
+### Pharmacy start-over
+
+`POST /v1/sync/reset` takes a version 1 signed reset envelope. It binds a random
+request ID, the licence, the initiating device, both sync key IDs and the full
+set of removal notices. Each notice uses `pharmacy_started_over` and follows
+the standard signature, removal authority, time and relay head checks. The
+caller needs a writable licence and the current sync key. The last device stays.
+A new request must cover every other current device or show that it has already
+been removed. The older-device protection still applies.
+
+The relay records the notices, wipes the data and reserves the new key ID in
+one Durable Object transaction. It records the result against the ID and the
+signing key in that transaction. An exact retry returns the recorded epoch
+before it examines the new key or touches the new data. A different envelope
+under the same ID is refused. The earlier key is forgotten. A new generation
+of erased-op records lets the owner begin again at sequence 1, while ordinary
+wipes and compaction continue to respect erasures in their current generation.
+
+A removal for start-over carries no history entitlement on the new ledger.
+A signed reset boundary travels with pairing links and excludes licence bounds
+for history removed before the reset, on both cloud and LAN. Seat release uses
+the usual vendor queue, with no old history bound for a start-over removal.
+The individual removal and wipe endpoints keep their ordinary behaviour.

@@ -50,7 +50,7 @@ import { setRelayFactory, type RelayContext } from './relay.js';
 import { fromB64url } from './sync-key.js';
 import type { LiveRelay } from './service.js';
 
-function signerFor(deviceId: string, licenceId: string): DeviceProofSigner {
+export function signerFor(deviceId: string, licenceId: string): DeviceProofSigner {
   return (purpose, bind) =>
     Promise.resolve(
       createDeviceProof({
@@ -170,6 +170,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // The current revision's removal bounds: a removed key's ops beyond its bound are refused,
     // the same on every till (ADR-026).
     removedBounds: ctx.licence.removed ?? [],
+    historyReset: ctx.historyReset,
     hasHistoryBound: (device, seq, hash) => hasRemovedHistoryBound(db, device, seq, hash),
     readHistoryErases: (opId) => readPatientScrubWitnesses(db, opId),
     readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
@@ -209,6 +210,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
           signer: signerFor(ctx.deviceId, ctx.licence.licenceId),
           formerDevices: ctx.formerDevices ?? [],
           removedBounds: ctx.licence.removed ?? [],
+          historyReset: ctx.historyReset,
           readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
           isScrubbed: (op) => op.type === 'patient.upserted' && isScrubPlaceholder(op.payload),
           retiredKids: ctx.retiredKids ?? [],

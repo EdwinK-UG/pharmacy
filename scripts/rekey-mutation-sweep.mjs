@@ -44,10 +44,22 @@ const JOIN_PROGRESS = 'apps/web/src/sync/join-progress.ts';
  */
 const MUTATIONS = [
   [
+    'reset rolls back earlier removals if any signed notice is invalid',
+    CORE,
+    "throw new ResetRefused(fail(403, 'removal_refused', 'A reset notice is not valid'));",
+    "return fail(403, 'removal_refused', 'A reset notice is not valid');",
+  ],
+  [
+    'reset returns the old epoch on a retry before touching the new ledger',
+    CORE,
+    '        if (prior) {\n          return prior.sig === reset.sig',
+    '        if (prior && false) {\n          return prior.sig === reset.sig',
+  ],
+  [
     'wipe clears old device sequences before a fresh ledger pushes',
     CORE,
-    '        heads: {},\n        usedBytes: 0,\n        kid: forgetKey ? null : meta.kid,',
-    '        heads: meta.heads,\n        usedBytes: 0,\n        kid: forgetKey ? null : meta.kid,',
+    '      heads: {},\n      usedBytes: 0,\n      kid: reset?.newKid ?? (forgetKey ? null : meta.kid),',
+    '      heads: meta.heads,\n      usedBytes: 0,\n      kid: reset?.newKid ?? (forgetKey ? null : meta.kid),',
   ],
   [
     'malformed message',
@@ -661,6 +673,12 @@ const MUTATIONS = [
 
 const JOIN_MUTATIONS = [
   [
+    'reset excludes history removed before the new ledger',
+    TRANSPORT,
+    '(bound) => reset && Date.parse(bound.removedAt) <= Date.parse(reset.at),',
+    '() => false,',
+  ],
+  [
     'pull: recompute contents while proving removed history',
     TRANSPORT,
     'const pending = await this.checkHistoryContents(opened);',
@@ -915,6 +933,7 @@ const TEST_GROUPS = [
       'src/sync/vendor-queue.test.ts',
       'src/sync/lifecycle-followup.test.ts',
       'src/sync/removal.test.ts',
+      'src/sync/pharmacy-reset.test.ts',
     ],
   ],
   ['apps/web', ['src/sync/remove-device.test.tsx', 'src/sync/sync.test.ts']],

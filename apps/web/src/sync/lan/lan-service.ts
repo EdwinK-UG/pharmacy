@@ -280,6 +280,7 @@ export interface LanContext {
   syncKey: Uint8Array;
   /** Key ids this device moved away from by a key handoff: a hub's code under one still counts. */
   retiredKids?: readonly string[];
+  historyReset?: import('@dawa/licensing').PharmacyHistoryReset | undefined;
   /**
    * The pharmacy's cloud origin: the hub PC passes its tills' own pushes on to it when only the
    * PC has internet (ADR-027 §5). Not set: the hub passes nothing on.
@@ -485,6 +486,7 @@ export class LanSyncService {
         ),
       formerDevices: ctx.formerDevices,
       removedBounds: ctx.licence.removed ?? [],
+      historyReset: ctx.historyReset,
       hasHistoryBound: (device, seq, hash) => hasRemovedHistoryBound(ctx.db, device, seq, hash),
       readHistoryErases: (opId) => readPatientScrubWitnesses(ctx.db, opId),
       readOwnOps: (afterSeq, limit) => readOwnOps(ctx.db, ctx.deviceId, afterSeq, limit),

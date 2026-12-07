@@ -9,6 +9,7 @@ import {
   removalCode,
   signRemovalNotice,
   type RemovalNotice,
+  type DeviceRemovalReason,
   type RemovalReason,
 } from '@dawa/licensing';
 import type { HeadsResponse, SyncEngine } from '@dawa/sync';
@@ -138,7 +139,8 @@ export interface RemovedMark {
    * `retired`: this device retired itself; `removed`: the owner removed it from another device;
    * `removed_synced`: the owner removed it after it sent everything (broken or replaced).
    */
-  how: 'retired' | 'removed' | 'removed_synced';
+  how: 'retired' | 'removed' | 'removed_synced' | 'pharmacy_started_over';
+  unsent?: number;
   at: string;
 }
 
@@ -175,7 +177,7 @@ export function onRemovedMark(listener: () => void): () => void {
 
 /** Plain words for the reasons the owner picks from (UI copy, ADR-026). */
 export const REMOVAL_REASON_TEXT: Record<
-  Exclude<RemovalReason, 'retired'>,
+  DeviceRemovalReason,
   {
     label: string;
     effect: string;
@@ -222,7 +224,7 @@ export interface RemovalFlowApi {
   /** Signs and sends the notice at the cloud's current head of the device (blocks it at once). */
   removeNow(
     target: { deviceId: string; pubKey: string },
-    reason: Exclude<RemovalReason, 'retired'>,
+    reason: DeviceRemovalReason,
   ): Promise<RemovalNotice>;
 }
 
@@ -243,7 +245,7 @@ export type RemovalOutcome =
 export async function removeDeviceFlow(input: {
   api: RemovalFlowApi;
   target: { deviceId: string; pubKey: string };
-  reason: Exclude<RemovalReason, 'retired'>;
+  reason: DeviceRemovalReason;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   onProgress: (text: string) => void;

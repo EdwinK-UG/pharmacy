@@ -1383,3 +1383,19 @@ to retain the product catalogue, suppliers, users, settings, price lists and who
 with zero balances. Stock, sales, shifts and other transactions are cleared. Both choices keep the
 licence and backup keys. Wait for the app to restart. If the process is interrupted, reopen
 DawaTill to continue. This action is available only on a till that does not sync.
+
+### Start over on a shared pharmacy
+
+On the first registered device still in use, sign in as owner and go to
+**Backups → Data → Start over…**. Bring the other devices online and let them sync
+first. Save the backup file, choose what to keep, and confirm with the pharmacy
+name and owner PIN. Keep the owner device online until it finishes. If it shows
+a recovery message, check its connection or close the other DawaTill windows,
+then press **Try again** on that device. Keep the backup file and the recovery
+note until the screen clears.
+
+Removed devices keep their own records. If a device has unsent changes, save
+its backup before selecting **Set up as a new device**. Scan the owner device's
+new code and check that the expected catalogue is present. Use the normal
+removal queue to free the old seats. Google Drive backup must be connected again
+from the owner device after the reset.

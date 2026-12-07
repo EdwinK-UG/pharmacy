@@ -14,6 +14,7 @@ export {
 } from './keys.js';
 export * from './licence.js';
 export * from './removal-notice.js';
+export * from './pharmacy-reset.js';
 export * from './status.js';
 export * from './test-markers.js';
 export * from './watermark.js';

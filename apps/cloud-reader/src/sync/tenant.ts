@@ -11,6 +11,7 @@ import {
   SYNC_LICENCE_HEADER,
   SYNC_LIMITS,
   SYNC_PATHS,
+  PHARMACY_RESET_MAX_BYTES,
   SYNC_LICENCE_PURPOSE,
   SYNC_PROOF_PURPOSE,
   fromB64u,
@@ -27,6 +28,7 @@ import {
   mayRemoveDevice,
   verifyRemovalAsk,
   verifyRemovalNotice,
+  verifyPharmacyReset,
   verifyRemovalRequest,
   type Licence,
 } from '@dawa/licensing';
@@ -295,6 +297,7 @@ export class TenantSync {
       (isBlob && request.method === 'PUT') ||
       op.startsWith('compact/') ||
       op === 'wipe' ||
+      op === 'reset' ||
       op === 'removal' ||
       op === 'removal/ask' ||
       op === 'removal/request' ||
@@ -357,20 +360,22 @@ export class TenantSync {
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
 
     const limit =
-      op === 'push' || op === 'compact/part'
-        ? SYNC_LIMITS.maxBatchBytes
-        : isBlob && writes
-          ? SYNC_LIMITS.maxBlobBytes
-          : op === 'pairing' || op === 'pairing/status' || op === 'compact/begin' || op === 'wipe'
-            ? 256
-            : // A notice, an ask or a request may carry the signed request a 24-hour wait began with.
-              op === 'removal' || op === 'removal/ask' || op === 'removal/request'
-              ? 2048
-              : op === 'removal/status' || op === 'removal/cancel'
-                ? 512
-                : op === 'compact/commit'
-                  ? COMMIT_BODY_BYTES
-                  : 0;
+      op === 'reset'
+        ? PHARMACY_RESET_MAX_BYTES
+        : op === 'push' || op === 'compact/part'
+          ? SYNC_LIMITS.maxBatchBytes
+          : isBlob && writes
+            ? SYNC_LIMITS.maxBlobBytes
+            : op === 'pairing' || op === 'pairing/status' || op === 'compact/begin' || op === 'wipe'
+              ? 256
+              : // A notice, an ask or a request may carry the signed request a 24-hour wait began with.
+                op === 'removal' || op === 'removal/ask' || op === 'removal/request'
+                ? 2048
+                : op === 'removal/status' || op === 'removal/cancel'
+                  ? 512
+                  : op === 'compact/commit'
+                    ? COMMIT_BODY_BYTES
+                    : 0;
     const body = await readLimited(request, limit);
     if (body === null) return refuse(413, 'too_large', 'The request is too large');
     const bind = await syncRequestBinding(request.method, url.pathname + url.search, body);
@@ -379,7 +384,7 @@ export class TenantSync {
     }
     // A call after the pull that carried a request to remove this device: it got that reply.
     // Counted only once the request is fully proven (its body matches what the proof signed).
-    await core.confirmRequestSeen(device, pubKey, now);
+    if (op !== 'reset') await core.confirmRequestSeen(device, pubKey, now);
 
     if (op === 'push' && request.method === 'POST') {
       const r = await core.push(device, body, now, pubKey);
@@ -481,6 +486,9 @@ export class TenantSync {
       }
       const v = verifyRemovalNotice(parsed, who.licence);
       if (!v.ok) return refuse(403, 'removal_refused', removalRefusal(v.reason));
+      if (v.notice.reason === 'pharmacy_started_over') {
+        return refuse(400, 'invalid_request', 'Use the pharmacy reset to send these notices');
+      }
       if (v.notice.by !== device) {
         return refuse(403, 'removal_refused', 'A device sends only the removals it signed');
       }
@@ -758,6 +766,22 @@ export class TenantSync {
         this.announce(r.cursor, null);
         return reply(200, { cursor: r.cursor, epoch: r.epoch });
       }
+    }
+    if (op === 'reset' && request.method === 'POST') {
+      const reset = verifyPharmacyReset(jsonOf(body), who.licence);
+      if (
+        !pubKey ||
+        !reset ||
+        reset.by !== device ||
+        reset.oldKid !== request.headers.get(SYNC_KID_HEADER)
+      ) {
+        return refuse(403, 'removal_refused', 'The pharmacy reset signature is not valid');
+      }
+      const result = await core.resetPharmacy(reset, who.licence, pubKey, now);
+      if (!result.ok) return failure(result);
+      if (!result.duplicate) this.announce(`${result.epoch}:0`, null);
+      if (!who.viaTestKey) await this.enqueueForVendor(core, request, now);
+      return reply(200, { epoch: result.epoch });
     }
     if (op === 'wipe' && request.method === 'POST') {
       const req = jsonOf(body) as { confirm?: unknown; forgetKey?: unknown } | null;

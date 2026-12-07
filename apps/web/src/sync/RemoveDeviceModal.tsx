@@ -3,7 +3,7 @@
  * cloud blocks the device as soon as it takes the signed notice, and the removal is on the record
  * (`sync.device_removed`). The vendor's licence revision, which frees the seat, follows.
  */
-import type { Licence, RemovalNotice, RemovalReason } from '@dawa/licensing';
+import type { Licence, RemovalNotice, DeviceRemovalReason } from '@dawa/licensing';
 import { useState } from 'react';
 import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
@@ -20,18 +20,23 @@ import {
 import { getSyncService } from './service.js';
 import { loadSyncSecret, restartSync } from './sync-key.js';
 
-type OwnerReason = Exclude<RemovalReason, 'retired'>;
+type OwnerReason = DeviceRemovalReason;
 
-const removedOp = (notice: RemovalNotice) => ({
-  type: 'sync.device_removed' as const,
-  payload: {
-    deviceId: notice.deviceId,
-    pubKey: notice.pubKey,
-    reason: notice.reason,
-    lastSeq: notice.lastSeq,
-    removedAt: notice.at,
-  },
-});
+function removedOp(notice: RemovalNotice) {
+  if (notice.reason === 'pharmacy_started_over') {
+    throw new Error('A pharmacy reset does not add a removal record to the old ledger.');
+  }
+  return {
+    type: 'sync.device_removed' as const,
+    payload: {
+      deviceId: notice.deviceId,
+      pubKey: notice.pubKey,
+      reason: notice.reason,
+      lastSeq: notice.lastSeq,
+      removedAt: notice.at,
+    },
+  };
+}
 
 function when(ms: number | null): string {
   return ms

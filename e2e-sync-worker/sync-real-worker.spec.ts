@@ -25,6 +25,10 @@ const RELAY = 'http://127.0.0.1:8788';
 const OWNER = { name: 'Olivia Owner', pin: '1234', password: 'owner-pass-1' };
 
 async function cheapHashes(context: BrowserContext): Promise<void> {
+  await context.route('**/*', (route) => {
+    const host = new URL(route.request().url()).hostname;
+    return host === '127.0.0.1' ? route.continue() : route.abort();
+  });
   await context.addInitScript(() => {
     (window as unknown as { __DAWA_TEST_HASH_COSTS__?: unknown }).__DAWA_TEST_HASH_COSTS__ = {
       pin: { N: 1024, r: 8, p: 1 },
@@ -357,6 +361,88 @@ test('a PC and a phone join and sync through the real relay Worker (staging path
   expect(refused).toBeInstanceOf(SyncHttpError);
   expect((refused as SyncHttpError).code).toBe('device_removed');
 
+  await pcCtx.close();
+  await phoneCtx.close();
+});
+
+test('start over keeps the catalogue and lets a removed phone join the new ledger', async ({
+  browser,
+}) => {
+  const pcCtx = await browser.newContext();
+  const phoneCtx = await browser.newContext({ viewport: { width: 412, height: 915 } });
+  await cheapHashes(pcCtx);
+  await cheapHashes(phoneCtx);
+  const pc = await pcCtx.newPage();
+  const phone = await phoneCtx.newPage();
+  await firstRun(pc);
+  await pc.evaluate(async () => {
+    const hooks = window as unknown as { __DAWA_TEST_SEED_POS__: () => Promise<void> };
+    await hooks.__DAWA_TEST_SEED_POS__();
+  });
+
+  await joinByLink(pc, phone, await addDeviceLink(pc));
+  await pc.getByTestId('add-device-close').click();
+  for (const till of [pc, phone]) {
+    await goTo(till, 'nav-retail-pos');
+    const shift = till.getByTestId('shift-zreport-btn');
+    await expect(shift).toBeEnabled();
+    if (!(await shift.textContent())?.includes('Shift Open')) {
+      await shift.click();
+      const shiftDialog = till.getByRole('dialog', { name: 'Shift & Z-Report' });
+      await shiftDialog.getByRole('button', { name: 'Open Shift', exact: true }).click();
+      await shiftDialog.getByRole('button', { name: 'Close', exact: true }).click();
+    }
+    await till.getByTestId('pos-search-input').fill('Panadol');
+    await till
+      .getByTestId('pos-search-results')
+      .getByRole('listitem')
+      .filter({ hasText: 'Panadol' })
+      .first()
+      .click();
+    await till.getByTestId('exact-cash-btn').click();
+    await expect(till.getByTestId('pos-status-banner')).toContainText('completed');
+    await syncUntil(till, async () =>
+      /Synced/.test((await till.getByTestId('sync-status-text').textContent()) ?? ''),
+    );
+  }
+
+  await goTo(pc, 'nav-backup');
+  await pc.getByRole('button', { name: 'Start over…' }).click();
+  const dialog = pc.getByTestId('start-over-dialog');
+  await expect(dialog).toContainText('Anything they have not sent will be lost');
+  await dialog.getByLabel('Skip the backup (test data)').check();
+  const name = await dialog
+    .locator('label')
+    .filter({ hasText: 'Type the pharmacy name exactly:' })
+    .locator('strong')
+    .innerText();
+  await dialog.getByLabel('Type the pharmacy name exactly:', { exact: false }).fill(name);
+  await dialog.getByLabel('Owner PIN').fill(OWNER.pin);
+  await dialog.getByRole('button', { name: 'Erase and start over' }).click();
+  await expect(pc.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 60_000 });
+  await signIn(pc);
+  await expect(phone.getByTestId('device-removed-screen')).toContainText(
+    'The owner started this pharmacy over',
+    { timeout: 45_000 },
+  );
+  await expect(phone.getByRole('button', { name: 'Back up this device to a file' })).toBeVisible();
+  await phone.getByTestId('fresh-start-open').click();
+  await phone.getByTestId('fresh-start-input').fill('RESET');
+  await phone.getByTestId('fresh-start-go').click();
+  await expect(phone.getByTestId('await-join-screen')).toBeVisible();
+  await joinByLink(pc, phone, await addDeviceLink(pc));
+  await goTo(phone, 'nav-products');
+  await expect(phone.getByTestId('catalogue-list')).toContainText('Panadol');
+  for (const till of [pc, phone]) {
+    expect(
+      await till.evaluate(async () => {
+        const hooks = window as unknown as {
+          __DAWA_TEST_LEDGER_STATS__: () => Promise<{ sales: number }>;
+        };
+        return (await hooks.__DAWA_TEST_LEDGER_STATS__()).sales;
+      }),
+    ).toBe(0);
+  }
   await pcCtx.close();
   await phoneCtx.close();
 });

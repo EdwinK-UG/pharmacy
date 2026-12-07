@@ -313,8 +313,8 @@ export async function issuePendingRemoval(input: {
     );
   }
   const next = removeDevice(own, n.notice.deviceId, input.secretKeyHex, input.nowMs, {
-    lastSeq: n.notice.lastSeq,
-    lastHash: n.notice.lastHash,
+    lastSeq: n.notice.reason === 'pharmacy_started_over' ? 0 : n.notice.lastSeq,
+    lastHash: n.notice.reason === 'pharmacy_started_over' ? '' : n.notice.lastHash,
   });
   const doFetch = input.fetch ?? ((r: Request) => fetch(r));
   const res = await doFetch(

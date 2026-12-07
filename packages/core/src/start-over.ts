@@ -65,9 +65,10 @@ export async function buildStartOverSnapshot(
   deviceId: string,
   ownerId: string,
   mode: StartOverMode,
+  options: { sharedReset?: boolean } = {},
 ): Promise<StartOverSnapshot> {
   return db.transaction().execute(async (trx) => {
-    if (await hasStartOverSyncHistory(trx, deviceId))
+    if (!options.sharedReset && (await hasStartOverSyncHistory(trx, deviceId)))
       throw new Error(
         'This ledger has sync history. Starting over a shared pharmacy comes in a later update.',
       );

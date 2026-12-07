@@ -5,6 +5,7 @@ import {
   SYNC_LICENCE_HEADER,
   SYNC_LIMITS,
   SYNC_PATHS,
+  PHARMACY_RESET_MAX_BYTES,
   fromB64u,
   type SyncErrorCode,
 } from '@dawa/sync';
@@ -55,6 +56,7 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
   'compact/part': { methods: ['POST'], limit: SYNC_LIMITS.maxBatchBytes },
   'compact/commit': { methods: ['POST'], limit: 1024 * 1024 },
   wipe: { methods: ['POST'], limit: 256 },
+  reset: { methods: ['POST'], limit: PHARMACY_RESET_MAX_BYTES },
   removal: { methods: ['POST'], limit: 2048 },
   'removal/ask': { methods: ['POST'], limit: 2048 },
   'removal/status': { methods: ['POST'], limit: 512 },

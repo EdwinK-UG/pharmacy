@@ -1,5 +1,5 @@
 export const SHARED_RESET_MESSAGE =
-  'This device syncs with your other devices. Starting over a shared pharmacy comes in a later update.';
+  'Connect this device to the internet and sync before starting over.';
 
 export function canConfirmStartOver(input: {
   owner: boolean;

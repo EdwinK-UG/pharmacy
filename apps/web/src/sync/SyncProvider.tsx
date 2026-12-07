@@ -81,7 +81,11 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       // A join for THIS licence turns into this device's sync key now that the licence is installed.
       const join = pendingJoin();
       if (join && join.licenceId === licence.licenceId && !loadSyncSecret(licence.licenceId)) {
-        saveSyncSecret({ key: join.key, licenceId: join.licenceId });
+        saveSyncSecret({
+          key: join.key,
+          licenceId: join.licenceId,
+          ...(join.historyReset ? { historyReset: join.historyReset } : {}),
+        });
       }
       const secret = loadSyncSecret(licence.licenceId);
       if (!secret) return;
@@ -102,6 +106,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         licenceJson: stored.rawJson,
         syncKey: fromB64url(secret.key),
         retiredKids: secret.retired ?? [],
+        historyReset: secret.historyReset,
         // Joined by QR with this very key: what the pairing device knew of it (#131 review S4).
         ...(join?.removed && join.licenceId === licence.licenceId && join.key === secret.key
           ? { inheritedRemovals: join.removed }
@@ -110,7 +115,14 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         // synchronous); sync restarts with it. A failed save is said: on the next start this
         // device follows the handoff again and gets the same key.
         onRekey: (key, retired) => {
-          if (!saveSyncSecret({ key: toB64url(key), licenceId: licence.licenceId, retired })) {
+          if (
+            !saveSyncSecret({
+              key: toB64url(key),
+              licenceId: licence.licenceId,
+              retired,
+              ...(secret.historyReset ? { historyReset: secret.historyReset } : {}),
+            })
+          ) {
             throw new Error('The new sync key could not be saved on this device.');
           }
         },
@@ -156,6 +168,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
         // A hub's code signed under a key this device handed off from still names that hub; on a
         // key change this effect runs again (secretVersion), so the LAN restarts under the new key.
         retiredKids: secret.retired ?? [],
+        historyReset: secret.historyReset,
         // The hub PC passes its tills' own pushes on to this cloud (ADR-027 §5).
         cloudBaseUrl: relayBaseUrl(),
         formerDevices: former,

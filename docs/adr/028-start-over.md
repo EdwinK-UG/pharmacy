@@ -3,9 +3,9 @@
 ## Decision
 
 The owner can start over from **Backups → Data** after entering their PIN and the exact pharmacy
-name. A device with a cloud sync key, a pending join, a LAN hub or a saved LAN connection cannot
-use this action. The ledger also blocks start-over when it records another device or sync
-state, even if browser preferences were cleared. Starting over a shared pharmacy is part 2.
+name. Standalone start-over checks the ledger as well as browser preferences for
+sync history. Devices in a shared pharmacy use the relay reset described below.
+A pending join must be completed before this action is available.
 
 On a real licence, the owner saves an encrypted file backup in the dialog first. The desktop
 uses the existing save command. In a browser the owner selects the downloaded file, which the app
@@ -46,3 +46,27 @@ the completed request and the seed is not repeated. Cleanup can be retried after
 has already been removed. On startup without a pending note, the app deletes any leftover
 setup snapshot because it can hold credential hashes. The ledger op schema stays at version 1.
 Older builds already refuse unfamiliar op types.
+
+## Shared pharmacies
+
+The owner uses **Backups → Data** from the earliest registered device still on
+the licence. It needs internet access and a working sync key. The confirmation
+lists the other devices, including devices with no cloud beacon. Their unsent
+changes may be lost, so the owner should let them sync and make the required
+backup first.
+
+The owner device saves the snapshot and rehearses the restore before it writes
+the recovery note. The note holds the signed relay reset and its request ID.
+The relay commits the signed removals and the cloud wipe together, then the
+owner device records the acknowledgement before erasing anything locally. If
+the reply is lost, the same request returns the original epoch. A local wipe
+or seed can resume from its own checkpoint. Once the new ledger is seeded, the
+owner device resumes uploads using the new key. A retry of the upload never
+returns to the relay wipe step.
+
+The owner device keeps its licence, ID and signing key. The new ledger starts
+at sequence 1 and uses a fresh sync key. Devices removed by the reset keep their
+local records until someone clears them. They can save an encrypted backup first
+and use **Set up as a new device** to scan the new code. A non-owner device can
+also leave on its own, after retiring and sending any pending changes. See
+ADR-026 for the signed reset and the handling of old removal bounds.
