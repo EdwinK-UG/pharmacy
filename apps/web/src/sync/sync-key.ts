@@ -72,11 +72,12 @@ export function newSyncKey(): string {
   return b64url(bytes);
 }
 
-function read<T>(key: string): T | null {
+function read<T>(key: string, strict = false): T | null {
   try {
     const raw = window.localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T) : null;
-  } catch {
+  } catch (err) {
+    if (strict) throw err;
     return null;
   }
 }
@@ -92,8 +93,8 @@ function write(key: string, value: unknown): boolean {
 }
 
 /** This device's sync secret, if it has one and it belongs to `licenceId` (when given). */
-export function loadSyncSecret(licenceId?: string): SyncSecret | null {
-  const s = read<SyncSecret>(STORE_KEY);
+export function loadSyncSecret(licenceId?: string, strict = false): SyncSecret | null {
+  const s = read<SyncSecret>(STORE_KEY, strict);
   if (!s || !isValidKey(s.key) || !s.licenceId) return null;
   if (licenceId && s.licenceId !== licenceId) return null;
   return s;
@@ -312,13 +313,29 @@ export function eraseAndJoinPending(): boolean {
 }
 
 /** A join that was started on this device and is not finished (no licence yet, or not caught up). */
-export function pendingJoin(): JoinRequest | null {
-  const j = read<JoinRequest>(PENDING_KEY);
+export function pendingJoin(strict = false): JoinRequest | null {
+  const j = read<JoinRequest>(PENDING_KEY, strict);
   return j && isValidKey(j.key) ? j : null;
 }
 
 export function setPendingJoin(j: JoinRequest | null): void {
   write(PENDING_KEY, j);
+}
+
+/** A device already holding another pharmacy's key does not take the new link. */
+function acceptJoinLink(join: JoinRequest): boolean {
+  const mine = loadSyncSecret();
+  if (mine && mine.licenceId !== join.licenceId) return false;
+  setPendingJoin(join);
+  return true;
+}
+
+export function consumePastedJoinLink(
+  text: string,
+): 'accepted' | 'incomplete' | 'different_pharmacy' {
+  const join = parsePastedJoin(text);
+  if (!join) return 'incomplete';
+  return acceptJoinLink(join) ? 'accepted' : 'different_pharmacy';
 }
 
 /**
@@ -332,12 +349,7 @@ export function consumeJoinLink(
   const j = parseJoin(loc.search, loc.hash);
   if (j) {
     history.replaceState(null, '', loc.pathname || '/');
-    const mine = loadSyncSecret();
-    // A device already holding another pharmacy's key is not silently switched over.
-    if (!mine || mine.licenceId === j.licenceId) {
-      setPendingJoin(j);
-      return j;
-    }
+    if (acceptJoinLink(j)) return j;
   }
   return pendingJoin();
 }

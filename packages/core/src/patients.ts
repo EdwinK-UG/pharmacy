@@ -1,4 +1,5 @@
 import { canonicalJson } from './canonical.js';
+import { sha256Hex, type ChainedOp } from './hash-chain.js';
 import { phoneDigits } from './phone.js';
 import {
   PATIENT_HEALTH_FIELDS,
@@ -174,4 +175,27 @@ export function isScrubPlaceholder(payload: unknown): boolean {
     typeof p.createdAt === 'string' ? p.createdAt : undefined,
   );
   return canonicalJson(payload) === canonicalJson(placeholder);
+}
+
+type ErasePayload = LedgerOpPayloadMap['patient.erased'];
+type ScrubbedOpIdentity = Pick<ChainedOp, 'id' | 'hash' | 'prevHash'>;
+
+/** Whether an erase pins this exact original op and its link. */
+export function hasPatientScrubLink(erase: ErasePayload, op: ScrubbedOpIdentity): boolean {
+  const link = erase.scrubbedOpLinks?.[op.id];
+  return link !== undefined && link.hash === op.hash && link.prevHash === op.prevHash;
+}
+
+/** Match a verified erase against a placeholder. The caller must authenticate the erase's author. */
+export async function matchesPatientScrub(
+  erase: ErasePayload,
+  op: ScrubbedOpIdentity & Pick<ChainedOp, 'type' | 'payload'>,
+): Promise<boolean> {
+  return (
+    op.type === 'patient.upserted' &&
+    hasPatientScrubLink(erase, op) &&
+    (op.payload as { patientId?: string } | null)?.patientId === erase.patientId &&
+    isScrubPlaceholder(op.payload) &&
+    (await sha256Hex(canonicalJson(op.payload))) === erase.scrubbedOps[op.id]
+  );
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Mutation sweep over the key handoff's guards (ADR-026, part c). Each mutation disables one
- * guard (or weakens one bound); the rekey tests must then fail. Prints caught/total and every
+ * Mutation sweep over the key handoff and join guards (ADR-026). Each mutation disables one
+ * guard (or weakens one bound); a test must then fail. Prints caught/total and every
  * mutation that survived. Restores every file, whatever happens.
  *
  *   node scripts/rekey-mutation-sweep.mjs
@@ -21,11 +21,16 @@ const tsc = join(dirname(require.resolve('typescript/package.json')), 'bin/tsc')
 
 const REKEY = 'packages/sync/src/cloud/rekey.ts';
 const TRANSPORT = 'packages/sync/src/cloud/transport.ts';
+const HISTORY_STATE = 'packages/sync/src/cloud/history-state.ts';
+const ENGINE = 'packages/sync/src/engine.ts';
 const CORE = 'apps/cloud-reader/src/sync/core.ts';
 const TENANT = 'apps/cloud-reader/src/sync/tenant.ts';
 const SERVICE = 'apps/web/src/sync/service.ts';
 const SYNC_KEY = 'apps/web/src/sync/sync-key.ts';
 const NOTICE = 'packages/licensing/src/removal-notice.ts';
+const JOIN_GUARD = 'apps/web/src/sync/join-guard.ts';
+const CLOUD_RELAY = 'apps/web/src/sync/cloud-relay.ts';
+const WEB_HEADS = 'apps/web/src/sync/heads.ts';
 
 /**
  * [name, file, exact text, replacement]. Left out as equivalent (no behaviour changes, so no test
@@ -647,6 +652,216 @@ const MUTATIONS = [
   ],
 ];
 
+const JOIN_MUTATIONS = [
+  [
+    'pull: recompute contents while proving removed history',
+    TRANSPORT,
+    'const pending = await this.checkHistoryContents(opened);',
+    'const pending = [];',
+  ],
+  [
+    'pull: recompute contents in the delivery pass',
+    TRANSPORT,
+    'for (const target of await this.checkHistoryContents(batch)) {',
+    'for (const target of []) {',
+  ],
+  [
+    'pull: match delivery pages to the indexed proof',
+    TRANSPORT,
+    'if (!(await proof.matches(batch.ops))) {',
+    'if (false) {',
+  ],
+  [
+    'erase: require a matching verified witness for a placeholder',
+    TRANSPORT,
+    'if ((await this.historyEraseAuthors(witnessKey)).some((author) => this.listedAuthor(author)))',
+    'if (true)',
+  ],
+  [
+    'erase: continue pushing while a retired record cannot be verified',
+    ENGINE,
+    "      pulled.reason !== 'removed_history_unverifiable' &&\n",
+    '',
+  ],
+  [
+    'erase: accept a self-erase inside the proven bound',
+    TRANSPORT,
+    'if (await state.hasErase(target, lastSeq)) continue;',
+    '',
+  ],
+  [
+    'erase: match the self-erase to the proven chain after a relay rebuild',
+    HISTORY_STATE,
+    '(await this.matches([witness]))',
+    'true',
+  ],
+  [
+    'erase: keep the previous link in the verified witness',
+    TRANSPORT,
+    'canonicalJson([id, patientId, digest, hash, prevHash])',
+    'canonicalJson([id, patientId, digest, hash])',
+  ],
+  [
+    'erase: require the local witness author to be listed',
+    TRANSPORT,
+    'if (!this.listedAuthor(deviceId)) continue;',
+    '',
+  ],
+  [
+    'erase: enforce notices from lookahead before trusting an author',
+    TRANSPORT,
+    'await this.applyPullNotices(page);',
+    '',
+  ],
+  [
+    'erase: retain all verified witnesses for the same pinned op',
+    TRANSPORT,
+    'JSON.stringify([...authors, op.deviceId])',
+    'JSON.stringify([op.deviceId])',
+  ],
+  [
+    'erase: only trust evidence connected to the signed endpoint',
+    TRANSPORT,
+    `            batch.scrubbed.has(op.id) ||
+            (op.type === 'patient.upserted' && isScrubPlaceholder(op.payload)) ||
+            (await computeOpHash(op)) !== hash`,
+    '            false',
+  ],
+  ['push: compare the own overlap to the stored hash', TRANSPORT, 'held.hash === op.hash &&', ''],
+  [
+    'push: an own overlap does not depend on the length of the prefix',
+    TRANSPORT,
+    'held !== undefined &&',
+    'op.seq <= HISTORY_PAGES_PER_PULL && held !== undefined &&',
+  ],
+  [
+    'pull: verify the link between indexed batches',
+    TRANSPORT,
+    'first.prevHash !== position.hash',
+    'false',
+  ],
+  [
+    'pull: detect a relay reset when an indexed batch is missing',
+    TRANSPORT,
+    'if (currentEpoch && currentEpoch !== expectedEpoch) {',
+    'if (false) {',
+  ],
+  [
+    'pull: rebuild an incompatible incomplete prefix after a relay reset',
+    TRANSPORT,
+    'if (position.through > 0 && position.epoch !== expectedEpoch) {',
+    'if (false) {',
+  ],
+  [
+    'pull: limit indexed batches per page',
+    TRANSPORT,
+    'budget.pages >= HISTORY_PAGES_PER_PULL || ',
+    '',
+  ],
+  [
+    'pull: keep verified prefix hashes across restarts',
+    TRANSPORT,
+    `      await state.append(
+        position,
+        opened.ops.map((op) => op.hash),
+        expectedEpoch,
+        pending,
+      );`,
+    '',
+  ],
+  [
+    'pull: wait before retrying incomplete history',
+    TRANSPORT,
+    'if (position.retry && this.now() < position.retry.at) {',
+    'if (false) {',
+  ],
+  [
+    'pull: reuse the held delivery position across starts',
+    TRANSPORT,
+    'if (held?.after === after) {',
+    'if (false) {',
+  ],
+  [
+    'pull: report a removed device that supplied no history',
+    TRANSPORT,
+    'if (keepGoing && !page.more && this.r.hasHistoryBound) {',
+    'if (false) {',
+  ],
+  [
+    'pull: hold later changes behind the first unverified batch',
+    TRANSPORT,
+    'if (keepGoing) return stop(proof, page.head);',
+    'if (keepGoing) return { ...page, historyIssue: proof };',
+  ],
+  [
+    'web: the exact signed bound can already be in the ledger',
+    WEB_HEADS,
+    'return row?.hash === hash;',
+    'return false;',
+  ],
+  [
+    'web: keep removed history state across starts',
+    CLOUD_RELAY,
+    " || key.startsWith('removed-history:')",
+    '',
+  ],
+  [
+    'owner setup: scope the sync key to the installed licence',
+    JOIN_GUARD,
+    'loadSyncSecret(licenceId, true)',
+    'loadSyncSecret(undefined, true)',
+  ],
+
+  [
+    'pull: hold history known only from a removal until its signed bound',
+    TRANSPORT,
+    'if (options.onlyOwn || bounds.size === 0) {',
+    'if (true) {',
+  ],
+  [
+    'pull: apply verified removal history in one transaction',
+    ENGINE,
+    'if (block && page.atomic) return block;',
+    '',
+  ],
+  [
+    'pull: accept an exact signed bound already in the ledger',
+    TRANSPORT,
+    '!(await this.r.hasHistoryBound?.(batch.device, bound.lastSeq, bound.lastHash))',
+    'true',
+  ],
+  [
+    'paste: apply the scanned link’s different-pharmacy check',
+    SYNC_KEY,
+    "return acceptJoinLink(join) ? 'accepted' : 'different_pharmacy';",
+    "setPendingJoin(join); return 'accepted';",
+  ],
+  [
+    'owner setup: refuse a device with a sync key',
+    JOIN_GUARD,
+    'loadSyncSecret(licenceId, true) !== null || ',
+    '',
+  ],
+  [
+    'owner setup: refuse a device with a pending join',
+    JOIN_GUARD,
+    ' || pendingJoin(true) !== null',
+    '',
+  ],
+  [
+    'owner setup: refuse when a read fails',
+    JOIN_GUARD,
+    '// A failed read cannot establish that this is a fresh device.\n    return true;',
+    'return false;',
+  ],
+  [
+    'owner setup: send a joining device without users to catch-up',
+    JOIN_GUARD,
+    "if (await belongsToSharedPharmacy(readLicence)) return 'awaiting_data';",
+    '',
+  ],
+];
+
 const read = (f) => readFileSync(join(root, f), 'utf8');
 const run = (cmd, args, cwd) => {
   try {
@@ -665,34 +880,44 @@ const run = (cmd, args, cwd) => {
 // Emit without type checks: a mutation counts as caught only when a test fails.
 const build = (pkg) =>
   run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noCheck'], `packages/${pkg}`);
-const testsPass = () =>
-  run(process.execPath, [vitest, 'run', 'src/removal-notice.test.ts'], 'packages/licensing') &&
-  run(process.execPath, [vitest, 'run', 'src/cloud/rekey.test.ts'], 'packages/sync') &&
-  run(
-    process.execPath,
+const TEST_GROUPS = [
+  ['packages/licensing', ['src/removal-notice.test.ts']],
+  ['packages/sync', ['src/cloud/rekey.test.ts']],
+  [
+    'apps/cloud-reader',
     [
-      vitest,
-      'run',
       'src/sync/rekey-handoff.test.ts',
       'src/sync/vendor-queue.test.ts',
       'src/sync/lifecycle-followup.test.ts',
       'src/sync/removal.test.ts',
     ],
-    'apps/cloud-reader',
-  ) &&
-  run(
-    process.execPath,
-    [vitest, 'run', 'src/sync/remove-device.test.tsx', 'src/sync/sync.test.ts'],
-    'apps/web',
-  );
+  ],
+  ['apps/web', ['src/sync/remove-device.test.tsx', 'src/sync/sync.test.ts']],
+];
+const testsPass = (file = '') => {
+  const first = TEST_GROUPS.find(([cwd]) => file.startsWith(`${cwd}/`));
+  const groups = first ? [first, ...TEST_GROUPS.filter((group) => group !== first)] : TEST_GROUPS;
+  return groups.every(([cwd, tests]) => run(process.execPath, [vitest, 'run', ...tests], cwd));
+};
 
-if (!testsPass()) {
-  console.error('The rekey tests fail before any mutation: fix them first.');
+const joinTestsPass = (file) =>
+  (![TRANSPORT, HISTORY_STATE, ENGINE].includes(file) ||
+    run(process.execPath, [vitest, 'run', 'src/cloud/transport.test.ts'], 'packages/sync')) &&
+  ((file !== SYNC_KEY && file !== ENGINE) ||
+    run(process.execPath, [vitest, 'run', 'src/sync/sync.test.ts'], 'apps/web')) &&
+  ((file !== CLOUD_RELAY && file !== WEB_HEADS) ||
+    run(process.execPath, [vitest, 'run', 'src/sync/cloud-relay.test.ts'], 'apps/web')) &&
+  (file !== JOIN_GUARD ||
+    run(process.execPath, [vitest, 'run', 'src/sync/join-guard.test.ts'], 'apps/web'));
+
+if (!testsPass() || ![TRANSPORT, ENGINE, SYNC_KEY, JOIN_GUARD, CLOUD_RELAY].every(joinTestsPass)) {
+  console.error('The sweep tests fail before any mutation: fix them first.');
   process.exit(2);
 }
 const survived = [];
 let caught = 0;
-for (const [name, file, find, replace] of MUTATIONS) {
+for (const mutation of [...JOIN_MUTATIONS, ...MUTATIONS]) {
+  const [name, file, find, replace] = mutation;
   const original = read(file);
   if (!original.includes(find)) {
     console.error(`SKIPPED (text not found): ${name}`);
@@ -703,9 +928,12 @@ for (const [name, file, find, replace] of MUTATIONS) {
   try {
     const pkg = file.startsWith('packages/') ? file.split('/')[1] : null;
     // A package the relay uses through its dist is rebuilt (a build error is a catch too).
+    const join = JOIN_MUTATIONS.includes(mutation);
     const rebuilt =
-      pkg === null ? true : build(pkg) && (pkg === 'licensing' ? build('sync') : true);
-    const killed = !rebuilt || !testsPass();
+      pkg === null ||
+      (join && [TRANSPORT, HISTORY_STATE].includes(file)) ||
+      (build(pkg) && (pkg === 'licensing' ? build('sync') : true));
+    const killed = join ? rebuilt && !joinTestsPass(file) : !rebuilt || !testsPass(file);
     if (killed) caught += 1;
     else survived.push(name);
     console.log(`${killed ? 'caught  ' : 'SURVIVED'}  ${name}`);
@@ -714,6 +942,8 @@ for (const [name, file, find, replace] of MUTATIONS) {
   }
 }
 for (const pkg of ['licensing', 'sync']) build(pkg);
-console.log(`\n${String(caught)}/${String(MUTATIONS.length)} mutated guards caught by the tests.`);
+console.log(
+  `\n${String(caught)}/${String(MUTATIONS.length + JOIN_MUTATIONS.length)} mutated guards caught by the tests.`,
+);
 if (survived.length > 0) console.log(`Survived: ${survived.join('; ')}`);
 process.exitCode = survived.length > 0 ? 1 : 0;

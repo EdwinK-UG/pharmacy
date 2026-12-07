@@ -36,6 +36,7 @@ import {
   type RemovalReason,
 } from '@dawa/licensing';
 import { describeHeadFindings, heldBeyondRemoval } from './heads.js';
+import { historyFindingMessage, isHistoryProgress } from './history-status.js';
 import { pendingJoin } from './sync-key.js';
 import { hubRoute, type HubRoute } from './lan/hub-route.js';
 import {
@@ -71,7 +72,7 @@ export interface SyncStatus {
    * §5): provisional until this device reaches the cloud itself, so still counted as waiting.
    */
   sentThroughPc: number;
-  /** Why sync stopped: an engine block, or the cloud refusing this device (`licence`). */
+  /** An engine finding, or the cloud refusing this device (`licence`). */
   block: SyncBlock | { reason: 'licence'; message: string } | null;
   /** Ops received in the round in progress (shown while a new device catches up). */
   received: number;
@@ -574,7 +575,12 @@ export class SyncService {
           state: 'idle',
           offline: false,
           block: {
-            reason: 'licence',
+            reason:
+              batch.code === 'removed_history_unverifiable' ||
+              batch.code === 'removed_history_limit' ||
+              batch.code === 'pull_page_limit'
+                ? batch.code
+                : 'licence',
             message:
               batch.code === 'unknown_device'
                 ? pendingJoin() !== null
@@ -584,7 +590,8 @@ export class SyncService {
                   : 'Changes came from a device this licence does not list yet. Install the newest licence (Licence page) or ask DawaTill.'
                 : batch.code === 'beyond_removal'
                   ? "The cloud sent changes from a device after it was removed from the licence. They were refused. Change the pharmacy's sync key and contact support."
-                  : `Changes from another device could not be opened (${batch.code}). Check that every device was added with this pharmacy's QR code.`,
+                  : (historyFindingMessage(batch.code) ??
+                    `Changes from another device could not be opened (${batch.code}). Check that every device was added with this pharmacy's QR code.`),
           },
         });
         await this.refreshPending();
@@ -1431,7 +1438,11 @@ export function describeSyncStatus(
   nowMs: number,
 ): { tone: 'ok' | 'low' | 'bad' | 'off'; label: string } {
   if (s.state === 'off') return { tone: 'off', label: `Sync off: ${s.reason ?? 'not set up'}` };
-  if (s.block) return { tone: 'bad', label: `Sync stopped: ${s.block.message}` };
+  if (s.block) {
+    return isHistoryProgress(s.block)
+      ? { tone: 'low', label: s.block.message }
+      : { tone: 'bad', label: `Sync stopped: ${s.block.message}` };
+  }
   if (s.headWarning) return { tone: 'bad', label: `Sync warning: ${s.headWarning}` };
   if (s.removalWarning) return { tone: 'bad', label: `Sync warning: ${s.removalWarning}` };
   if (s.clockWarning) return { tone: 'bad', label: `Sync warning: ${s.clockWarning}` };

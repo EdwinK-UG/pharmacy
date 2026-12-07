@@ -29,6 +29,10 @@ export type SyncCryptoErrorCode =
   | 'corrupt'
   | 'wrong_tenant'
   | 'bad_batch'
+  | 'removed_history_unverifiable'
+  | 'removed_history_incomplete'
+  | 'removed_history_limit'
+  | 'pull_page_limit'
   | 'bad_signature'
   | 'unknown_device'
   /** An op of a device the licence removed, beyond the last op its signed bound allows. */

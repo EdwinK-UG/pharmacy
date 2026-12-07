@@ -1,4 +1,12 @@
 import {
+  canonicalJson,
+  computeOpHash,
+  isScrubPlaceholder,
+  OP_SCHEMA_VERSION,
+  PatientErasedPayloadSchema,
+} from '@dawa/core';
+import type { SyncBlock } from '../engine.js';
+import {
   TEST_LICENCE_ID,
   verifyRemovalNotice,
   type Licence,
@@ -11,6 +19,7 @@ import {
 import {
   isChainedSyncOp,
   type ChainedSyncOp,
+  type RelayPullResult,
   type SyncOpEnvelope,
   type SyncTransport,
 } from '../index.js';
@@ -40,7 +49,20 @@ import {
   type RekeyMessage,
   type RekeyRefusal,
 } from './rekey.js';
-import { COMPACTION_LOCK, memoryPartSpool, singleFlight, type PartSpool } from './spool.js';
+import {
+  COMPACTION_LOCK,
+  CompactionRunningError,
+  memoryPartSpool,
+  singleFlight,
+  type PartSpool,
+} from './spool.js';
+import {
+  GENESIS_HASH,
+  HISTORY_OP_LIMIT,
+  HistoryState,
+  historyRetry,
+  type HistoryEraseTarget,
+} from './history-state.js';
 import {
   BLOB_KEY_RE,
   CURSOR_RE,
@@ -56,6 +78,8 @@ import {
   cursorAfter,
   fromB64u,
   parseCursor,
+  readCapped,
+  ResponseTooLargeError,
   pairingMac,
   scrubbedOffsetsOf,
   sha256Hex,
@@ -63,6 +87,7 @@ import {
   toB64u,
   type HeadsResponse,
   type PullResponse,
+  type PulledBatch,
   type PushResponse,
   type RemovalRequestInfo,
   type SyncErrorBody,
@@ -169,6 +194,25 @@ export class CompactionTooSlowError extends Error {
   }
 }
 
+const HISTORY_PAGES_PER_PULL = 16;
+const HISTORY_BATCH_BYTES = Math.ceil(SYNC_LIMITS.maxBatchBytes / 3) * 4;
+
+type PullWire = PullResponse & { licence?: unknown };
+type HistoryBudget = { pages: number; signal?: AbortSignal };
+interface HistoryScan {
+  after: string;
+  head: string;
+}
+interface HeldDelivery {
+  after: string;
+  batchCursor: string;
+  device: string;
+  scan: HistoryScan;
+  deliveryErase?: { target: HistoryEraseTarget; retryAt?: number; attempts?: number };
+}
+
+const historyKey = (licenceId: string, device: string) => JSON.stringify([licenceId, device]);
+
 export interface CloudInit {
   /** The tenant sync key (32 bytes). It never leaves the device except by pairing. */
   syncKey: Uint8Array;
@@ -188,6 +232,10 @@ export interface CloudInit {
    * same signed revision, so all refuse the same ops.
    */
   removedBounds?: readonly LicenceRemovedDevice[];
+  /** The local ledger already holds this device's signed bound. */
+  hasHistoryBound?: (device: string, seq: number, hash: string) => Promise<boolean>;
+  /** Trusted erase records already committed to this till's ledger. */
+  readHistoryErases?: (opId: string) => Promise<readonly { deviceId: string; payload: unknown }[]>;
   /**
    * Owners' removal notices this till verified before (kept on disk by the app): checked again
    * and enforced from the start, so a relay that stops serving one cannot lift its bound.
@@ -309,6 +357,11 @@ interface Ready {
   deviceId: string;
   signer: DeviceProofSigner;
   deviceKey: DeviceKeyLookup;
+  /** Signed bounds for keys learned only from a removal entry, by device id. */
+  historyBounds: ReadonlyMap<string, LicenceRemovedDevice>;
+  hasHistoryBound?: CloudInit['hasHistoryBound'];
+  readHistoryErases?: CloudInit['readHistoryErases'];
+  historyTag: string;
   /**
    * `deviceId|pubKey` → the last op that key may sign: the licence's `removedBounds`, then the
    * owners' removal notices this till verified (ADR-026).
@@ -373,6 +426,9 @@ export interface PullPage {
   more: boolean;
   /** The pharmacy's newest cursor. */
   head: string;
+  atomic?: true;
+  historyIssue?: SyncBlock;
+  checkpoint?: string;
 }
 
 interface OpenedPulled {
@@ -382,6 +438,16 @@ interface OpenedPulled {
   atts: Attestation[];
   /** Ids of the ops its header lists as scrubbed. */
   scrubbed: Set<string>;
+}
+
+interface OpenedPage {
+  batches: OpenedPulled[];
+  next: string;
+  more: boolean;
+  head: string;
+  atomic?: true;
+  historyIssue?: SyncBlock;
+  checkpoint?: string;
 }
 
 interface BeaconBody {
@@ -425,6 +491,7 @@ export interface PullOptions {
   includeOwnAfterSeq?: number;
   /** Only this device's own batches (with `includeOwnAfterSeq`). */
   onlyOwn?: boolean;
+  deferredHistory?: Set<string>;
 }
 
 /** Erased ops as ranges `[device, from, to]` (contiguous seqs folded), for the commit. */
@@ -489,19 +556,33 @@ export class CloudSyncTransport implements SyncTransport {
       throw new Error('This device is not listed in the licence');
     }
     const keys = await deriveSyncKeys(input.syncKey, input.licence.licenceId);
+    const deviceKey = deviceKeysFrom(
+      input.formerDevices ?? [],
+      input.removedBounds ?? [],
+      input.licence.devices,
+    );
     this.ready = {
       keys,
       relayId: await relayIdOf(this.opts.baseUrl, input.licence.licenceId, keys.kid),
       licenceHeader: toB64u(new TextEncoder().encode(input.licenceJson)),
       deviceId: input.deviceId,
       signer: input.signer,
-      // A removed device's key comes from the current revision's `removed` list too, with its
-      // signed bound (below): a device that joined after the removal never installed a revision
-      // that listed it, yet must verify its ops up to the bound, as every other till does.
-      deviceKey: deviceKeysFrom(
-        input.formerDevices ?? [],
-        input.removedBounds ?? [],
-        input.licence.devices,
+      deviceKey,
+      historyBounds: new Map(
+        (input.removedBounds ?? [])
+          .filter(
+            (r) =>
+              deviceKey(r.deviceId) === r.pubKey &&
+              !input.licence.devices.some(
+                (d) => d.deviceId === r.deviceId && d.pubKey === r.pubKey,
+              ),
+          )
+          .map((r) => [historyKey(input.licence.licenceId, r.deviceId), r]),
+      ),
+      ...(input.hasHistoryBound ? { hasHistoryBound: input.hasHistoryBound } : {}),
+      ...(input.readHistoryErases ? { readHistoryErases: input.readHistoryErases } : {}),
+      historyTag: await sha256Hex(
+        canonicalJson([input.licenceJson, input.licence.devices, input.removedBounds ?? []]),
       ),
       bounds: new Map(),
       licenceBounds: new Map(
@@ -907,7 +988,12 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   /** One signed request (a fresh single-use proof per attempt). Throws `SyncHttpError`. */
-  private async once(method: string, pathAndQuery: string, body?: Uint8Array): Promise<Response> {
+  private async once(
+    method: string,
+    pathAndQuery: string,
+    body?: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<Response> {
     const { signer, licenceHeader, keys } = this.r;
     const payload = body ?? new Uint8Array(0);
     const custom = this.opts.proof;
@@ -924,6 +1010,7 @@ export class CloudSyncTransport implements SyncTransport {
     try {
       const init: RequestInit = { method, headers };
       if (body) init.body = payload;
+      if (signal) init.signal = signal;
       res = await this.fetchFn(
         new Request(new URL(pathAndQuery, this.opts.baseUrl).toString(), init),
       );
@@ -1002,24 +1089,28 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   /**
-   * Does the relay hold exactly this op of this device? Fetches the device's own batch holding
-   * `op.seq` (one lookup, however long the history) and compares the hash. The chain commits to
-   * every earlier op, so one matching hash proves the whole prefix is the same.
+   * Compare one indexed position to the op this device already holds. A redacted relay payload
+   * can still represent the same stored op, and the local ledger supplies the trusted hash.
    */
   private async holdsSameOp(op: ChainedSyncOp): Promise<boolean> {
-    const res = (await (
-      await this.send('GET', `${SYNC_PATHS.held}?seq=${String(op.seq)}`)
-    ).json()) as { batch: { cursor: string; device: string; data: string } | null };
-    if (!res.batch || res.batch.device !== this.r.deviceId) return false;
-    let opened: { ops: ChainedSyncOp[] };
+    const response = await this.send('GET', `${SYNC_PATHS.held}?seq=${String(op.seq)}`);
     try {
-      opened = await openBatch(this.r.keys, fromB64u(res.batch.data), this.r.deviceKey);
-    } catch (e) {
-      if (e instanceof SyncCryptoError) return false;
-      throw e;
+      const wire = await readCapped(response, HISTORY_BATCH_BYTES + 1024);
+      const { batch } = JSON.parse(new TextDecoder().decode(wire)) as { batch: PulledBatch | null };
+      if (!batch || batch.device !== this.r.deviceId) return false;
+      const opened = await openBatch(this.r.keys, fromB64u(batch.data), this.r.deviceKey);
+      if (opened.header.d !== this.r.deviceId) return false;
+      const held = opened.ops.find((entry) => entry.seq === op.seq);
+      return (
+        held !== undefined &&
+        held.id === op.id &&
+        held.hash === op.hash &&
+        held.prevHash === op.prevHash
+      );
+    } catch (err) {
+      if (err instanceof SyncCryptoError || err instanceof ResponseTooLargeError) return false;
+      throw err;
     }
-    const held = opened.ops.find((o) => o.seq === op.seq);
-    return held !== undefined && held.hash === op.hash && held.id === op.id;
   }
 
   /**
@@ -1228,27 +1319,619 @@ export class CloudSyncTransport implements SyncTransport {
   // ---------------------------------------------------------------- pull
 
   /**
-   * One page of ops after `cursor`, opened and verified. Other devices' ops only, unless
+   * A verified page of ops after `cursor` (more than one wire page if needed for a removal bound).
+   * Other devices' ops only, unless
    * `includeOwnAfterSeq` asks for this device's own later ops too. Nothing is saved. A cursor this
    * relay does not recognise (another epoch, or past its head) throws `SyncHttpError`
    * `cursor_ahead`: start again from `null`.
    */
   async pullPage(cursor: string | null, options: PullOptions = {}): Promise<PullPage> {
-    const page = await this.fetchBatches(cursor, options, this.r.keys);
+    const page = await this.verifiedBatches(cursor, options, options.deferredHistory !== undefined);
     return {
       ops: page.batches.flatMap((b) => b.ops),
       cursor: page.next,
       more: page.more,
       head: page.head,
+      ...(page.atomic ? { atomic: true as const } : {}),
+      ...(page.historyIssue ? { historyIssue: page.historyIssue } : {}),
+      ...(page.checkpoint !== undefined ? { checkpoint: page.checkpoint } : {}),
     };
   }
 
-  /** One page of opened, verified batches, with their cursors and signatures. */
-  private async fetchBatches(
+  private historyScope(): string {
+    return `removed-history:v2:${this.r.relayId}:${this.r.historyTag}`;
+  }
+
+  private historyIssue(reason: SyncBlock['reason'], message: string, deviceId: string): SyncBlock {
+    return { reason, message, deviceId };
+  }
+
+  private checkingHistory(deviceId: string): SyncBlock {
+    return this.historyIssue(
+      'removed_history_checking',
+      'Still checking the removed device’s history. The next sync continues from here.',
+      deviceId,
+    );
+  }
+
+  private incompleteHistory(deviceId: string): SyncBlock {
+    return this.historyIssue(
+      'removed_history_incomplete',
+      'The relay has not supplied all of a removed device’s changes up to its signed bound. Sync will retry.',
+      deviceId,
+    );
+  }
+
+  private unverifiedErase(deviceId: string): SyncBlock {
+    return this.historyIssue(
+      'removed_history_unverifiable',
+      'A removed device’s history contains an erased record whose original hash cannot be checked. Contact DawaTill.',
+      deviceId,
+    );
+  }
+
+  private listedAuthor(deviceId: string): boolean {
+    return this.r.licence.devices.some(
+      (d) => d.deviceId === deviceId && !this.isRemovedKey(deviceId, d.pubKey),
+    );
+  }
+
+  private historyAuthors(): string {
+    return canonicalJson(
+      this.r.licence.devices
+        .filter((d) => !this.isRemovedKey(d.deviceId, d.pubKey))
+        .map((d) => [d.deviceId, d.pubKey]),
+    );
+  }
+
+  private eraseKey(
+    id: string,
+    patientId: string,
+    digest: string,
+    hash: string,
+    prevHash: string,
+  ): Promise<string> {
+    return sha256Hex(canonicalJson([id, patientId, digest, hash, prevHash]));
+  }
+
+  private async historyEraseAuthors(key: string): Promise<string[]> {
+    const saved = await this.opts.state.get(`${this.historyScope()}:erase:${key}`);
+    return saved ? (JSON.parse(saved) as string[]) : [];
+  }
+
+  private async *historyEraseKeys(op: ChainedSyncOp): AsyncGenerator<string> {
+    const parsed = PatientErasedPayloadSchema.safeParse(op.payload);
+    if (!parsed.success) return;
+    const { patientId, scrubbedOps, scrubbedOpLinks } = parsed.data;
+    for (const [id, link] of Object.entries(scrubbedOpLinks ?? {})) {
+      const digest = scrubbedOps[id];
+      if (digest === undefined) continue;
+      yield this.eraseKey(id, patientId, digest, link.hash, link.prevHash);
+    }
+  }
+
+  private async rememberHistoryErase(op: ChainedSyncOp): Promise<void> {
+    for await (const key of this.historyEraseKeys(op)) {
+      const authors = await this.historyEraseAuthors(key);
+      if (!authors.includes(op.deviceId)) {
+        await this.opts.state.set(
+          `${this.historyScope()}:erase:${key}`,
+          JSON.stringify([...authors, op.deviceId]),
+        );
+      }
+    }
+  }
+
+  /** An erase must be connected by recomputed hashes to a current author's signed endpoint. */
+  private async rememberHistoryErases(batches: readonly OpenedPulled[]): Promise<void> {
+    for (const batch of batches) {
+      if (!this.listedAuthor(batch.device) || !batch.ops.some((op) => op.type === 'patient.erased'))
+        continue;
+      const first = batch.ops[0];
+      if (!first) continue;
+      for (const attestation of batch.atts) {
+        let hash = attestation.h;
+        for (let seq = attestation.to; seq >= attestation.f; seq--) {
+          const op = batch.ops[seq - first.seq];
+          if (
+            !op ||
+            op.hash !== hash ||
+            batch.scrubbed.has(op.id) ||
+            (op.type === 'patient.upserted' && isScrubPlaceholder(op.payload)) ||
+            (await computeOpHash(op)) !== hash
+          )
+            break;
+          if (op.type === 'patient.erased') await this.rememberHistoryErase(op);
+          hash = op.prevHash;
+        }
+      }
+    }
+  }
+
+  private async eraseTarget(op: ChainedSyncOp): Promise<HistoryEraseTarget> {
+    const { patientId } = op.payload as { patientId: string };
+    const digest = await sha256Hex(canonicalJson(op.payload));
+    const witnessKey = await this.eraseKey(op.id, patientId, digest, op.hash, op.prevHash);
+    return { deviceId: op.deviceId, opId: op.id, seq: op.seq, witnessKey };
+  }
+
+  private async hasHistoryErase(target: HistoryEraseTarget): Promise<boolean> {
+    const { opId, witnessKey } = target;
+    if ((await this.historyEraseAuthors(witnessKey)).some((author) => this.listedAuthor(author)))
+      return true;
+    const local = (await this.r.readHistoryErases?.(opId)) ?? [];
+    for (const { deviceId, payload } of local) {
+      if (!this.listedAuthor(deviceId)) continue;
+      const parsed = PatientErasedPayloadSchema.safeParse(payload);
+      if (!parsed.success) continue;
+      const { patientId, scrubbedOps, scrubbedOpLinks } = parsed.data;
+      const link = scrubbedOpLinks?.[opId];
+      const digest = scrubbedOps[opId];
+      if (!link || digest === undefined) continue;
+      if ((await this.eraseKey(opId, patientId, digest, link.hash, link.prevHash)) === witnessKey)
+        return true;
+    }
+    return false;
+  }
+
+  private useHistoryPage(budget: HistoryBudget): boolean {
+    if (budget.pages >= HISTORY_PAGES_PER_PULL || budget.signal?.aborted) return false;
+    budget.pages++;
+    budget.signal ??= AbortSignal.timeout(20_000);
+    return true;
+  }
+
+  /** Look ahead for a signed erase without handing any of these pages to the engine. */
+  private async findHistoryErase(
+    target: HistoryEraseTarget,
+    held: HeldDelivery,
+    persist: () => Promise<void>,
+    budget: HistoryBudget,
+  ): Promise<'found' | 'missing' | 'checking'> {
+    while (this.useHistoryPage(budget)) {
+      const previous = parseCursor(held.scan.after);
+      let page: PullWire;
+      try {
+        page = await this.fetchWire(held.scan.after, { includeOwnAfterSeq: 0 }, budget.signal);
+      } catch (err) {
+        if (budget.signal?.aborted) return 'checking';
+        throw err;
+      }
+      const next = parseCursor(page.next);
+      if (
+        !previous ||
+        !next ||
+        previous.epoch !== next.epoch ||
+        next.n < previous.n ||
+        (page.more && next.n === previous.n)
+      ) {
+        throw new SyncBatchError(
+          new SyncCryptoError('bad_batch', 'Invalid cursor while looking for a recorded erase'),
+          page.next,
+          held.after,
+        );
+      }
+      await this.applyPullNotices(page);
+      const batches = await this.openPullBatches(
+        page.batches.filter((b) => this.listedAuthor(b.device)),
+        held.scan.after,
+        this.r.keys,
+      );
+      await this.rememberHistoryErases(batches);
+      held.scan = { after: page.next, head: page.head };
+      await persist();
+      if (await this.hasHistoryErase(target)) return 'found';
+      if (!page.more) return 'missing';
+    }
+    return 'checking';
+  }
+
+  private async checkDeliveryErase(
+    held: HeldDelivery,
+    persist: () => Promise<void>,
+    budget: HistoryBudget,
+  ): Promise<SyncBlock | null> {
+    const pending = held.deliveryErase;
+    if (!pending) return null;
+    if (!(await this.hasHistoryErase(pending.target))) {
+      if (pending.retryAt !== undefined && this.now() < pending.retryAt) {
+        return this.unverifiedErase(pending.target.deviceId);
+      }
+      const erase = await this.findHistoryErase(pending.target, held, persist, budget);
+      if (erase === 'checking') return this.checkingHistory(pending.target.deviceId);
+      if (erase === 'missing') {
+        pending.attempts = (pending.attempts ?? 0) + 1;
+        pending.retryAt = this.now() + historyRetry(pending.attempts);
+        await persist();
+        return this.unverifiedErase(pending.target.deviceId);
+      }
+    }
+    delete held.deliveryErase;
+    await persist();
+    return null;
+  }
+
+  private async checkHistoryContents(batch: OpenedPulled): Promise<HistoryEraseTarget[]> {
+    const placeholders: HistoryEraseTarget[] = [];
+    for (const op of batch.ops) {
+      if (op.type === 'patient.upserted' && isScrubPlaceholder(op.payload)) {
+        placeholders.push(await this.eraseTarget(op));
+      } else if (batch.scrubbed.has(op.id) || (await computeOpHash(op)) !== op.hash) {
+        throw new SyncCryptoError(
+          'bad_batch',
+          'Removed device history has an invalid content hash',
+          op.deviceId,
+        );
+      }
+    }
+    return placeholders;
+  }
+
+  private async historyState(bound: LicenceRemovedDevice, authors: string): Promise<HistoryState> {
+    const key = await sha256Hex(
+      canonicalJson([bound.deviceId, bound.pubKey, bound.lastSeq, bound.lastHash, authors, 2]),
+    );
+    return new HistoryState(this.opts.state, `${this.historyScope()}:proof:${key}`);
+  }
+
+  /** Walk only this device's indexed chain and persist bounded rows of hashes as it verifies. */
+  private async proveHistory(
+    bound: LicenceRemovedDevice,
+    held: HeldDelivery,
+    persist: () => Promise<void>,
+    budget: HistoryBudget,
+  ): Promise<HistoryState | SyncBlock> {
+    const { deviceId, lastSeq, lastHash } = bound;
+    const limit = () =>
+      this.historyIssue(
+        'removed_history_limit',
+        'A removed device’s history exceeded its verification limit. Contact DawaTill.',
+        deviceId,
+      );
+    if (lastSeq > HISTORY_OP_LIMIT) return limit();
+    const authors = this.historyAuthors();
+    const state = await this.historyState(bound, authors);
+    let position = await state.position();
+    if (
+      position.through > lastSeq ||
+      (position.through === lastSeq && position.hash !== lastHash)
+    ) {
+      await state.save({ through: 0, hash: GENESIS_HASH });
+      throw new SyncCryptoError(
+        'bad_batch',
+        'Removed device history checkpoint differs at its signed bound',
+        deviceId,
+      );
+    }
+    const brokenLink = () =>
+      new SyncCryptoError('bad_batch', 'Removed device history breaks the hash chain', deviceId);
+    if (position.retry && this.now() < position.retry.at) {
+      if (position.retry.missing === 'fork') throw brokenLink();
+      if (position.retry.missing === 'erase') return this.unverifiedErase(deviceId);
+      return this.incompleteHistory(deviceId);
+    }
+    const wait = async (missing: 'batch' | 'erase' | 'fork') => {
+      const attempts = (position.retry?.attempts ?? 0) + 1;
+      await state.save({
+        ...position,
+        retry: { missing, attempts, at: this.now() + historyRetry(attempts) },
+      });
+    };
+    while (position.through < lastSeq) {
+      if (!this.useHistoryPage(budget)) return this.checkingHistory(deviceId);
+      const seq = position.through + 1;
+      let wire: Uint8Array;
+      try {
+        const response = await this.once(
+          'GET',
+          `${SYNC_PATHS.held}?seq=${String(seq)}&device=${encodeURIComponent(deviceId)}`,
+          undefined,
+          budget.signal,
+        );
+        wire = await readCapped(response, HISTORY_BATCH_BYTES + 1024);
+      } catch (err) {
+        if (err instanceof ResponseTooLargeError) return limit();
+        if (budget.signal?.aborted) return this.checkingHistory(deviceId);
+        throw err;
+      }
+      const { batch, head } = JSON.parse(new TextDecoder().decode(wire)) as {
+        batch: PulledBatch | null;
+        head?: string;
+      };
+      const expectedEpoch = parseCursor(held.scan.head)?.epoch;
+      const currentEpoch = head === undefined ? undefined : parseCursor(head)?.epoch;
+      if (currentEpoch && currentEpoch !== expectedEpoch) {
+        throw new SyncHttpError(
+          409,
+          'cursor_ahead',
+          'The relay changed while checking removed history',
+        );
+      }
+      if (!batch || batch.device !== deviceId) {
+        await wait('batch');
+        return this.incompleteHistory(deviceId);
+      }
+      if (batch.data.length > HISTORY_BATCH_BYTES) return limit();
+      if (!expectedEpoch || parseCursor(batch.cursor)?.epoch !== expectedEpoch) {
+        throw new SyncHttpError(
+          409,
+          'cursor_ahead',
+          'The relay changed while checking removed history',
+        );
+      }
+      const containing = await this.openPullBatch(batch, this.r.keys);
+      const offset = seq - (containing.ops[0]?.seq ?? seq + 1);
+      const first = containing.ops[offset];
+      if (!first || first.seq !== seq || first.prevHash !== position.hash) {
+        // A rebuilt relay can replace an incomplete prefix. Keep a prefix that still links.
+        if (position.through > 0 && position.epoch !== expectedEpoch) {
+          position = { through: 0, hash: GENESIS_HASH };
+          await state.save(position);
+          continue;
+        }
+        await wait('fork');
+        throw brokenLink();
+      }
+      // A compacted relay may return a larger range containing our next seq.
+      const opened = { ...containing, ops: containing.ops.slice(offset) };
+      const pending = await this.checkHistoryContents(opened);
+      if (opened.ops.some((op) => op.schemaVersion > OP_SCHEMA_VERSION)) {
+        return this.historyIssue(
+          'update_app',
+          'Another device has a newer version of the app. Update this device to keep in sync.',
+          deviceId,
+        );
+      }
+      const last = opened.ops.at(-1);
+      if (!last || (last.seq === lastSeq && last.hash !== lastHash)) {
+        throw new SyncCryptoError(
+          'beyond_removal',
+          'Removed device history differs at its signed bound',
+          deviceId,
+        );
+      }
+      for (const op of opened.ops) {
+        if (op.type !== 'patient.erased') continue;
+        for await (const key of this.historyEraseKeys(op)) {
+          await state.rememberErase(key, op, position.through);
+        }
+      }
+      await state.append(
+        position,
+        opened.ops.map((op) => op.hash),
+        expectedEpoch,
+        pending,
+      );
+      position = await state.position();
+    }
+    // A self-erase can vouch only once its own chain reaches the signed bound.
+    for (let i = position.checkedPages ?? 0; i < (position.pendingPages ?? 0); i++) {
+      if (!this.useHistoryPage(budget)) return this.checkingHistory(deviceId);
+      for (const target of await state.pendingPage(i)) {
+        if (await state.hasErase(target, lastSeq)) continue;
+        if (await this.hasHistoryErase(target)) continue;
+        const erase = await this.findHistoryErase(target, held, persist, budget);
+        if (erase === 'checking') return this.checkingHistory(deviceId);
+        if (erase === 'missing') {
+          await wait('erase');
+          return this.unverifiedErase(deviceId);
+        }
+        if (this.historyAuthors() !== authors) return this.checkingHistory(deviceId);
+      }
+      delete position.retry;
+      position = { ...position, checkedPages: i + 1 };
+      await state.save(position);
+    }
+    return state;
+  }
+
+  private async verifiedBatches(
     cursor: string | null,
     options: PullOptions,
+    keepGoing = false,
+  ): Promise<OpenedPage> {
+    const bounds = this.r.historyBounds;
+    if (options.onlyOwn || bounds.size === 0) {
+      return this.openWire(await this.fetchWire(cursor, options), cursor);
+    }
+    try {
+      return await singleFlight(`${this.historyScope()}:lock`, () =>
+        this.deliverHistoryPage(cursor, options, keepGoing),
+      );
+    } catch (err) {
+      if (err instanceof CompactionRunningError && keepGoing) {
+        const after = cursor ?? '0';
+        return {
+          batches: [],
+          next: after,
+          head: after,
+          more: false,
+          historyIssue: this.checkingHistory(this.r.deviceId),
+          checkpoint: after,
+        };
+      }
+      throw err;
+    }
+  }
+
+  private async deliverHistoryPage(
+    cursor: string | null,
+    options: PullOptions,
+    keepGoing: boolean,
+  ): Promise<OpenedPage> {
+    const after = cursor ?? '0';
+    const budget: HistoryBudget = { pages: 0 };
+    const slot = `${this.historyScope()}:delivery:v2`;
+    const saved = keepGoing ? await this.opts.state.get(slot) : null;
+    let held: HeldDelivery | null = saved ? (JSON.parse(saved) as HeldDelivery) : null;
+    const persist = () =>
+      keepGoing && held ? this.opts.state.set(slot, JSON.stringify(held)) : Promise.resolve();
+    const stop = (issue: SyncBlock, head: string): OpenedPage => ({
+      batches: [],
+      next: after,
+      more: false,
+      head,
+      historyIssue: issue,
+      checkpoint: after,
+    });
+    let before = after;
+    let failedCursor = after;
+    try {
+      if (held?.after === after) {
+        const bound = this.r.historyBounds.get(historyKey(this.r.keys.tenant, held.device));
+        if (
+          bound &&
+          !(await this.r.hasHistoryBound?.(held.device, bound.lastSeq, bound.lastHash))
+        ) {
+          failedCursor = held.batchCursor;
+          const proof = await this.proveHistory(bound, held, persist, budget);
+          if ('reason' in proof) return stop(proof, held.scan.head);
+          const waiting = await this.checkDeliveryErase(held, persist, budget);
+          if (waiting) return stop(waiting, held.scan.head);
+        }
+      } else {
+        held = null;
+      }
+      const page = await this.openWire(await this.fetchWire(cursor, options), cursor);
+      if (held && parseCursor(held.scan.head)?.epoch !== parseCursor(page.head)?.epoch) held = null;
+      await this.rememberHistoryErases(page.batches);
+      const authors = this.historyAuthors();
+      let atomic = false;
+      for (const batch of page.batches) {
+        const bound = this.r.historyBounds.get(historyKey(this.r.keys.tenant, batch.device));
+        if (
+          bound &&
+          !(await this.r.hasHistoryBound?.(batch.device, bound.lastSeq, bound.lastHash))
+        ) {
+          failedCursor = batch.cursor;
+          const scan = held?.scan ?? { after: page.next, head: page.head };
+          held = { after, device: batch.device, batchCursor: batch.cursor, scan };
+          await persist();
+          const proof = await this.proveHistory(bound, held, persist, budget);
+          if ('reason' in proof) {
+            if (keepGoing) return stop(proof, page.head);
+            throw new SyncCryptoError(
+              proof.reason === 'removed_history_unverifiable'
+                ? proof.reason
+                : 'removed_history_incomplete',
+              proof.message,
+              batch.device,
+            );
+          }
+          for (const target of await this.checkHistoryContents(batch)) {
+            if (await proof.hasErase(target, bound.lastSeq)) continue;
+            if (await this.hasHistoryErase(target)) continue;
+            held.deliveryErase = { target };
+            await persist();
+            const issue = await this.checkDeliveryErase(held, persist, budget);
+            if (issue) {
+              if (keepGoing) return stop(issue, page.head);
+              throw new SyncCryptoError(
+                issue.reason === 'removed_history_unverifiable'
+                  ? issue.reason
+                  : 'removed_history_incomplete',
+                issue.message,
+                batch.device,
+              );
+            }
+          }
+          if (this.historyAuthors() !== authors) {
+            const sourceChanged = this.checkingHistory(batch.device);
+            if (keepGoing) return stop(sourceChanged, page.head);
+            throw new SyncCryptoError(
+              'removed_history_incomplete',
+              sourceChanged.message,
+              batch.device,
+            );
+          }
+          if (!(await proof.matches(batch.ops))) {
+            throw new SyncCryptoError(
+              'bad_batch',
+              'Removed device history differs from the verified chain',
+              batch.device,
+            );
+          }
+          atomic = true;
+        }
+        before = batch.cursor;
+      }
+      if (keepGoing && (saved || held)) await this.opts.state.set(slot, '');
+      let historyIssue: SyncBlock | undefined;
+      if (keepGoing && !page.more && this.r.hasHistoryBound) {
+        for (const bound of this.r.historyBounds.values()) {
+          if (
+            bound.lastSeq === 0 ||
+            page.batches.some(
+              (b) =>
+                b.device === bound.deviceId &&
+                b.ops.some((op) => op.seq === bound.lastSeq && op.hash === bound.lastHash),
+            ) ||
+            (await this.r.hasHistoryBound(bound.deviceId, bound.lastSeq, bound.lastHash))
+          )
+            continue;
+          historyIssue = this.incompleteHistory(bound.deviceId);
+          break;
+        }
+      }
+      return {
+        ...page,
+        ...(atomic ? { atomic: true as const } : {}),
+        ...(historyIssue ? { historyIssue } : {}),
+      };
+    } catch (err) {
+      if (err instanceof SyncHttpError && err.code === 'cursor_ahead' && keepGoing) {
+        await this.opts.state.set(slot, '');
+      }
+      if (err instanceof SyncCryptoError) throw new SyncBatchError(err, failedCursor, before);
+      throw err;
+    }
+  }
+
+  private async openPullBatch(batch: PulledBatch, keys: SyncKeys): Promise<OpenedPulled> {
+    const opened = await openBatch(keys, fromB64u(batch.data), this.r.deviceKey);
+    if (opened.header.d !== batch.device) {
+      throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
+    }
+    this.checkRemovalBounds(opened.ops);
+    const scrubbed = new Set(
+      scrubbedOffsetsOf(opened.header)
+        .map((i) => opened.ops[i]?.id)
+        .filter((x) => x !== undefined),
+    );
+    return {
+      cursor: batch.cursor,
+      device: batch.device,
+      ops: opened.ops,
+      atts: opened.atts,
+      scrubbed,
+    };
+  }
+
+  private async openPullBatches(
+    wire: readonly PulledBatch[],
+    after: string,
     keys: SyncKeys,
-  ): Promise<{ batches: OpenedPulled[]; next: string; more: boolean; head: string }> {
+  ): Promise<OpenedPulled[]> {
+    const batches: OpenedPulled[] = [];
+    let before = after;
+    for (const batch of wire) {
+      try {
+        batches.push(await this.openPullBatch(batch, keys));
+      } catch (err) {
+        if (err instanceof SyncCryptoError) throw new SyncBatchError(err, batch.cursor, before);
+        throw err;
+      }
+      before = batch.cursor;
+    }
+    return batches;
+  }
+
+  /** Read one bounded wire page. A scan for erase evidence leaves delivery untouched. */
+  private async fetchWire(
+    cursor: string | null,
+    options: PullOptions,
+    signal?: AbortSignal,
+  ): Promise<PullWire> {
     const after = cursor ?? '0';
     if (!CURSOR_RE.test(after)) throw new Error('Not a sync cursor');
     let q = `${SYNC_PATHS.pull}?after=${after}`;
@@ -1259,46 +1942,56 @@ export class CloudSyncTransport implements SyncTransport {
       q += `&own=${String(Math.max(0, Math.floor(options.includeOwnAfterSeq)))}`;
     }
     if (options.onlyOwn) q += '&only=own';
-    const res = (await (await this.send('GET', q)).json()) as PullResponse & { licence?: unknown };
-    if (typeof res.licence === 'string' && res.licence.length <= 64 * 1024) {
-      this.servedLicenceJson = res.licence;
+    const response = signal
+      ? await this.once('GET', q, undefined, signal)
+      : await this.send('GET', q);
+    let res: PullWire;
+    try {
+      const pageBytes = Math.ceil(SYNC_LIMITS.pullPageBytes / 3) * 4 + 1024 * 1024;
+      res = JSON.parse(
+        new TextDecoder().decode(await readCapped(response, pageBytes)),
+      ) as typeof res;
+      if (res.batches.length > SYNC_LIMITS.pullPageBatches) throw new ResponseTooLargeError();
+    } catch (err) {
+      if (err instanceof ResponseTooLargeError) {
+        throw new SyncBatchError(
+          new SyncCryptoError(
+            'pull_page_limit',
+            'A sync page exceeded its size limit. Contact DawaTill.',
+          ),
+          after,
+          after,
+        );
+      }
+      throw err;
     }
+    return res;
+  }
+
+  private async applyPullNotices(res: PullWire): Promise<void> {
     // Before the batches: a notice bounds the removed key's ops in this very page.
     // With `replaceNotices`, a page without a set leaves the notices as they are (no change).
     if (Array.isArray(res.removals)) {
       if (this.opts.replaceNotices) await this.replaceRemovalNotices(res.removals);
       else await this.applyRemovalNotices(res.removals);
     }
+  }
+
+  private async openWire(res: PullWire, cursor: string | null): Promise<OpenedPage> {
+    const after = cursor ?? '0';
+    if (typeof res.licence === 'string' && res.licence.length <= 64 * 1024) {
+      this.servedLicenceJson = res.licence;
+    }
+    await this.applyPullNotices(res);
     this.removalAsk = res.removing ?? null;
     this.pendingRequests = Array.isArray(res.removalRequests) ? res.removalRequests : [];
-    const batches: OpenedPulled[] = [];
-    let before = after;
-    for (const b of res.batches) {
-      try {
-        const opened = await openBatch(keys, fromB64u(b.data), this.r.deviceKey);
-        if (opened.header.d !== b.device) {
-          throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
-        }
-        this.checkRemovalBounds(opened.ops);
-        const scrubbed = new Set(
-          scrubbedOffsetsOf(opened.header)
-            .map((i) => opened.ops[i]?.id)
-            .filter((x) => x !== undefined),
-        );
-        batches.push({
-          cursor: b.cursor,
-          device: b.device,
-          ops: opened.ops,
-          atts: opened.atts,
-          scrubbed,
-        });
-      } catch (e) {
-        if (e instanceof SyncCryptoError) throw new SyncBatchError(e, b.cursor, before);
-        throw e;
-      }
-      before = b.cursor;
-    }
-    return { batches, next: res.next, more: res.more && res.next !== after, head: res.head };
+    const batches = await this.openPullBatches(res.batches, after, this.r.keys);
+    return {
+      batches,
+      next: res.next,
+      more: res.more && res.next !== after,
+      head: res.head,
+    };
   }
 
   // ---------------------------------------------------------------- compaction, rekey, wipe
@@ -1648,7 +2341,7 @@ export class CloudSyncTransport implements SyncTransport {
       const readThrough = async (from: string | null, upTo: number | null) => {
         let after = from;
         for (;;) {
-          const page = await this.fetchBatches(after, { includeOwnAfterSeq: 0 }, this.r.keys);
+          const page = await this.verifiedBatches(after, { includeOwnAfterSeq: 0 });
           for (const b of page.batches) {
             if (upTo !== null && (parseCursor(b.cursor)?.n ?? 0) > upTo) return after;
             await take(b);
@@ -1792,6 +2485,7 @@ export class CloudSyncTransport implements SyncTransport {
         }
         throw e;
       }
+      if (!this.r.licence.devices.some((d) => d.deviceId === opened.deviceId)) continue;
       if ((await beaconKeyFor(opened.deviceId)) !== b.key) continue;
       try {
         const body = JSON.parse(new TextDecoder().decode(opened.data)) as BeaconBody;
@@ -2280,8 +2974,8 @@ export interface CloudOpRelay {
   pull(
     cursor: string | null,
     limit: number,
-    options?: { includeOwnAfterSeq?: number },
-  ): Promise<{ ops: ChainedSyncOp[]; cursor: string; more: boolean; reset?: true }>;
+    options?: { includeOwnAfterSeq?: number; deferredHistory?: Set<string> },
+  ): Promise<RelayPullResult>;
   /** Calls `onNew(cursor)` when the relay holds something past the cursor `pull` last returned. */
   subscribe(onNew: (cursor: string) => void): () => void;
 }
@@ -2304,6 +2998,7 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
     pull: async (cursor, limit, options = {}) => {
       const opts = {
         limit,
+        deferredHistory: options.deferredHistory ?? new Set<string>(),
         ...(options.includeOwnAfterSeq !== undefined
           ? { includeOwnAfterSeq: options.includeOwnAfterSeq }
           : {}),
@@ -2313,8 +3008,8 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
       try {
         page = await transport.pullPage(cursor, opts);
       } catch (e) {
-        if (!(e instanceof SyncHttpError) || e.code !== 'cursor_ahead' || cursor === null) throw e;
-        reset = true;
+        if (!(e instanceof SyncHttpError) || e.code !== 'cursor_ahead') throw e;
+        reset = cursor !== null;
         page = await transport.pullPage(null, opts);
       }
       if (pulledTo === null || reset || cursorAfter(page.cursor, pulledTo)) pulledTo = page.cursor;
@@ -2323,6 +3018,9 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
         cursor: page.cursor,
         more: page.more,
         ...(reset ? { reset: true as const } : {}),
+        ...(page.atomic ? { atomic: true as const } : {}),
+        ...(page.historyIssue ? { historyIssue: page.historyIssue } : {}),
+        ...(page.checkpoint !== undefined ? { checkpoint: page.checkpoint } : {}),
       };
     },
   };

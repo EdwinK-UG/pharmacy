@@ -14,6 +14,7 @@
  * all of it as provisional (P2): a hub can make up any answer.
  */
 import {
+  readCapped,
   SYNC_DEVICE_HEADER,
   SYNC_KID_HEADER,
   SYNC_LICENCE_HEADER,
@@ -134,30 +135,4 @@ export async function forwardToCloud(
     status: res.status,
     headers: { 'content-type': 'application/json' },
   });
-}
-
-async function readCapped(res: Response, max: number): Promise<Uint8Array> {
-  const declared = Number(res.headers.get('content-length') ?? '0');
-  if (declared > max) throw new Error('too large');
-  if (!res.body) return new Uint8Array(0);
-  const reader = res.body.getReader();
-  const parts: Uint8Array[] = [];
-  let n = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    n += value.length;
-    if (n > max) {
-      await reader.cancel().catch(() => undefined);
-      throw new Error('too large');
-    }
-    parts.push(value);
-  }
-  const out = new Uint8Array(n);
-  let at = 0;
-  for (const p of parts) {
-    out.set(p, at);
-    at += p.length;
-  }
-  return out;
 }

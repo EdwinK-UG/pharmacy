@@ -15,6 +15,7 @@ import { isTauriRuntime } from '../pwa.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { Banner, Button, Modal } from '../ui/components.js';
 import { LocalNetworkCard } from './lan/LocalNetworkCard.js';
+import { isHistoryProgress } from './history-status.js';
 import { licenceIncludesSync } from './relay.js';
 import { canChangeSyncKey, seatCodeText } from './remove-device.js';
 import { ChangeKeyModal, RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
@@ -146,7 +147,11 @@ export function DevicesView() {
       // Whether each device really got the pharmacy's data (its signed beacon on the relay).
       const beacons = (await getSyncService()?.beacons()) ?? null;
       const devices = l?.devices ?? [];
-      const firstActivatedAt = devices.map((d) => d.activatedAt).sort()[0] ?? null;
+      const firstActivatedAt =
+        devices
+          .map((d) => d.activatedAt)
+          .filter((at) => at !== null)
+          .sort()[0] ?? null;
       const nowMs = Date.now();
       setRows(
         devices.map((d) => ({
@@ -197,7 +202,9 @@ export function DevicesView() {
         <p className="text-sm" data-testid="sync-status-text">
           {d.label}
         </p>
-        {sync.block && <Banner tone="expired">{sync.block.message}</Banner>}
+        {sync.block && !isHistoryProgress(sync.block) && (
+          <Banner tone="expired">{sync.block.message}</Banner>
+        )}
         {sync.keyChangeWarning && (
           <Banner tone="expired" data-testid="key-change-warning">
             {sync.keyChangeWarning}

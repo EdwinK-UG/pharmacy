@@ -18,8 +18,7 @@ import { ApprovalPrompt, type ApprovalOutcome, type ApprovalRequest } from './Ap
 import { AuthContext, type AuthContextValue } from './context.js';
 import { FirstRunSetup } from './FirstRunSetup.js';
 import { AwaitingPharmacyData } from './AwaitingPharmacyData.js';
-import { mustNotSetUpOwner } from '../sync/join-guard.js';
-import { loadSyncSecret, pendingJoin } from '../sync/sync-key.js';
+import { ownerSetupPhase } from '../sync/join-guard.js';
 import { isIdleTooLong } from './inactivity.js';
 import { LoginScreen } from './LoginScreen.js';
 import { RestoreCredentialsScreen } from '../backup/RestoreCredentialsScreen.js';
@@ -63,7 +62,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const load = useCallback(async () => {
     try {
-      const { db } = await getAppLedger();
+      const { db, bus } = await getAppLedger();
       const svc = new AuthService(db, new AttemptLimiter(new LocalStorageAttemptStore()));
       setService(svc);
       setRoleTable(await svc.roleTable());
@@ -96,12 +95,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           apply(fresh);
         }
       }
-      if (!hasUsers && (await belongsToSharedPharmacy())) {
-        // Joined (or joining) a pharmacy whose users have not arrived yet: never a second owner.
-        setPhase('awaiting_data');
-        return;
-      }
-      setPhase(hasUsers ? 'ready' : 'first_run');
+      setPhase(await ownerSetupPhase(hasUsers, () => bus.readLicence()));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setPhase('error');
@@ -356,21 +350,4 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       )}
     </AuthContext.Provider>
   );
-}
-
-/** Whether this device is part of a shared pharmacy (see `mustNotSetUpOwner`). */
-async function belongsToSharedPharmacy(): Promise<boolean> {
-  try {
-    const handle = await getAppLedger();
-    const licence = (await handle.bus.readLicence())?.licence;
-    if (!licence) return false;
-    return mustNotSetUpOwner({
-      devices: licence.devices,
-      deviceId: handle.deviceId,
-      hasSyncKey: loadSyncSecret(licence.licenceId) !== null,
-      joining: pendingJoin() !== null,
-    });
-  } catch {
-    return false;
-  }
 }

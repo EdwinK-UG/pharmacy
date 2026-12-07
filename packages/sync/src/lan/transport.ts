@@ -14,6 +14,7 @@ import {
   createCloudTransport,
   SyncBatchError,
   type CloudSyncTransport,
+  type SyncStateStore,
 } from '../cloud/transport.js';
 import {
   SYNC_DEVICE_HEADER,
@@ -31,6 +32,7 @@ export interface LanTransportInput {
   licenceId: string;
   kid: string;
   connection: Pick<LanConnection, 'fetch' | 'challenge' | 'fetchOn'>;
+  historyState?: SyncStateStore;
 }
 
 /** The hub's relay id (what proofs must name), the same on every till and on the hub. */
@@ -62,9 +64,12 @@ export async function createLanTransport(input: LanTransportInput): Promise<Clou
   // any other hub, the proof does not verify.
   let signedFor: string | null = null;
   const conn = input.connection;
+  const memory = memoryStateStore();
+  const state = (key: string) =>
+    key.startsWith('removed-history:') ? (input.historyState ?? memory) : memory;
   return createCloudTransport({
     baseUrl: lanBaseUrl(input.hubDeviceId),
-    state: memoryStateStore(),
+    state: { get: (key) => state(key).get(key), set: (key, value) => state(key).set(key, value) },
     fetch: (r) => (conn.fetchOn && signedFor !== null ? conn.fetchOn(signedFor, r) : conn.fetch(r)),
     maxAttempts: 1,
     autoRetry: false,

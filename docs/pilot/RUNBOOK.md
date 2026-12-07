@@ -1151,10 +1151,33 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
    someone may have photographed it, so tell the owner. Or paste the licence you sent. Then accept
    the agreement.
 5. The phone shows **Getting Titanium Family Medicare's data** with a count, then the sign-in
-   screen with the pharmacy's people. Everyone uses their usual PIN.
+   screen with the pharmacy's people. Everyone uses their usual PIN. To leave the catch-up screen,
+   close DawaTill. Reopening resumes the join. If you scanned the wrong code, ask your DawaTill
+   administrator before clearing this browser's site data to cancel the join. Clearing site data
+   also deletes this browser's ledger, including any sales that have not synced.
 6. **On an iPhone**, add DawaTill to the Home Screen (Share → Add to Home Screen) and always open
    it from there. Opened in Safari, the iPhone deletes its data after 7 days without use,
    including sales not sent yet. Devices & sync shows this warning.
+
+**If catch-up waits on a removed device**
+
+- **Still checking the removed device's history** means the app is verifying saved history.
+  Keep it online. It resumes its check after interruption and applies changes in order, so a stock
+  receipt waits for its product. If the relay lacks part of the history, sync retries at increasing
+  intervals up to one hour. Use the relay that has the pharmacy's earlier history and keep a
+  device with that history available.
+- **A removed device's history contains an erased record whose original hash cannot be checked.**
+  Keep the existing tills and their backups. Give DawaTill support the removed till ID and the
+  affected relay. Support can check for a matching pinned erase from a currently listed till
+  or from the removed till within its signed bound. If a listed till holds that record, bring
+  it online to sync to the affected relay. If only an old-format erase or an erase outside the
+  signed bound is available, keep the backed-up ledgers for support to investigate.
+- **A removed device's history exceeded its verification limit.** Record the affected till ID
+  and the message from **Devices & sync**. Contact DawaTill to check the signed removal bound
+  and the amount of history it covers.
+- **A sync page exceeded its size limit.** Record whether the till was using the cloud or
+  local network and the time of the failure. Contact DawaTill to check the size of the page
+  returned by that relay. Keep the ledger in place while support checks it.
 
 **Every day:**
 - The dot in the header says **Synced 10 s ago**, or **Offline, 12 changes waiting** when there is
@@ -1219,7 +1242,8 @@ The shop's Windows PC can keep the devices in step over the shop's own Wi-Fi whe
 internet. On the PC: **Devices & sync → Local network → Turn on**, then scan the code it shows with
 each phone (or "Cannot scan? Show the link" for another computer). Each device then shows
 **Local network: connected**; the PC shows how many are connected. The cloud still syncs whenever
-there is internet.
+there is internet. A LAN-only device may show **Added, but it has not synced yet** in Devices &
+sync because that list uses cloud status.
 
 - **Reserve the PC's address on the router** (DHCP reservation), so phones keep finding it. If the
   PC's address changes, scan the code again.
