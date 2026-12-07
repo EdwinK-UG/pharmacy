@@ -367,6 +367,7 @@ export class SyncEngine {
     if (
       pulled &&
       pulled.reason !== 'removed_history_incomplete' &&
+      pulled.reason !== 'removed_history_unverifiable' &&
       pulled.reason !== 'removed_history_checking' &&
       pulled.reason !== 'removed_history_limit'
     )

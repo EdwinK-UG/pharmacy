@@ -655,14 +655,14 @@ const JOIN_MUTATIONS = [
   [
     'pull: recompute contents while proving removed history',
     TRANSPORT,
-    'const issue = await this.checkHistoryContents(opened, held, persist, budget);',
-    'const issue = null;',
+    'const pending = await this.checkHistoryContents(opened);',
+    'const pending = [];',
   ],
   [
     'pull: recompute contents in the delivery pass',
     TRANSPORT,
-    'const issue = await this.checkHistoryContents(batch, held, persist, budget, true);',
-    'const issue = null;',
+    'for (const target of await this.checkHistoryContents(batch)) {',
+    'for (const target of []) {',
   ],
   [
     'pull: match delivery pages to the indexed proof',
@@ -673,8 +673,20 @@ const JOIN_MUTATIONS = [
   [
     'erase: require a matching verified witness for a placeholder',
     TRANSPORT,
-    'if (!(await this.hasHistoryErase(target))) {',
-    'if (false) {',
+    'if ((await this.historyEraseAuthors(witnessKey)).some((author) => this.listedAuthor(author)))',
+    'if (true)',
+  ],
+  [
+    'erase: continue pushing while a retired record cannot be verified',
+    ENGINE,
+    "      pulled.reason !== 'removed_history_unverifiable' &&\n",
+    '',
+  ],
+  [
+    'erase: accept a self-erase inside the proven bound',
+    TRANSPORT,
+    'if (await state.hasErase(target, lastSeq)) continue;',
+    '',
   ],
   [
     'erase: keep the previous link in the verified witness',
@@ -746,6 +758,7 @@ const JOIN_MUTATIONS = [
         position,
         opened.ops.map((op) => op.hash),
         expectedEpoch,
+        pending,
       );`,
     '',
   ],

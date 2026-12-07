@@ -14,5 +14,8 @@ export function historyFindingMessage(code: string): string | null {
 
 /** A checkpointed history check is still running or waiting for the next attempt. */
 export function isHistoryProgress(finding: { reason: string } | null): boolean {
-  return finding?.reason === 'removed_history_checking';
+  return (
+    finding?.reason === 'removed_history_checking' ||
+    finding?.reason === 'removed_history_incomplete'
+  );
 }

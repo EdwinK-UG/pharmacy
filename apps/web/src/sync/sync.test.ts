@@ -161,12 +161,16 @@ describe('sync status words', () => {
     expect(unsyncableDeviceId('dev-web-k3x9a2b1')).toBeNull();
   });
 
-  it('shows a removed-device history check as progress', () => {
-    const message = 'Still checking the removed device’s history.';
-    expect(
-      describeSyncStatus({ ...base, block: { reason: 'removed_history_checking', message } }, 0),
-    ).toEqual({ tone: 'low', label: message });
-  });
+  it.each(['removed_history_checking', 'removed_history_incomplete'] as const)(
+    'shows %s as progress',
+    (reason) => {
+      const message = 'Still checking the removed device’s history.';
+      expect(describeSyncStatus({ ...base, block: { reason, message } }, 0)).toEqual({
+        tone: 'low',
+        label: message,
+      });
+    },
+  );
 });
 
 async function ledger(deviceId: string) {

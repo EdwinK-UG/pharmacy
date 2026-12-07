@@ -56,7 +56,13 @@ import {
   singleFlight,
   type PartSpool,
 } from './spool.js';
-import { GENESIS_HASH, HISTORY_OP_LIMIT, HistoryState, historyRetry } from './history-state.js';
+import {
+  GENESIS_HASH,
+  HISTORY_OP_LIMIT,
+  HistoryState,
+  historyRetry,
+  type HistoryEraseTarget,
+} from './history-state.js';
 import {
   BLOB_KEY_RE,
   CURSOR_RE,
@@ -197,12 +203,6 @@ interface HistoryScan {
   after: string;
   head: string;
 }
-interface HistoryEraseTarget {
-  deviceId: string;
-  opId: string;
-  witnessKey: string;
-}
-
 interface HeldDelivery {
   after: string;
   batchCursor: string;
@@ -1362,8 +1362,8 @@ export class CloudSyncTransport implements SyncTransport {
     );
   }
 
-  private unverifiedErase(deviceId: string): SyncCryptoError {
-    return new SyncCryptoError(
+  private unverifiedErase(deviceId: string): SyncBlock {
+    return this.historyIssue(
       'removed_history_unverifiable',
       'A removed device’s history contains an erased record whose original hash cannot be checked. Contact DawaTill.',
       deviceId,
@@ -1399,14 +1399,19 @@ export class CloudSyncTransport implements SyncTransport {
     return saved ? (JSON.parse(saved) as string[]) : [];
   }
 
-  private async rememberHistoryErase(op: ChainedSyncOp): Promise<void> {
+  private async *historyEraseKeys(op: ChainedSyncOp): AsyncGenerator<string> {
     const parsed = PatientErasedPayloadSchema.safeParse(op.payload);
     if (!parsed.success) return;
     const { patientId, scrubbedOps, scrubbedOpLinks } = parsed.data;
     for (const [id, link] of Object.entries(scrubbedOpLinks ?? {})) {
       const digest = scrubbedOps[id];
       if (digest === undefined) continue;
-      const key = await this.eraseKey(id, patientId, digest, link.hash, link.prevHash);
+      yield this.eraseKey(id, patientId, digest, link.hash, link.prevHash);
+    }
+  }
+
+  private async rememberHistoryErase(op: ChainedSyncOp): Promise<void> {
+    for await (const key of this.historyEraseKeys(op)) {
       const authors = await this.historyEraseAuthors(key);
       if (!authors.includes(op.deviceId)) {
         await this.opts.state.set(
@@ -1447,7 +1452,7 @@ export class CloudSyncTransport implements SyncTransport {
     const { patientId } = op.payload as { patientId: string };
     const digest = await sha256Hex(canonicalJson(op.payload));
     const witnessKey = await this.eraseKey(op.id, patientId, digest, op.hash, op.prevHash);
-    return { deviceId: op.deviceId, opId: op.id, witnessKey };
+    return { deviceId: op.deviceId, opId: op.id, seq: op.seq, witnessKey };
   }
 
   private async hasHistoryErase(target: HistoryEraseTarget): Promise<boolean> {
@@ -1530,7 +1535,7 @@ export class CloudSyncTransport implements SyncTransport {
     if (!pending) return null;
     if (!(await this.hasHistoryErase(pending.target))) {
       if (pending.retryAt !== undefined && this.now() < pending.retryAt) {
-        throw this.unverifiedErase(pending.target.deviceId);
+        return this.unverifiedErase(pending.target.deviceId);
       }
       const erase = await this.findHistoryErase(pending.target, held, persist, budget);
       if (erase === 'checking') return this.checkingHistory(pending.target.deviceId);
@@ -1538,7 +1543,7 @@ export class CloudSyncTransport implements SyncTransport {
         pending.attempts = (pending.attempts ?? 0) + 1;
         pending.retryAt = this.now() + historyRetry(pending.attempts);
         await persist();
-        throw this.unverifiedErase(pending.target.deviceId);
+        return this.unverifiedErase(pending.target.deviceId);
       }
     }
     delete held.deliveryErase;
@@ -1546,28 +1551,11 @@ export class CloudSyncTransport implements SyncTransport {
     return null;
   }
 
-  private async checkHistoryContents(
-    batch: OpenedPulled,
-    held: HeldDelivery,
-    persist: () => Promise<void>,
-    budget: HistoryBudget,
-    delivery = false,
-  ): Promise<SyncBlock | null> {
+  private async checkHistoryContents(batch: OpenedPulled): Promise<HistoryEraseTarget[]> {
+    const placeholders: HistoryEraseTarget[] = [];
     for (const op of batch.ops) {
       if (op.type === 'patient.upserted' && isScrubPlaceholder(op.payload)) {
-        const target = await this.eraseTarget(op);
-        if (!(await this.hasHistoryErase(target))) {
-          if (delivery) {
-            held.deliveryErase = { target };
-            await persist();
-            const issue = await this.checkDeliveryErase(held, persist, budget);
-            if (issue) return issue;
-            continue;
-          }
-          const erase = await this.findHistoryErase(target, held, persist, budget);
-          if (erase === 'checking') return this.checkingHistory(op.deviceId);
-          if (erase === 'missing') throw this.unverifiedErase(op.deviceId);
-        }
+        placeholders.push(await this.eraseTarget(op));
       } else if (batch.scrubbed.has(op.id) || (await computeOpHash(op)) !== op.hash) {
         throw new SyncCryptoError(
           'bad_batch',
@@ -1576,12 +1564,12 @@ export class CloudSyncTransport implements SyncTransport {
         );
       }
     }
-    return null;
+    return placeholders;
   }
 
   private async historyState(bound: LicenceRemovedDevice, authors: string): Promise<HistoryState> {
     const key = await sha256Hex(
-      canonicalJson([bound.deviceId, bound.pubKey, bound.lastSeq, bound.lastHash, authors]),
+      canonicalJson([bound.deviceId, bound.pubKey, bound.lastSeq, bound.lastHash, authors, 2]),
     );
     return new HistoryState(this.opts.state, `${this.historyScope()}:proof:${key}`);
   }
@@ -1619,7 +1607,7 @@ export class CloudSyncTransport implements SyncTransport {
       new SyncCryptoError('bad_batch', 'Removed device history breaks the hash chain', deviceId);
     if (position.retry && this.now() < position.retry.at) {
       if (position.retry.missing === 'fork') throw brokenLink();
-      if (position.retry.missing === 'erase') throw this.unverifiedErase(deviceId);
+      if (position.retry.missing === 'erase') return this.unverifiedErase(deviceId);
       return this.incompleteHistory(deviceId);
     }
     const wait = async (missing: 'batch' | 'erase' | 'fork') => {
@@ -1686,15 +1674,7 @@ export class CloudSyncTransport implements SyncTransport {
       }
       // A compacted relay may return a larger range containing our next seq.
       const opened = { ...containing, ops: containing.ops.slice(offset) };
-      try {
-        const issue = await this.checkHistoryContents(opened, held, persist, budget);
-        if (issue) return issue;
-        if (this.historyAuthors() !== authors) return this.checkingHistory(deviceId);
-      } catch (err) {
-        if (err instanceof SyncCryptoError && err.code === 'removed_history_unverifiable')
-          await wait('erase');
-        throw err;
-      }
+      const pending = await this.checkHistoryContents(opened);
       if (opened.ops.some((op) => op.schemaVersion > OP_SCHEMA_VERSION)) {
         return this.historyIssue(
           'update_app',
@@ -1710,12 +1690,37 @@ export class CloudSyncTransport implements SyncTransport {
           deviceId,
         );
       }
+      for (const op of opened.ops) {
+        if (op.type !== 'patient.erased') continue;
+        for await (const key of this.historyEraseKeys(op)) {
+          await state.rememberErase(key, op, position.through);
+        }
+      }
       await state.append(
         position,
         opened.ops.map((op) => op.hash),
         expectedEpoch,
+        pending,
       );
-      position = { through: last.seq, hash: last.hash, epoch: expectedEpoch };
+      position = await state.position();
+    }
+    // A self-erase can vouch only once its own chain reaches the signed bound.
+    for (let i = position.checkedPages ?? 0; i < (position.pendingPages ?? 0); i++) {
+      if (!this.useHistoryPage(budget)) return this.checkingHistory(deviceId);
+      for (const target of await state.pendingPage(i)) {
+        if (await state.hasErase(target, lastSeq)) continue;
+        if (await this.hasHistoryErase(target)) continue;
+        const erase = await this.findHistoryErase(target, held, persist, budget);
+        if (erase === 'checking') return this.checkingHistory(deviceId);
+        if (erase === 'missing') {
+          await wait('erase');
+          return this.unverifiedErase(deviceId);
+        }
+        if (this.historyAuthors() !== authors) return this.checkingHistory(deviceId);
+      }
+      delete position.retry;
+      position = { ...position, checkedPages: i + 1 };
+      await state.save(position);
     }
     return state;
   }
@@ -1756,7 +1761,7 @@ export class CloudSyncTransport implements SyncTransport {
   ): Promise<OpenedPage> {
     const after = cursor ?? '0';
     const budget: HistoryBudget = { pages: 0 };
-    const slot = `${this.historyScope()}:delivery`;
+    const slot = `${this.historyScope()}:delivery:v2`;
     const saved = keepGoing ? await this.opts.state.get(slot) : null;
     let held: HeldDelivery | null = saved ? (JSON.parse(saved) as HeldDelivery) : null;
     const persist = () =>
@@ -1805,12 +1810,30 @@ export class CloudSyncTransport implements SyncTransport {
           const proof = await this.proveHistory(bound, held, persist, budget);
           if ('reason' in proof) {
             if (keepGoing) return stop(proof, page.head);
-            throw new SyncCryptoError('removed_history_incomplete', proof.message, batch.device);
+            throw new SyncCryptoError(
+              proof.reason === 'removed_history_unverifiable'
+                ? proof.reason
+                : 'removed_history_incomplete',
+              proof.message,
+              batch.device,
+            );
           }
-          const issue = await this.checkHistoryContents(batch, held, persist, budget, true);
-          if (issue) {
-            if (keepGoing) return stop(issue, page.head);
-            throw new SyncCryptoError('removed_history_incomplete', issue.message, batch.device);
+          for (const target of await this.checkHistoryContents(batch)) {
+            if (await proof.hasErase(target, bound.lastSeq)) continue;
+            if (await this.hasHistoryErase(target)) continue;
+            held.deliveryErase = { target };
+            await persist();
+            const issue = await this.checkDeliveryErase(held, persist, budget);
+            if (issue) {
+              if (keepGoing) return stop(issue, page.head);
+              throw new SyncCryptoError(
+                issue.reason === 'removed_history_unverifiable'
+                  ? issue.reason
+                  : 'removed_history_incomplete',
+                issue.message,
+                batch.device,
+              );
+            }
           }
           if (this.historyAuthors() !== authors) {
             const sourceChanged = this.checkingHistory(batch.device);

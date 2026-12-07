@@ -4,10 +4,19 @@ import type { SyncStateStore } from './transport.js';
 export const HISTORY_OP_LIMIT = 5_000_000;
 const HASH_RANGE_SIZE = 256;
 
+export interface HistoryEraseTarget {
+  deviceId: string;
+  opId: string;
+  seq: number;
+  witnessKey: string;
+}
+
 export interface HistoryPosition {
   through: number;
   hash: string;
   epoch?: string;
+  pendingPages?: number;
+  checkedPages?: number;
   retry?: { at: number; attempts: number; missing: 'batch' | 'erase' | 'fork' };
 }
 
@@ -39,7 +48,12 @@ export class HistoryState {
   }
 
   /** A crash can leave extra hashes after the checkpoint. The next write replaces that suffix. */
-  async append(position: HistoryPosition, hashes: readonly string[], epoch: string): Promise<void> {
+  async append(
+    position: HistoryPosition,
+    hashes: readonly string[],
+    epoch: string,
+    pending: readonly HistoryEraseTarget[],
+  ): Promise<void> {
     for (let i = 0; i < hashes.length; ) {
       const seq = position.through + i;
       const offset = seq % HASH_RANGE_SIZE;
@@ -53,8 +67,55 @@ export class HistoryState {
     }
     const last = hashes.at(-1);
     if (last !== undefined) {
-      await this.save({ through: position.through + hashes.length, hash: last, epoch });
+      let pendingPages = position.pendingPages ?? 0;
+      if (pending.length > 0) {
+        await this.store.set(
+          `${this.key}:pending:${String(pendingPages++)}`,
+          JSON.stringify(pending),
+        );
+      }
+      await this.save({
+        through: position.through + hashes.length,
+        hash: last,
+        epoch,
+        pendingPages,
+      });
     }
+  }
+
+  async pendingPage(index: number): Promise<HistoryEraseTarget[]> {
+    const saved = await this.store.get(`${this.key}:pending:${String(index)}`);
+    if (!saved) throw new Error('A removed history checkpoint is missing erased records');
+    return JSON.parse(saved) as HistoryEraseTarget[];
+  }
+
+  private async witness(key: string): Promise<{ seq: number; hash: string } | null> {
+    const saved = await this.store.get(`${this.key}:witness:${key}`);
+    return saved ? (JSON.parse(saved) as { seq: number; hash: string }) : null;
+  }
+
+  async rememberErase(
+    key: string,
+    op: { seq: number; hash: string },
+    through: number,
+  ): Promise<void> {
+    const existing = await this.witness(key);
+    // Keep a committed witness. Rows from an interrupted or replaced prefix need to be checked.
+    if (existing && existing.seq <= through && (await this.matches([existing]))) return;
+    await this.store.set(
+      `${this.key}:witness:${key}`,
+      JSON.stringify({ seq: op.seq, hash: op.hash }),
+    );
+  }
+
+  async hasErase(target: HistoryEraseTarget, through: number): Promise<boolean> {
+    const witness = await this.witness(target.witnessKey);
+    return (
+      witness !== null &&
+      witness.seq > target.seq &&
+      witness.seq <= through &&
+      (await this.matches([witness]))
+    );
   }
 
   async matches(ops: readonly { seq: number; hash: string }[]): Promise<boolean> {

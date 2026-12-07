@@ -1167,8 +1167,11 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
   intervals up to one hour. Use the relay that has the pharmacy's earlier history and keep a
   device with that history available.
 - **A removed device's history contains an erased record whose original hash cannot be checked.**
-  Keep the existing tills and their backups. Ask DawaTill support to check whether a currently
-  licensed till holds the matching erase record and whether the intended relay received it.
+  Keep the existing tills and their backups. Give DawaTill support the removed till ID and the
+  affected relay. Support can check for a matching pinned erase from a currently listed till
+  or from the removed till within its signed bound. If a listed till holds that record, bring
+  it online to sync to the affected relay. If only an old-format erase or an erase outside the
+  signed bound is available, keep the backed-up ledgers for support to investigate.
 - **A removed device's history exceeded its verification limit.** Record the affected till ID
   and the message from **Devices & sync**. Contact DawaTill to check the signed removal bound
   and the amount of history it covers.

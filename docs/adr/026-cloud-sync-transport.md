@@ -605,15 +605,18 @@ evidence without applying the later pages. Separate checkpoints keep both passes
 over after an interruption. A missing range retries after a minute, then doubles up to an hour.
 The checking pass handles at most 16 indexed or evidence pages or 20 seconds at a time, and
 allows up to 5,000,000 ops for each removed device. The next round continues from the saved
-position. The ordinary pull page keeps its own size limit.
+position. At the cap, the hexadecimal hash rows alone take about 325 MB (310 MiB) per device,
+plus database and erasure evidence overhead. The ordinary pull page keeps its own size limit.
 
 A new `patient.erased` record pins the original hash and previous link alongside the
-placeholder digest. A placeholder is accepted in a removed chain only when a device listed on
-the current licence has an erase with this exact tuple and patient. An erase in the local ledger
-can vouch. An erase found while looking ahead must also be connected by recomputed content
-hashes to its author's signed batch endpoint. Legacy erases lack the original links and cannot
-vouch in this check. The checkpoint stores hashes and cursors outside the ledger, including a
-digest for evidence the device has verified. A till with no users and a sync
+placeholder digest. A placeholder in a removed chain needs an exact match for this tuple and
+patient. An erase by a device listed on the current licence can vouch from the local ledger or
+from a pulled batch whose content hashes connect it to the author's signed endpoint. A later
+erase by the removed device itself can also vouch once its recomputed hash is part of the chain
+through the signed bound. Legacy erases lack the original links. If a match is missing, the
+delivery cursor stays before the held page and retries back off while the till can still push
+its own changes. The checkpoint stores hashes, cursors and evidence digests outside the ledger.
+A till with no users and a sync
 key for its installed licence waits for users even if it is the only device listed.
 The Devices list shows a device as synced only once its signed head beacon holds another device's
 ops (its first round brought the pharmacy's data); until then "waiting for its first sync", and

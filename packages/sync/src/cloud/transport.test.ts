@@ -3,6 +3,7 @@ import {
   CommandBus,
   computeOpHash,
   OP_SCHEMA_VERSION,
+  PatientErasedPayloadSchema,
   patientScrubDigest,
   scrubbedUpsertPayload,
 } from '@dawa/core';
@@ -751,9 +752,10 @@ describe('cloud transport against an in-memory server', () => {
             },
             removedBounds: [removedB(a[2]!.hash)],
           });
-          await expect(relay.pull(null, 30)).rejects.toMatchObject({
-            reason: { code: 'removed_history_unverifiable' },
-            before: variant === 'vouched by a listed device' ? c(1) : '0',
+          expect(await relay.pull(null, 30)).toMatchObject({
+            ops: [],
+            checkpoint: '0',
+            historyIssue: { reason: 'removed_history_unverifiable' },
           });
         },
       );
@@ -806,6 +808,182 @@ describe('cloud transport against an in-memory server', () => {
         };
       }
 
+      it.each(['inside bound', 'past bound', 'legacy', 'wrong pin'] as const)(
+        'keeps syncing sales with a retired till’s own erase (%s)',
+        async (variant) => {
+          const advance = useRetryClock();
+          const server = new FakeSyncServer();
+          server.pageBatches = 1;
+          const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+          const source = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+          try {
+            await runLedgerMigrations(db);
+            await runLedgerMigrations(source);
+            const a = await CommandBus.open(db, 'till-A', 'unenforced');
+            const b = await CommandBus.open(source, 'till-B', 'unenforced');
+            const ctx = {
+              tenantId: 'ten-local',
+              branchId: 'br-1',
+              deviceId: 'till-B',
+              actorUserId: 'user-1',
+              nowMs: now,
+            };
+            const at = new Date(now).toISOString();
+            const patientId = 'patient-self-erase';
+            const upsert = await b.dispatch(
+              {
+                type: 'patient.upserted',
+                payload: { patientId, createdAt: at, fields: { name: 'Test patient' } },
+              },
+              ctx,
+            );
+            const product = await b.dispatch(
+              {
+                type: 'product.upserted',
+                payload: { productId: 'p-b', fields: { brandName: 'B' } },
+              },
+              ctx,
+            );
+            let erase = await b.dispatch(
+              {
+                type: 'patient.erased',
+                payload: { patientId, erasedAt: at, basis: 'patient_request', scrubbedOps: {} },
+              },
+              ctx,
+            );
+            const { scrubbedOpLinks, ...legacy } = PatientErasedPayloadSchema.parse(erase.payload);
+            expect(scrubbedOpLinks?.[upsert.id]).toEqual({
+              hash: upsert.hash,
+              prevHash: upsert.prevHash,
+            });
+            if (variant === 'legacy' || variant === 'wrong pin') {
+              const payload =
+                variant === 'legacy'
+                  ? legacy
+                  : {
+                      ...legacy,
+                      scrubbedOpLinks: {
+                        [upsert.id]: { hash: upsert.hash, prevHash: 'a'.repeat(64) },
+                      },
+                    };
+              erase = { ...erase, payload };
+              erase = { ...erase, hash: await computeOpHash(erase) };
+            }
+            const placeholder = { ...upsert, payload: scrubbedUpsertPayload(patientId, at) };
+            const d = await history('till-D', 2);
+            const writerD = (await client(server, 'till-D')).t;
+            const writerB = (
+              await client(server, 'till-B', { isScrubbed: (op) => op.id === upsert.id })
+            ).t;
+            await writerD.pushOnce(d.slice(0, 1));
+            await writerB.pushOnce([placeholder]);
+            await writerB.pushOnce([product]);
+            await writerB.pushOnce([erase]);
+            await writerD.pushOnce(d.slice(1));
+            const last = variant === 'past bound' ? product : erase;
+            const options = {
+              licence: {
+                ...withoutB,
+                devices: [...withoutB.devices, listed('till-D', devD.publicKeyHex)],
+              },
+              removedBounds: [{ ...removedB(last.hash), lastSeq: last.seq }],
+              state: memoryStateStore(),
+            };
+            const local = { ...ctx, deviceId: 'till-A' };
+            await a.dispatch(
+              {
+                type: 'product.upserted',
+                payload: { productId: 'p-a', fields: { brandName: 'A' } },
+              },
+              local,
+            );
+            await a.dispatch(
+              {
+                type: 'shift.opened',
+                payload: { shiftId: 'shift-a', userId: 'user-1', openingFloatUgx: 0, openedAt: at },
+              },
+              local,
+            );
+            const sell = (n: number) =>
+              a.dispatch(
+                {
+                  type: 'sale.completed',
+                  payload: {
+                    saleId: `sale-${String(n)}`,
+                    number: `sale-${String(n)}`,
+                    shiftId: 'shift-a',
+                    channel: 'retail',
+                    cashierId: 'user-1',
+                    subtotalUgx: 500,
+                    discountUgx: 0,
+                    taxUgx: 0,
+                    totalUgx: 500,
+                    roundingUgx: 0,
+                    createdAt: at,
+                    lines: [
+                      {
+                        lineId: `line-${String(n)}`,
+                        productId: 'p-a',
+                        batchId: null,
+                      movementId: `movement-${String(n)}`,
+                      unitLevel: 'tab',
+                        qty: 1,
+                        qtyBase: 1,
+                        unitPriceUgx: 500,
+                        discountUgx: 0,
+                        costBaseUgx: 0,
+                      },
+                    ],
+                    payments: [{ paymentId: `pay-${String(n)}`, method: 'cash', amountUgx: 500 }],
+                  },
+                },
+                local,
+              );
+            const firstSale = await sell(1);
+            const makeEngine = async () =>
+              new SyncEngine(db, a, 'till-A', await readerRelay(server, options), {
+                now: Date.now,
+              });
+            const engine = await makeEngine();
+            const accepted = variant === 'inside bound';
+            expect(await engine.syncOnce()).toMatchObject({
+              inserted: accepted ? 5 : 1,
+              pushed: firstSale.seq,
+              blocked: accepted ? null : { reason: 'removed_history_unverifiable' },
+            });
+            expect(server.heads.get('till-A')).toBe(firstSale.seq);
+            expect(server.hashes.get('till-A')).toBe(firstSale.hash);
+            const ids = (await db.selectFrom('ops').select('id').execute()).map((row) => row.id);
+            expect(ids).toContain(d[0]!.id);
+            for (const op of [placeholder, product, erase, d[1]!]) {
+              expect(ids.includes(op.id)).toBe(accepted);
+            }
+            if (accepted) {
+              expect(await a.pendingScrubs()).toEqual([]);
+              return;
+            }
+            expect((await engine.position()).pullCursor).toBe(c(1));
+            const indexes = () => server.requests.filter((r) => r.path.includes('/held?')).length;
+            const downloads = indexes();
+            const secondSale = await sell(2);
+            const restarted = await makeEngine();
+            for (const minutes of [0, 1, 1]) {
+              advance(minutes);
+              expect(await restarted.syncOnce()).toMatchObject({
+                inserted: 0,
+                blocked: { reason: 'removed_history_unverifiable' },
+              });
+              expect((await restarted.position()).pullCursor).toBe(c(1));
+              expect(indexes()).toBe(downloads);
+            }
+            expect(server.hashes.get('till-A')).toBe(secondSale.hash);
+          } finally {
+            await source.destroy();
+            await db.destroy();
+          }
+        },
+      );
+
       it('uses a matching erase before removal from a listed device in the local ledger', async () => {
         const server = new FakeSyncServer();
         const f = await pinnedEraseFixture('before');
@@ -855,8 +1033,10 @@ describe('cloud transport against an in-memory server', () => {
           removedBounds: [f.bound],
           readHistoryErases: () => Promise.resolve([f.erase]),
         });
-        await expect(relay.pull(null, 30)).rejects.toMatchObject({
-          reason: { code: 'removed_history_unverifiable' },
+        expect(await relay.pull(null, 30)).toMatchObject({
+          ops: [],
+          checkpoint: '0',
+          historyIssue: { reason: 'removed_history_unverifiable' },
         });
       });
 
@@ -941,8 +1121,10 @@ describe('cloud transport against an in-memory server', () => {
           },
           removedBounds: [f.bound],
         });
-        await expect(relay.pull(null, 30)).rejects.toMatchObject({
-          reason: { code: 'removed_history_unverifiable' },
+        expect(await relay.pull(null, 30)).toMatchObject({
+          ops: [],
+          checkpoint: '0',
+          historyIssue: { reason: 'removed_history_unverifiable' },
         });
       });
 
@@ -1019,8 +1201,10 @@ describe('cloud transport against an in-memory server', () => {
           },
           removedBounds: [f.bound],
         });
-        await expect(relay.pull(null, 30)).rejects.toMatchObject({
-          reason: { code: 'removed_history_unverifiable' },
+        expect(await relay.pull(null, 30)).toMatchObject({
+          ops: [],
+          checkpoint: '0',
+          historyIssue: { reason: 'removed_history_unverifiable' },
         });
       });
 
@@ -1043,8 +1227,10 @@ describe('cloud transport against an in-memory server', () => {
             },
             removedBounds: [f.bound],
           });
-          await expect(relay.pull(null, 30)).rejects.toMatchObject({
-            reason: { code: 'removed_history_unverifiable' },
+          expect(await relay.pull(null, 30)).toMatchObject({
+            ops: [],
+            checkpoint: '0',
+            historyIssue: { reason: 'removed_history_unverifiable' },
           });
         },
       );
@@ -1063,8 +1249,10 @@ describe('cloud transport against an in-memory server', () => {
           formerDevices: [listed('till-C', devC.publicKeyHex)],
           removedBounds: [f.bound],
         });
-        await expect(relay.pull(null, 30)).rejects.toMatchObject({
-          reason: { code: 'removed_history_unverifiable' },
+        expect(await relay.pull(null, 30)).toMatchObject({
+          ops: [],
+          checkpoint: '0',
+          historyIssue: { reason: 'removed_history_unverifiable' },
         });
       });
 
@@ -1081,8 +1269,10 @@ describe('cloud transport against an in-memory server', () => {
         const relay = await readerRelay(server, {
           removedBounds: [{ ...removedB(hashed.hash), lastSeq: 1 }],
         });
-        await expect(relay.pull(null, 30)).rejects.toMatchObject({
-          reason: { code: 'removed_history_unverifiable' },
+        expect(await relay.pull(null, 30)).toMatchObject({
+          ops: [],
+          checkpoint: '0',
+          historyIssue: { reason: 'removed_history_unverifiable' },
         });
       });
 
