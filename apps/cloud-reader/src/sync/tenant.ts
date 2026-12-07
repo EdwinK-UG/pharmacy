@@ -314,8 +314,8 @@ export class TenantSync {
       nowMs: now,
       settings,
       usage: this.usage(core),
-      // `held` serves only a push's overlap check, which a read-only licence cannot make.
-      allowReadOnly: !writes && op !== 'held',
+      // An own overlap check still needs a licence that can push.
+      allowReadOnly: !writes && (op !== 'held' || url.searchParams.has('device')),
       mismatchMessage: 'The device signature does not match this request',
     });
     if (!who.ok) return refuse(401, 'licence_invalid', who.message);
@@ -434,7 +434,21 @@ export class TenantSync {
     if (op === 'held' && request.method === 'GET') {
       const seq = url.searchParams.get('seq') ?? '';
       if (!/^[1-9]\d{0,14}$/.test(seq)) return refuse(400, 'invalid_request', 'Bad seq');
-      return reply(200, { batch: await core.heldBatch(device, Number(seq)) });
+      const target = url.searchParams.get('device');
+      if (target !== null) {
+        const bound = who.licence.removed?.find((r) => r.deviceId === target);
+        if (
+          !bound ||
+          Number(seq) > bound.lastSeq ||
+          who.licence.devices.some((d) => d.deviceId === target)
+        ) {
+          return refuse(400, 'invalid_request', 'No removed history at this position');
+        }
+      }
+      return reply(200, {
+        batch: await core.heldBatch(target ?? device, Number(seq), target !== null),
+        ...(target === null ? {} : { head: await core.head(now) }),
+      });
     }
     if (op === 'wait' && request.method === 'GET') {
       // Answers at once (a held request would keep this object awake and billed): tills that

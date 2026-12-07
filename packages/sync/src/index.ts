@@ -1,3 +1,4 @@
+import type { SyncBlock } from './engine.js';
 import type { RelayPushResult } from './cloud/transport.js';
 export {
   COMPACTION_LOCK,
@@ -88,7 +89,7 @@ export interface OpRelay {
   pull(
     cursor: string | null,
     limit: number,
-    options?: { includeOwnAfterSeq?: number },
+    options?: { includeOwnAfterSeq?: number; deferredHistory?: Set<string> },
   ): Promise<RelayPullResult>;
 }
 
@@ -97,6 +98,11 @@ export interface RelayPullResult {
   cursor: string;
   more: boolean;
   reset?: true;
+  /** Apply the entire verified page with its cursor, or keep it all for the next pull. */
+  atomic?: true;
+  historyIssue?: SyncBlock;
+  /** Earliest position to keep while proceeding past an incomplete history in this round. */
+  checkpoint?: string;
 }
 
 export {

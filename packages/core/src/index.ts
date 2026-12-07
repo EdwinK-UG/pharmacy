@@ -529,6 +529,7 @@ export {
   PATIENT_CONSENT_KINDS,
   PATIENT_HEALTH_FIELDS,
   PATIENT_SEXES,
+  PatientErasedPayloadSchema,
   type PatientConsentKind,
   type PatientHealthField,
 } from './ops.js';

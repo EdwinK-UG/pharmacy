@@ -550,6 +550,16 @@ export class CommandBus {
           cmd.type,
           validatedPayload,
           ctx.actorUserId,
+          async () => {
+            if (this.licence === 'unenforced') return [this.deviceId];
+            const { licence } = await readLicence(
+              trx,
+              this.licence,
+              this.deviceId,
+              ctx.nowMs ?? Date.now(),
+            );
+            return licence?.devices.map((device) => device.deviceId) ?? [];
+          },
         )) as typeof validatedPayload;
       }
 

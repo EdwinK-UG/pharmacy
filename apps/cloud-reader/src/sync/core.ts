@@ -867,10 +867,9 @@ export class TenantSyncCore {
   }
 
   /**
-   * The caller's own batch that holds `seq` (one reverse lookup in the device's range index), so
-   * a till can check an overlap against what the relay holds without scanning the history.
+   * The indexed batch that holds `seq`, for an own overlap check or a bounded history proof.
    */
-  async heldBatch(device: string, seq: number): Promise<PulledBatch | null> {
+  async heldBatch(device: string, seq: number, excludeErased = false): Promise<PulledBatch | null> {
     const meta = await this.store.get<Meta>('m');
     if (!meta) return null;
     const rows = await this.store.list<RangeRow>({
@@ -888,6 +887,15 @@ export class TenantSyncCore {
       row.size,
       row.chunks,
     );
+    if (excludeErased && (await this.anyErased(this.store, meta))) {
+      const header = parseEnvelope(data)?.header;
+      if (
+        !header ||
+        header.kind !== 'ops' ||
+        (await this.unlistedErased(this.store, device, row.f, row.to, scrubbedOffsetsOf(header)))
+      )
+        return null;
+    }
     return { cursor: formatCursor(meta.epoch, row.cursor), device: row.d, data: toB64u(data) };
   }
 

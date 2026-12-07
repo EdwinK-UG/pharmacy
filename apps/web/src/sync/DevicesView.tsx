@@ -15,6 +15,7 @@ import { isTauriRuntime } from '../pwa.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { Banner, Button, Modal } from '../ui/components.js';
 import { LocalNetworkCard } from './lan/LocalNetworkCard.js';
+import { isHistoryProgress } from './history-status.js';
 import { licenceIncludesSync } from './relay.js';
 import { canChangeSyncKey, seatCodeText } from './remove-device.js';
 import { ChangeKeyModal, RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
@@ -29,12 +30,14 @@ import {
   type SyncSecret,
 } from './sync-key.js';
 import { actorId } from '../auth/session.js';
+import { deviceSyncState, type DeviceSyncState } from './device-state.js';
 
 interface DeviceRow {
   deviceId: string;
   pubKey: string;
   activatedAt: string | null;
   lastSeenMs: number | null;
+  syncState: DeviceSyncState;
 }
 
 /** Wall time of the newest op a device wrote, from its HLC (`<13-digit ms>-...`). */
@@ -141,12 +144,28 @@ export function DevicesView() {
       setLicence(l);
       setConflicts(await describeConflicts());
       const seen = await lastSeenByDevice();
+      // Whether each device really got the pharmacy's data (its signed beacon on the relay).
+      const beacons = (await getSyncService()?.beacons()) ?? null;
+      const devices = l?.devices ?? [];
+      const firstActivatedAt =
+        devices
+          .map((d) => d.activatedAt)
+          .filter((at) => at !== null)
+          .sort()[0] ?? null;
+      const nowMs = Date.now();
       setRows(
-        (l?.devices ?? []).map((d) => ({
+        devices.map((d) => ({
           deviceId: d.deviceId,
           pubKey: d.pubKey,
           activatedAt: d.activatedAt,
           lastSeenMs: seen.get(d.deviceId) ?? null,
+          syncState: deviceSyncState({
+            deviceId: d.deviceId,
+            activatedAt: d.activatedAt,
+            firstActivatedAt,
+            beacons,
+            nowMs,
+          }),
         })),
       );
     })();
@@ -183,7 +202,9 @@ export function DevicesView() {
         <p className="text-sm" data-testid="sync-status-text">
           {d.label}
         </p>
-        {sync.block && <Banner tone="expired">{sync.block.message}</Banner>}
+        {sync.block && !isHistoryProgress(sync.block) && (
+          <Banner tone="expired">{sync.block.message}</Banner>
+        )}
         {sync.keyChangeWarning && (
           <Banner tone="expired" data-testid="key-change-warning">
             {sync.keyChangeWarning}
@@ -294,10 +315,14 @@ export function DevicesView() {
                 {r.deviceId}
                 {r.deviceId === deviceId ? ' (this device)' : ''}
               </span>
-              <span className="text-xs text-fg-3">
-                {r.lastSeenMs
-                  ? `Last change ${new Date(r.lastSeenMs).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' })}`
-                  : 'No changes received yet'}
+              <span className="text-xs text-fg-3" data-testid={`device-state-${r.deviceId}`}>
+                {r.deviceId !== deviceId && r.syncState === 'waiting'
+                  ? 'Added, waiting for its first sync'
+                  : r.deviceId !== deviceId && r.syncState === 'not_synced'
+                    ? 'Added, but it has not synced yet. Open DawaTill on it while it is online.'
+                    : r.lastSeenMs
+                      ? `Last change ${new Date(r.lastSeenMs).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' })}`
+                      : 'No changes received yet'}
               </span>
               {(() => {
                 const req = sync.removalRequests.find(

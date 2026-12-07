@@ -34,6 +34,11 @@ const ERASED_OP_REFUSED: SyncBlock = { reason: 'invalid', message: 'erased_op' }
 export type SyncBlockReason =
   /** An op from a newer app version (unknown type or envelope version): update this device. */
   | 'update_app'
+  | 'removed_history_incomplete'
+  | 'removed_history_checking'
+  | 'pull_page_limit'
+  | 'removed_history_limit'
+  | 'removed_history_unverifiable'
   /** An op of another pharmacy reached this ledger: never applied. */
   | 'wrong_pharmacy'
   /** A device chain does not verify (edited or forged op). */
@@ -359,11 +364,18 @@ export class SyncEngine {
 
   private async pullThenPush(report: SyncReport): Promise<SyncBlock | null> {
     const pulled = await this.pull(report);
-    if (pulled) return pulled;
+    if (
+      pulled &&
+      pulled.reason !== 'removed_history_incomplete' &&
+      pulled.reason !== 'removed_history_unverifiable' &&
+      pulled.reason !== 'removed_history_checking' &&
+      pulled.reason !== 'removed_history_limit'
+    )
+      return pulled;
     // Everything the relay holds is here: a scrubbed patient op that no erase vouches for by now
     // was emptied by someone without an erase (ADR-024 section 6, ADR-025 §2).
     const unvouched = (await this.bus.pendingScrubs())[0];
-    if (unvouched) {
+    if (unvouched && !pulled) {
       return {
         reason: 'chain',
         message:
@@ -379,7 +391,7 @@ export class SyncEngine {
       const blocked = await this.push(report);
       // Direct contact: the cloud's real head decided what was sent; the proxy's word is spent.
       this.provisionalSeq = null;
-      return blocked;
+      return blocked ?? pulled;
     } catch (err) {
       if (isErasedOpRefusal(err)) return ERASED_OP_REFUSED;
       throw err;
@@ -431,8 +443,11 @@ export class SyncEngine {
   }
 
   private async pull(report: SyncReport): Promise<SyncBlock | null> {
+    let { pullCursor } = await this.position();
+    let checkpoint: string | undefined;
+    let historyIssue: SyncBlock | null = null;
+    const deferredHistory = new Set<string>();
     for (;;) {
-      const { pullCursor } = await this.position();
       // Own ops come back only past what this ledger holds (normally none).
       const ownRow = await this.db
         .selectFrom('ops')
@@ -441,7 +456,15 @@ export class SyncEngine {
         .executeTakeFirst();
       const page = await this.live.pull(pullCursor, this.pageSize, {
         includeOwnAfterSeq: Number(ownRow?.seq ?? 0),
+        deferredHistory,
       });
+      if (page.reset) checkpoint = undefined;
+      checkpoint ??= page.checkpoint;
+      if (page.historyIssue) {
+        historyIssue ??= page.historyIssue;
+        if (page.historyIssue.deviceId) deferredHistory.add(page.historyIssue.deviceId);
+      }
+      const commitCursor = checkpoint ?? page.cursor;
       report.pulled += page.ops.length;
       if (page.reset) {
         // A rebuilt or compacted relay: start future replays from scratch too (ADR-025 §7).
@@ -456,11 +479,15 @@ export class SyncEngine {
       }
       if (page.ops.length === 0) {
         // A page of only this device's own ops (left out by the relay) still moves the cursor.
-        if (page.cursor !== pullCursor) await this.savePosition({ pullCursor: page.cursor });
-        if (!page.more) return null;
+        if (commitCursor !== pullCursor && (checkpoint !== '0' || page.reset)) {
+          await this.savePosition({ pullCursor: commitCursor });
+        }
+        if (!page.more) return historyIssue;
+        pullCursor = page.cursor;
         continue;
       }
       const { accept, block } = await this.admit(page.ops);
+      if (block && page.atomic) return block;
       // Own ops coming back from the relay are already there: no need to send them again.
       const ownSeen = accept.reduce(
         (m, o) => (o.deviceId === this.deviceId ? Math.max(m, o.seq) : m),
@@ -478,7 +505,7 @@ export class SyncEngine {
               : {
                   afterApply: async (trx) => {
                     await upsertPosition(trx, this.deviceId, this.relay, {
-                      pullCursor: page.cursor,
+                      pullCursor: commitCursor === '0' ? null : commitCursor,
                     });
                   },
                 }),
@@ -488,7 +515,8 @@ export class SyncEngine {
           if (ownSeen > 0) await this.raisePushed(ownSeen);
           if (res.replayed) report.replays += 1;
           // Nothing new to insert means the ingest returned before `afterApply`.
-          if (res.inserted === 0 && !block) await this.savePosition({ pullCursor: page.cursor });
+          if (res.inserted === 0 && !block)
+            await this.savePosition({ pullCursor: commitCursor === '0' ? null : commitCursor });
         } catch (err) {
           const blocked = classifyIngestError(err);
           // This device's own chain on the relay does not continue the one here: a second history.
@@ -502,11 +530,12 @@ export class SyncEngine {
           return blocked;
         }
       } else if (!block) {
-        await this.savePosition({ pullCursor: page.cursor });
+        await this.savePosition({ pullCursor: commitCursor === '0' ? null : commitCursor });
       }
       this.onProgress?.({ pulled: report.pulled, inserted: report.inserted });
       if (block) return block;
-      if (!page.more) return null;
+      if (!page.more) return historyIssue;
+      pullCursor = page.cursor;
     }
   }
 

@@ -206,6 +206,21 @@ pub fn lan_hub_stop(state: State<'_, LanState>) -> Result<(), String> {
     Ok(())
 }
 
+/// For "Set up as a new device" (wipe.rs): stops the hub and closes its store, so their files can be
+/// deleted (Windows cannot delete a file that is open). Returns the store's guard, held closed while
+/// the files go, so nothing reopens it meanwhile.
+pub(crate) fn close_for_wipe(
+    state: &LanState,
+) -> Result<std::sync::MutexGuard<'_, Option<Store>>, String> {
+    if let Some(r) = state.hub.lock().map_err(|e| e.to_string())?.take() {
+        r.hub.stop();
+    }
+    *state.queue.lock().map_err(|e| e.to_string())? = Arc::new(EventQueue::new(QUEUE_BYTES));
+    let mut store = state.store.lock().map_err(|e| e.to_string())?;
+    *store = None;
+    Ok(store)
+}
+
 /// Which network the PC is on now (its default gateway), or null: the page turns the hub off when
 /// it differs from the one the hub was started on (ADR-027 §2a).
 #[tauri::command(async)]

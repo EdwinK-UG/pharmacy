@@ -8,6 +8,7 @@ mod savefile;
 mod smtp;
 mod smtp_core;
 mod update;
+mod wipe;
 
 use serde::Serialize;
 use std::sync::Mutex;
@@ -94,7 +95,8 @@ pub fn run() {
             lan::lan_hub_close_peer,
             lan::lan_store_get,
             lan::lan_store_list,
-            lan::lan_store_commit
+            lan::lan_store_commit,
+            wipe::device_wipe
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

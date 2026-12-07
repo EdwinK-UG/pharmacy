@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import {
   describeSyncStatus,
   getSyncStatus,
+  BEACONS_EVERY_MS,
   HEADS_EVERY_MS,
   onRemoteChanges,
   REMOVED_DEVICE_MESSAGE,
@@ -18,7 +19,14 @@ import {
   type SyncStatus,
 } from './service.js';
 import { describeHeadFindings, heldBeyondRemoval, ledgerHeads } from './heads.js';
-import { isValidKey, joinUrl, newSyncKey, parseJoin } from './sync-key.js';
+import {
+  isValidKey,
+  joinLinkIncomplete,
+  joinUrl,
+  newSyncKey,
+  parseJoin,
+  parsePastedJoin,
+} from './sync-key.js';
 
 describe('join link', () => {
   it('carries the key only in the fragment and reads back exactly', () => {
@@ -152,6 +160,17 @@ describe('sync status words', () => {
     expect(unsyncableDeviceId('dev-web-local')).toMatch(/cannot sync/);
     expect(unsyncableDeviceId('dev-web-k3x9a2b1')).toBeNull();
   });
+
+  it.each(['removed_history_checking', 'removed_history_incomplete'] as const)(
+    'shows %s as progress',
+    (reason) => {
+      const message = 'Still checking the removed device’s history.';
+      expect(describeSyncStatus({ ...base, block: { reason, message } }, 0)).toEqual({
+        tone: 'low',
+        label: message,
+      });
+    },
+  );
 });
 
 async function ledger(deviceId: string) {
@@ -319,14 +338,31 @@ describe('devices of earlier licence revisions', () => {
           })
           .execute();
       }
-      const former = await formerDevicesFromLedger(
-        db,
-        current.devices,
-        current.licenceId,
-        [vendor.publicKeyHex],
-        false,
-      );
+      const former = await formerDevicesFromLedger(db, current, [vendor.publicKeyHex], false);
       expect(former.map((d) => d.deviceId)).toEqual(['dev-web-till0001']);
+      const newTill = dev('dev-web-new00001');
+      const bounded = lic.reissue(
+        current,
+        {
+          devices: [pcDev, newTill],
+          removed: [
+            {
+              deviceId: oldTill.deviceId,
+              pubKey: oldTill.pubKey,
+              lastSeq: 1,
+              lastHash: 'b'.repeat(64),
+              removedAt: '2026-12-03T08:00:00.000Z',
+            },
+          ],
+        },
+        vendor.secretKeyHex,
+        Date.UTC(2026, 11, 4),
+      );
+      const trusted = [vendor.publicKeyHex];
+      // A verified earlier licence still supplies a verification key. The transport decides
+      // whether the ledger already contains the signed bound.
+      expect(await formerDevicesFromLedger(db, bounded, trusted, false)).toEqual([oldTill]);
+      expect(await formerDevicesFromLedger(db, current, trusted, false)).toEqual([oldTill]);
     } finally {
       await db.destroy();
     }
@@ -417,6 +453,72 @@ describe('deferred replay at idle moments', () => {
 });
 
 describe('removal bound (ADR-026)', () => {
+  it.each([
+    ['pull_page_limit', 'A sync page exceeded its size limit. Contact DawaTill.'],
+    [
+      'removed_history_limit',
+      'A removed device’s history exceeded its verification limit. Contact DawaTill.',
+    ],
+  ])('reports %s as its own finding', async (code, message) => {
+    const pc = await ledger('dev-web-pc000001');
+    const error = Object.assign(new Error('Local test error'), {
+      name: 'SyncBatchError',
+      reason: { code },
+    });
+    const sync = new SyncService({
+      ...pc,
+      deviceId: 'dev-web-pc000001',
+      relay: {
+        relayId: 'cloud:test',
+        kind: 'cloud',
+        push: () => Promise.resolve({ acceptedSeq: 0 }),
+        pull: () => Promise.reject(error),
+      },
+      manual: true,
+    });
+    try {
+      sync.start();
+      await sync.run();
+      expect(getSyncStatus().block).toEqual({ reason: code, message });
+    } finally {
+      sync.stop();
+      await pc.db.destroy();
+    }
+  });
+
+  it('publishes the incomplete-history finding while the normal pull continues', async () => {
+    const pc = await ledger('dev-web-pc000001');
+    const historyIssue = {
+      reason: 'removed_history_incomplete' as const,
+      deviceId: 'removed-dev',
+      message: 'A removed device’s history ends below its signed bound.',
+    };
+    const sync = new SyncService({
+      ...pc,
+      deviceId: 'dev-web-pc000001',
+      relay: {
+        relayId: 'cloud:test',
+        kind: 'cloud',
+        push: () => Promise.resolve({ acceptedSeq: 0 }),
+        pull: (cursor) =>
+          Promise.resolve(
+            cursor === null
+              ? { ops: [], cursor: '1', more: true, checkpoint: '0', historyIssue }
+              : { ops: [], cursor: '2', more: false },
+          ),
+      },
+      manual: true,
+    });
+    try {
+      sync.start();
+      await sync.run();
+      expect(getSyncStatus().block).toEqual(historyIssue);
+    } finally {
+      sync.stop();
+      await pc.db.destroy();
+    }
+  });
+
   it('changes from a device beyond its removal bound stop sync with plain words', async () => {
     const pc = await ledger('dev-web-pc000001');
     try {
@@ -639,6 +741,97 @@ describe('a contested barcode is refused in every form a scanner sends', () => {
   });
 });
 
+describe("the Devices list's beacons", () => {
+  it('are read from the relay at most once a minute, however often the list asks', async () => {
+    const pc = await ledger('dev-web-pc000001');
+    try {
+      let now = 1_000_000;
+      let reads = 0;
+      const sync = new SyncService({
+        ...pc,
+        deviceId: 'dev-web-pc000001',
+        relay: {
+          relayId: 'cloud:test',
+          kind: 'cloud',
+          push: () => Promise.resolve({ acceptedSeq: 0 }),
+          pull: () => Promise.resolve({ ops: [], cursor: '0', more: false }),
+          readBeacons: () => {
+            reads++;
+            return Promise.resolve([{ deviceId: 'dev-web-ph000002', at: now, holds: [] }]);
+          },
+        },
+        manual: true,
+        now: () => now,
+      });
+      for (let i = 0; i < 20; i++) await sync.beacons();
+      expect(reads).toBe(1);
+      now += BEACONS_EVERY_MS - 1;
+      await sync.beacons();
+      expect(reads).toBe(1);
+      now += 1;
+      expect(await sync.beacons()).toEqual([{ deviceId: 'dev-web-ph000002', at: now, holds: [] }]);
+      expect(reads).toBe(2);
+    } finally {
+      await pc.db.destroy();
+    }
+  });
+});
+
+describe('a joining device is never told to install a licence it just installed', () => {
+  it('unknown device while joining: plain words; otherwise the licence hint as before', async () => {
+    const m = new Map<string, string>();
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => m.get(k) ?? null,
+        setItem: (k: string, v: string) => void m.set(k, v),
+        removeItem: (k: string) => void m.delete(k),
+      },
+    };
+    const pc = await ledger('dev-web-pc000001');
+    try {
+      const unknown = (): never => {
+        const err = new Error('Not listed') as Error & { reason: { code: string } };
+        err.name = 'SyncBatchError';
+        err.reason = { code: 'unknown_device' };
+        throw err;
+      };
+      const k = await import('./sync-key.js');
+      const message = async () => {
+        const sync = new SyncService({
+          ...pc,
+          deviceId: 'dev-web-pc000001',
+          relay: {
+            relayId: 'cloud:test',
+            kind: 'cloud',
+            push: () => Promise.resolve({ acceptedSeq: 0 }),
+            pull: unknown,
+          },
+          manual: true,
+        });
+        sync.start();
+        await sync.run();
+        const said = getSyncStatus().block?.message ?? '';
+        sync.stop();
+        return said;
+      };
+      k.setPendingJoin({
+        key: newSyncKey(),
+        licenceId: 'lic_SIM01',
+        fromDevice: 'dev-web-pc000009',
+        pharmacy: 'Sim Pharmacy',
+      });
+      const joining = await message();
+      expect(joining).toMatch(/could not be checked on this device/);
+      expect(joining).not.toMatch(/licence/i);
+      k.setPendingJoin(null);
+      expect(await message()).toMatch(/Install the newest licence/);
+    } finally {
+      delete (globalThis as { window?: unknown }).window;
+      await pc.db.destroy();
+    }
+  });
+});
+
 describe('only a fresh device joins (ADR-025 §6, #88)', () => {
   function withStorage() {
     const m = new Map<string, string>();
@@ -740,6 +933,23 @@ describe('only a fresh device joins (ADR-025 §6, #88)', () => {
       expect(k.eraseAndJoinPending()).toBe(true);
       expect(k.takeEraseAndJoin()).toEqual(j);
       expect(k.eraseAndJoinPending()).toBe(false);
+    } finally {
+      done();
+    }
+  });
+
+  it('the incomplete-link paste takes only a link for the pharmacy already on the device', async () => {
+    const done = withStorage();
+    try {
+      const k = await import('./sync-key.js');
+      const j = join();
+      k.saveSyncSecret({ key: newSyncKey(), licenceId: j.licenceId });
+      const link = (licenceId: string) => joinUrl('https://sync.test/', { ...j, licenceId });
+      expect(k.consumePastedJoinLink(link('lic_OTHER'))).toBe('different_pharmacy');
+      expect(k.pendingJoin()).toBeNull();
+      expect(k.consumePastedJoinLink('https://sync.test/?join')).toBe('incomplete');
+      expect(k.consumePastedJoinLink(link(j.licenceId))).toBe('accepted');
+      expect(k.pendingJoin()).toEqual(j);
     } finally {
       done();
     }
@@ -963,5 +1173,34 @@ describe('test builds: a failed hand-over to the relay is retried (review #108)'
     expect(
       (JSON.parse(posted[0] ?? '{}') as typeof current).devices.map((d) => d.deviceId),
     ).toContain('dev-web-ph000002');
+  });
+});
+
+describe('a join link that lost its secret part', () => {
+  const key = newSyncKey();
+  const url = joinUrl('https://app.dawatill.app/', {
+    key,
+    licenceId: 'lic_TEST01',
+    fromDevice: 'dev-web-pc01',
+    pharmacy: 'Sim Pharmacy',
+    pairing: 'Abcdefghijklmnop1234',
+  });
+  const u = new URL(url);
+
+  it('is incomplete when the fragment was dropped or cut, never when it is whole', () => {
+    expect(joinLinkIncomplete(u.search, u.hash)).toBe(false);
+    expect(joinLinkIncomplete(u.search, '')).toBe(true);
+    expect(joinLinkIncomplete(u.search, u.hash.slice(0, u.hash.indexOf('k=') + 6))).toBe(true);
+    expect(joinLinkIncomplete(u.search, '#l=lic_TEST01&k=short')).toBe(true);
+    // Not a join link at all: nothing to say.
+    expect(joinLinkIncomplete('', '')).toBe(false);
+    expect(joinLinkIncomplete('?spike=1', u.hash)).toBe(false);
+  });
+
+  it('a pasted whole link joins; a pasted incomplete one or other text does not', () => {
+    expect(parsePastedJoin(`  ${url}  `)).toEqual(parseJoin(u.search, u.hash));
+    expect(parsePastedJoin(`${u.origin}/?join`)).toBeNull();
+    expect(parsePastedJoin('not a link')).toBeNull();
+    expect(parsePastedJoin('')).toBeNull();
   });
 });

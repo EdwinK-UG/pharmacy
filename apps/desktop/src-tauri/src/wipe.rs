@@ -1,0 +1,151 @@
+//! "Set up as a new device" (apps/web/src/sync/fresh-start.ts): a device the owner removed, or that
+//! retired itself, wipes what this PC keeps for it so it can join the pharmacy again as a new device.
+//! The page calls `device_wipe` at start-up, before it opens the database; local storage (the device
+//! key, the sync key, the "wipe pending" note) is cleared by the page only after this returns
+//! nothing left, so an interrupted wipe is simply run again at the next start.
+//!
+//! Wiped: the ledger (`dawa-ledger.sqlite3` and its WAL, shared-memory and journal files), the local
+//! network hub's store (`lan-hub.sqlite` and the same) and its identity (`lan-hub-identity.txt` and
+//! any temporary file a write left beside it). Kept: settings that belong to the PC rather than to
+//! the device's place in the pharmacy (the e-mail settings, the update state).
+
+use std::path::Path;
+use tauri::{AppHandle, Manager, State};
+
+use crate::db::DbState;
+use crate::lan::{close_for_wipe, LanState};
+
+const DATABASES: [&str; 2] = ["dawa-ledger.sqlite3", "lan-hub.sqlite"];
+const SIDE_FILES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
+const IDENTITY: &str = "lan-hub-identity.txt";
+
+/// Whether `name` is a file this wipe removes.
+fn is_wiped(name: &str) -> bool {
+    if name == IDENTITY {
+        return true;
+    }
+    // Temporary files of the identity's atomic write: `.lan-hub-identity.txt.<hex>.tmp`.
+    if let Some(rest) = name.strip_prefix(".lan-hub-identity.txt.") {
+        return rest.ends_with(".tmp");
+    }
+    DATABASES
+        .iter()
+        .any(|db| SIDE_FILES.iter().any(|side| name == format!("{db}{side}")))
+}
+
+/// Deletes the wiped files in `dir` (the ledger last). Returns those it could not delete; a missing
+/// file or directory is already wiped.
+pub fn wipe_dir(dir: &Path) -> Vec<String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => return vec![format!("{}: {e}", dir.display())],
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| is_wiped(n))
+        .collect();
+    // The ledger goes last: if anything else is held, the ledger is still whole.
+    names.sort_by_key(|n| (n.starts_with("dawa-ledger"), n.clone()));
+    let mut left = Vec::new();
+    for name in names {
+        match std::fs::remove_file(dir.join(&name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => left.push(format!("{name}: {e}")),
+        }
+    }
+    left
+}
+
+/// Closes the database and the local network hub, then wipes their files. Returns what is left
+/// (empty when the wipe is complete).
+#[tauri::command(async)]
+pub fn device_wipe(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    lan: State<'_, LanState>,
+) -> Result<Vec<String>, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("failed to resolve app_data_dir: {e}"))?;
+    // Both stay closed (their locks held) while the files go, so nothing reopens them meanwhile.
+    let mut ledger = db.0.lock().map_err(|e| e.to_string())?;
+    *ledger = None;
+    let _store = close_for_wipe(&lan)?;
+    Ok(wipe_dir(&dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("dawa-wipe-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("dir");
+        d
+    }
+
+    fn names(d: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d)
+            .expect("read")
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn removes_every_device_file_and_keeps_pc_settings() {
+        let d = dir("all");
+        for f in [
+            "dawa-ledger.sqlite3",
+            "dawa-ledger.sqlite3-wal",
+            "dawa-ledger.sqlite3-shm",
+            "dawa-ledger.sqlite3-journal",
+            "lan-hub.sqlite",
+            "lan-hub.sqlite-wal",
+            "lan-hub.sqlite-shm",
+            "lan-hub-identity.txt",
+            ".lan-hub-identity.txt.00000000000000ab.tmp",
+            "smtp-config.json",
+            "spike.sqlite3",
+            "dawa-ledger.sqlite3.bak",
+        ] {
+            std::fs::write(d.join(f), "x").expect("write");
+        }
+        assert!(wipe_dir(&d).is_empty());
+        assert_eq!(names(&d), vec!["dawa-ledger.sqlite3.bak", "smtp-config.json", "spike.sqlite3"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn running_it_again_after_an_interrupted_wipe_finishes_it() {
+        let d = dir("again");
+        // Interrupted part-way: the hub's files are gone, the ledger is still there.
+        std::fs::write(d.join("dawa-ledger.sqlite3"), "x").expect("write");
+        std::fs::write(d.join("dawa-ledger.sqlite3-wal"), "x").expect("write");
+        assert!(wipe_dir(&d).is_empty());
+        assert!(names(&d).is_empty());
+        // And once more on an empty folder, or none at all: nothing left, no error.
+        assert!(wipe_dir(&d).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(wipe_dir(&d).is_empty());
+    }
+
+    #[test]
+    fn names_it_does_not_own_are_left() {
+        for n in [
+            "lan-hub-identity.txt.bak",
+            ".lan-hub-identity.txt.tmpx",
+            "xdawa-ledger.sqlite3",
+            "lan-hub.sqlite3",
+            "dawa-ledger.sqlite3-wal2",
+        ] {
+            assert!(!is_wiped(n), "{n}");
+        }
+    }
+}

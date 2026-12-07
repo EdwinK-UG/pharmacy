@@ -8,6 +8,21 @@ import type { getAppLedger } from '../db/client.js';
 
 type LedgerDb = Awaited<ReturnType<typeof getAppLedger>>['db'];
 
+export async function hasRemovedHistoryBound(
+  db: LedgerDb,
+  device: string,
+  seq: number,
+  hash: string,
+): Promise<boolean> {
+  const row = await db
+    .selectFrom('ops')
+    .select('hash')
+    .where('device_id', '=', device)
+    .where('seq', '=', seq)
+    .executeTakeFirst();
+  return row?.hash === hash;
+}
+
 export interface LedgerHeads {
   /** Every device's newest op here: what this till publishes as its beacon. */
   view: Record<string, { seq: number; hash: string }>;

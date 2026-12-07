@@ -36,6 +36,8 @@ import {
   type RemovalReason,
 } from '@dawa/licensing';
 import { describeHeadFindings, heldBeyondRemoval } from './heads.js';
+import { historyFindingMessage, isHistoryProgress } from './history-status.js';
+import { pendingJoin } from './sync-key.js';
 import { hubRoute, type HubRoute } from './lan/hub-route.js';
 import {
   REMOVAL_GRACE_MS,
@@ -70,7 +72,7 @@ export interface SyncStatus {
    * §5): provisional until this device reaches the cloud itself, so still counted as waiting.
    */
   sentThroughPc: number;
-  /** Why sync stopped: an engine block, or the cloud refusing this device (`licence`). */
+  /** An engine finding, or the cloud refusing this device (`licence`). */
   block: SyncBlock | { reason: 'licence'; message: string } | null;
   /** Ops received in the round in progress (shown while a new device catches up). */
   received: number;
@@ -106,6 +108,11 @@ export interface LiveRelay extends OpRelay {
   createPairingToken?(): Promise<string>;
   /** Publishes this till's head beacon and compares the others' with the ledger (ADR-026). */
   checkHeads?(): Promise<HeadFinding[]>;
+  /**
+   * The tills' signed head beacons as the relay holds them: which device holds which devices' ops.
+   * A till publishes one only after a round that was not blocked (the Devices list, join state).
+   */
+  readBeacons?(): Promise<Array<{ deviceId: string; at: number; holds: string[] }>>;
   /** What became of a pairing token this till registered (#88). */
   pairingStatus?(token: string): Promise<PairingStatus>;
   /** Sends the owner's signed removal of a device, or this device's retirement (ADR-026). */
@@ -310,6 +317,8 @@ function httpRefusal(
 
 /** How often a till publishes and compares head beacons (ADR-026). */
 export const HEADS_EVERY_MS = 10 * 60_000;
+/** How often the Devices list's beacons are read from the relay, at most. */
+export const BEACONS_EVERY_MS = 60_000;
 
 /** The sync key changed and this device could not take the new one (ADR-026, key handoff). */
 export const KEY_CHANGED_MESSAGE =
@@ -421,6 +430,38 @@ export class SyncService {
   }
 
   /** One round now. Resolves when it is done; never throws. */
+  /**
+   * The tills' head beacons (see `LiveRelay.readBeacons`), or null when they cannot be read. Read
+   * from the relay at most once a minute (one request per beacon): the Devices list asks after
+   * every round, and rounds can come every few seconds (the relay limits requests per minute).
+   */
+  async beacons(): Promise<Array<{ deviceId: string; at: number; holds: string[] }> | null> {
+    if (this.stopped || !this.deps.relay.readBeacons) return null;
+    const now = (this.deps.now ?? Date.now)();
+    if (this.beaconCache && now - this.beaconCache.at < BEACONS_EVERY_MS) {
+      return this.beaconCache.value;
+    }
+    this.beaconCache = { at: now, value: this.readingBeacons() };
+    return this.beaconCache.value;
+  }
+
+  private beaconCache: {
+    at: number;
+    value: Promise<Array<{ deviceId: string; at: number; holds: string[] }> | null>;
+  } | null = null;
+
+  private async readingBeacons(): Promise<Array<{
+    deviceId: string;
+    at: number;
+    holds: string[];
+  }> | null> {
+    try {
+      return (await this.deps.relay.readBeacons?.()) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   async run(): Promise<void> {
     try {
       await this.round();
@@ -534,13 +575,23 @@ export class SyncService {
           state: 'idle',
           offline: false,
           block: {
-            reason: 'licence',
+            reason:
+              batch.code === 'removed_history_unverifiable' ||
+              batch.code === 'removed_history_limit' ||
+              batch.code === 'pull_page_limit'
+                ? batch.code
+                : 'licence',
             message:
               batch.code === 'unknown_device'
-                ? 'Changes came from a device this licence does not list yet. Install the newest licence (Licence page) or ask DawaTill.'
+                ? pendingJoin() !== null
+                  ? // Joining: this device installed the pharmacy's newest licence a moment ago, so
+                    // "install the newest licence" would mislead.
+                    "Some of the pharmacy's changes could not be checked on this device. Keep it online with DawaTill open; it tries again. If this stays, contact DawaTill."
+                  : 'Changes came from a device this licence does not list yet. Install the newest licence (Licence page) or ask DawaTill.'
                 : batch.code === 'beyond_removal'
                   ? "The cloud sent changes from a device after it was removed from the licence. They were refused. Change the pharmacy's sync key and contact support."
-                  : `Changes from another device could not be opened (${batch.code}). Check that every device was added with this pharmacy's QR code.`,
+                  : (historyFindingMessage(batch.code) ??
+                    `Changes from another device could not be opened (${batch.code}). Check that every device was added with this pharmacy's QR code.`),
           },
         });
         await this.refreshPending();
@@ -1387,7 +1438,11 @@ export function describeSyncStatus(
   nowMs: number,
 ): { tone: 'ok' | 'low' | 'bad' | 'off'; label: string } {
   if (s.state === 'off') return { tone: 'off', label: `Sync off: ${s.reason ?? 'not set up'}` };
-  if (s.block) return { tone: 'bad', label: `Sync stopped: ${s.block.message}` };
+  if (s.block) {
+    return isHistoryProgress(s.block)
+      ? { tone: 'low', label: s.block.message }
+      : { tone: 'bad', label: `Sync stopped: ${s.block.message}` };
+  }
   if (s.headWarning) return { tone: 'bad', label: `Sync warning: ${s.headWarning}` };
   if (s.removalWarning) return { tone: 'bad', label: `Sync warning: ${s.removalWarning}` };
   if (s.clockWarning) return { tone: 'bad', label: `Sync warning: ${s.clockWarning}` };

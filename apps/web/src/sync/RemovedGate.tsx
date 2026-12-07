@@ -1,12 +1,15 @@
 /**
  * A device the owner removed, or that retired itself (ADR-026), shows this in place of the till:
  * the cloud refuses it for good, so a sale made here would never reach the other devices. Its
- * records stay on it, untouched.
+ * records stay on it until someone chooses "Set up as a new device", which wipes them (after a typed
+ * confirmation) and starts again at first run, ready to scan the pharmacy's code (fresh-start.ts).
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { useLicence } from '../licence/context.js';
 import { getDeviceKeys } from '../licence/device.js';
-import { onRemovedMark, readRemovedMark } from './remove-device.js';
+import { Button, Input, Modal } from '../ui/components.js';
+import { FRESH_START_PHRASE, confirmsFreshStart, requestFreshStart } from './fresh-start.js';
+import { onRemovedMark, readRemovedMark, type RemovedMark } from './remove-device.js';
 
 export function RemovedGate({ children }: { children: ReactNode }) {
   const { status, deviceId } = useLicence();
@@ -43,10 +46,72 @@ export function RemovedGate({ children }: { children: ReactNode }) {
           </p>
         )}
         <p>
-          Its records stay on it. It cannot rejoin as it is: to use it for the pharmacy again,
-          DawaTill sets it up afresh as a new device.
+          To use it for the pharmacy again, set it up as a new device and scan the pharmacy&rsquo;s
+          code.
         </p>
+        <FreshStart how={mark.how} />
       </div>
     </div>
+  );
+}
+
+function FreshStart({ how }: { how: RemovedMark['how'] }) {
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState('');
+  return (
+    <>
+      <Button data-testid="fresh-start-open" onClick={() => setOpen(true)}>
+        Set up as a new device
+      </Button>
+      {open && (
+        <Modal label="Set up as a new device" size="sm" data-testid="fresh-start-confirm">
+          <div className="space-y-3 p-5 text-sm text-fg-2">
+            <h2 className="text-base font-semibold text-fg-1">Set up as a new device</h2>
+            <p>
+              This clears DawaTill&rsquo;s records on this device.{' '}
+              {how === 'removed'
+                ? 'Sales made here that were never sent are lost for good.'
+                : 'Its sales are already on the pharmacy\u2019s other devices.'}
+            </p>
+            <label className="block space-y-1">
+              <span>
+                Type <strong>{FRESH_START_PHRASE}</strong> to confirm
+              </span>
+              <Input
+                data-testid="fresh-start-input"
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+              />
+            </label>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button
+                variant="ghost"
+                data-testid="fresh-start-cancel"
+                onClick={() => {
+                  setOpen(false);
+                  setTyped('');
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                data-testid="fresh-start-go"
+                disabled={!confirmsFreshStart(typed)}
+                onClick={() => {
+                  requestFreshStart();
+                  window.location.reload();
+                }}
+              >
+                Clear and set up
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </>
   );
 }

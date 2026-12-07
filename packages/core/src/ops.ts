@@ -1102,8 +1102,9 @@ export const PatientContactedPayloadSchema = z.object({
 /**
  * Erasure on request (DPPA). The patient row is anonymised; every earlier `patient.upserted` op of
  * this patient has its payload replaced by an empty-field placeholder. `scrubbedOps` maps each such
- * op to the sha256 of its canonical placeholder payload, so the integrity check can still prove the
- * chain (link + digest) without the personal data (ADR-024 section 6).
+ * op to the sha256 of its canonical placeholder payload. `scrubbedOpLinks` records the original
+ * hash and previous link when this device could verify the original contents. Older erases carry
+ * only placeholder digests (ADR-024 section 6).
  */
 export const PatientErasedPayloadSchema = z.object({
   patientId: z.string().min(1),
@@ -1112,6 +1113,16 @@ export const PatientErasedPayloadSchema = z.object({
   scrubbedOps: z
     .record(z.string().min(1), z.string().regex(/^[0-9a-f]{64}$/))
     .refine((r) => Object.keys(r).length <= 100_000, 'too many scrubbed ops'),
+  scrubbedOpLinks: z
+    .record(
+      z.string().min(1),
+      z.strictObject({
+        hash: z.string().regex(/^[0-9a-f]{64}$/),
+        prevHash: z.string().regex(/^[0-9a-f]{64}$/),
+      }),
+    )
+    .refine((r) => Object.keys(r).length <= 100_000, 'too many scrubbed op links')
+    .optional(),
 });
 
 // ---------------------------------------------------------------------------------------------
