@@ -12,6 +12,7 @@ import {
   moversReport,
   negativeStockReport,
   ratioBps,
+  readDashboardAccess,
   receivablesAgeingReport,
   salesReport,
   stockValuationReport,
@@ -1407,6 +1408,55 @@ describe('M13 permissions: cost and profit only with costs.view', () => {
         canView: true,
         canViewCosts: true,
       });
+    } finally {
+      h.close();
+    }
+  });
+
+  it('checks dashboard backup permissions again when a user keeps their reports access', async () => {
+    const h = await staffed();
+    try {
+      const backedUpAt = '2026-11-27T12:00:00.000Z';
+      await h.bus.dispatch(
+        {
+          type: 'backup.completed',
+          payload: {
+            backupId: 'reports-test-backup',
+            destination: 'file',
+            at: backedUpAt,
+            bytes: 10,
+            opCount: 5,
+            contentDigest: `sha256:${'a'.repeat(64)}`,
+          },
+        },
+        h.ctx({ actorUserId: 'own' }),
+      );
+      await h.bus.dispatch(
+        {
+          type: 'role.permissions_set',
+          payload: { role: 'pharmacist', allow: ['reports.view', 'backup.manage'], request: [] },
+        },
+        h.ctx({ actorUserId: 'own' }),
+      );
+      expect(await readDashboardAccess(h.db, 'pharm')).toMatchObject({
+        canView: true,
+        canManageBackup: true,
+        lastBackup: { destination: 'file', last_at: backedUpAt },
+      });
+      await h.bus.dispatch(
+        {
+          type: 'role.permissions_set',
+          payload: { role: 'pharmacist', allow: ['reports.view'], request: [] },
+        },
+        h.ctx({ actorUserId: 'own' }),
+      );
+      expect(await readDashboardAccess(h.db, 'pharm')).toEqual({
+        canView: true,
+        canViewAudit: false,
+        canManageBackup: false,
+        lastBackup: undefined,
+      });
+      expect(await readDashboardAccess(h.db, 'cash')).toEqual({ canView: false });
     } finally {
       h.close();
     }

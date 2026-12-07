@@ -4,6 +4,7 @@ export {
   resolveReportAccess,
   type ReportAccess,
 } from './access.js';
+export { readDashboardAccess, type DashboardAccess } from './dashboard-access.js';
 export {
   addDaysIso,
   addMonthsToMonth,

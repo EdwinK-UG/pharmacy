@@ -2,12 +2,12 @@ import {
   addDaysIso,
   dailySalesSummary,
   kampalaDayStartIso,
+  readDashboardAccess,
   toKampalaIsoDate,
   type DailySalesSummary,
+  type DashboardAccess,
 } from '@dawa/core';
 import { useEffect, useState } from 'react';
-import { useAuth } from '../auth/context.js';
-import { readLastBackups } from '../backup/actions.js';
 import { useBackupStatus } from '../backup/status.js';
 import { getAppLedger } from '../db/client.js';
 import { formatDay, formatStamp, groupDigits } from '../reports/format.js';
@@ -42,36 +42,27 @@ function SyncCard({ onOpen }: { onOpen: () => void }) {
   );
 }
 
-function BackupCard({ stockVersion, onOpen }: { stockVersion: number; onOpen: () => void }) {
-  const { changed } = useBackupStatus();
-  const [label, setLabel] = useState('Checking backups…');
-  useEffect(() => {
-    let cancelled = false;
-    void readLastBackups()
-      .then(({ file, gdrive }) => {
-        if (cancelled) return;
-        const destinations = [
-          { name: 'File', at: file?.at },
-          { name: 'Google Drive', at: gdrive?.at },
-        ];
-        const latest = destinations
-          .flatMap(({ at, name }) => (at ? [{ name, ms: Date.parse(at) }] : []))
-          .filter(({ ms }) => Number.isFinite(ms))
-          .sort((a, b) => b.ms - a.ms)[0];
-        setLabel(latest ? `${formatStamp(latest.ms)} · ${latest.name}` : 'No backup recorded yet');
-      })
-      .catch(() => {
-        if (!cancelled) setLabel('Backup status unavailable');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [changed, stockVersion]);
+function BackupCard({
+  lastBackup,
+  onOpen,
+}: {
+  lastBackup: Extract<DashboardAccess, { canView: true }>['lastBackup'];
+  onOpen: () => void;
+}) {
+  const timestamp = lastBackup && Date.parse(lastBackup.last_at);
 
   return (
     <GlassPanel as="section" area="reports" className="space-y-2 p-4" aria-label="Last backup">
       <h3 className="text-sm font-semibold">Last backup in this ledger</h3>
-      <p className="text-sm text-fg-2">{label}</p>
+      {lastBackup && timestamp !== undefined && Number.isFinite(timestamp) ? (
+        <p className="text-sm text-fg-2">
+          {formatStamp(timestamp)} · {lastBackup.destination === 'gdrive' ? 'Google Drive' : 'File'}
+        </p>
+      ) : (
+        <p className="text-sm text-fg-2">
+          {lastBackup ? 'Backup date unavailable' : 'No backup recorded yet'}
+        </p>
+      )}
       <Button variant="ghost" size="sm" onClick={onOpen}>
         Backups
       </Button>
@@ -90,23 +81,43 @@ export function DashboardView({
   stockVersion: number;
   onOpen: (destination: Destination) => void;
 }) {
-  const { can } = useAuth();
-  const canManageBackup = can('backup.manage');
   const [cards, setCards] = useState(() => loadDashboardCards(userId));
   const [period, setPeriod] = useState<'today' | 'yesterday'>('today');
   const [refresh, setRefresh] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [checkedAccess, setCheckedAccess] = useState<{
+    request: string;
+    access: DashboardAccess | null;
+  } | null>(null);
+  const { changed: backupVersion } = useBackupStatus();
+  const accessRequest = `${userId}:${stockVersion}:${backupVersion}`;
+  const access = checkedAccess?.request === accessRequest ? checkedAccess.access : null;
   const showSales = cards.includes('net-sales');
   const showCount = cards.includes('sales-count');
   const showStaff = cards.includes('staff');
   const showSync = cards.includes('sync');
-  const showBackup = canManageBackup && cards.includes('backup');
-  const showSummary = showSales || showCount || showStaff;
+  const showBackup = access?.canView === true && access.canManageBackup && cards.includes('backup');
+  const showSummary = access?.canView === true && (showSales || showCount || showStaff);
   const [today, setToday] = useState(() => toKampalaIsoDate(Date.now()));
   const day = period === 'today' ? today : addDaysIso(today, -1);
   const request = `${day}:${stockVersion}:${refresh}:${String(showStaff)}`;
   const summary = snapshot?.request === request ? snapshot.summary : null;
   const isLoading = showSummary && snapshot?.request !== request;
+
+  useEffect(() => {
+    let cancelled = false;
+    void getAppLedger()
+      .then(({ db }) => readDashboardAccess(db, userId))
+      .then((result) => {
+        if (!cancelled) setCheckedAccess({ request: accessRequest, access: result });
+      })
+      .catch(() => {
+        if (!cancelled) setCheckedAccess({ request: accessRequest, access: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accessRequest, userId]);
 
   useEffect(() => {
     if (!showSummary) return;
@@ -145,6 +156,21 @@ export function DashboardView({
     saveDashboardCards(userId, next);
   }
 
+  if (access?.canView !== true) {
+    let message = 'Loading dashboard…';
+    if (checkedAccess?.request === accessRequest) {
+      message =
+        access === null
+          ? 'Could not open the dashboard.'
+          : 'You are not allowed to open the dashboard.';
+    }
+    return (
+      <p role="status" className="text-sm text-fg-2">
+        {message}
+      </p>
+    );
+  }
+
   return (
     <div className="mx-auto max-w-5xl space-y-5" data-testid="dashboard-view">
       <header className="flex flex-wrap items-start justify-between gap-3">
@@ -158,7 +184,7 @@ export function DashboardView({
           <summary className="cursor-pointer text-sm font-semibold">Choose cards</summary>
           <fieldset className="mt-3 space-y-2">
             <legend className="sr-only">Dashboard cards on this device</legend>
-            {DASHBOARD_CARDS.filter(({ id }) => id !== 'backup' || canManageBackup).map(
+            {DASHBOARD_CARDS.filter(({ id }) => id !== 'backup' || access.canManageBackup).map(
               ({ id, label }) => (
                 <label key={id} className="flex items-center gap-2 text-sm">
                   <input
@@ -178,7 +204,7 @@ export function DashboardView({
         <Button variant="secondary" size="sm" onClick={() => onOpen('reports')}>
           <Icon name="chart" size={16} /> Reports
         </Button>
-        {can('audit.view') && (
+        {access.canViewAudit && (
           <Button variant="secondary" size="sm" onClick={() => onOpen('audit')}>
             <Icon name="doc" size={16} /> Audit log
           </Button>
@@ -325,7 +351,9 @@ export function DashboardView({
       {(showSync || showBackup) && (
         <div className="grid gap-3 sm:grid-cols-2">
           {showSync && <SyncCard onOpen={() => onOpen('devices')} />}
-          {showBackup && <BackupCard stockVersion={stockVersion} onOpen={() => onOpen('backup')} />}
+          {showBackup && (
+            <BackupCard lastBackup={access.lastBackup} onOpen={() => onOpen('backup')} />
+          )}
         </div>
       )}
       {!showSummary && !showSync && !showBackup && (
