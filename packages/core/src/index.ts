@@ -541,6 +541,7 @@ export * from './patient-maintenance.js';
 
 export {
   buildStartOverSnapshot,
+  hasStartOverSyncHistory,
   type StartOverMode,
   type StartOverSnapshot,
 } from './start-over.js';

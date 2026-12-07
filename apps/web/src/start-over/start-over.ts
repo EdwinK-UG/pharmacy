@@ -1,10 +1,17 @@
-import { buildStartOverSnapshot, generateUlid, sha256Hex, type StartOverMode } from '@dawa/core';
+import {
+  buildStartOverSnapshot,
+  generateUlid,
+  hasStartOverSyncHistory,
+  sha256Hex,
+  type StartOverMode,
+} from '@dawa/core';
 import { TEST_LICENCE_ID } from '@dawa/licensing';
-import { getAppLedger, getTauriInvoke } from '../db/client.js';
+import { checkStartOverInMemory, getAppLedger, getTauriInvoke } from '../db/client.js';
 import { wipeBrowserForStartOver } from '../demo/reset.js';
 import {
   START_OVER_FILE,
   START_OVER_NOTE,
+  clearOrphanStartOverSnapshot,
   resumeStartOver,
   stageStartOver,
   type StartOverDriver,
@@ -50,6 +57,20 @@ function clearResetStorage(mode: StartOverMode): void {
     if (key && !IDENTITY_KEYS.has(key) && (mode !== 'keep' || !SETUP_KEYS.has(key)))
       localStorage.removeItem(key);
   }
+}
+
+export async function startOverLedgerShared(): Promise<boolean> {
+  const { db, deviceId } = await getAppLedger();
+  return hasStartOverSyncHistory(db, deviceId);
+}
+
+function seedAudit(note: StartOverNote) {
+  return {
+    resetId: note.id,
+    ownerName: note.ownerName,
+    at: note.at,
+    backupChecksum: note.backupChecksum,
+  };
 }
 
 function driver(): StartOverDriver {
@@ -100,6 +121,12 @@ function driver(): StartOverDriver {
       }
     },
     digest: sha256Hex,
+    checkSeed: async (snapshot, note) => {
+      const { bus } = await getAppLedger();
+      await checkStartOverInMemory(bus, snapshot, seedAudit(note));
+      if (startOverShared() || (await startOverLedgerShared()))
+        throw new Error('This device syncs with your other devices.');
+    },
     wipe: async (mode) => {
       if (invoke) {
         const left = await invoke<string[]>('device_wipe');
@@ -113,12 +140,7 @@ function driver(): StartOverDriver {
     seed: async (snapshot, note) => {
       await getAppLedger({
         snapshot,
-        audit: {
-          resetId: note.id,
-          ownerName: note.ownerName,
-          at: note.at,
-          backupChecksum: note.backupChecksum,
-        },
+        audit: seedAudit(note),
       });
     },
   };
@@ -131,7 +153,7 @@ export async function requestStartOver(
 ) {
   await withStartOverLock(async () => {
     if (startOverShared()) throw new Error('This device syncs with your other devices.');
-    const { db, bus } = await getAppLedger();
+    const { db, bus, deviceId } = await getAppLedger();
     const now = Date.now();
     const licence = await bus.readLicence(now);
     if (!licence?.licence || (mode === 'keep' && !licence.status.canWrite))
@@ -145,7 +167,7 @@ export async function requestStartOver(
       )
     )
       throw new Error('Save a backup file first.');
-    const snapshot = await buildStartOverSnapshot(db, ownerId, mode);
+    const snapshot = await buildStartOverSnapshot(db, deviceId, ownerId, mode);
     if (startOverShared()) throw new Error('This device syncs with your other devices.');
     await stageStartOver(driver(), mode, snapshot, {
       id: generateUlid(now),
@@ -158,6 +180,10 @@ export async function requestStartOver(
 
 export function runPendingStartOver(): Promise<void> {
   return withStartOverLock(() => resumeStartOver(driver()));
+}
+
+export function cleanStartOverOnStartup(): Promise<void> {
+  return withStartOverLock(() => clearOrphanStartOverSnapshot(driver()));
 }
 
 async function withStartOverLock(work: () => Promise<void>): Promise<void> {

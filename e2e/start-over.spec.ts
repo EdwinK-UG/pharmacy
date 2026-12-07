@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, openShiftOnPos, OWNER, signInOwner } from './auth-helpers.js';
 import { goTo } from './nav-helpers.js';
+import { START_OVER_FILE } from '../apps/web/src/start-over/journal.js';
 
 const PHARMACY = 'Juniper Test Pharmacy';
 const PRODUCT = 'Juniper Test Tablets';
@@ -92,6 +93,7 @@ test('start over keeps products, PINs and the licence and clears stock and sales
   await dialog.getByLabel('Confirm saved backup file').setInputFiles(file);
   await expect(erase).toBeEnabled();
   await erase.click();
+  await expect(dialog).toBeHidden({ timeout: 20_000 });
 
   await signInOwner(page);
   await goTo(page, 'nav-products');
@@ -101,4 +103,32 @@ test('start over keeps products, PINs and the licence and clears stock and sales
   await goTo(page, 'nav-backup');
   await expect(page.getByTestId('backup-now')).toBeVisible();
   await expect(page.getByTestId('last-backup')).toContainText('No backup has been made yet');
+});
+
+test('startup removes a start-over snapshot with no pending note', async ({ page }) => {
+  await openApp(page);
+  await page.evaluate(async (name) => {
+    const directory = await navigator.storage.getDirectory();
+    const file = await directory.getFileHandle(name, { create: true });
+    const writer = await file.createWritable();
+    await writer.write('test setup data');
+    await writer.close();
+  }, START_OVER_FILE);
+
+  await page.reload();
+  await expect
+    .poll(() =>
+      page.evaluate(async (name) => {
+        const directory = await navigator.storage.getDirectory();
+        try {
+          await directory.getFileHandle(name);
+          return true;
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'NotFoundError') return false;
+          throw error;
+        }
+      }, START_OVER_FILE),
+    )
+    .toBe(false);
+  await signInOwner(page);
 });

@@ -45,7 +45,10 @@ async function handleRequest(req: WorkerRequest): Promise<unknown> {
         db = null;
       }
 
-      if (typeof sqlite3.installOpfsSAHPoolVfs === 'function') {
+      if (req.dbName === ':memory:') {
+        db = new sqlite3.oo1.DB(':memory:', 'ct');
+        activeVfs = 'memory';
+      } else if (typeof sqlite3.installOpfsSAHPoolVfs === 'function') {
         if (!activePoolUtil) {
           activePoolUtil = await sqlite3.installOpfsSAHPoolVfs({
             name: 'dawa-opfs-sahpool',

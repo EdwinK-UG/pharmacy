@@ -31,6 +31,7 @@ export interface StartOverDriver {
   readSnapshot(): Promise<string>;
   deleteSnapshot(): Promise<void>;
   digest(text: string): Promise<string>;
+  checkSeed(snapshot: StartOverSnapshot, note: StartOverNote): Promise<void>;
   wipe(mode: StartOverMode): Promise<void>;
   seed(snapshot: StartOverSnapshot, note: StartOverNote): Promise<void>;
 }
@@ -44,6 +45,14 @@ export async function stageStartOver(
 ) {
   if (driver.readNote()) throw new Error('A start-over request is already pending.');
   const { setup, ...identity } = snapshot;
+  const note = { ...identity, ...audit, mode, step: 'wipe' as const };
+  try {
+    await driver.checkSeed(snapshot, note);
+  } catch (err) {
+    throw new Error('Could not restore the saved setup in a test ledger. No data was erased.', {
+      cause: err,
+    });
+  }
   let snapshotDigest: string | undefined;
   if (mode === 'keep') {
     const text = JSON.stringify(setup);
@@ -51,12 +60,16 @@ export async function stageStartOver(
     snapshotDigest = await driver.digest(text);
   }
   driver.saveNote({
-    ...identity,
-    ...audit,
-    mode,
-    step: 'wipe',
+    ...note,
     ...(snapshotDigest ? { snapshotDigest } : {}),
   });
+}
+
+/** Remove an unfinished setup file only when there is no recovery request to use it. */
+export async function clearOrphanStartOverSnapshot(
+  driver: Pick<StartOverDriver, 'readNote' | 'deleteSnapshot'>,
+): Promise<void> {
+  if (driver.readNote() === null) await driver.deleteSnapshot();
 }
 
 export async function resumeStartOver(driver: StartOverDriver): Promise<void> {

@@ -15,6 +15,7 @@ const ledgers: TestHarness[] = [];
 afterEach(() => {
   for (const h of ledgers.splice(0)) h.close();
 });
+const deviceId = 'till-reset-fixture';
 const owner = 'owner-reset-fixture';
 const pin = '4782';
 const at = '2026-12-07T08:00:00.000Z';
@@ -26,7 +27,7 @@ const audit = {
 };
 
 async function ledger() {
-  const h = await setupHarness('till-reset-fixture');
+  const h = await setupHarness(deviceId);
   ledgers.push(h);
   return h;
 }
@@ -248,7 +249,7 @@ describe('start over', () => {
   it('keeps setup projections and the owner PIN, with no old transactions or audit', async () => {
     const source = await seeded();
     const target = await ledger();
-    const snapshot = await buildStartOverSnapshot(source.db, owner, 'keep');
+    const snapshot = await buildStartOverSnapshot(source.db, deviceId, owner, 'keep');
     await target.bus.seedStartOver(snapshot, audit);
     await target.bus.seedStartOver(snapshot, audit);
 
@@ -305,25 +306,78 @@ describe('start over', () => {
   it('keeps only the licence and start-over record when erasing everything', async () => {
     const source = await seeded();
     const target = await ledger();
-    await expect(buildStartOverSnapshot(source.db, 'fixture-clerk', 'keep')).rejects.toThrow(
-      /owner/,
-    );
-    const snapshot = await buildStartOverSnapshot(source.db, owner, 'everything');
+    await expect(
+      buildStartOverSnapshot(source.db, deviceId, 'fixture-clerk', 'keep'),
+    ).rejects.toThrow(/owner/);
+    const snapshot = await buildStartOverSnapshot(source.db, deviceId, owner, 'everything');
     await target.bus.seedStartOver(snapshot, audit);
     expect(await target.db.selectFrom('users').selectAll().execute()).toEqual([]);
     expect(await target.db.selectFrom('products').selectAll().execute()).toEqual([]);
-    expect(await target.db.selectFrom('ops').select('type').orderBy('seq').execute()).toEqual([
-      { type: 'licence.installed' },
-      { type: 'ledger.started_over' },
+    expect(
+      await target.db.selectFrom('ops').select(['type', 'schema_version']).orderBy('seq').execute(),
+    ).toEqual([
+      { type: 'licence.installed', schema_version: 1 },
+      { type: 'ledger.started_over', schema_version: 1 },
     ]);
+  });
+
+  it('refuses start-over when the ledger contains operations from another device', async () => {
+    const source = await seeded();
+    const { bus, ctx } = await source.secondDevice('other-fixture');
+    await bus.dispatch(
+      {
+        type: 'generic.upserted',
+        payload: { genericId: 'fixture-remote', fields: { innName: 'Test generic' } },
+      },
+      ctx({ actorUserId: owner }),
+    );
+
+    for (const mode of ['keep', 'everything'] as const) {
+      await expect(buildStartOverSnapshot(source.db, deviceId, owner, mode)).rejects.toThrow(
+        /sync/,
+      );
+    }
+    expect(await source.db.selectFrom('sales').selectAll().execute()).toHaveLength(1);
+  });
+
+  it('refuses start-over when the ledger has saved sync positions for this device', async () => {
+    const source = await seeded();
+    await source.db
+      .insertInto('sync_state')
+      .values({
+        device_id: deviceId,
+        relay_id: 'fixture-relay',
+        transport: 'cloud',
+        pull_cursor: 'fixture-cursor',
+        pushed_seq: 1,
+        synced_at: null,
+      })
+      .execute();
+
+    await expect(buildStartOverSnapshot(source.db, deviceId, owner, 'keep')).rejects.toThrow(
+      /sync/,
+    );
+  });
+
+  it('refuses start-over when the ledger records transport state before the first sync', async () => {
+    const source = await seeded();
+    await source.db
+      .insertInto('sync_local')
+      .values({ key: 'transport.fixture', value: '{}' })
+      .execute();
+
+    await expect(buildStartOverSnapshot(source.db, deviceId, owner, 'keep')).rejects.toThrow(
+      /sync/,
+    );
   });
 
   it('rolls back the whole seed if a setup op fails', async () => {
     const source = await seeded();
     const target = await ledger();
-    const snapshot = await buildStartOverSnapshot(source.db, owner, 'keep');
+    const snapshot = await buildStartOverSnapshot(source.db, deviceId, owner, 'keep');
     await expect(
-      target.bus.seedStartOver(
+      source.bus.checkStartOverSeed(
+        target.db,
         {
           ...snapshot,
           setup: [...snapshot.setup, { type: 'patient.erased', payload: {} } as LedgerCommand],
@@ -332,7 +386,8 @@ describe('start over', () => {
       ),
     ).rejects.toThrow(/cannot be kept/);
     expect(await target.db.selectFrom('ops').select('type').execute()).toEqual([]);
-    await target.bus.seedStartOver(snapshot, audit);
+    expect(await source.db.selectFrom('sales').selectAll().execute()).toHaveLength(1);
+    await source.bus.checkStartOverSeed(target.db, snapshot, audit);
     expect(await target.db.selectFrom('users').select('id').execute()).toHaveLength(2);
   });
 });

@@ -4,7 +4,8 @@
 
 The owner can start over from **Backups → Data** after entering their PIN and the exact pharmacy
 name. A device with a cloud sync key, a pending join, a LAN hub or a saved LAN connection cannot
-use this action. Starting over a shared pharmacy is part 2.
+use this action. The ledger also blocks start-over when it records another device or sync
+state, even if browser preferences were cleared. Starting over a shared pharmacy is part 2.
 
 On a real licence, the owner saves an encrypted file backup in the dialog first. The desktop
 uses the existing save command. In a browser the owner selects the downloaded file, which the app
@@ -21,11 +22,14 @@ customers and current price lists. Customer balances and price history start fre
 Both modes clear stock and batches, sales, shifts, invoices, receivables, patient records,
 prescriptions and their images, and the old audit, alerts, sync and backup history. Erasing
 everything also clears the setup and returns to first run. Reports reflect the new ledger.
+Both modes clear the Google Drive link. Connect Drive again to resume Drive backups.
 
 ## Recovery
 
-1. Read the kept projections from the running ledger. Store the setup as a separate local
-   snapshot in OPFS or next to the desktop ledger. Write the pending note after the file closes.
+1. Read the kept projections from the running ledger. Run the restore through the command bus
+   in a temporary in-memory ledger. A failed dry run leaves the existing ledger intact. After
+   a successful run, store the setup as a separate local snapshot in OPFS or next to the desktop
+   ledger. Write the pending note after the file closes.
    Erase-everything mode stores only the licence and audit details in the note.
 2. Reload. Before the ledger opens, verify the setup file against the digest in the note.
    Close and remove the native ledger files where applicable, then clear browser data while
@@ -39,4 +43,6 @@ everything also clears the setup and returns to first run. Reports reflect the n
 A failed wipe keeps the note and does not open the ledger. If power goes out before the seed
 commits, the transaction rolls back. If it goes out after the commit, the audit entry identifies
 the completed request and the seed is not repeated. Cleanup can be retried after the snapshot
-has already been removed.
+has already been removed. On startup without a pending note, the app deletes any leftover
+setup snapshot because it can hold credential hashes. The ledger op schema stays at version 1.
+Older builds already refuse unfamiliar op types.

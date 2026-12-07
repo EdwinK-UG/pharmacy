@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { StartOverMode } from '@dawa/core';
 import { TEST_LICENCE_ID } from '@dawa/licensing';
 import { useAuth } from '../auth/context.js';
@@ -11,19 +11,33 @@ import { useSyncStatus } from '../sync/service.js';
 import { useTenantIdentity } from '../tenant.js';
 import { Button, Input, Modal } from '../ui/components.js';
 import { canConfirmStartOver, SHARED_RESET_MESSAGE } from './confirmation.js';
-import { requestStartOver, startOverShared } from './start-over.js';
+import { requestStartOver, startOverLedgerShared, startOverShared } from './start-over.js';
 
 export function StartOverSection() {
   const { user } = useAuth();
   const sync = useSyncStatus();
   const lan = useLanStatus();
   const [open, setOpen] = useState(false);
-  if (user?.role !== 'owner') return null;
-  const shared = sync.state !== 'off' || lan.mode !== 'off' || startOverShared();
+  const owner = user?.role === 'owner';
+  const [ledgerShared, setLedgerShared] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!owner) return;
+    let active = true;
+    const show = (shared: boolean) => {
+      if (active) setLedgerShared(shared);
+    };
+    void startOverLedgerShared().then(show, () => show(true));
+    return () => {
+      active = false;
+    };
+  }, [owner]);
+  if (!owner) return null;
+  const shared =
+    sync.state !== 'off' || lan.mode !== 'off' || startOverShared() || ledgerShared === true;
   return (
     <section className="ds-card space-y-3 p-4" data-testid="start-over-section">
       <h3 className="font-semibold">Data</h3>
-      <Button disabled={shared} onClick={() => setOpen(true)}>
+      <Button disabled={shared || ledgerShared === null} onClick={() => setOpen(true)}>
         Start over…
       </Button>
       {shared && <p className="text-sm text-fg-2">{SHARED_RESET_MESSAGE}</p>}

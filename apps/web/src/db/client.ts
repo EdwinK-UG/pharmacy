@@ -37,6 +37,33 @@ export interface AppLedgerHandle {
   trustedKeys: readonly string[];
 }
 
+/** Uses the same SQLite schema and command bus as the real seed, with no files or OPFS handles. */
+export async function checkStartOverInMemory(
+  bus: CommandBus,
+  snapshot: StartOverSnapshot,
+  audit: Parameters<CommandBus['seedStartOver']>[1],
+): Promise<void> {
+  const worker = new Worker(new URL('../spikes/sqlite.worker.ts', import.meta.url), {
+    type: 'module',
+  });
+  const executor = new SqliteWasmWorkerExecutor(worker);
+  try {
+    await executor.open(':memory:');
+  } catch (err) {
+    worker.terminate();
+    throw err;
+  }
+  const scratch = createDawaDb<LedgerDatabase>(executor);
+  try {
+    await runLedgerMigrations(scratch, {
+      rebuild: async (db) => void (await rebuildProjections(db)),
+    });
+    await bus.checkStartOverSeed(scratch, snapshot, audit);
+  } finally {
+    await scratch.destroy();
+  }
+}
+
 const DEVICE_ID_STORAGE_KEY = 'dawa.deviceId';
 
 function getOrCreateDeviceId(): string {

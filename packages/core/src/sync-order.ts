@@ -24,7 +24,7 @@ import type { Op } from './ops.js';
  * The op envelope version this build writes and understands. A synced op with a higher version
  * comes from a newer app: it is not applied (the device is asked to update), never guessed at.
  */
-export const OP_SCHEMA_VERSION = 2;
+export const OP_SCHEMA_VERSION = 1;
 
 /** An op from a newer app (unknown type or envelope version): never applied with today's rules. */
 export class OpFromNewerAppError extends Error {

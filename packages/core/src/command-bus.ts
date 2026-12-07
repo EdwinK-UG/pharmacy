@@ -274,6 +274,16 @@ export class CommandBus {
     });
   }
 
+  /** Rehearse the exact seed with this till's identity and licence policy on a scratch database. */
+  async checkStartOverSeed(
+    scratch: Kysely<LedgerDatabase>,
+    snapshot: StartOverSnapshot,
+    audit: LedgerOpPayloadMap['ledger.started_over'],
+  ): Promise<void> {
+    const bus = await CommandBus.open(scratch, this.deviceId, this.licence);
+    await bus.seedStartOver(snapshot, audit);
+  }
+
   private async dispatchCommand<T extends LedgerOpType>(
     cmd: LedgerCommand<T>,
     ctx: CommandContext,

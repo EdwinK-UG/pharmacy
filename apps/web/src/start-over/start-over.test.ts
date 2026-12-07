@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { StartOverSnapshot } from '@dawa/core';
 import { canConfirmStartOver } from './confirmation.js';
 import {
+  clearOrphanStartOverSnapshot,
   stageStartOver,
   resumeStartOver,
   type StartOverDriver,
@@ -44,6 +45,7 @@ function harness() {
       file = null;
       return Promise.resolve();
     },
+    checkSeed: () => Promise.resolve(),
     digest: (text) => Promise.resolve(text),
     wipe: () => {
       ledger = '';
@@ -90,6 +92,30 @@ describe('start-over journal', () => {
       expect(driver.readNote()).toBeNull();
     },
   );
+
+  it('keeps the original ledger and writes no reset files when the dry run fails', async () => {
+    const { driver, ledger, file } = harness();
+    driver.checkSeed = () => Promise.reject(new Error('Invalid setup'));
+    await expect(stageStartOver(driver, 'keep', setup, meta)).rejects.toThrow(
+      'Could not restore the saved setup in a test ledger. No data was erased.',
+    );
+    expect(ledger()).toBe('old');
+    expect(file()).toBeNull();
+    expect(driver.readNote()).toBeNull();
+  });
+
+  it('removes an orphaned snapshot but keeps a snapshot with a pending start-over note', async () => {
+    const { driver, ledger, file } = harness();
+    await driver.writeSnapshot('setup with a credential hash');
+    await clearOrphanStartOverSnapshot(driver);
+    expect(file()).toBeNull();
+    expect(ledger()).toBe('old');
+
+    await stageStartOver(driver, 'keep', setup, meta);
+    await clearOrphanStartOverSnapshot(driver);
+    expect(file()).not.toBeNull();
+    expect(driver.readNote()?.step).toBe('wipe');
+  });
 
   it('refuses to erase when the saved setup cannot be verified', async () => {
     const { driver, ledger } = harness();

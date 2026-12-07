@@ -35,13 +35,42 @@ export interface StartOverSnapshot {
 
 type Db = Kysely<LedgerDatabase>;
 
+/** Refuse to reset a ledger whose device chain may already be on a relay. */
+export async function hasStartOverSyncHistory(db: Db, deviceId: string): Promise<boolean> {
+  const remote = await db
+    .selectFrom('ops')
+    .select('id')
+    .where('device_id', '!=', deviceId)
+    .limit(1)
+    .executeTakeFirst();
+  if (remote) return true;
+  const position = await db
+    .selectFrom('sync_state')
+    .select('device_id')
+    .limit(1)
+    .executeTakeFirst();
+  if (position) return true;
+  const transport = await db
+    .selectFrom('sync_local')
+    .select('key')
+    .where((eb) => eb.or([eb('key', 'like', 'transport.%'), eb('key', 'like', 'lan.hub.%')]))
+    .limit(1)
+    .executeTakeFirst();
+  return transport !== undefined;
+}
+
 /** Reconstruct commands from current projections, without carrying the old op log. */
 export async function buildStartOverSnapshot(
   db: Db,
+  deviceId: string,
   ownerId: string,
   mode: StartOverMode,
 ): Promise<StartOverSnapshot> {
   return db.transaction().execute(async (trx) => {
+    if (await hasStartOverSyncHistory(trx, deviceId))
+      throw new Error(
+        'This ledger has sync history. Starting over a shared pharmacy comes in a later update.',
+      );
     const owner = await trx
       .selectFrom('users')
       .select(['id', 'display_name'])

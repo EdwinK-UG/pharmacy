@@ -118,6 +118,9 @@ if (blocked) {
       }
       return;
     }
+    void import('./start-over/start-over.js')
+      .then(({ cleanStartOverOnStartup }) => cleanStartOverOnStartup())
+      .catch((err: unknown) => console.warn('[dawa] start-over snapshot cleanup:', err));
     if (incompleteJoin) {
       const { IncompleteJoinLink } = await import('./sync/JoinLinkScreens.js');
       createRoot(rootEl).render(
