@@ -103,6 +103,8 @@ interface Session {
 
 class MockRelay {
   sessions = new Map<string, Session>();
+  expiresAt: number | null = null;
+  failDisconnect = false;
   created: { body: string; proof: string | undefined } | null = null;
   /** Every request body the relay was sent, as text, to check it never sees plain content. */
   seenBodies: Buffer[] = [];
@@ -151,7 +153,7 @@ class MockRelay {
         sockets: [],
         seq: 0,
       });
-      return this.json(route, 200, { expiresAt: Date.now() + 12 * 3600_000 });
+      return this.json(route, 200, { expiresAt: this.expiresAt ?? Date.now() + 12 * 3600_000 });
     }
     const [, , , id, op] = url.pathname.split('/');
     const s = this.sessions.get(id ?? '');
@@ -210,6 +212,7 @@ class MockRelay {
       return this.json(route, 200, { removed: 1 });
     }
     if (op === 'disconnect' && isPc) {
+      if (this.failDisconnect) return this.json(route, 503, { error: { code: 'server' } });
       s.gone = true;
       s.items = [];
       for (const w of s.sockets) {
@@ -407,6 +410,49 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   expect(external).toEqual([]);
   expect(phoneExternal).toEqual([]);
   await phoneCtx.close();
+});
+
+test('phone scan QR and closure retry disappear at the local expiry deadline', async ({
+  page,
+  context,
+}) => {
+  const relay = new MockRelay();
+  await relay.attach(context);
+  await page.route('**/*', (route) => {
+    const url = route.request().url();
+    if (/^(http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/|data:|blob:)/.test(url))
+      return route.continue();
+    if (url.startsWith(READER)) return route.fallback();
+    return route.abort();
+  });
+  await openApp(page);
+  await page.clock.install();
+
+  async function setNextDeadline() {
+    relay.expiresAt = await page.evaluate(() => Date.now() + 15_000);
+  }
+
+  await setNextDeadline();
+  await page.getByTestId('pos-phone-link').click();
+  const qr = page.getByTestId('phone-link-qr');
+  const restart = page.getByTestId('phone-link-restart');
+  await expect(qr).toBeVisible();
+  await page.clock.fastForward(16_000);
+  await expect(qr).toHaveCount(0);
+  await expect(restart).toBeVisible();
+
+  await setNextDeadline();
+  await restart.click();
+  await expect(qr).toBeVisible();
+  relay.failDisconnect = true;
+  await page.getByTestId('phone-link-disconnect').click();
+  const retry = page.getByRole('button', { name: 'Retry ending link' });
+  await expect(retry).toBeVisible();
+  await expect(page.getByTestId('phone-link-end-pending')).toContainText('The link expires in');
+  await page.clock.fastForward(16_000);
+  await expect(retry).toHaveCount(0);
+  await expect(qr).toHaveCount(0);
+  await expect(restart).toBeVisible();
 });
 
 test('phone link: a link with no key, or one that was never opened, says to scan again', async ({

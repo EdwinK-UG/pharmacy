@@ -6,7 +6,9 @@ import { getPcLink, usePcLinkState } from './pc.js';
 
 function minutesLeft(expiresAt: number, now: number): string {
   const mins = Math.max(0, Math.ceil((expiresAt - now) / 60_000));
-  return mins >= 90 ? `${String(Math.round(mins / 60))} hours` : `${String(mins)} minutes`;
+  return mins >= 90
+    ? `${String(Math.round(mins / 60))} hours`
+    : `${String(mins)} minute${mins === 1 ? '' : 's'}`;
 }
 
 export function PhoneLinkPanel({ label, onClose }: { label: string; onClose: () => void }) {
@@ -21,10 +23,27 @@ export function PhoneLinkPanel({ label, onClose }: { label: string; onClose: () 
     const s = link.getState();
     if (s.status === 'idle' || s.status === 'ended' || s.status === 'error') void link.start();
   }, [link]);
+  const expiresAt = 'expiresAt' in state ? state.expiresAt : null;
   useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(t);
-  }, []);
+    if (expiresAt === null) return;
+    let timer = 0;
+    const update = () => {
+      window.clearTimeout(timer);
+      const current = Date.now();
+      setNow(current);
+      const remaining = expiresAt - current;
+      if (remaining > 0) timer = window.setTimeout(update, Math.min(30_000, remaining));
+    };
+    // Browsers can suspend timers in a background tab. Refresh on return as well as at the deadline.
+    document.addEventListener('visibilitychange', update);
+    window.addEventListener('focus', update);
+    update();
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', update);
+      window.removeEventListener('focus', update);
+    };
+  }, [expiresAt]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {

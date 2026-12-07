@@ -80,9 +80,14 @@ export function PhoneLinkApp() {
   const [typed, setTyped] = useState('');
   useServiceWorker(false);
 
-  const markEnded = useCallback(() => {
-    setConn({ s: 'ended' });
+  const stop = useCallback((status: 'ended' | 'full' | 'invalid') => {
+    setConn({ s: status });
     setMode('home');
+    setSent((items) =>
+      items.map((item) =>
+        item.state === 'sending' || item.state === 'sent' ? { ...item, state: 'failed' } : item,
+      ),
+    );
   }, []);
 
   // Join, then keep an eye on the link: the PC may disconnect it or it may expire.
@@ -130,15 +135,15 @@ export function PhoneLinkApp() {
           const acked = new Set(st.acked);
           setSent((prev) =>
             prev.map((x) =>
-              x.state === 'sent' && acked.has(x.id) ? { ...x, state: 'received' } : x,
+              x.state !== 'received' && acked.has(x.id) ? { ...x, state: 'received' } : x,
             ),
           );
         } catch (err) {
           if (!alive) return;
           if (err instanceof LinkRequestError) {
-            if (err.ended) return markEnded();
-            if (err.code === 'full') return setConn({ s: 'full' });
-            if (err.code === 'unauthorized') return setConn({ s: 'invalid' });
+            if (err.ended) return stop('ended');
+            if (err.code === 'full') return stop('full');
+            if (err.code === 'unauthorized') return stop('invalid');
           }
           reportUnavailable();
         }
@@ -170,15 +175,17 @@ export function PhoneLinkApp() {
       if (onVisible) document.removeEventListener('visibilitychange', onVisible);
       pokeRef.current = null;
     };
-  }, [addr, markEnded]);
+  }, [addr, stop]);
 
   const paired = conn.s === 'paired';
 
   const track = useCallback((id: string, label: string) => {
     setSent((prev) => [{ id, label, state: 'sending' as const }, ...prev].slice(0, 12));
   }, []);
-  const mark = useCallback((id: string, state: Sent['state']) => {
-    setSent((prev) => prev.map((x) => (x.id === id ? { ...x, state } : x)));
+  const mark = useCallback((id: string, state: 'sent' | 'failed') => {
+    setSent((prev) =>
+      prev.map((x) => (x.id === id && x.state === 'sending' ? { ...x, state } : x)),
+    );
   }, []);
 
   /** Sends one item, retrying a few times on a poor connection (the same id is ignored if repeated). */
@@ -202,7 +209,7 @@ export function PhoneLinkApp() {
         } catch (err) {
           if (err instanceof LinkRequestError && err.ended) {
             mark(id, 'failed');
-            markEnded();
+            stop('ended');
             return false;
           }
           if (err instanceof LinkRequestError && err.status === 429) {
@@ -222,7 +229,7 @@ export function PhoneLinkApp() {
       );
       return false;
     },
-    [track, mark, markEnded],
+    [track, mark, stop],
   );
 
   const onScan = useCallback(
