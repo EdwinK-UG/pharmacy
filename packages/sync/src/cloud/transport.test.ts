@@ -9,12 +9,18 @@ import {
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import { createDeviceProof, generateDeviceKeyPair, type LicenceDevice } from '@dawa/licensing';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SyncEngine } from '../engine.js';
 import type { ChainedSyncOp } from '../index.js';
 import { createLanTransport, lanOpRelay } from '../lan/transport.js';
 import { deriveSyncKeys, newSyncKey } from './crypto.js';
-import { SYNC_LICENCE_HEADER, fromB64u } from './protocol.js';
+import {
+  SYNC_LICENCE_HEADER,
+  SYNC_LIMITS,
+  fromB64u,
+  parseCursor,
+  type PullResponse,
+} from './protocol.js';
 import { FakeSyncServer, TEST_TENANT, chain } from './testkit.js';
 import {
   SyncBatchError,
@@ -66,6 +72,7 @@ async function client(
     removedBounds?: CloudInit['removedBounds'];
     transport?: CloudSyncTransport;
     hasHistoryBound?: CloudInit['hasHistoryBound'];
+    readHistoryErases?: CloudInit['readHistoryErases'];
     isScrubbed?: CloudInit['isScrubbed'];
     /** Sleeps resolve at once for the first N calls, then never (stops background loops). */
     sleepsAllowed?: number;
@@ -101,6 +108,7 @@ async function client(
     ...(over.formerDevices ? { formerDevices: over.formerDevices } : {}),
     ...(over.removedBounds ? { removedBounds: over.removedBounds } : {}),
     ...(over.hasHistoryBound ? { hasHistoryBound: over.hasHistoryBound } : {}),
+    ...(over.readHistoryErases ? { readHistoryErases: over.readHistoryErases } : {}),
     ...(over.isScrubbed ? { isScrubbed: over.isScrubbed } : {}),
     deviceId,
     signer: (purpose, bind) =>
@@ -127,6 +135,25 @@ const removedB = (lastHash: string) => ({
   removedAt: '2026-12-04T20:00:00Z',
 });
 const withoutB = { ...LICENCE, devices: [listed('till-A', devA.publicKeyHex)] };
+
+function watchPullOps(server: FakeSyncServer): () => number {
+  const fetch = server.fetch;
+  let delivered = 0;
+  server.fetch = async (request) => {
+    const response = await fetch(request);
+    if (response.ok && new URL(request.url).pathname.endsWith('/pull')) {
+      const { batches } = (await response.clone().json()) as PullResponse;
+      for (const batch of batches) {
+        const cursor = parseCursor(batch.cursor);
+        const stored = server.batches.find((b) => b.cursor === cursor?.n);
+        if (!stored) throw new Error('The fake relay did not store this batch');
+        delivered += stored.to - stored.f + 1;
+      }
+    }
+    return response;
+  };
+  return () => delivered;
+}
 
 async function pullAll(t: CloudSyncTransport, cursor: string | null) {
   const ops: ChainedSyncOp[] = [];
@@ -416,6 +443,13 @@ describe('cloud transport against an in-memory server', () => {
     'history known only from a removal bound over %s',
     (route) => {
       const now = Date.UTC(2026, 11, 4, 19);
+
+      function useRetryClock() {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(now);
+        return (minutes: number) => vi.setSystemTime(Date.now() + minutes * 60_000);
+      }
+
       async function readerRelay(
         server: FakeSyncServer,
         options: NonNullable<Parameters<typeof client>[2]>,
@@ -596,20 +630,36 @@ describe('cloud transport against an in-memory server', () => {
         }
       });
 
-      it('re-pulls held batches after a restart and applies the complete history once', async () => {
+      it('keeps the first delivery and the indexed proof across restart and retry rounds', async () => {
         const f = await setup();
+        const advance = useRetryClock();
         try {
+          const pulledOps = watchPullOps(f.server);
           const first = await f.reader();
           expect(await first.syncOnce()).toMatchObject({
             blocked: { reason: 'removed_history_incomplete' },
           });
           const requested = f.server.requests.length;
+          expect(pulledOps()).toBe(2);
+
           const restarted = await f.reader();
+          for (let round = 0; round < 3; round++) {
+            advance(1 / 4);
+            expect(await restarted.syncOnce()).toMatchObject({ inserted: 0 });
+          }
+          expect(pulledOps()).toBe(2);
+          expect(
+            f.server.requests.slice(requested).filter((r) => r.path.includes('/held?')),
+          ).toEqual([]);
+
           await f.complete();
+          advance(1 / 4);
           expect(await restarted.syncOnce()).toMatchObject({ inserted: 3 });
           expect(await restarted.syncOnce()).toMatchObject({ inserted: 0 });
           expect(await f.readOps()).toEqual([1, 2, 3]);
           expect((await restarted.position()).pullCursor).toBe(c(2));
+          // The withheld delivery page is read once when it is released.
+          expect(pulledOps()).toBe(5);
           const lookups = f.server.requests
             .slice(requested)
             .filter((r) => r.path.includes('/held?'));
@@ -617,6 +667,36 @@ describe('cloud transport against an in-memory server', () => {
             lookups.map((r) => new URL(r.path, 'https://sync.test').searchParams.get('seq')),
           ).toEqual(['3']);
         } finally {
+          vi.useRealTimers();
+          await f.db.destroy();
+        }
+      });
+
+      it('backs off incomplete indexed history up to one hour', async () => {
+        const f = await setup();
+        const advance = useRetryClock();
+        try {
+          const engine = await f.reader();
+          const heldRequests = () =>
+            f.server.requests.filter((r) => r.path.includes('/held?')).length;
+          expect(await engine.syncOnce()).toMatchObject({
+            blocked: { reason: 'removed_history_incomplete' },
+          });
+          expect(heldRequests()).toBe(2);
+          for (const minutes of [1, 2, 4, 8, 16, 32, 60, 60]) {
+            const before = heldRequests();
+            advance(minutes - 0.25);
+            await engine.syncOnce();
+            expect(heldRequests()).toBe(before);
+            advance(0.25);
+            expect(await engine.syncOnce()).toMatchObject({
+              blocked: { reason: 'removed_history_incomplete' },
+            });
+            expect(heldRequests()).toBe(before + 1);
+          }
+          expect(await f.readOps()).toEqual([]);
+        } finally {
+          vi.useRealTimers();
           await f.db.destroy();
         }
       });
@@ -672,6 +752,203 @@ describe('cloud transport against an in-memory server', () => {
           });
         },
       );
+
+      async function pinnedEraseFixture(
+        timing: 'before' | 'after',
+        mismatch?: 'hash' | 'previous link' | 'digest',
+      ) {
+        const [first, sample, last] = await history();
+        const patientId = 'pat-test';
+        const createdAt = new Date(now).toISOString();
+        const upsert = {
+          ...sample!,
+          type: 'patient.upserted',
+          payload: { patientId, createdAt, fields: { name: 'Test patient' } },
+        };
+        const original = { ...upsert, hash: await computeOpHash(upsert) };
+        const placeholder = { ...original, payload: scrubbedUpsertPayload(patientId, createdAt) };
+        const final = { ...last!, prevHash: original.hash };
+        const removed = [first!, placeholder, { ...final, hash: await computeOpHash(final) }];
+        const removedAt = Date.parse(removedB(removed[2]!.hash).removedAt);
+        const erasedAt = removedAt + (timing === 'before' ? -1_000 : 1_000);
+        const erase = {
+          ...(await history('till-C', 1))[0]!,
+          type: 'patient.erased' as const,
+          hlc: `${String(erasedAt)}-0000-till-C`,
+          payload: {
+            patientId,
+            erasedAt: new Date(erasedAt).toISOString(),
+            basis: 'patient_request' as const,
+            scrubbedOps: {
+              [original.id]:
+                mismatch === 'digest'
+                  ? 'a'.repeat(64)
+                  : await patientScrubDigest(patientId, createdAt),
+            },
+            scrubbedOpLinks: {
+              [original.id]: {
+                hash: mismatch === 'hash' ? 'a'.repeat(64) : original.hash,
+                prevHash: mismatch === 'previous link' ? 'a'.repeat(64) : original.prevHash,
+              },
+            },
+          },
+        };
+        return {
+          removed,
+          placeholder,
+          erase: { ...erase, hash: await computeOpHash(erase) },
+          bound: removedB(removed[2]!.hash),
+        };
+      }
+
+      it('uses a matching erase before removal from a listed device in the local ledger', async () => {
+        const server = new FakeSyncServer();
+        const f = await pinnedEraseFixture('before');
+        const writer = (
+          await client(server, 'till-B', { isScrubbed: (op) => op.id === f.placeholder.id })
+        ).t;
+        await writer.pushOnce(f.removed);
+        const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+        try {
+          await runLedgerMigrations(db);
+          const bus = await CommandBus.open(db, 'till-A', 'unenforced');
+          await bus.ingestRemoteOps([f.erase], now);
+          const relay = await readerRelay(server, {
+            licence: {
+              ...withoutB,
+              devices: [...withoutB.devices, listed('till-C', devC.publicKeyHex)],
+            },
+            removedBounds: [f.bound],
+            readHistoryErases: async () =>
+              (
+                await db
+                  .selectFrom('ops')
+                  .select(['device_id', 'payload'])
+                  .where('type', '=', 'patient.erased')
+                  .execute()
+              ).map((row) => ({
+                deviceId: row.device_id,
+                payload: JSON.parse(row.payload) as unknown,
+              })),
+          });
+          const engine = new SyncEngine(db, bus, 'till-A', relay, { now: () => now });
+          expect(await engine.syncOnce()).toMatchObject({ inserted: 3, blocked: null });
+          expect(await bus.pendingScrubs()).toEqual([]);
+        } finally {
+          await db.destroy();
+        }
+      });
+
+      it('uses a matching erase after removal in a later signed page without delivering it out of order', async () => {
+        const server = new FakeSyncServer();
+        server.pageBatches = 1;
+        const f = await pinnedEraseFixture('after');
+        const writer = (
+          await client(server, 'till-B', { isScrubbed: (op) => op.id === f.placeholder.id })
+        ).t;
+        await writer.pushOnce(f.removed);
+        await (await client(server, 'till-C')).t.pushOnce([f.erase]);
+        const relay = await readerRelay(server, {
+          licence: {
+            ...withoutB,
+            devices: [...withoutB.devices, listed('till-C', devC.publicKeyHex)],
+          },
+          removedBounds: [f.bound],
+        });
+        const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+        try {
+          await runLedgerMigrations(db);
+          const bus = await CommandBus.open(db, 'till-A', 'unenforced');
+          const pages: string[][] = [];
+          const engine = new SyncEngine(
+            db,
+            bus,
+            'till-A',
+            {
+              ...relay,
+              pull: async (...args) => {
+                const page = await relay.pull(...args);
+                pages.push(page.ops.map((op) => op.id));
+                return page;
+              },
+            },
+            { now: () => now },
+          );
+          expect(await engine.syncOnce()).toMatchObject({ inserted: 4, blocked: null });
+          expect(pages).toEqual([f.removed.map((op) => op.id), [f.erase.id]]);
+          expect(await bus.pendingScrubs()).toEqual([]);
+          expect((await engine.position()).pullCursor).toBe(c(2));
+        } finally {
+          await db.destroy();
+        }
+      });
+
+      it('does not use an erase whose later content does not verify to the signed batch end', async () => {
+        const server = new FakeSyncServer();
+        const f = await pinnedEraseFixture('after');
+        const writer = (
+          await client(server, 'till-B', { isScrubbed: (op) => op.id === f.placeholder.id })
+        ).t;
+        await writer.pushOnce(f.removed);
+        const [sample] = await chain('till-C', 2, 1, f.erase.hash);
+        // The returned batch contains a corrupt suffix after the erase.
+        const later = { ...sample!, payload: { productId: 'fixture', name: 'Changed' } };
+        await (await client(server, 'till-C')).t.pushOnce([f.erase, later]);
+        const relay = await readerRelay(server, {
+          licence: {
+            ...withoutB,
+            devices: [...withoutB.devices, listed('till-C', devC.publicKeyHex)],
+          },
+          removedBounds: [f.bound],
+        });
+        await expect(relay.pull(null, 30)).rejects.toMatchObject({
+          reason: { code: 'removed_history_unverifiable' },
+        });
+      });
+
+      it.each(['hash', 'previous link', 'digest'] as const)(
+        'refuses an erase with a non-matching %s',
+        async (mismatch) => {
+          const server = new FakeSyncServer();
+          const f = await pinnedEraseFixture('after', mismatch);
+          const writer = (
+            await client(server, 'till-B', {
+              isScrubbed: (op) => op.id === f.placeholder.id,
+            })
+          ).t;
+          await writer.pushOnce(f.removed);
+          await (await client(server, 'till-C')).t.pushOnce([f.erase]);
+          const relay = await readerRelay(server, {
+            licence: {
+              ...withoutB,
+              devices: [...withoutB.devices, listed('till-C', devC.publicKeyHex)],
+            },
+            removedBounds: [f.bound],
+          });
+          await expect(relay.pull(null, 30)).rejects.toMatchObject({
+            reason: { code: 'removed_history_unverifiable' },
+          });
+        },
+      );
+
+      it('refuses a matching erase signed by a device no longer listed', async () => {
+        const server = new FakeSyncServer();
+        const f = await pinnedEraseFixture('after');
+        const writer = (
+          await client(server, 'till-B', {
+            isScrubbed: (op) => op.id === f.placeholder.id,
+          })
+        ).t;
+        await writer.pushOnce(f.removed);
+        await (await client(server, 'till-C')).t.pushOnce([f.erase]);
+        const relay = await readerRelay(server, {
+          formerDevices: [listed('till-C', devC.publicKeyHex)],
+          removedBounds: [f.bound],
+        });
+        await expect(relay.pull(null, 30)).rejects.toMatchObject({
+          reason: { code: 'removed_history_unverifiable' },
+        });
+      });
 
       it('refuses a link-only placeholder even when its own contents hash to the supplied value', async () => {
         const server = new FakeSyncServer();
@@ -773,7 +1050,43 @@ describe('cloud transport against an in-memory server', () => {
         expect(server.requests.some((r) => r.path.includes('/held?'))).toBe(false);
       });
 
-      it('checks two removals separately and delivers independent changes past an incomplete history', async () => {
+      it('resets a parked delivery cursor when the indexed range is gone in a new relay epoch', async () => {
+        const advance = useRetryClock();
+        const server = new FakeSyncServer();
+        server.pageBatches = 1;
+        const state = memoryStateStore();
+        const removed = await history();
+        const active = await history('till-D', 2);
+        const live = (await client(server, 'till-D')).t;
+        await live.pushOnce(active.slice(0, 1));
+        await (await client(server, 'till-B')).t.pushOnce(removed.slice(0, 1));
+        const relay = await readerRelay(server, {
+          licence: {
+            ...withoutB,
+            devices: [...withoutB.devices, listed('till-D', devD.publicKeyHex)],
+          },
+          removedBounds: [removedB(removed[2]!.hash)],
+          state,
+        });
+        expect(await relay.pull(null, 30)).toMatchObject({ cursor: c(1), ops: active.slice(0, 1) });
+        expect(await relay.pull(c(1), 30)).toMatchObject({
+          checkpoint: c(1),
+          ops: [],
+          historyIssue: { reason: 'removed_history_incomplete' },
+        });
+        const epoch = 'f'.repeat(16);
+        server.wipe(epoch);
+        await live.pushOnce(active);
+        advance(1);
+        expect(await relay.pull(c(1), 30)).toMatchObject({
+          reset: true,
+          cursor: `${epoch}:1`,
+          ops: active,
+        });
+      });
+
+      it('checks two removals separately and holds later changes in relay order', async () => {
+        const advance = useRetryClock();
         const server = new FakeSyncServer();
         server.pageBatches = 2;
         const b = await history();
@@ -791,6 +1104,7 @@ describe('cloud transport against an in-memory server', () => {
         try {
           await runLedgerMigrations(db);
           const relay = await readerRelay(server, {
+            state: memoryStateStore(),
             licence: {
               ...withoutB,
               devices: [...withoutB.devices, listed('till-D', devD.publicKeyHex)],
@@ -808,14 +1122,16 @@ describe('cloud transport against an in-memory server', () => {
             { now: () => now },
           );
           expect(await engine.syncOnce()).toMatchObject({
-            inserted: 5,
+            inserted: 0,
             blocked: { reason: 'removed_history_incomplete', deviceId: 'till-B' },
           });
           expect((await engine.position()).pullCursor).toBeNull();
           await writerB.pushOnce(b.slice(1));
-          expect(await engine.syncOnce()).toMatchObject({ inserted: 3, blocked: null });
+          advance(1);
+          expect(await engine.syncOnce()).toMatchObject({ inserted: 8, blocked: null });
           expect((await engine.position()).pullCursor).toBe(c(6));
         } finally {
+          vi.useRealTimers();
           await db.destroy();
         }
       });
@@ -842,7 +1158,8 @@ describe('cloud transport against an in-memory server', () => {
         expect(page.checkpoint).toBeUndefined();
       });
 
-      it('delivers a dependent change in relay order once the removed chain is verified', async () => {
+      it('holds a stock receipt until its removed-device product can be delivered first', async () => {
+        const advance = useRetryClock();
         const server = new FakeSyncServer();
         server.pageBatches = 2;
         const ops = await history();
@@ -878,8 +1195,8 @@ describe('cloud transport against an in-memory server', () => {
             },
           );
           await (await client(server, 'till-D')).t.pushOnce([dependent]);
-          await writer.pushOnce(ops.slice(1));
           const relay = await readerRelay(server, {
+            state: memoryStateStore(),
             licence: {
               ...withoutB,
               devices: [...withoutB.devices, listed('till-D', devD.publicKeyHex)],
@@ -893,12 +1210,85 @@ describe('cloud transport against an in-memory server', () => {
             relay,
             { now: () => now + 1_000 },
           );
+          expect(await engine.syncOnce()).toMatchObject({
+            inserted: 0,
+            blocked: { reason: 'removed_history_incomplete' },
+          });
+          expect(await receiver.selectFrom('products').select('id').execute()).toEqual([]);
+          expect(await receiver.selectFrom('batches').select('id').execute()).toEqual([]);
+          expect(await receiver.selectFrom('ops').select('id').execute()).toEqual([]);
+          await writer.pushOnce(ops.slice(1));
+          advance(1);
           expect(await engine.syncOnce()).toMatchObject({ inserted: 4, blocked: null });
+          expect(
+            await receiver
+              .selectFrom('products')
+              .select('id')
+              .where('id', '=', 'p-till-B-1')
+              .execute(),
+          ).toEqual([{ id: 'p-till-B-1' }]);
           expect(await receiver.selectFrom('batches').select('id').execute()).toEqual([
             { id: 'received' },
           ]);
         } finally {
+          vi.useRealTimers();
           await Promise.all([author.destroy(), receiver.destroy()]);
+        }
+      });
+
+      it('lets a busy history pass the old cap and gives a clear finding at the new cap', async () => {
+        const server = new FakeSyncServer();
+        const ops = await chain('till-B', 1, 1);
+        await (await client(server, 'till-B')).t.pushOnce(ops);
+        const bound = removedB('f'.repeat(64));
+        const busy = await readerRelay(server, { removedBounds: [{ ...bound, lastSeq: 100_001 }] });
+        expect(await busy.pull(null, 30)).toMatchObject({
+          ops: [],
+          historyIssue: { reason: 'removed_history_incomplete' },
+        });
+        const excessive = await readerRelay(server, {
+          removedBounds: [{ ...bound, lastSeq: 5_000_001 }],
+        });
+        expect(await excessive.pull(null, 30)).toMatchObject({
+          ops: [],
+          historyIssue: {
+            reason: 'removed_history_limit',
+            message: expect.stringMatching(/limit/i),
+          },
+        });
+      });
+
+      it('stores the proof in bounded hash ranges across batches', async () => {
+        const advance = useRetryClock();
+        try {
+          const server = new FakeSyncServer();
+          server.pageBatches = 1;
+          const state = memoryStateStore();
+          const ops = await chain('till-B', 1, 600);
+          const writer = (await client(server, 'till-B')).t;
+          await writer.pushOnce(ops.slice(0, 300));
+          const options = { removedBounds: [{ ...removedB(ops[599]!.hash), lastSeq: 600 }], state };
+          const relay = await readerRelay(server, options);
+          expect(await relay.pull(null, 500)).toMatchObject({
+            ops: [],
+            historyIssue: { reason: 'removed_history_incomplete' },
+          });
+          await writer.pushOnce(ops.slice(300));
+          advance(1);
+
+          const restarted = await readerRelay(server, options);
+          expect(await restarted.pull(null, 500)).toMatchObject({
+            ops: ops.slice(0, 300),
+            cursor: c(1),
+            more: true,
+          });
+          const ranges = [...state.data.entries()]
+            .filter(([key]) => key.startsWith('removed-history:') && key.includes(':range:'))
+            .map(([, value]) => value.split(','));
+          expect(ranges.flat()).toEqual(ops.map((op) => op.hash));
+          expect(ranges.every((hashes) => hashes.length <= 500)).toBe(true);
+        } finally {
+          vi.useRealTimers();
         }
       });
 
@@ -913,9 +1303,7 @@ describe('cloud transport against an in-memory server', () => {
         const relay = await readerRelay(server, options);
         expect(await relay.pull(null, 30)).toMatchObject({
           ops: [],
-          checkpoint: '0',
-          more: true,
-          historyIssue: { reason: 'removed_history_limit' },
+          historyIssue: { reason: 'removed_history_checking' },
         });
         const n = server.requests.length;
         const restarted = await readerRelay(server, options);
@@ -932,26 +1320,49 @@ describe('cloud transport against an in-memory server', () => {
     },
   );
 
-  it('refuses an own overlap whose returned batch content does not match the hash', async () => {
-    const server = new FakeSyncServer();
-    const ops = await chain('till-A', 1, 3);
-    const stored = ops.map((op) => ({ ...op }));
-    stored[0]!.payload = { name: 'Other fixture content' };
-    await (await client(server, 'till-A')).t.pushOnce(stored);
-    const { t } = await client(server, 'till-A');
-    expect(await t.pushOnce(ops.slice(0, 1))).toMatchObject({ conflict: 'fork' });
-  });
+  it.each(['intact', 'erased'] as const)(
+    'accepts an own %s resend across forty stored batches using one lookup',
+    async (variant) => {
+      const server = new FakeSyncServer();
+      const ops = await chain('till-A', 1, 40);
+      if (variant === 'erased') {
+        const anchor = ops[29]!;
+        const createdAt = '2026-12-01T08:00:00.000Z';
+        const original = {
+          ...anchor,
+          type: 'patient.upserted',
+          payload: { patientId: 'pat-test', createdAt, fields: { name: 'Test patient' } },
+        };
+        const hash = await computeOpHash(original);
+        ops[29] = { ...original, payload: scrubbedUpsertPayload('pat-test', createdAt), hash };
+        ops.splice(30, 10, ...(await chain('till-A', 31, 10, hash)));
+      }
+      const opts = { isScrubbed: (op: ChainedSyncOp) => variant === 'erased' && op.seq === 30 };
+      const writer = (await client(server, 'till-A', opts)).t;
+      for (const op of ops) {
+        expect(await writer.pushOnce([op])).toEqual({ acceptedSeq: op.seq });
+      }
+      const restarted = (await client(server, 'till-A', opts)).t;
+      const n = server.requests.length;
+      expect(await restarted.pushOnce(ops.slice(0, 30))).toEqual({ acceptedSeq: 40 });
+      expect(server.requests.slice(n).filter((r) => r.path.includes('/held?'))).toEqual([
+        { method: 'GET', path: '/v1/sync/held?seq=30', device: 'till-A' },
+      ]);
+      expect(server.batches).toHaveLength(40);
+    },
+  );
 
-  it('checks the earlier batches before accepting an own overlap', async () => {
+  it('reports the general pull-page limit independently of removed history', async () => {
     const server = new FakeSyncServer();
-    const ops = await chain('till-A', 1, 3);
-    const writer = (await client(server, 'till-A')).t;
-    await writer.pushOnce([
-      { ...ops[0]!, payload: { name: 'Earlier test fixture content' } } as ChainedSyncOp,
-    ]);
-    await writer.pushOnce(ops.slice(1));
-    const { t } = await client(server, 'till-A');
-    expect(await t.pushOnce(ops.slice(0, 2))).toMatchObject({ conflict: 'fork' });
+    server.pageBatches = SYNC_LIMITS.pullPageBatches + 1;
+    const ops = await chain('till-B', 1, server.pageBatches);
+    const writer = (await client(server, 'till-B')).t;
+    for (const op of ops) await writer.pushOnce([op]);
+    const reader = (await client(server, 'till-A')).t;
+    await expect(reader.pullPage(null)).rejects.toMatchObject({
+      reason: { code: 'pull_page_limit' },
+      before: '0',
+    });
   });
 
   it('ignores signed beacons from a device no longer on the licence', async () => {

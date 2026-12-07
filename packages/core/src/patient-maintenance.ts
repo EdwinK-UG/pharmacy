@@ -2,6 +2,7 @@ import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import type { CommandBus, CommandContext } from './command-bus.js';
 import { exportMetadata, type ExportMetadata } from './data-export.js';
+import type { Op } from './ops.js';
 import { patientRef } from './patients.js';
 import {
   loadPatientContacts,
@@ -12,6 +13,7 @@ import {
 } from './patient-queries.js';
 import { openPatientPrescriptions, type StoredPrescription } from './prescription-queries.js';
 import { SYSTEM_PRINCIPAL_ID } from './permissions.js';
+import { rowToOp } from './projections.js';
 
 type Db = Kysely<LedgerDatabase>;
 
@@ -48,6 +50,24 @@ export async function readErasedPatientIds(db: Db): Promise<string[]> {
     .execute();
   for (const r of rows) ids.add(r.id);
   return [...ids].sort();
+}
+
+/** Read only erases that pinned the named op. Sync checks the witness against its current licence. */
+export async function readPatientScrubWitnesses(
+  db: Db,
+  opId: string,
+): Promise<Op<'patient.erased'>[]> {
+  const rows = await db
+    .selectFrom('ops')
+    .selectAll()
+    .where('type', '=', 'patient.erased')
+    .where(
+      sql<boolean>`EXISTS (
+      SELECT 1 FROM json_each(ops.payload, '$.scrubbedOpLinks') WHERE key = ${opId}
+    )`,
+    )
+    .execute();
+  return rows.map((row) => rowToOp(row) as Op<'patient.erased'>);
 }
 
 /**

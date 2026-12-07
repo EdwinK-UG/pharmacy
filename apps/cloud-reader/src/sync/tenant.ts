@@ -447,6 +447,7 @@ export class TenantSync {
       }
       return reply(200, {
         batch: await core.heldBatch(target ?? device, Number(seq), target !== null),
+        ...(target === null ? {} : { head: await core.head(now) }),
       });
     }
     if (op === 'wait' && request.method === 'GET') {

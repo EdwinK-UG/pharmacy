@@ -160,6 +160,13 @@ describe('sync status words', () => {
     expect(unsyncableDeviceId('dev-web-local')).toMatch(/cannot sync/);
     expect(unsyncableDeviceId('dev-web-k3x9a2b1')).toBeNull();
   });
+
+  it('shows a removed-device history check as progress', () => {
+    const message = 'Still checking the removed device’s history.';
+    expect(
+      describeSyncStatus({ ...base, block: { reason: 'removed_history_checking', message } }, 0),
+    ).toEqual({ tone: 'low', label: message });
+  });
 });
 
 async function ledger(deviceId: string) {
@@ -442,6 +449,39 @@ describe('deferred replay at idle moments', () => {
 });
 
 describe('removal bound (ADR-026)', () => {
+  it.each([
+    ['pull_page_limit', 'A sync page exceeded its size limit. Contact DawaTill.'],
+    [
+      'removed_history_limit',
+      'A removed device’s history exceeded its verification limit. Contact DawaTill.',
+    ],
+  ])('reports %s as its own finding', async (code, message) => {
+    const pc = await ledger('dev-web-pc000001');
+    const error = Object.assign(new Error('Local test error'), {
+      name: 'SyncBatchError',
+      reason: { code },
+    });
+    const sync = new SyncService({
+      ...pc,
+      deviceId: 'dev-web-pc000001',
+      relay: {
+        relayId: 'cloud:test',
+        kind: 'cloud',
+        push: () => Promise.resolve({ acceptedSeq: 0 }),
+        pull: () => Promise.reject(error),
+      },
+      manual: true,
+    });
+    try {
+      sync.start();
+      await sync.run();
+      expect(getSyncStatus().block).toEqual({ reason: code, message });
+    } finally {
+      sync.stop();
+      await pc.db.destroy();
+    }
+  });
+
   it('publishes the incomplete-history finding while the normal pull continues', async () => {
     const pc = await ledger('dev-web-pc000001');
     const historyIssue = {

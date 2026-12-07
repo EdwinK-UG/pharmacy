@@ -231,18 +231,19 @@ GB-s a day against the free plan's 13,000 for the whole account.
   server's mark `high` and **`highHash`**, the hash of the device's op at `high`. After an overlap
   (e.g. the reply to 1–3 was lost and the engine re-sends 1–6) the transport compares its own op at
   `high` with `highHash`, locally, in one step however long the history; the chain commits to
-  earlier ops whose content hashes verify. When the re-send stops below `high`, the transport
-  uses `GET held?seq=` to verify its own batches back from the overlap to genesis. A link-only
-  batch or a prefix that exceeds the lookup cap cannot establish a match.
+  earlier ops whose content hashes verify. When the re-send stops below `high`, one indexed
+  `GET held?seq=` lookup compares the same op's id, hash and previous link with the local
+  ledger. This check works across long histories and across erasure because it identifies an
+  op the sending till already holds.
   Same chain: it continues from `high + 1` and delivers the rest. Different chain:
   `conflict: 'fork'`, even when the relay's mark is above what was sent.
 - **Nothing of an op is stored outside the ledger.** The `SyncTransport.push` path keeps unsent ops in
   memory only (offline: retried with exponential backoff and jitter, to 30 s per step, then in the
   background); after a restart the app pushes again from the ledger, and `readOwnOps` lets the
-  transport refill a gap the server reports. The `SyncStateStore` holds only the server's high mark for
-  this device and the pull cursor (both keyed by `relayId`); the cursor is saved only by
-  `commitCursor`, after the engine applied the page, so a crash pulls the page again. The engine path
-  stores neither.
+  transport refill a gap the server reports. The transport stores its high mark and confirms
+  delivery only after the caller applies the page. When the engine manages sync, it commits its
+  delivery cursor with the ingested ops. Removed history also uses local checkpoint rows for
+  hashes, verified erase evidence, and any paused delivery cursor.
 - A batch that does not open or verify stops the pull with `SyncBatchError` naming its cursor; the
   cursor is not advanced past it. The engine decides what to tell the owner.
 
@@ -595,13 +596,24 @@ local network hub's records and the mark (in the desktop app also the native led
 start and never leaves a half-joined device. The browser then waits for the pharmacy's code; the
 join takes a seat as usual (activation request, or the test licence on a TEST build). A device
 that joins after a removal never installed a revision listing the removed device: its key comes
-from the current revision's `removed` entry. Cloud and LAN verify the removed chain through
-the relay's per-device range index, retaining hashes until the recomputed hash at `lastSeq`
-matches `lastHash`. Verification is bounded and resumes from its saved checkpoint. Normal pull
-pages verify each of that device's ops against the retained hashes. An incomplete history pins
-the cursor at the first omitted batch while other devices continue to sync. A ledger already
-holding the exact signed bound keeps the per-batch removal check. Erased placeholders cannot
-prove the content hash with the current erasure voucher format. A till with no users and a sync
+from the current revision's `removed` entry. Cloud and LAN read the removed chain through the
+per-device range index. They recompute original content hashes and save bounded rows of hashes
+until the chain reaches the signed sequence and hash. A ledger already holding the exact signed
+bound keeps its per-batch checks. When it needs proof, the normal delivery cursor stops before
+the held page, including changes from other devices. The verifier can look ahead for erasure
+evidence without applying the later pages. Separate checkpoints keep both passes from starting
+over after an interruption. A missing range retries after a minute, then doubles up to an hour.
+The checking pass handles at most 16 indexed or evidence pages or 20 seconds at a time, and
+allows up to 5,000,000 ops for each removed device. The next round continues from the saved
+position. The ordinary pull page keeps its own size limit.
+
+A new `patient.erased` record pins the original hash and previous link alongside the
+placeholder digest. A placeholder is accepted in a removed chain only when a device listed on
+the current licence has an erase with this exact tuple and patient. An erase in the local ledger
+can vouch. An erase found while looking ahead must also be connected by recomputed content
+hashes to its author's signed batch endpoint. Legacy erases lack the original links and cannot
+vouch in this check. The checkpoint stores hashes and cursors outside the ledger, including a
+digest for evidence the device has verified. A till with no users and a sync
 key for its installed licence waits for users even if it is the only device listed.
 The Devices list shows a device as synced only once its signed head beacon holds another device's
 ops (its first round brought the pharmacy's data); until then "waiting for its first sync", and

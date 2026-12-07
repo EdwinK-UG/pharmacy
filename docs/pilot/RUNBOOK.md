@@ -1159,6 +1159,23 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
    it from there. Opened in Safari, the iPhone deletes its data after 7 days without use,
    including sales not sent yet. Devices & sync shows this warning.
 
+**If catch-up waits on a removed device**
+
+- **Still checking the removed device's history** means the app is verifying saved history.
+  Keep it online. It resumes its check after interruption and applies changes in order, so a stock
+  receipt waits for its product. If the relay lacks part of the history, sync retries at increasing
+  intervals up to one hour. Use the relay that has the pharmacy's earlier history and keep a
+  device with that history available.
+- **A removed device's history contains an erased record whose original hash cannot be checked.**
+  Keep the existing tills and their backups. Ask DawaTill support to check whether a currently
+  licensed till holds the matching erase record and whether the intended relay received it.
+- **A removed device's history exceeded its verification limit.** Record the affected till ID
+  and the message from **Devices & sync**. Contact DawaTill to check the signed removal bound
+  and the amount of history it covers.
+- **A sync page exceeded its size limit.** Record whether the till was using the cloud or
+  local network and the time of the failure. Contact DawaTill to check the size of the page
+  returned by that relay. Keep the ledger in place while support checks it.
+
 **Every day:**
 - The dot in the header says **Synced 10 s ago**, or **Offline, 12 changes waiting** when there is
   no data bundle. Selling never waits for the internet.

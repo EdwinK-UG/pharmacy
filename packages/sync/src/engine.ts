@@ -35,6 +35,8 @@ export type SyncBlockReason =
   /** An op from a newer app version (unknown type or envelope version): update this device. */
   | 'update_app'
   | 'removed_history_incomplete'
+  | 'removed_history_checking'
+  | 'pull_page_limit'
   | 'removed_history_limit'
   | 'removed_history_unverifiable'
   /** An op of another pharmacy reached this ledger: never applied. */
@@ -365,13 +367,14 @@ export class SyncEngine {
     if (
       pulled &&
       pulled.reason !== 'removed_history_incomplete' &&
+      pulled.reason !== 'removed_history_checking' &&
       pulled.reason !== 'removed_history_limit'
     )
       return pulled;
     // Everything the relay holds is here: a scrubbed patient op that no erase vouches for by now
     // was emptied by someone without an erase (ADR-024 section 6, ADR-025 §2).
     const unvouched = (await this.bus.pendingScrubs())[0];
-    if (unvouched) {
+    if (unvouched && !pulled) {
       return {
         reason: 'chain',
         message:

@@ -1047,6 +1047,11 @@ export class LanHub {
     }
     const device = target ?? who.deviceId;
     const meta = await this.meta();
+    const reply = (batch: PulledBatch | null) =>
+      json(200, {
+        batch,
+        ...(target === null ? {} : { head: formatCursor(meta.epoch, meta.head) }),
+      });
     const rows = await this.opts.store.list<RangeRow>({
       prefix: rangePrefix(meta.epoch, device),
       end: rangeKey(meta.epoch, device, seq + 1),
@@ -1054,14 +1059,14 @@ export class LanHub {
       limit: 1,
     });
     const range = [...rows.values()][0];
-    if (!range || range.to < seq || range.cursor > meta.head) return json(200, { batch: null });
+    if (!range || range.to < seq || range.cursor > meta.head) return reply(null);
     const row = await this.opts.store.get<BatchRow>(batchKey(meta.epoch, range.cursor));
-    if (!row) return json(200, { batch: null });
+    if (!row) return reply(null);
     if (target !== null) {
       const scrubbed = new Set(row.sc ?? []);
       const erased = await this.erasedRecord();
       if (erasedIn(erased, device, row.f, row.to).some((sq) => !scrubbed.has(sq))) {
-        return json(200, { batch: null });
+        return reply(null);
       }
     }
     const batch: PulledBatch = {
@@ -1069,7 +1074,7 @@ export class LanHub {
       device: row.d,
       data: row.data,
     };
-    return json(200, { batch });
+    return reply(batch);
   }
 
   async heads(): Promise<HeadsResponse> {

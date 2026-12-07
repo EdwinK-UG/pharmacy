@@ -17,6 +17,7 @@ import { Banner, Button } from '../ui/components.js';
 import { getRelayFactory, licenceIncludesSync } from './relay.js';
 import { setJoiningActivity } from './activity.js';
 import { refreshContested } from './contested.js';
+import { isHistoryProgress } from './history-status.js';
 import { phoneLinkBase, PRODUCTION_APP_ORIGIN, STAGING_APP_ORIGIN } from '../phone-link/mode.js';
 import { isTauriRuntime } from '../pwa.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
@@ -60,7 +61,9 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const [problem, setProblem] = useState<string | null>(null);
   const sync = useSyncStatus();
   const lan = useLanStatus();
-  const catchUpProblem = sync.block?.message ?? problem ?? lan.problem;
+  const checkingHistory = isHistoryProgress(sync.block);
+  const catchUpProblem = (checkingHistory ? null : sync.block?.message) ?? problem ?? lan.problem;
+  const catchUpProgress = (checkingHistory ? sync.block?.message : null) ?? lan.historyProgress;
 
   useEffect(() => {
     let cancelled = false;
@@ -289,13 +292,14 @@ export function SyncProvider({ children }: { children: ReactNode }) {
               : `${String(sync.received)} changes received so far…`}
           </p>
         )}
-        {nothingYet && !catchUpProblem && (
+        {nothingYet && !catchUpProblem && !catchUpProgress && (
           <Banner tone="low" data-testid="join-nothing-yet">
             Nothing has arrived from the pharmacy yet. Make sure another of its devices is online
             with DawaTill open. This device keeps trying.
           </Banner>
         )}
         {catchUpProblem && <Banner tone="expired">{catchUpProblem}</Banner>}
+        {!catchUpProblem && catchUpProgress && <Banner tone="brand">{catchUpProgress}</Banner>}
         <div className="flex gap-2">
           <Button variant="secondary" onClick={() => void getSyncService()?.run()}>
             Try again now

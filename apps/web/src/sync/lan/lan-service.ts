@@ -10,7 +10,7 @@
  * gets this device's global notices read-only and no `onNotices`, and every refusal or batch it
  * will not take is a line under the "Local network" status, never a sync block.
  */
-import { isScrubPlaceholder, type CommandBus } from '@dawa/core';
+import { isScrubPlaceholder, readPatientScrubWitnesses, type CommandBus } from '@dawa/core';
 import {
   createDeviceProof,
   type Licence,
@@ -52,9 +52,9 @@ import {
 } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
 import { getDeviceKeys } from '../../licence/device.js';
-import { savedRemovalNotices } from '../remove-device.js';
-import { readTransportState, writeTransportState } from '../remove-device.js';
+import { readTransportState, savedRemovalNotices, writeTransportState } from '../remove-device.js';
 import { hasRemovedHistoryBound } from '../heads.js';
+import { historyFindingMessage, isHistoryProgress } from '../history-status.js';
 import type { LiveRelay } from '../service.js';
 import { desktopHub, type DesktopHub, type HubInfo } from './desktop-hub.js';
 import { LAN_MOVED, checkNetwork, holdPageAwake, nextPaint } from './hub-guard.js';
@@ -87,6 +87,8 @@ export interface LanStatus {
   addrs: string[];
   /** A short line for the owner (a refused code, a refusal on the LAN). Never a sync block. */
   problem: string | null;
+  /** A removed device's history still being checked on this relay. */
+  historyProgress: string | null;
   /**
    * Hub: Windows Firewall and the hub (ADR-027 §2a). `asking`: Windows is asking the owner now;
    * `failed`: the rule could not be added; `blocked`: a rule blocks this program; `wait`: "Try
@@ -105,6 +107,7 @@ export const LAN_OFF: LanStatus = {
   link: null,
   addrs: [],
   problem: null,
+  historyProgress: null,
   firewall: null,
 };
 
@@ -187,11 +190,7 @@ export function lanRoundFailure(err: unknown): { offline: boolean; problem: stri
       problem:
         err.reason.code === 'beyond_removal'
           ? LAN_REMOVAL_NOT_TAKEN
-          : err.reason.code === 'removed_history_unverifiable'
-            ? 'A removed device’s history contains an erased record whose original hash cannot be checked. Contact DawaTill.'
-            : err.reason.code === 'removed_history_limit'
-              ? 'A sync page exceeded its size limit. Contact DawaTill.'
-              : LAN_BAD_BATCH,
+          : (historyFindingMessage(err.reason.code) ?? LAN_BAD_BATCH),
     };
   }
   if (err instanceof SyncHttpError) {
@@ -487,6 +486,7 @@ export class LanSyncService {
       formerDevices: ctx.formerDevices,
       removedBounds: ctx.licence.removed ?? [],
       hasHistoryBound: (device, seq, hash) => hasRemovedHistoryBound(ctx.db, device, seq, hash),
+      readHistoryErases: (opId) => readPatientScrubWitnesses(ctx.db, opId),
       readOwnOps: (afterSeq, limit) => readOwnOps(ctx.db, ctx.deviceId, afterSeq, limit),
       isScrubbed: (op) => op.type === 'patient.upserted' && isScrubPlaceholder(op.payload),
     });
@@ -700,7 +700,11 @@ export class LanSyncService {
       if (report.inserted > 0) this.ctx.onRemoteChanges();
       if (report.blocked) {
         // Said under the LAN status only: the cloud's status and its blocks are untouched.
-        this.publish({ connected: false, problem: report.blocked.message });
+        this.publish(
+          isHistoryProgress(report.blocked)
+            ? { problem: null, historyProgress: report.blocked.message }
+            : { connected: false, problem: report.blocked.message, historyProgress: null },
+        );
         return;
       }
       const fork = await this.headsDisagree();
@@ -708,10 +712,15 @@ export class LanSyncService {
         connected: !fork,
         lastSyncedAt: this.now(),
         problem: fork ? LAN_FORK : this.hub && (await this.hub.isStopped()) ? LAN_FULL : null,
+        historyProgress: null,
       });
     } catch (err) {
       const f = lanRoundFailure(err);
-      this.publish({ connected: this.status.mode === 'hub', problem: f.problem });
+      this.publish({
+        connected: this.status.mode === 'hub',
+        problem: f.problem,
+        historyProgress: null,
+      });
     } finally {
       await this.installServedLicence();
       // Whatever the round did (failed, blocked, threw): the hub's upkeep runs (M-1).

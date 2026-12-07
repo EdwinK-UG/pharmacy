@@ -15,6 +15,7 @@ import { isTauriRuntime } from '../pwa.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { Banner, Button, Modal } from '../ui/components.js';
 import { LocalNetworkCard } from './lan/LocalNetworkCard.js';
+import { isHistoryProgress } from './history-status.js';
 import { licenceIncludesSync } from './relay.js';
 import { canChangeSyncKey, seatCodeText } from './remove-device.js';
 import { ChangeKeyModal, RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
@@ -201,7 +202,9 @@ export function DevicesView() {
         <p className="text-sm" data-testid="sync-status-text">
           {d.label}
         </p>
-        {sync.block && <Banner tone="expired">{sync.block.message}</Banner>}
+        {sync.block && !isHistoryProgress(sync.block) && (
+          <Banner tone="expired">{sync.block.message}</Banner>
+        )}
         {sync.keyChangeWarning && (
           <Banner tone="expired" data-testid="key-change-warning">
             {sync.keyChangeWarning}

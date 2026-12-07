@@ -40,6 +40,7 @@ export function LocalNetworkCard() {
           {s.problem}
         </Banner>
       )}
+      {!s.problem && s.historyProgress && <Banner tone="brand">{s.historyProgress}</Banner>}
       {s.firewall === 'asking' && (
         <p className="text-sm text-fg-2" data-testid="lan-firewall-asking">
           So that phones can reach this computer on any network, Windows will now ask &ldquo;Do you

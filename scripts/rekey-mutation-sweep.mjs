@@ -28,6 +28,8 @@ const SERVICE = 'apps/web/src/sync/service.ts';
 const SYNC_KEY = 'apps/web/src/sync/sync-key.ts';
 const NOTICE = 'packages/licensing/src/removal-notice.ts';
 const JOIN_GUARD = 'apps/web/src/sync/join-guard.ts';
+const CLOUD_RELAY = 'apps/web/src/sync/cloud-relay.ts';
+const WEB_HEADS = 'apps/web/src/sync/heads.ts';
 
 /**
  * [name, file, exact text, replacement]. Left out as equivalent (no behaviour changes, so no test
@@ -653,43 +655,58 @@ const JOIN_MUTATIONS = [
   [
     'pull: recompute contents while proving removed history',
     TRANSPORT,
-    'const invalid = await this.checkHistoryContents(opened.ops);',
-    'const invalid = null;',
+    'const issue = await this.checkHistoryContents(opened, held, persist, budget);',
+    'const issue = null;',
   ],
   [
     'pull: recompute contents in the delivery pass',
     TRANSPORT,
-    'const invalid = await this.checkHistoryContents(batch.ops);',
-    'const invalid = null;',
+    'const issue = await this.checkHistoryContents(batch, held, persist, budget, true);',
+    'const issue = null;',
   ],
   [
     'pull: match delivery pages to the indexed proof',
     TRANSPORT,
-    'if (batch.ops.some((op) => proof.hashes[op.seq - 1] !== op.hash)) {',
+    'if (!(await proof.matches(batch.ops))) {',
     'if (false) {',
   ],
   [
-    'pull: refuse link-only erased records',
+    'erase: require a matching verified witness for a placeholder',
     TRANSPORT,
-    "if (op.type === 'patient.upserted' && isScrubPlaceholder(op.payload)) {",
+    'if (!(await this.hasHistoryErase(target))) {',
     'if (false) {',
   ],
   [
-    'push: verify the returned overlap batch contents',
+    'erase: keep the previous link in the verified witness',
     TRANSPORT,
-    '(await this.checkHistoryContents(opened.ops))',
-    'null',
+    'canonicalJson([id, patientId, digest, hash, prevHash])',
+    'canonicalJson([id, patientId, digest, hash])',
   ],
   [
-    'push: check the earlier indexed batches for own overlaps',
+    'erase: require the local witness author to be listed',
     TRANSPORT,
-    'if (first.seq === 1) return first.prevHash === GENESIS_HASH;',
-    'return true;',
+    'if (!this.listedAuthor(deviceId)) continue;',
+    '',
+  ],
+  [
+    'erase: only trust evidence connected to the signed endpoint',
+    TRANSPORT,
+    `            batch.scrubbed.has(op.id) ||
+            (op.type === 'patient.upserted' && isScrubPlaceholder(op.payload)) ||
+            (await computeOpHash(op)) !== hash`,
+    '            false',
+  ],
+  ['push: compare the own overlap to the stored hash', TRANSPORT, 'held.hash === op.hash &&', ''],
+  [
+    'push: an own overlap does not depend on the length of the prefix',
+    TRANSPORT,
+    'held !== undefined &&',
+    'op.seq <= HISTORY_PAGES_PER_PULL && held !== undefined &&',
   ],
   [
     'pull: verify the link between indexed batches',
     TRANSPORT,
-    'first.prevHash !== (hashes[seq - 2] ?? GENESIS_HASH)',
+    'first.prevHash !== position.hash',
     'false',
   ],
   [
@@ -701,20 +718,47 @@ const JOIN_MUTATIONS = [
   [
     'pull: keep verified prefix hashes across restarts',
     TRANSPORT,
-    "await this.opts.state.set(storeKey, hashes.join(','));",
+    `      await state.append(
+        position,
+        opened.ops.map((op) => op.hash),
+      );`,
     '',
+  ],
+  [
+    'pull: wait before retrying incomplete history',
+    TRANSPORT,
+    'if (position.retry && this.now() < position.retry.at) {',
+    'if (false) {',
+  ],
+  [
+    'pull: reuse the held delivery position across starts',
+    TRANSPORT,
+    'if (held?.after === after) {',
+    'if (false) {',
   ],
   [
     'pull: report a removed device that supplied no history',
     TRANSPORT,
-    'if (keepGoing && !page.more && !historyIssue && this.r.hasHistoryBound) {',
+    'if (keepGoing && !page.more && this.r.hasHistoryBound) {',
     'if (false) {',
   ],
   [
-    'pull: keep syncing when removed history is incomplete',
-    ENGINE,
-    'if (page.historyIssue) {',
-    'if (page.historyIssue) return page.historyIssue;\n      if (page.historyIssue) {',
+    'pull: hold later changes behind the first unverified batch',
+    TRANSPORT,
+    'if (keepGoing) return stop(proof, page.head);',
+    'if (keepGoing) return { ...page, historyIssue: proof };',
+  ],
+  [
+    'web: the exact signed bound can already be in the ledger',
+    WEB_HEADS,
+    'return row?.hash === hash;',
+    'return false;',
+  ],
+  [
+    'web: keep removed history state across starts',
+    CLOUD_RELAY,
+    " || key.startsWith('removed-history:')",
+    '',
   ],
   [
     'owner setup: scope the sync key to the installed licence',
@@ -726,8 +770,8 @@ const JOIN_MUTATIONS = [
   [
     'pull: hold history known only from a removal until its signed bound',
     TRANSPORT,
-    'if (options.onlyOwn || bounds.size === 0) return page;',
-    'return page;',
+    'if (options.onlyOwn || bounds.size === 0) {',
+    'if (true) {',
   ],
   [
     'pull: apply verified removal history in one transaction',
@@ -738,8 +782,8 @@ const JOIN_MUTATIONS = [
   [
     'pull: accept an exact signed bound already in the ledger',
     TRANSPORT,
-    'if (bound && !(await this.r.hasHistoryBound?.(batch.device, bound.lastSeq, bound.lastHash))) {',
-    'if (bound) {',
+    '!(await this.r.hasHistoryBound?.(batch.device, bound.lastSeq, bound.lastHash))',
+    'true',
   ],
   [
     'paste: apply the scanned link’s different-pharmacy check',
@@ -816,10 +860,12 @@ const joinTestsPass = (file) =>
     run(process.execPath, [vitest, 'run', 'src/cloud/transport.test.ts'], 'packages/sync')) &&
   ((file !== SYNC_KEY && file !== ENGINE) ||
     run(process.execPath, [vitest, 'run', 'src/sync/sync.test.ts'], 'apps/web')) &&
+  ((file !== CLOUD_RELAY && file !== WEB_HEADS) ||
+    run(process.execPath, [vitest, 'run', 'src/sync/cloud-relay.test.ts'], 'apps/web')) &&
   (file !== JOIN_GUARD ||
     run(process.execPath, [vitest, 'run', 'src/sync/join-guard.test.ts'], 'apps/web'));
 
-if (!testsPass() || ![TRANSPORT, ENGINE, SYNC_KEY, JOIN_GUARD].every(joinTestsPass)) {
+if (!testsPass() || ![TRANSPORT, ENGINE, SYNC_KEY, JOIN_GUARD, CLOUD_RELAY].every(joinTestsPass)) {
   console.error('The sweep tests fail before any mutation: fix them first.');
   process.exit(2);
 }
@@ -837,9 +883,11 @@ for (const mutation of [...JOIN_MUTATIONS, ...MUTATIONS]) {
   try {
     const pkg = file.startsWith('packages/') ? file.split('/')[1] : null;
     // A package the relay uses through its dist is rebuilt (a build error is a catch too).
-    const rebuilt =
-      pkg === null ? true : build(pkg) && (pkg === 'licensing' ? build('sync') : true);
     const join = JOIN_MUTATIONS.includes(mutation);
+    const rebuilt =
+      pkg === null ||
+      (join && file === TRANSPORT) ||
+      (build(pkg) && (pkg === 'licensing' ? build('sync') : true));
     const killed = join ? rebuilt && !joinTestsPass(file) : !rebuilt || !testsPass(file);
     if (killed) caught += 1;
     else survived.push(name);

@@ -3,7 +3,7 @@
  * end-to-end encrypted with the pharmacy's sync key. Registered at start-up; `SyncProvider` uses it
  * once a licence with cloud sync and the sync key are on this device.
  */
-import { isScrubPlaceholder } from '@dawa/core';
+import { isScrubPlaceholder, readPatientScrubWitnesses } from '@dawa/core';
 import {
   createDeviceProof,
   deviceKeyAgreement,
@@ -144,9 +144,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
   const kept = (key: string) => key === KEY_REMOVALS_STATE || key.startsWith('removed-history:');
   const transport = createCloudTransport({
     baseUrl: relayBaseUrl(),
-    // The engine keeps the cursor and the pushed position in the ledger. Only the removals the
-    // current sync key's handoff carried are kept here across app starts (a removal it carried
-    // needs no second key change, #131).
+    // Keep removed-history checkpoints and the current key's removal handoff across starts.
     state: {
       get: (key) => (kept(key) ? readTransportState(db, key) : memory.get(key)),
       set: (key, value) =>
@@ -173,6 +171,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // the same on every till (ADR-026).
     removedBounds: ctx.licence.removed ?? [],
     hasHistoryBound: (device, seq, hash) => hasRemovedHistoryBound(db, device, seq, hash),
+    readHistoryErases: (opId) => readPatientScrubWitnesses(db, opId),
     readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
     // An erased patient's upsert is stored as its placeholder (ADR-024): batches list it as
     // scrubbed, so the relay takes it in place of the original it recorded as erased.

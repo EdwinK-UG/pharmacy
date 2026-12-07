@@ -145,6 +145,7 @@ export class FakeSyncServer {
       const target = url.searchParams.get('device') ?? device;
       const b = this.batches.find((x) => x.d === target && x.f <= seq && seq <= x.to);
       return this.json(200, {
+        ...(url.searchParams.has('device') ? { head: this.c(this.batches.length) } : {}),
         batch: b ? { cursor: this.c(b.cursor), device: b.d, data: toB64u(b.bytes) } : null,
       });
     }
