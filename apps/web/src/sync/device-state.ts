@@ -10,6 +10,20 @@
  */
 export type DeviceSyncState = 'synced' | 'waiting' | 'not_synced' | 'unknown';
 
+export function deviceStatusText(
+  state: DeviceSyncState,
+  currentDevice: boolean,
+  removed: boolean,
+  lastSeenMs: number | null,
+): string {
+  if (removed) return 'Removed. Its seat is freed automatically.';
+  if (!currentDevice && (state === 'waiting' || state === 'not_synced'))
+    return 'Added, waiting for its first sync';
+  return lastSeenMs
+    ? `Last change ${new Date(lastSeenMs).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' })}`
+    : 'No changes received yet';
+}
+
 /** After this long without a first sync, the list says the device has not synced yet. */
 export const FIRST_SYNC_GRACE_MS = 30 * 60_000;
 

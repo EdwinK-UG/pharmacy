@@ -18,6 +18,7 @@ import { getRelayFactory, licenceIncludesSync } from './relay.js';
 import { setJoiningActivity } from './activity.js';
 import { refreshContested } from './contested.js';
 import { isHistoryProgress } from './history-status.js';
+import { countJoinChanges, joinRoundComplete } from './join-progress.js';
 import { phoneLinkBase, PRODUCTION_APP_ORIGIN, STAGING_APP_ORIGIN } from '../phone-link/mode.js';
 import { isTauriRuntime } from '../pwa.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
@@ -209,16 +210,28 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   // are here. A round that brought nothing (the other devices not uploaded yet, an empty or refused
   // history) must not end it: with no users the app would offer to set up a second owner.
   const [nothingYet, setNothingYet] = useState(false);
+  const [received, setReceived] = useState<number | null>(null);
+  const roundComplete = joinRoundComplete(sync, lan);
   useEffect(() => {
-    if (
-      !joining ||
-      sync.state !== 'idle' ||
-      sync.lastSyncedAt === null ||
-      sync.block ||
-      sync.replayPending
-    ) {
-      return;
-    }
+    if (!joining) return;
+    let cancelled = false;
+    const read = () => {
+      void (async () => {
+        const { db, deviceId } = await getAppLedger();
+        const count = await countJoinChanges(db, deviceId);
+        if (!cancelled) setReceived((previous) => Math.max(previous ?? 0, count));
+      })().catch(() => undefined);
+    };
+    read();
+    const off = onRemoteChanges(read);
+    return () => {
+      cancelled = true;
+      off();
+    };
+  }, [joining, sync.received]);
+
+  useEffect(() => {
+    if (!joining || !roundComplete) return;
     let cancelled = false;
     void (async () => {
       const handle = await getAppLedger();
@@ -234,7 +247,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [joining, sync.state, sync.lastSyncedAt, sync.block, sync.replayPending]);
+  }, [joining, roundComplete, sync.lastSyncedAt, lan.lastSyncedAt]);
 
   if (!joining) {
     return (
@@ -287,9 +300,11 @@ export function SyncProvider({ children }: { children: ReactNode }) {
           <Banner tone="brand">Starting&hellip;</Banner>
         ) : (
           <p className="text-sm text-fg-2" data-testid="join-progress" role="status">
-            {sync.offline
+            {sync.offline && !lan.connected
               ? 'No internet. It continues when this device is online.'
-              : `${String(sync.received)} changes received so far…`}
+              : received === null
+                ? 'Checking saved progress…'
+                : `${String(received)} changes received so far…`}
           </p>
         )}
         {nothingYet && !catchUpProblem && !catchUpProgress && (

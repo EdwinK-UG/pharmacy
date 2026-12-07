@@ -31,6 +31,7 @@ const NOTICE = 'packages/licensing/src/removal-notice.ts';
 const JOIN_GUARD = 'apps/web/src/sync/join-guard.ts';
 const CLOUD_RELAY = 'apps/web/src/sync/cloud-relay.ts';
 const WEB_HEADS = 'apps/web/src/sync/heads.ts';
+const JOIN_PROGRESS = 'apps/web/src/sync/join-progress.ts';
 
 /**
  * [name, file, exact text, replacement]. Left out as equivalent (no behaviour changes, so no test
@@ -782,10 +783,28 @@ const JOIN_MUTATIONS = [
     'if (false) {',
   ],
   [
-    'pull: report a removed device that supplied no history',
+    'pull: finish when the relay supplied no removed history',
     TRANSPORT,
-    'if (keepGoing && !page.more && this.r.hasHistoryBound) {',
-    'if (false) {',
+    '      return { ...page, ...(atomic ? { atomic: true as const } : {}) };',
+    `      if (keepGoing && !page.more && this.r.hasHistoryBound) {
+        for (const bound of this.r.historyBounds.values()) {
+          if (bound.lastSeq === 0 || await this.r.hasHistoryBound(bound.deviceId, bound.lastSeq, bound.lastHash)) continue;
+          return { ...page, historyIssue: this.incompleteHistory(bound.deviceId) };
+        }
+      }
+      return { ...page, ...(atomic ? { atomic: true as const } : {}) };`,
+  ],
+  [
+    'web: count only changes received from other devices during join',
+    JOIN_PROGRESS,
+    "    .where('device_id', '!=', deviceId)\n",
+    '',
+  ],
+  [
+    'web: finish joining after a clean LAN round',
+    JOIN_PROGRESS,
+    '(lan.connected && lan.lastSyncedAt !== null && !lan.problem && !lan.historyProgress)',
+    'false',
   ],
   [
     'pull: hold later changes behind the first unverified batch',
@@ -903,7 +922,7 @@ const testsPass = (file = '') => {
 const joinTestsPass = (file) =>
   (![TRANSPORT, HISTORY_STATE, ENGINE].includes(file) ||
     run(process.execPath, [vitest, 'run', 'src/cloud/transport.test.ts'], 'packages/sync')) &&
-  ((file !== SYNC_KEY && file !== ENGINE) ||
+  (![SYNC_KEY, ENGINE, JOIN_PROGRESS].includes(file) ||
     run(process.execPath, [vitest, 'run', 'src/sync/sync.test.ts'], 'apps/web')) &&
   ((file !== CLOUD_RELAY && file !== WEB_HEADS) ||
     run(process.execPath, [vitest, 'run', 'src/sync/cloud-relay.test.ts'], 'apps/web')) &&

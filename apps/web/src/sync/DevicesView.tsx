@@ -17,7 +17,7 @@ import { Banner, Button, Modal } from '../ui/components.js';
 import { LocalNetworkCard } from './lan/LocalNetworkCard.js';
 import { isHistoryProgress } from './history-status.js';
 import { licenceIncludesSync } from './relay.js';
-import { canChangeSyncKey, seatCodeText } from './remove-device.js';
+import { canChangeSyncKey } from './remove-device.js';
 import { ChangeKeyModal, RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
 import { CancelRemovalModal } from './RemovalRequestBanner.js';
 import { describeSyncStatus, getSyncService, useSyncStatus } from './service.js';
@@ -30,7 +30,7 @@ import {
   type SyncSecret,
 } from './sync-key.js';
 import { actorId } from '../auth/session.js';
-import { deviceSyncState, type DeviceSyncState } from './device-state.js';
+import { deviceStatusText, deviceSyncState, type DeviceSyncState } from './device-state.js';
 
 interface DeviceRow {
   deviceId: string;
@@ -315,14 +315,16 @@ export function DevicesView() {
                 {r.deviceId}
                 {r.deviceId === deviceId ? ' (this device)' : ''}
               </span>
-              <span className="text-xs text-fg-3" data-testid={`device-state-${r.deviceId}`}>
-                {r.deviceId !== deviceId && r.syncState === 'waiting'
-                  ? 'Added, waiting for its first sync'
-                  : r.deviceId !== deviceId && r.syncState === 'not_synced'
-                    ? 'Added, but it has not synced yet. Open DawaTill on it while it is online.'
-                    : r.lastSeenMs
-                      ? `Last change ${new Date(r.lastSeenMs).toLocaleString('en-GB', { timeZone: 'Africa/Kampala' })}`
-                      : 'No changes received yet'}
+              <span
+                className="text-xs text-fg-3"
+                data-testid={`device-${removedHere.has(r.deviceId) ? 'removed' : 'state'}-${r.deviceId}`}
+              >
+                {deviceStatusText(
+                  r.syncState,
+                  r.deviceId === deviceId,
+                  removedHere.has(r.deviceId),
+                  r.lastSeenMs,
+                )}
               </span>
               {(() => {
                 const req = sync.removalRequests.find(
@@ -342,7 +344,7 @@ export function DevicesView() {
                   </span>
                 ) : null;
               })()}
-              {sync.removalProblems[r.deviceId] && (
+              {!removedHere.has(r.deviceId) && sync.removalProblems[r.deviceId] && (
                 <span
                   className="w-full text-xs text-st-expired-ink"
                   data-testid={`removal-problem-${r.deviceId}`}
@@ -350,19 +352,7 @@ export function DevicesView() {
                   Could not remove it: {sync.removalProblems[r.deviceId]}
                 </span>
               )}
-              {removedHere.has(r.deviceId) ? (
-                <span
-                  className="w-full text-xs text-fg-2"
-                  data-testid={`device-removed-${r.deviceId}`}
-                >
-                  {(() => {
-                    const n = removedHere.get(r.deviceId);
-                    return __DAWA_TEST_MODE__ || !n
-                      ? 'Removed: it can no longer sync. DawaTill will free its seat.'
-                      : `Removed: it can no longer sync. ${seatCodeText(n)}`;
-                  })()}
-                </span>
-              ) : (
+              {!removedHere.has(r.deviceId) &&
                 isOwner &&
                 licence &&
                 r.deviceId !== deviceId &&
@@ -376,8 +366,7 @@ export function DevicesView() {
                   >
                     Remove this device
                   </Button>
-                )
-              )}
+                )}
             </li>
           ))}
         </ul>

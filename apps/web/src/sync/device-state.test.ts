@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FIRST_SYNC_GRACE_MS, deviceSyncState } from './device-state.js';
+import { FIRST_SYNC_GRACE_MS, deviceStatusText, deviceSyncState } from './device-state.js';
 
 const PC_AT = '2026-12-06T08:00:00.000Z';
 const PHONE_AT = '2026-12-06T18:00:00.000Z';
@@ -52,4 +52,14 @@ describe("the Devices list shows whether a device really got the pharmacy's data
   it('beacons that could not be read claim nothing', () => {
     expect(phone(null, phoneMs + 10 * FIRST_SYNC_GRACE_MS)).toBe('unknown');
   });
+
+  it.each(['waiting', 'not_synced'] as const)(
+    'shows one status for a device marked %s',
+    (state) => {
+      expect(deviceStatusText(state, false, false, null)).toBe('Added, waiting for its first sync');
+      expect(deviceStatusText(state, false, true, null)).toBe(
+        'Removed. Its seat is freed automatically.',
+      );
+    },
+  );
 });
