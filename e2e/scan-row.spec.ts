@@ -91,26 +91,30 @@ test('Sell: a keyboard-mode barcode scanner adds a line with the search field un
   const camera = page.getByTestId('scan-camera-btn');
   await camera.focus();
   await expect(camera).toBeFocused();
-  await page.evaluate((code) => {
+  const enterWasCancelled = await page.evaluate((code) => {
     // Deliver the burst in one browser task so runner scheduling cannot mimic a slow scanner.
-    for (const key of [...code, 'Enter']) {
-      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    const focused = document.activeElement;
+    if (!focused) throw new Error('The scanner needs a focused element');
+    for (const key of code) {
+      focused.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
     }
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    return !focused.dispatchEvent(enter);
   }, PANADOL_CODE);
 
+  expect(enterWasCancelled).toBe(true);
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
   await expect(page.getByRole('dialog', { name: 'Scan with camera' })).toHaveCount(0);
 });
 
-test('Sell: when the row is narrow (a 1100px window, two columns) the words drop and the icons stay, with names', async ({
-  page,
-}) => {
+test('Sell: a 1100px window keeps both scan choices named on one line', async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 800 });
   await openApp(page);
   const camera = page.getByTestId('scan-camera-btn');
   const phone = page.getByTestId('pos-phone-link');
   await expect(camera).toBeVisible();
-  expect(((await camera.innerText()) ?? '').trim()).toBe('');
+  await expect(camera).toHaveText('This camera');
+  await expect(phone).toHaveText('Other phone');
   await expect(camera).toHaveAttribute('aria-label', 'Scan with this device’s camera');
   await expect(phone).toHaveAttribute('aria-label', 'Scan with another phone');
   const [f, c, p] = await Promise.all([

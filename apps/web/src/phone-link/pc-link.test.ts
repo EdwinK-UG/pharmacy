@@ -35,6 +35,8 @@ function fakeRelay() {
     items: [] as LinkPcItem[],
     acked: [] as string[],
     disconnected: false,
+    disconnectFailure: null as 'offline' | 'server' | null,
+    disconnects: 0,
     gone: false,
     seq: 0,
     fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -64,6 +66,9 @@ function fakeRelay() {
         return json(200, { removed: ids.length });
       }
       if (url.endsWith('/disconnect')) {
+        r.disconnects += 1;
+        if (r.disconnectFailure === 'offline') throw new TypeError('Offline');
+        if (r.disconnectFailure === 'server') return json(503, { error: { code: 'server' } });
         r.disconnected = true;
         return json(200, { ok: true });
       }
@@ -309,8 +314,9 @@ describe('the socket', () => {
     const ws = sockets[0]!;
     ws.open();
     expect(JSON.parse(ws.sent[0]!)).toMatchObject({ op: 'auth', after: 0 });
-    ws.say({ op: 'ready', phones: 1, expiresAt: EXPIRES });
-    expect(link.getState()).toMatchObject({ status: 'active', transport: 'ws', phones: 1 });
+    expect(link.getState()).toMatchObject({ status: 'active', phones: null });
+    ws.say({ op: 'ready', phones: 0, expiresAt: EXPIRES });
+    expect(link.getState()).toMatchObject({ status: 'active', transport: 'ws', phones: 0 });
     const id = await relay.push(sessionId, key, { kind: 'barcode', text: 'LIVE' });
     ws.say({ op: 'item', ...relay.items[0]! });
     await until(() => got.length === 1);
@@ -344,7 +350,57 @@ describe('disconnect and resume', () => {
     await link.disconnect();
     expect(relay.disconnected).toBe(true);
     expect(store.size).toBe(0);
-    expect(link.getState()).toEqual({ status: 'idle' });
+    expect(link.getState()).toEqual({ status: 'ended', reason: 'The phone scan link has ended.' });
+  });
+
+  it.each(['offline', 'server'] as const)(
+    'stops receiving and restores only the pending end after a %s failure',
+    async (failure) => {
+      const first = setup();
+      await first.link.start();
+      first.relay.disconnectFailure = failure;
+
+      const attempt = first.link.disconnect();
+      expect(first.link.getState()).toEqual({ status: 'ending', expiresAt: EXPIRES });
+      await attempt;
+      expect(first.link.getState()).toEqual({ status: 'end-pending', expiresAt: EXPIRES });
+      expect(first.relay.disconnected).toBe(false);
+      expect(JSON.parse(first.store.get('dawa-phone-link-v1')!)).not.toHaveProperty('key');
+
+      const second = setup({
+        storage: {
+          getItem: (k) => first.store.get(k) ?? null,
+          setItem: (k, v) => void first.store.set(k, v),
+          removeItem: (k) => void first.store.delete(k),
+        },
+      });
+      second.link.resume();
+      expect(second.link.getState()).toEqual({ status: 'end-pending', expiresAt: EXPIRES });
+      expect(second.relay.disconnects).toBe(0);
+      await second.link.disconnect();
+      expect(second.relay.disconnected).toBe(true);
+      expect(second.link.getState()).toEqual({
+        status: 'ended',
+        reason: 'The phone scan link has ended.',
+      });
+      expect(first.store.size).toBe(0);
+    },
+  );
+
+  it('does not retry ending a link past its expiry', async () => {
+    let time = NOW;
+    const { relay, link, store } = setup({ now: () => time });
+    await link.start();
+    relay.disconnectFailure = 'offline';
+    await link.disconnect();
+    time = EXPIRES + 1;
+    await link.disconnect();
+    expect(relay.disconnects).toBe(1);
+    expect(link.getState()).toEqual({
+      status: 'ended',
+      reason: 'The phone scan link has expired.',
+    });
+    expect(store.size).toBe(0);
   });
 
   it('a reloaded page carries on with the same session (same address, same key)', async () => {

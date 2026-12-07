@@ -46,9 +46,10 @@ entitlement is needed and nothing is counted against the free reading allowance.
 12 sessions an hour.
 
 The PC also chooses a secret **PC token**; only its SHA-256 is sent. A session lives **12 hours** or
-until **End phone scan link**. The panel counts phones that paired during the session. This count
-persists if the phone goes offline. Setting up another device for pharmacy records uses
-**Devices & sync**.
+until **End phone scan link**. The computer stops receiving scans at once and asks the relay to close
+the link. If it cannot confirm closure, the panel lets the user retry until the link expires. The
+panel displays the last reported pairing count, which can include an offline phone. Setting up
+another device for pharmacy records uses **Devices & sync**.
 
 **Joining proves the phone has the key.** The session id is not a secret (it is in the address's query
 string, so it reaches the app's host logs, browser history and relay URLs). So a phone joins with a

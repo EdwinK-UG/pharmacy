@@ -28,7 +28,7 @@ import { relayBaseUrl } from './relay-url.js';
 
 type Conn =
   | { s: 'connecting' }
-  | { s: 'connected'; pharmacy: string | null }
+  | { s: 'paired'; pharmacy: string | null; retrying: boolean }
   | { s: 'invalid' }
   | { s: 'ended' }
   | { s: 'full' }
@@ -107,6 +107,13 @@ export function PhoneLinkApp() {
       });
       clientRef.current = client;
       let joined = false;
+      const reportUnavailable = () => {
+        setConn((prev) => {
+          if (prev.s === 'ended') return prev;
+          if (prev.s === 'paired') return { ...prev, retrying: true };
+          return joined ? { s: 'paired', pharmacy: null, retrying: true } : { s: 'offline' };
+        });
+      };
       const poll = async () => {
         timer = 0;
         if (!alive) return;
@@ -117,7 +124,9 @@ export function PhoneLinkApp() {
           }
           const st = await client.status();
           if (!alive) return;
-          setConn({ s: 'connected', pharmacy: st.pharmacy });
+          setConn((prev) =>
+            prev.s === 'ended' ? prev : { s: 'paired', pharmacy: st.pharmacy, retrying: false },
+          );
           const acked = new Set(st.acked);
           setSent((prev) =>
             prev.map((x) =>
@@ -130,9 +139,8 @@ export function PhoneLinkApp() {
             if (err.ended) return markEnded();
             if (err.code === 'full') return setConn({ s: 'full' });
             if (err.code === 'unauthorized') return setConn({ s: 'invalid' });
-            if (err.code === 'network')
-              setConn((c) => (c.s === 'connected' ? c : { s: 'offline' }));
           }
+          reportUnavailable();
         }
         schedule();
       };
@@ -164,7 +172,7 @@ export function PhoneLinkApp() {
     };
   }, [addr, markEnded]);
 
-  const connected = conn.s === 'connected';
+  const paired = conn.s === 'paired';
 
   const track = useCallback((id: string, label: string) => {
     setSent((prev) => [{ id, label, state: 'sending' as const }, ...prev].slice(0, 12));
@@ -187,6 +195,7 @@ export function PhoneLinkApp() {
       for (let attempt = 0; attempt < 4; attempt++) {
         try {
           await client.send({ ...header, id }, photo);
+          setConn((prev) => (prev.s === 'paired' ? { ...prev, retrying: false } : prev));
           mark(id, 'sent');
           pokeRef.current?.();
           return true;
@@ -201,11 +210,16 @@ export function PhoneLinkApp() {
             mark(id, 'failed');
             return false;
           }
+          if (err instanceof LinkRequestError && (err.code === 'network' || err.status >= 500)) {
+            setConn((prev) => (prev.s === 'paired' ? { ...prev, retrying: true } : prev));
+          }
           await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
         }
       }
       mark(id, 'failed');
-      setProblem('Could not send. Check this phone has a connection and try again.');
+      setProblem(
+        'Could not confirm delivery. Check your connection and the till before sending again.',
+      );
       return false;
     },
     [track, mark, markEnded],
@@ -277,35 +291,34 @@ export function PhoneLinkApp() {
     x === 'sending'
       ? 'Sending…'
       : x === 'sent'
-        ? 'Sent'
+        ? 'Waiting for till confirmation'
         : x === 'received'
           ? 'Received by PC ✓'
-          : 'Not sent';
+          : 'Delivery not confirmed';
 
   return (
     <main className="mx-auto max-w-xl space-y-4 px-4 py-4" data-testid="phone-link">
       <header className="space-y-1">
         <h1 className="text-xl font-bold">DawaTill · Phone link</h1>
-        {connected ? (
+        {paired ? (
           <p className="text-sm text-fg-2" data-testid="link-connected">
-            Connected to {conn.pharmacy ?? 'your pharmacy computer'}
+            {conn.pharmacy ? `Paired for scans with ${conn.pharmacy}` : 'Paired for scans'}
           </p>
         ) : (
           <p className="text-sm text-fg-3">
-            This phone is only a camera for your pharmacy computer. It holds no stock, sales or
-            prices.
+            Use your phone to send barcodes and photos to the till.
           </p>
         )}
       </header>
 
       {conn.s === 'connecting' && (
         <Banner tone="brand" data-testid="link-connecting">
-          Connecting to the computer…
+          Pairing this phone for scans…
         </Banner>
       )}
-      {conn.s === 'offline' && (
+      {(conn.s === 'offline' || (paired && conn.retrying)) && (
         <Banner tone="low" data-testid="link-offline">
-          No connection. This phone will keep trying.
+          This phone cannot reach the scan service. It will check again.
         </Banner>
       )}
       {conn.s === 'invalid' && (
@@ -346,7 +359,7 @@ export function PhoneLinkApp() {
         }}
       />
 
-      {connected && mode === 'home' && (
+      {paired && mode === 'home' && (
         <GlassPanel className="space-y-3 p-4" data-testid="link-home">
           <Button
             size="lg"
@@ -389,7 +402,7 @@ export function PhoneLinkApp() {
         </GlassPanel>
       )}
 
-      {connected && (mode === 'invoice' || mode === 'pack') && (
+      {paired && (mode === 'invoice' || mode === 'pack') && (
         <GlassPanel className="space-y-3 p-4" data-testid="link-capture">
           <h2 className="text-lg font-semibold">
             {mode === 'invoice' ? 'Invoice pages' : 'Pack label'}
@@ -464,13 +477,13 @@ export function PhoneLinkApp() {
         </GlassPanel>
       )}
 
-      {connected && mode === 'scan' && (
+      {paired && mode === 'scan' && (
         <GlassPanel className="space-y-3 p-4" data-testid="link-scan">
           <LinkScanner onScan={onScan} />
           <p className="text-sm text-fg-2" data-testid="link-scan-count">
             {count === 0
               ? 'Point at a barcode. Each one is sent as soon as it is read.'
-              : `${String(count)} sent`}
+              : `${String(count)} barcode${count === 1 ? '' : 's'} captured`}
           </p>
           <form
             className="flex gap-2"

@@ -278,7 +278,7 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   });
 
   // ---- PC: open Receive and get a QR code for sending an invoice photo ------------------------
-  await openApp(page);
+  const licence = await openApp(page);
   await page.evaluate(async () => {
     if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
     const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
@@ -323,7 +323,7 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   // The session id and key are taken out of the visible address once the page has read them.
   await expect.poll(() => phone.url()).toMatch(/\/\?link=start$/);
   await expect(phone.getByTestId('link-connected')).toHaveText(
-    'Connected to Titanium Family Medicare',
+    `Paired for scans with ${licence.tenant.tradingName}`,
     { timeout: 20_000 },
   );
   // No licence screen, no sign-in, nothing of the till on the phone.

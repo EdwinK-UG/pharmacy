@@ -13,7 +13,6 @@ export function PhoneLinkPanel({ label, onClose }: { label: string; onClose: () 
   const state = usePcLinkState();
   const link = getPcLink();
   const [now, setNow] = useState(() => Date.now());
-  const [ending, setEnding] = useState(false);
 
   // Opening the panel gets a link going: carry on with this tab's, or open a new one.
   useEffect(() => {
@@ -38,7 +37,8 @@ export function PhoneLinkPanel({ label, onClose }: { label: string; onClose: () 
   }, [onClose]);
 
   const active = state.status === 'active' && state.expiresAt > now;
-  const endedManually = state.status === 'idle' && ending;
+  const pendingEnd = state.status === 'ending' || state.status === 'end-pending';
+  const expired = (state.status === 'active' || pendingEnd) && state.expiresAt <= now;
   const url = active ? state.url : null;
   const qr = useMemo(() => (url ? renderSVG(url, { ecc: 'M', border: 2 }) : null), [url]);
 
@@ -52,7 +52,7 @@ export function PhoneLinkPanel({ label, onClose }: { label: string; onClose: () 
           </Button>
         </div>
 
-        {(state.status === 'starting' || (state.status === 'idle' && !ending)) && (
+        {(state.status === 'starting' || state.status === 'idle') && (
           <p className="text-sm text-fg-2" data-testid="phone-link-starting">
             Getting the link ready…
           </p>
@@ -69,24 +69,37 @@ export function PhoneLinkPanel({ label, onClose }: { label: string; onClose: () 
           </>
         )}
 
-        {(endedManually || state.status === 'ended' || (state.status === 'active' && !active)) && (
+        {(state.status === 'ended' || expired) && (
           <>
             <Banner tone="low" data-testid="phone-link-ended">
-              {state.status === 'ended' && state.reason}
-              {endedManually && 'The phone scan link has ended.'}
-              {state.status === 'active' && 'The phone scan link has expired.'}
+              {state.status === 'ended' ? state.reason : 'The phone scan link has expired.'}
             </Banner>
             <Button
               variant="primary"
               data-testid="phone-link-restart"
               onClick={() => {
-                setEnding(false);
                 setNow(Date.now());
                 void link.start();
               }}
             >
               Make a new QR code
             </Button>
+          </>
+        )}
+
+        {pendingEnd && !expired && (
+          <>
+            <Banner tone="low" role="status" data-testid="phone-link-end-pending">
+              {state.status === 'ending'
+                ? 'This computer stopped receiving scans. Confirming that the link ended…'
+                : 'This computer stopped receiving scans. The service could not confirm that the link ended.'}{' '}
+              The link expires in {minutesLeft(state.expiresAt, now)}.
+            </Banner>
+            {state.status === 'end-pending' && (
+              <Button variant="primary" onClick={() => void link.disconnect()}>
+                Retry ending link
+              </Button>
+            )}
           </>
         )}
 
@@ -108,12 +121,15 @@ export function PhoneLinkPanel({ label, onClose }: { label: string; onClose: () 
               <li>Photograph invoices and pack labels, or scan barcodes: they appear here.</li>
             </ol>
             <p className="text-sm" role="status" data-testid="phone-link-status">
-              {state.phones > 0
-                ? `${String(state.phones)} phone${state.phones === 1 ? '' : 's'} paired for scans.`
-                : 'Waiting for a phone to scan the QR code.'}
+              {state.phones === null
+                ? 'Checking whether a phone has paired…'
+                : state.phones > 0
+                  ? `${String(state.phones)} phone${state.phones === 1 ? '' : 's'} paired for scans at the last check.`
+                  : 'No phone paired at the last check.'}
             </p>
             <p className="text-xs text-fg-3">
-              {state.phones > 0 &&
+              {state.phones !== null &&
+                state.phones > 0 &&
                 'To resume scanning, reopen the link on the phone while online. '}
               Link ends in {minutesLeft(state.expiresAt, now)}.
             </p>
@@ -134,13 +150,9 @@ export function PhoneLinkPanel({ label, onClose }: { label: string; onClose: () 
               <Button
                 variant="secondary"
                 data-testid="phone-link-disconnect"
-                disabled={ending}
-                onClick={() => {
-                  setEnding(true);
-                  void link.disconnect();
-                }}
+                onClick={() => void link.disconnect()}
               >
-                {ending ? 'Ending link…' : 'End phone scan link'}
+                End phone scan link
               </Button>
               <Button variant="primary" onClick={onClose}>
                 Done

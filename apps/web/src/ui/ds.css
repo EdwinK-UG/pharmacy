@@ -2912,15 +2912,16 @@ button:hover:not(:disabled):is(
     }
   }
 }
-/* A small green dot on the Phone button while a phone is connected (icon-only rows show it too). */
-.ds-btn[data-connected='true']::after {
-  content: '';
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--st-ok);
-  box-shadow: 0 0 0 2px var(--glass-solid-2, #fff);
+/* Keep the scan choices legible in split panes while leaving room for the search field. */
+@media (min-width: 640px) {
+  @container (360px <= width <= 499px) {
+    .ds-scanrow > .ds-btn .ds-hide-narrow {
+      display: inline;
+    }
+    .ds-scanrow > .ds-btn,
+    .ds-scanrow[data-dense] > .ds-btn {
+      padding: 0 8px;
+      width: auto;
+    }
+  }
 }
