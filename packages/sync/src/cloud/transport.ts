@@ -1856,28 +1856,9 @@ export class CloudSyncTransport implements SyncTransport {
         before = batch.cursor;
       }
       if (keepGoing && (saved || held)) await this.opts.state.set(slot, '');
-      let historyIssue: SyncBlock | undefined;
-      if (keepGoing && !page.more && this.r.hasHistoryBound) {
-        for (const bound of this.r.historyBounds.values()) {
-          if (
-            bound.lastSeq === 0 ||
-            page.batches.some(
-              (b) =>
-                b.device === bound.deviceId &&
-                b.ops.some((op) => op.seq === bound.lastSeq && op.hash === bound.lastHash),
-            ) ||
-            (await this.r.hasHistoryBound(bound.deviceId, bound.lastSeq, bound.lastHash))
-          )
-            continue;
-          historyIssue = this.incompleteHistory(bound.deviceId);
-          break;
-        }
-      }
-      return {
-        ...page,
-        ...(atomic ? { atomic: true as const } : {}),
-        ...(historyIssue ? { historyIssue } : {}),
-      };
+      // Only a batch withheld above can block delivery. A signed bound alone does not
+      // mean this relay holds any of that history.
+      return { ...page, ...(atomic ? { atomic: true as const } : {}) };
     } catch (err) {
       if (err instanceof SyncHttpError && err.code === 'cursor_ahead' && keepGoing) {
         await this.opts.state.set(slot, '');

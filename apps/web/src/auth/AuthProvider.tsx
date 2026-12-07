@@ -14,6 +14,7 @@ import type { Permission } from '@dawa/core';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { markAuthSettled } from '../background/startup.js';
 import { getAppLedger } from '../db/client.js';
+import { LedgerOpenError } from '../db/LedgerOpenError.js';
 import { ApprovalPrompt, type ApprovalOutcome, type ApprovalRequest } from './ApprovalPrompt.js';
 import { AuthContext, type AuthContextValue } from './context.js';
 import { FirstRunSetup } from './FirstRunSetup.js';
@@ -284,14 +285,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     );
   }
   if (phase === 'error') {
-    return (
-      <div
-        role="alert"
-        className="min-h-screen grid place-items-center bg-slate-50 p-6 text-red-700"
-      >
-        Could not open the ledger: {error}
-      </div>
-    );
+    return <LedgerOpenError detail={error ?? ''} />;
   }
   if (phase === 'restore_credentials' && restoreInfo && service) {
     return (

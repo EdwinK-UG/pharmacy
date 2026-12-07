@@ -7,6 +7,7 @@ import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import { MemoryRelay, type HeadFinding } from '@dawa/sync';
 import { describe, expect, it } from 'vitest';
+import { countJoinChanges, joinRoundComplete } from './join-progress.js';
 import {
   describeSyncStatus,
   getSyncStatus,
@@ -208,6 +209,7 @@ describe('SyncService', () => {
       expect(getSyncStatus().pending).toBeGreaterThanOrEqual(0);
       await pcSync.run();
       expect(getSyncStatus()).toMatchObject({ pending: 0, offline: false, block: null });
+      expect(await countJoinChanges(pc.db, ctx.deviceId)).toBe(0);
 
       let changed = 0;
       const off = onRemoteChanges(() => (changed += 1));
@@ -227,6 +229,10 @@ describe('SyncService', () => {
         .where('id', '=', 'prod-1')
         .executeTakeFirst();
       expect(p?.brand_name).toBe('Sim Amoxicillin 250');
+
+      await phoneSync.run();
+      expect(getSyncStatus().received).toBe(0);
+      expect(await countJoinChanges(phone.db, 'dev-web-ph000001')).toBe(1);
 
       relay.offline = true;
       await phoneSync.run();
@@ -453,6 +459,17 @@ describe('deferred replay at idle moments', () => {
 });
 
 describe('removal bound (ADR-026)', () => {
+  it('can finish joining after either relay catches up, once the ledger can show its data', () => {
+    const cloud = { state: 'idle' as const, lastSyncedAt: null, block: null, replayPending: false };
+    const lan = { connected: true, lastSyncedAt: 1, problem: null, historyProgress: null };
+    expect(joinRoundComplete(cloud, lan)).toBe(true);
+    expect(joinRoundComplete(cloud, { ...lan, historyProgress: 'Checking' })).toBe(false);
+    expect(joinRoundComplete({ ...cloud, replayPending: true }, lan)).toBe(false);
+    expect(joinRoundComplete({ ...cloud, lastSyncedAt: 1 }, { ...lan, connected: false })).toBe(
+      true,
+    );
+  });
+
   it.each([
     ['pull_page_limit', 'A sync page exceeded its size limit. Contact DawaTill.'],
     [

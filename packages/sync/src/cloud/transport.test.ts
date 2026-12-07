@@ -540,6 +540,73 @@ describe('cloud transport against an in-memory server', () => {
         };
       }
 
+      it.each(['zero bound', 'few ops', 'old bound without relay data'] as const)(
+        'finishes the joining till’s catch-up after a retirement with %s',
+        async (variant) => {
+          const server = new FakeSyncServer();
+          server.pageBatches = 1;
+          const owner = await history('till-D', 128);
+          const retired = await history();
+          const readPulled = watchPullOps(server);
+          const pc = (await client(server, 'till-D')).t;
+          await pc.pushOnce(owner.slice(0, 64));
+          if (variant === 'few ops') {
+            const phone = (await client(server, 'till-B')).t;
+            await phone.pushOnce(retired.slice(0, 1));
+            await phone.pushOnce(retired.slice(1));
+          }
+          await pc.pushOnce(owner.slice(64));
+          const bound =
+            variant === 'zero bound' ? { ...removedB(''), lastSeq: 0 } : removedB(retired[2]!.hash);
+          const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+          try {
+            await runLedgerMigrations(db);
+            const bus = await CommandBus.open(db, 'till-A', 'unenforced');
+            const relay = await readerRelay(server, {
+              licence: {
+                ...withoutB,
+                devices: [...withoutB.devices, listed('till-D', devD.publicKeyHex)],
+              },
+              removedBounds: [bound],
+              hasHistoryBound: async (device, seq, hash) =>
+                Boolean(
+                  await db
+                    .selectFrom('ops')
+                    .select('id')
+                    .where('device_id', '=', device)
+                    .where('seq', '=', seq)
+                    .where('hash', '=', hash)
+                    .executeTakeFirst(),
+                ),
+            });
+            const engine = new SyncEngine(db, bus, 'till-A', relay, { now: () => now });
+            const rounds = [];
+            const downloaded = [];
+            for (let i = 0; i < 3; i++) {
+              const report = await engine.syncOnce();
+              downloaded.push(readPulled());
+              rounds.push({
+                pulled: report.pulled,
+                blocked: report.blocked?.reason ?? null,
+                cursor: (await engine.position()).pullCursor,
+              });
+            }
+            const count = variant === 'few ops' ? 131 : 128;
+            const cursor = c(server.batches.length);
+            expect(rounds).toEqual([
+              { pulled: count, blocked: null, cursor },
+              { pulled: 0, blocked: null, cursor },
+              { pulled: 0, blocked: null, cursor },
+            ]);
+            expect(downloaded[0]).toBeGreaterThanOrEqual(count);
+            expect(downloaded).toEqual([downloaded[0], downloaded[0], downloaded[0]]);
+            expect(await db.selectFrom('ops').select('id').execute()).toHaveLength(count);
+          } finally {
+            await db.destroy();
+          }
+        },
+      );
+
       it('applies all batches in order once the signed bound matches', async () => {
         const f = await setup();
         try {
@@ -1523,7 +1590,7 @@ describe('cloud transport against an in-memory server', () => {
         }
       });
 
-      it('reports a missing removed history without pinning the cursor for other devices', async () => {
+      it('delivers other devices at the relay head when no removed history is present', async () => {
         const server = new FakeSyncServer();
         const active = await chain('till-D', 1, 2);
         await (await client(server, 'till-D')).t.pushOnce(active);
@@ -1540,8 +1607,8 @@ describe('cloud transport against an in-memory server', () => {
           ops: active,
           cursor: c(1),
           more: false,
-          historyIssue: { reason: 'removed_history_incomplete', deviceId: 'till-B' },
         });
+        expect(page.historyIssue).toBeUndefined();
         expect(page.checkpoint).toBeUndefined();
       });
 
