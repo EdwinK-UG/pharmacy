@@ -72,6 +72,97 @@ jobs:
         timeout-minutes: 5
         run: pnpm test:perf
 
+  lan-hub:
+    # The local-network relay (ADR-027): the Rust WebRTC hub's tests, then a real Chromium opening
+    # a data channel to it from an https page with only the QR code's details (and refusing a
+    # wrong certificate). No Tauri and no system WebView needed.
+    name: Local network hub (Rust + Chromium)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust (pinned in rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/lan-hub
+
+      - name: Test the hub crate
+        run: cargo test --manifest-path apps/desktop/lan-hub/Cargo.toml
+
+      - name: Build the probe hub and the stdio bridge
+        run: |
+          cargo build --manifest-path apps/desktop/lan-hub/Cargo.toml --example probe
+          cargo build --manifest-path apps/desktop/lan-hub/Cargo.toml --example bridge
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the sync package and what it uses
+        run: pnpm --filter "@dawa/sync..." build
+
+      # The relay's rules (LanHub) on the real hub file (the Rust store), through the bridge.
+      - name: LanHub on the Rust store
+        env:
+          DAWA_REQUIRE_RUST_STORE: '1'
+        run: pnpm --filter @dawa/sync exec vitest run src/lan/rust-store.test.ts
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Browser to hub over WebRTC (E2E)
+        run: pnpm test:lan
+
+  sync-worker-e2e:
+    # Two devices syncing through the REAL relay Worker (wrangler dev --local, its Durable Objects
+    # in a local SQLite; TEST builds with the built-in test licence, as on staging). No Cloudflare
+    # account or secret is used. Separate from the main E2E so it stays short (a few minutes).
+    name: Sync through the real Worker (E2E)
+    runs-on: ubuntu-24.04
+    needs: verify
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+
+      - name: Build workspace packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm build
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run the real-Worker sync E2E
+        run: pnpm test:sync-worker
+
   e2e:
     name: Playwright E2E
     runs-on: ubuntu-24.04
@@ -105,6 +196,20 @@ jobs:
 
       - name: Verify spike-enabled dist reaches only allowlisted hosts
         run: pnpm check:dist
+
+      # The local-network E2E (ADR-027) drives the real Rust WebRTC hub through its stdio bridge.
+      - name: Setup Rust (pinned in rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/lan-hub
+
+      - name: Build the local-network hub bridge
+        run: cargo build --manifest-path apps/desktop/lan-hub/Cargo.toml --example bridge
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium

@@ -8,6 +8,21 @@ import type { getAppLedger } from '../db/client.js';
 
 type LedgerDb = Awaited<ReturnType<typeof getAppLedger>>['db'];
 
+export async function hasRemovedHistoryBound(
+  db: LedgerDb,
+  device: string,
+  seq: number,
+  hash: string,
+): Promise<boolean> {
+  const row = await db
+    .selectFrom('ops')
+    .select('hash')
+    .where('device_id', '=', device)
+    .where('seq', '=', seq)
+    .executeTakeFirst();
+  return row?.hash === hash;
+}
+
 export interface LedgerHeads {
   /** Every device's newest op here: what this till publishes as its beacon. */
   view: Record<string, { seq: number; hash: string }>;
@@ -83,10 +98,20 @@ export async function heldBeyondRemoval(
     devices: ReadonlyArray<{ deviceId: string }>;
     removed?: ReadonlyArray<{ deviceId: string; lastSeq: number; lastHash: string }>;
   },
+  /**
+   * The owners' verified removal notices (ADR-026): the device is still listed (the vendor has
+   * not re-issued the licence yet), but its key is bounded all the same.
+   */
+  notices: ReadonlyArray<{ deviceId: string; lastSeq: number; lastHash: string }> = [],
 ): Promise<Array<{ deviceId: string; count: number }>> {
   const out: Array<{ deviceId: string; count: number }> = [];
-  for (const r of licence.removed ?? []) {
-    if (licence.devices.some((d) => d.deviceId === r.deviceId)) continue;
+  const bounds = [
+    ...(licence.removed ?? []).filter(
+      (r) => !licence.devices.some((d) => d.deviceId === r.deviceId),
+    ),
+    ...notices.filter((n) => !(licence.removed ?? []).some((r) => r.deviceId === n.deviceId)),
+  ];
+  for (const r of bounds) {
     const rows = await db
       .selectFrom('ops')
       .select(['seq', 'hash'])

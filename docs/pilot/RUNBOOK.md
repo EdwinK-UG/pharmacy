@@ -1151,10 +1151,33 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
    someone may have photographed it, so tell the owner. Or paste the licence you sent. Then accept
    the agreement.
 5. The phone shows **Getting Titanium Family Medicare's data** with a count, then the sign-in
-   screen with the pharmacy's people. Everyone uses their usual PIN.
+   screen with the pharmacy's people. Everyone uses their usual PIN. To leave the catch-up screen,
+   close DawaTill. Reopening resumes the join. If you scanned the wrong code, ask your DawaTill
+   administrator before clearing this browser's site data to cancel the join. Clearing site data
+   also deletes this browser's ledger, including any sales that have not synced.
 6. **On an iPhone**, add DawaTill to the Home Screen (Share → Add to Home Screen) and always open
    it from there. Opened in Safari, the iPhone deletes its data after 7 days without use,
    including sales not sent yet. Devices & sync shows this warning.
+
+**If catch-up waits on a removed device**
+
+- **Still checking the removed device's history** means the app is verifying saved history.
+  Keep it online. It resumes its check after interruption and applies changes in order, so a stock
+  receipt waits for its product. If the relay lacks part of the history, sync retries at increasing
+  intervals up to one hour. Use the relay that has the pharmacy's earlier history and keep a
+  device with that history available.
+- **A removed device's history contains an erased record whose original hash cannot be checked.**
+  Keep the existing tills and their backups. Give DawaTill support the removed till ID and the
+  affected relay. Support can check for a matching pinned erase from a currently listed till
+  or from the removed till within its signed bound. If a listed till holds that record, bring
+  it online to sync to the affected relay. If only an old-format erase or an erase outside the
+  signed bound is available, keep the backed-up ledgers for support to investigate.
+- **A removed device's history exceeded its verification limit.** Record the affected till ID
+  and the message from **Devices & sync**. Contact DawaTill to check the signed removal bound
+  and the amount of history it covers.
+- **A sync page exceeded its size limit.** Record whether the till was using the cloud or
+  local network and the time of the failure. Contact DawaTill to check the size of the page
+  returned by that relay. Keep the ledger in place while support checks it.
 
 **Every day:**
 - The dot in the header says **Synced 10 s ago**, or **Offline, 12 changes waiting** when there is
@@ -1178,6 +1201,11 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
   **When a phone or computer is lost, stolen or replaced**: ask the vendor to remove it from the
   licence, then change the pharmacy's sync key (rekey), so the old device's copy of the key no
   longer opens anything new. Re-add the devices you keep with a new code.
+- **"This removal does not carry the signed request its 24-hour wait began with…"** when a
+  newer device finishes removing an older one: the request was made by an app version from before
+  requests were signed (removal-notice hardening). Ask to remove the device again from the newer
+  device; the 24-hour wait starts again. (Cloud sync was not in production before this change, so
+  no pharmacy should see it.)
 - **Sync warning: Another device saw different changes in the cloud…** (or "The cloud served an
   older record…", or "The cloud has not sent this device changes…"): every till compares what it
   holds with what the others report, every 10 minutes. Selling goes on. Call support with the
@@ -1190,6 +1218,128 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
 about 1.3 s on a test computer for a day's changes on a two-year,
 20,000-product pharmacy. The rare full replay (after a restore or an update, or a change older than
 the last checkpoint) took about 2.7 minutes there, and runs only when no cart is open. [VALIDATE] Time it on the pilot PC and the owner's phone and note it here.
+
+**Checking the staging cloud before a test with real phones** (owner or vendor, 1 minute, on a
+computer with Node and this repository): `pnpm install && pnpm build`, then
+
+```bash
+node scripts/staging-sync-smoke.mjs
+```
+
+It plays two made-up devices on the public test licence with a fresh key: a pairing code, the
+phone's licence, 25 changes up and down, the head beacons, and then it wipes its own cloud copy.
+Each step prints `ok …`; the last line is `PASS: cloud sync works end to end against this relay.`
+A `FAIL` line names the step: `the relay answers` means staging is not reachable or sync is
+switched off there (CLOUDFLARE.md C5 and C5b); `authenticates` means the staging Worker's
+`LICENCE_PUBLIC_KEYS` is missing or this Worker refuses the test licence. The wipe runs even after a
+`FAIL` (unless `--keep`). It touches no pharmacy's data (its own test licence and key).
+`--relay http://127.0.0.1:8788` runs it against a local Worker (`wrangler dev`); CI runs it that way
+on every change.
+
+### The local network: syncing with no internet (ADR-027)
+
+The shop's Windows PC can keep the devices in step over the shop's own Wi-Fi when there is no
+internet. On the PC: **Devices & sync → Local network → Turn on**, then scan the code it shows with
+each phone (or "Cannot scan? Show the link" for another computer). Each device then shows
+**Local network: connected**; the PC shows how many are connected. The cloud still syncs whenever
+there is internet. A LAN-only device may show **Added, but it has not synced yet** in Devices &
+sync because that list uses cloud status.
+
+- **Reserve the PC's address on the router** (DHCP reservation), so phones keep finding it. If the
+  PC's address changes, scan the code again.
+- **Tills behind a router of their own (double NAT).** If several tills reach the PC through a
+  second router (for example a travel router or MiFi plugged into the shop's network), the PC sees
+  them all as one address and lets in only two by default. On the PC: **Local network → Advanced →
+  Tills that share one network address**, choose 4 or 8; the local network restarts by itself and
+  the tills reconnect within a few seconds.
+  Better still, connect the tills to the same Wi-Fi as the PC.
+- **To stop a phone using the PC:** on the phone, **Local network → Advanced → Stop using this PC**.
+  It syncs through the cloud only until the PC's code is scanned again.
+- **A phone shows "not connected"** while the PC is on: the router may isolate Wi-Fi clients (guest
+  networks, some MiFis). Use the main network, connect the PC by cable, or make the PC the hotspot.
+- **Only the PC has internet** (a dongle or cable on the PC, none on the phones): each phone's own
+  changes go to the cloud through the PC. The phone's sync line then reads, for example,
+  **Offline, 12 changes waiting, 12 sent through the PC**: they are counted as waiting until the
+  phone reaches the cloud itself and the cloud confirms them, which it does on its own the next time
+  the phone has internet. Nothing to do. The phone still receives others' changes only from the PC
+  (local network) or the cloud directly, never through the PC.
+- **After updating the app on the PC** to the version that added this (passing phones' changes on),
+  the PC's local network starts empty once and every device sends its own changes to it again. It
+  takes a few rounds; the cloud and the devices' own data are untouched. Nothing to do.
+- **After the pharmacy's sync key changes** (a device was removed): the PC's local network starts
+  again by itself under the new key, empty, with a **new code**: scan it again with each phone (they
+  say "The PC's code changed… Scan the code on the PC again"), and each device sends its own changes
+  to it again. A device that did not get the new key shows "That code is for another sync key": add
+  it again the way it was first added (its pharmacy QR code).
+- **Windows asks "Do you want to allow this app to make changes to your device?"** (User Account
+  Control) when the local network is turned on for the first time: it adds a Windows Firewall rule
+  so phones can reach the PC on any network. Choose **Yes** (an administrator's password may be
+  asked). If it was declined, or the rule could not be added, the card says so: press **Try again**.
+- **"Windows is blocking phones. Allow DawaTill in Windows Firewall."**: a firewall rule blocks the
+  app (often after "Cancel" on Windows' own "Allow access" box). Open **Windows Defender Firewall →
+  Allow an app through Windows Defender Firewall**, find DawaTill, and tick both Private and Public.
+- **After uninstalling**, the firewall rule "DawaTill local network" stays. It only lets phones reach
+  that program's path; remove it in **Windows Defender Firewall → Advanced settings → Inbound Rules**
+  if wanted.
+- **After updating to this version**, scan the PC's code again with each phone, once (the PC's local
+  network gets a new identity tied to the pharmacy's sync key).
+- **"This computer joined another network, so the local network was turned off"**: the PC moved to
+  another router or hotspot. If it is the shop's network, turn the local network on again and scan
+  its code with each phone.
+
+#### For the person setting up the pilot PC: checking the hub on real Windows
+
+These can only be checked on Windows itself, not in CI. Use a test install with the test licence.
+Tick each one; note the Windows version and anything that differs. "Command Prompt" and
+"PowerShell" mean: **Start → type `cmd` (or `powershell`) → Enter**, not as administrator unless
+the step says so.
+
+1. **The permission prompt.** In DawaTill: **Devices & sync → Local network → Turn on**. The card
+   first says that Windows will ask, then Windows shows **User Account Control: "Do you want to
+   allow this app to make changes to your device?"** for Windows' own **Network Command Shell**
+   (netsh; verified publisher: Microsoft Windows), never for an unknown program. Choose **Yes**.
+   The line goes away. Turn it off and on again: no second prompt.
+2. **The rule is there.** In a Command Prompt:
+   `netsh advfirewall firewall show rule name="DawaTill local network" verbose`. Expect one rule:
+   Enabled Yes, Direction In, Action Allow, Profiles Domain,Private,Public, Protocol UDP, LocalPort
+   47820-47823, RemoteIP LocalSubnet, and **Program** = the installed DawaTill.exe path, exactly.
+   (Or: **Start → Windows Defender Firewall with Advanced Security → Inbound Rules → DawaTill
+   local network**.)
+3. **The app reads it right.** In PowerShell, first list every stored program path that names
+   DawaTill, exactly as Windows keeps it:
+   `Get-NetFirewallApplicationFilter | Where-Object { $_.Program -like '*DawaTill*' } | ForEach-Object { $_.Program }`.
+   Note them: a path written with `%LOCALAPPDATA%` is matched; one written with a short `~1`
+   name is not (report it if you see one). Then, with the program path from step 2:
+   `$env:DAWA_LAN_EXE = '<that path>'; Get-NetFirewallApplicationFilter | Where-Object { $_.Program -eq $env:DAWA_LAN_EXE } | Get-NetFirewallRule | ForEach-Object { "$($_.Action)|$($_.DisplayName)" }`
+   prints `Allow|DawaTill local network`. In a Windows set to another language too, if one is at
+   hand (the words Allow/Block must stay in English).
+4. **Paths with spaces and quotes.** Repeat steps 1–3 on a Windows account whose user name has a
+   space and a typographic apostrophe (for example `Test O’Neil`; **Settings → Accounts → Other
+   users → Add account**), so the program path in the rule holds them: the rule's Program must
+   still be the exact path, and step 3 still prints the Allow line.
+5. **"Windows is blocking phones".**
+   1. Delete our rule (Command Prompt as administrator:
+      `netsh advfirewall firewall delete rule name="DawaTill local network"`), quit DawaTill and
+      start it again.
+   2. **Devices & sync → Local network → Turn on**; at the "Do you want to allow this app…"
+      prompt choose **No**.
+   3. When Windows shows its own **"Windows Defender Firewall has blocked some features of this
+      app"** box, choose **Cancel** (Windows then adds Block rules for DawaTill).
+   4. **Turn off**, then **Turn on** the local network.
+   5. Expect: **"Windows is blocking phones. Allow DawaTill in Windows Firewall."**, and no
+      permission prompt. Allow it as that line says (**Windows Defender Firewall → Allow an app
+      through Windows Defender Firewall → DawaTill: tick Private and Public**), turn the local
+      network off and on: the line goes.
+6. **A Public hotspot.** Join the PC to a phone's hotspot (**Settings → Network & internet →
+   Wi-Fi**), which Windows marks **Public**. Scan the PC's code with another phone on the same
+   hotspot: it connects. Turn the hotspot off and on (Windows may see a new Public network): the
+   phone connects again with no prompt. If the hotspot comes back with another address, the card
+   says the PC joined another network: turn the local network on again and scan again.
+7. **Awake with the lid open.** Set Windows to sleep after 5 minutes (**Settings → System → Power
+   & battery → Screen and sleep**). Turn the local network on, leave the PC alone for 15 minutes
+   with the lid open: the screen may turn off, the PC must not sleep, and a phone still syncs
+   through it. `powercfg /requests` (Command Prompt as administrator) lists DawaTill under SYSTEM
+   while the hub is on, and not after it is turned off.
 
 ## A. Demo script (10 minutes)
 

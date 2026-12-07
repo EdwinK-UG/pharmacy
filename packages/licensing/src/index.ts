@@ -13,6 +13,7 @@ export {
   type KeyPair,
 } from './keys.js';
 export * from './licence.js';
+export * from './removal-notice.js';
 export * from './status.js';
 export * from './test-markers.js';
 export * from './watermark.js';
@@ -29,3 +30,5 @@ export function hasRetailPos(profile: LicenceProfile): boolean {
   );
 }
 export * from './windows-signing.js';
+export * from './vendor-queue.js';
+export * from './key-agreement.js';

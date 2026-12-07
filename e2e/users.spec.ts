@@ -207,6 +207,8 @@ test.describe('M10 users, roles & audit', () => {
     await page.getByTestId('nav-retail-pos').click();
     const search = page.getByTestId('pos-search-input');
     await addToCart(page, 'amoxyl forte');
+    // F9 pays what is in the cart: wait until the line is in it (it was racing the add)
+    await expect(page.getByTestId('cart-total')).not.toHaveText('UGX 0');
     await page.keyboard.press('F9');
     await expect(page.getByTestId('pos-safety-alert')).toContainText(
       'pharmacist must be signed in',

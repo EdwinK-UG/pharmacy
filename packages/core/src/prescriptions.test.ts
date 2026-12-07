@@ -10,6 +10,8 @@ import {
   loadPrescriptionImage,
   openPatientPrescriptions,
   recordPrescription,
+  ORPHAN_IMAGE_GRACE_MS,
+  sameDrugName,
   sweepOrphanPrescriptionImages,
   viewPrescriptionImage,
   retainedPrescriptionNotice,
@@ -471,7 +473,27 @@ describe('review fixes (PR 87)', () => {
     await recordPrescription(h.bus, h.ctx({ actorUserId: PHARM }), payload(), JPEG_B64);
     await storePrescriptionImage(h.db, PHARM, JPEG_B64.replace('AAMCAgMC', 'AAMCAgMD')); // an orphan
     expect(await h.db.selectFrom('prescription_images').selectAll().execute()).toHaveLength(2);
-    expect(await sweepOrphanPrescriptionImages(h.db)).toBe(1);
+    // A young orphan is a crash in progress: kept for the grace period.
+    expect(await sweepOrphanPrescriptionImages(h.db)).toBe(0);
+    const later = Date.now() + ORPHAN_IMAGE_GRACE_MS + 60_000;
+    expect(await sweepOrphanPrescriptionImages(h.db, later)).toBe(1);
+    expect(await h.db.selectFrom('prescription_images').selectAll().execute()).toHaveLength(1);
+    h.close();
+  });
+
+  it('never sweeps on a doubtful read: an incomplete projection, or a photo an op still names', async () => {
+    const h = await staffed();
+    await recordPrescription(h.bus, h.ctx({ actorUserId: PHARM }), payload(), JPEG_B64);
+    const later = Date.now() + ORPHAN_IMAGE_GRACE_MS + 60_000;
+    // The projection lost the prescription (a failed rebuild) while the ledger still has the op.
+    await h.db.deleteFrom('prescription_items').execute();
+    await h.db.deleteFrom('prescriptions').execute();
+    expect(await sweepOrphanPrescriptionImages(h.db, later)).toBe(0);
+    expect(await h.db.selectFrom('prescription_images').selectAll().execute()).toHaveLength(1);
+    // A rebuild brings it back; if the row exists but lost its photo link, the op still names it.
+    await rebuildProjections(h.db);
+    await h.db.updateTable('prescriptions').set({ image_sha256: null }).execute();
+    expect(await sweepOrphanPrescriptionImages(h.db, later)).toBe(0);
     expect(await h.db.selectFrom('prescription_images').selectAll().execute()).toHaveLength(1);
     h.close();
   });
@@ -553,6 +575,14 @@ describe('review fixes (PR 87)', () => {
       'same medicines',
     ]);
     expect((await probe({ patientId: 'pat-2' })).length).toBe(0);
+    // A spelling variant still finds it; a different medicine does not.
+    expect(
+      (await probe({ rxDate: '2026-01-01', prescriberName: 'x', drugs: ['Testamoll'] }))[0]
+        ?.reasons,
+    ).toEqual(['same medicines']);
+    expect(
+      (await probe({ rxDate: '2026-01-01', prescriberName: 'x', drugs: ['Testamex'] })).length,
+    ).toBe(0);
     await expect(
       findSimilarPrescriptions(h.db, CASH, {
         patientId: 'pat-1',
@@ -561,6 +591,48 @@ describe('review fixes (PR 87)', () => {
         drugs: [],
       }),
     ).rejects.toBeInstanceOf(PermissionDeniedError);
+    h.close();
+  });
+
+  it('a cloud-sourced record is refused with the cloud_consent_required code once consent was withdrawn (the screen relies on that code), and manual entry is not', async () => {
+    const h = await staffed();
+    const consent = (granted: boolean) =>
+      h.bus.dispatch(
+        {
+          type: 'patient.consent_recorded',
+          payload: {
+            patientId: 'pat-1',
+            kind: 'cloud_reading',
+            granted,
+            how: 'verbal',
+            recordedAt: NOW,
+          },
+        },
+        h.ctx({ actorUserId: PHARM }),
+      );
+    await consent(true);
+    await consent(false); // withdrawn after a read, before Confirm
+    await expect(
+      recordPrescription(
+        h.bus,
+        h.ctx({ actorUserId: PHARM }),
+        payload({ source: 'cloud' }),
+        JPEG_B64,
+      ),
+    ).rejects.toMatchObject({ code: 'cloud_consent_required' });
+    // Nothing was kept, not even the photo.
+    expect(await h.db.selectFrom('prescription_images').selectAll().execute()).toEqual([]);
+    expect(await h.db.selectFrom('prescriptions').selectAll().execute()).toEqual([]);
+    // "Keep as manual entry": the same prescription typed by hand is accepted.
+    await recordPrescription(
+      h.bus,
+      h.ctx({ actorUserId: PHARM }),
+      payload({ source: 'manual' }),
+      JPEG_B64,
+    );
+    expect(
+      (await h.db.selectFrom('prescriptions').select('source').executeTakeFirstOrThrow()).source,
+    ).toBe('manual');
     h.close();
   });
 
@@ -596,5 +668,40 @@ describe('review fixes (PR 87)', () => {
     expect(await readCloudReadingConsent(h.db, PHARM, 'pat-1')).toBe(false);
     expect(await readCloudReadingConsent(h.db, PHARM, 'pat-unknown')).toBe(false);
     h.close();
+  });
+});
+
+describe('drug names that are the same medicine written differently', () => {
+  it('matches real misspellings and punctuation', () => {
+    for (const [a, b] of [
+      ['Amoxicillin', 'Amoxicilin'],
+      ['Paracetamol', 'Paracetamole'],
+      ['Paracetamol', 'paracetamol '],
+      ['Metformin', 'Metformine'],
+      ['Nevirapine', 'Nevirapin'],
+      ['Cetirizine', 'Cetirizin'],
+      ['Co-Artem', 'co artem'],
+    ] as const) {
+      expect(sameDrugName(a, b), `${a} / ${b}`).toBe(true);
+    }
+  });
+
+  it('never merges different medicines, even close ones', () => {
+    for (const [a, b] of [
+      ['Amoxicillin', 'Ampicillin'],
+      ['Prednisone', 'Prednisolone'],
+      ['Nifedipine', 'Nimodipine'],
+      ['Cloxacillin', 'Dicloxacillin'],
+      ['Omeprazole', 'Esomeprazole'],
+      ['Amlodipine', 'Amiloride'],
+      ['Metformin', 'Metronidazole'],
+      ['Lisinopril', 'Losartan'],
+      ['Hydralazine', 'Hydroxyzine'],
+      ['Zinc', 'Zine'],
+      ['Vitamin B1', 'Vitamin B2'],
+      ['', 'Zinc'],
+    ] as const) {
+      expect(sameDrugName(a, b), `${a} / ${b}`).toBe(false);
+    }
   });
 });

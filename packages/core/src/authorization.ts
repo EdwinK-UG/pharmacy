@@ -343,6 +343,11 @@ export async function guardUserOp(
   auth: AuthorizationResult,
   actorUserId: string,
 ): Promise<void> {
+  if (type === 'sync.device_removed') {
+    // Removing a device cuts a till off the pharmacy (ADR-026): the owner's call, never delegated.
+    requireOwner(auth, 'Only an owner can remove a device');
+    return;
+  }
   if (type === 'user.created') {
     const p = payload as LedgerOpPayloadMap['user.created'];
     if (auth.bootstrap && p.role !== 'owner') {

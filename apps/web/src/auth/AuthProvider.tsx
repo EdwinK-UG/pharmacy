@@ -14,16 +14,19 @@ import type { Permission } from '@dawa/core';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { markAuthSettled } from '../background/startup.js';
 import { getAppLedger } from '../db/client.js';
+import { LedgerOpenError } from '../db/LedgerOpenError.js';
 import { ApprovalPrompt, type ApprovalOutcome, type ApprovalRequest } from './ApprovalPrompt.js';
 import { AuthContext, type AuthContextValue } from './context.js';
 import { FirstRunSetup } from './FirstRunSetup.js';
+import { AwaitingPharmacyData } from './AwaitingPharmacyData.js';
+import { ownerSetupPhase } from '../sync/join-guard.js';
 import { isIdleTooLong } from './inactivity.js';
 import { LoginScreen } from './LoginScreen.js';
 import { RestoreCredentialsScreen } from '../backup/RestoreCredentialsScreen.js';
 import { getCurrentUser, sessionContext, setCurrentUser } from './session.js';
 import { hashCosts, LocalStorageAttemptStore } from './storage.js';
 
-type Phase = 'loading' | 'first_run' | 'restore_credentials' | 'ready' | 'error';
+type Phase = 'loading' | 'first_run' | 'awaiting_data' | 'restore_credentials' | 'ready' | 'error';
 
 interface PendingApproval {
   req: ApprovalRequest;
@@ -60,7 +63,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const load = useCallback(async () => {
     try {
-      const { db } = await getAppLedger();
+      const { db, bus } = await getAppLedger();
       const svc = new AuthService(db, new AttemptLimiter(new LocalStorageAttemptStore()));
       setService(svc);
       setRoleTable(await svc.roleTable());
@@ -93,7 +96,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           apply(fresh);
         }
       }
-      setPhase(hasUsers ? 'ready' : 'first_run');
+      setPhase(await ownerSetupPhase(hasUsers, () => bus.readLicence()));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setPhase('error');
@@ -282,14 +285,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     );
   }
   if (phase === 'error') {
-    return (
-      <div
-        role="alert"
-        className="min-h-screen grid place-items-center bg-slate-50 p-6 text-red-700"
-      >
-        Could not open the ledger: {error}
-      </div>
-    );
+    return <LedgerOpenError detail={error ?? ''} />;
   }
   if (phase === 'restore_credentials' && restoreInfo && service) {
     return (
@@ -309,6 +305,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }}
       />
     );
+  }
+  if (phase === 'awaiting_data') {
+    return <AwaitingPharmacyData onRetry={load} />;
   }
   if (phase === 'first_run' || !value) {
     return <FirstRunSetup onCreate={completeFirstRun} />;

@@ -265,7 +265,8 @@ export class CommandBus {
       if (
         cmd.type === 'user.created' ||
         cmd.type === 'user.updated' ||
-        cmd.type === 'user.credential_set'
+        cmd.type === 'user.credential_set' ||
+        cmd.type === 'sync.device_removed'
       ) {
         await guardUserOp(trx, cmd.type, validatedPayload, auth, ctx.actorUserId);
       } else if (cmd.type === 'duty.started' || cmd.type === 'duty.ended') {
@@ -549,6 +550,16 @@ export class CommandBus {
           cmd.type,
           validatedPayload,
           ctx.actorUserId,
+          async () => {
+            if (this.licence === 'unenforced') return [this.deviceId];
+            const { licence } = await readLicence(
+              trx,
+              this.licence,
+              this.deviceId,
+              ctx.nowMs ?? Date.now(),
+            );
+            return licence?.devices.map((device) => device.deviceId) ?? [];
+          },
         )) as typeof validatedPayload;
       }
 
@@ -683,11 +694,15 @@ export class CommandBus {
   ): Promise<void> {
     const payload = validateOpPayload(cmd.type, cmd.payload);
     await this.db.transaction().execute(async (trx) => {
-      await authorizeOp(trx, cmd.type, payload, {
+      const auth = await authorizeOp(trx, cmd.type, payload, {
         actorUserId: ctx.actorUserId,
         approverUserId: ctx.approverUserId ?? null,
         deviceId: this.deviceId,
       });
+      // The owner-only rule is checked before the cloud is asked to block a device.
+      if (cmd.type === 'sync.device_removed') {
+        await guardUserOp(trx, cmd.type, payload, auth, ctx.actorUserId);
+      }
     });
   }
 

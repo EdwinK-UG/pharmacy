@@ -13,6 +13,7 @@ apps/web/public/ort/
 
 # Rust / Tauri
 apps/desktop/src-tauri/target/
+apps/desktop/lan-hub/target/
 apps/desktop/src-tauri/gen/
 
 # Test & coverage outputs
@@ -48,3 +49,7 @@ e2e/.keys/
 
 # Local demo databases and scratch output (scripts/generate-demo-db.mjs defaults here)
 tmp/
+
+# Local Worker state (wrangler dev, and the real-Worker sync E2E)
+.wrangler/
+.wrangler-e2e/

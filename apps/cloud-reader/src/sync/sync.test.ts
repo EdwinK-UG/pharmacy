@@ -690,9 +690,11 @@ describe('licence fetch for a newly added device', () => {
     expect(await pc.pairingStatus(token)).toEqual({ state: 'waiting', refused: 0 });
     // The phone scans the code: not on the licence yet, but the token is now its own.
     expect(await fetchAs(rig, 'dev-3', dev3.secretKeyHex, token)).toBeNull();
+    // With the claimant's public key (a TEST build's PC adds it to the test licence itself).
     expect(await pc.pairingStatus(token)).toEqual({
       state: 'claimed',
       device: 'dev-3',
+      pubKey: dev3.publicKeyHex,
       refused: 0,
     });
     // Another device (its own key, a valid signature) with a photo of the code: refused, told so,
@@ -717,6 +719,7 @@ describe('licence fetch for a newly added device', () => {
     expect(await pcNow.pairingStatus(token)).toEqual({
       state: 'used',
       device: 'dev-3',
+      pubKey: dev3.publicKeyHex,
       refused: 2,
     });
     // Used up, for the phone too.
@@ -1099,8 +1102,10 @@ describe('licence fetch for a newly added device', () => {
     const other = await postRevision(rig, removing(2, [bound(0, '')]));
     expect(other.status).toBe(409);
     expect(await other.json()).toMatchObject({ error: { code: 'revision_conflict', revision: 2 } });
-    // The very licence the relay holds, again: a no-op.
+    // The very licence the relay holds, again: a no-op, however the file is formatted (the
+    // signature is what is compared).
     expect((await postRevision(rig, right)).status).toBe(200);
+    expect((await postRevision(rig, JSON.stringify(JSON.parse(right), null, 2))).status).toBe(200);
   });
 
   it('an old revision re-posted is refused before any bound check: no freeze (MUST #105 r2)', async () => {

@@ -1063,6 +1063,27 @@ export const SyncDeviceCodeShownPayloadSchema = z.object({
   pairingIssued: z.boolean(),
 });
 
+/**
+ * The owner removed a device in the app (ADR-026), or a device retired itself: the signed notice
+ * was taken by the cloud, which blocks that device. The vendor's licence revision follows.
+ */
+export const SyncDeviceRemovedPayloadSchema = z.object({
+  deviceId: z.string().min(1),
+  pubKey: z.string().regex(/^[0-9a-f]{64}$/),
+  reason: z.enum(['lost', 'broken', 'replaced', 'retired']),
+  /**
+   * Its last change the cloud holds: changes it made after this are refused everywhere. 0 for a
+   * retirement (recorded before it sends its last changes, this one included).
+   */
+  lastSeq: z.number().int().min(0),
+  removedAt: z.string().min(1),
+  /**
+   * A newer device removing an older one (ADR-026): `requested` starts the 24-hour wait (it is
+   * removed from `removedAt` unless cancelled), `cancelled` stops it. Absent: removed now.
+   */
+  stage: z.enum(['requested', 'cancelled']).optional(),
+});
+
 /** Health details or purchase history were opened on screen. One op per opening, no values. */
 export const PatientAccessedPayloadSchema = z.object({
   patientId: z.string().min(1),
@@ -1081,8 +1102,9 @@ export const PatientContactedPayloadSchema = z.object({
 /**
  * Erasure on request (DPPA). The patient row is anonymised; every earlier `patient.upserted` op of
  * this patient has its payload replaced by an empty-field placeholder. `scrubbedOps` maps each such
- * op to the sha256 of its canonical placeholder payload, so the integrity check can still prove the
- * chain (link + digest) without the personal data (ADR-024 section 6).
+ * op to the sha256 of its canonical placeholder payload. `scrubbedOpLinks` records the original
+ * hash and previous link when this device could verify the original contents. Older erases carry
+ * only placeholder digests (ADR-024 section 6).
  */
 export const PatientErasedPayloadSchema = z.object({
   patientId: z.string().min(1),
@@ -1091,6 +1113,16 @@ export const PatientErasedPayloadSchema = z.object({
   scrubbedOps: z
     .record(z.string().min(1), z.string().regex(/^[0-9a-f]{64}$/))
     .refine((r) => Object.keys(r).length <= 100_000, 'too many scrubbed ops'),
+  scrubbedOpLinks: z
+    .record(
+      z.string().min(1),
+      z.strictObject({
+        hash: z.string().regex(/^[0-9a-f]{64}$/),
+        prevHash: z.string().regex(/^[0-9a-f]{64}$/),
+      }),
+    )
+    .refine((r) => Object.keys(r).length <= 100_000, 'too many scrubbed op links')
+    .optional(),
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -1208,6 +1240,7 @@ export const OP_PAYLOAD_SCHEMAS = {
   'patient.consent_recorded': PatientConsentRecordedPayloadSchema,
   'patient.accessed': PatientAccessedPayloadSchema,
   'sync.device_code_shown': SyncDeviceCodeShownPayloadSchema,
+  'sync.device_removed': SyncDeviceRemovedPayloadSchema,
   'patient.contacted': PatientContactedPayloadSchema,
   'patient.erased': PatientErasedPayloadSchema,
   'prescription.recorded': PrescriptionRecordedPayloadSchema,

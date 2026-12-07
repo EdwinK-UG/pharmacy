@@ -2,6 +2,9 @@ import {
   CLOUD_SYNC_FEATURE,
   CURSOR_RE,
   DEVICE_ID_RE,
+  KID_RE,
+  MAX_REKEY_BYTES,
+  verifyRekey,
   LICENCE_ID_RE,
   SYNC_DEVICE_HEADER,
   SYNC_KID_HEADER,
@@ -15,7 +18,18 @@ import {
   syncRequestBinding,
   type SyncErrorCode,
 } from '@dawa/sync';
-import { TEST_KEY_ID, verifyDeviceProof, verifyLicence, type Licence } from '@dawa/licensing';
+import {
+  REMOVAL_NOTICE_SKEW_MS,
+  REMOVAL_QUEUE_MS,
+  TEST_KEY_ID,
+  verifyDeviceProof,
+  verifyLicence,
+  mayRemoveDevice,
+  verifyRemovalAsk,
+  verifyRemovalNotice,
+  verifyRemovalRequest,
+  type Licence,
+} from '@dawa/licensing';
 import { authenticate } from '../entitlement.js';
 import { readSettings, type Env } from '../env.js';
 import { kvUsageStore } from '../usage.js';
@@ -34,6 +48,13 @@ import { signTicket, ticketSecret, verifyTicket } from './ticket.js';
 export const TENANT_HEADER = 'x-dawa-sync-tenant';
 /** The object name the Worker routed to (also set by the Worker). */
 export const ROUTE_HEADER = 'x-dawa-sync-route';
+/**
+ * Set by the Worker only after it checked a vendor-signed request (and stripped from everything
+ * else it forwards): the vendor's queue of removals (`vendor/removals`).
+ */
+export const VENDOR_FORWARD_HEADER = 'x-dawa-sync-vendor';
+/** KV key of a pharmacy in the vendor's queue index (the object holds the entries themselves). */
+export const QUEUE_KV_PREFIX = 'rmq:';
 
 /** The slice of a Durable Object's `ctx` this class uses (typed here: no Cloudflare types package). */
 export interface SyncSocketLike {
@@ -84,6 +105,21 @@ export function readQuotas(env: Env): SyncQuotas {
   };
 }
 
+/**
+ * The same signed licence: equal signatures (each covers the canonical body, so formatting of the
+ * file does not matter). Unreadable text is never the same.
+ */
+function sameLicence(a: string, b: string | null): boolean {
+  if (b === null) return false;
+  try {
+    const sa = (JSON.parse(a) as { sig?: unknown }).sig;
+    const sb = (JSON.parse(b) as { sig?: unknown }).sig;
+    return typeof sa === 'string' && sa.length > 0 && sa === sb;
+  } catch {
+    return false;
+  }
+}
+
 function reply(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -91,7 +127,7 @@ function reply(status: number, body: unknown): Response {
   });
 }
 const failure = (
-  f: Pick<Fail, 'status' | 'code' | 'message' | 'high' | 'highHash' | 'head'>,
+  f: Pick<Fail, 'status' | 'code' | 'message' | 'high' | 'highHash' | 'head' | 'notice'>,
 ): Response =>
   reply(f.status, {
     error: {
@@ -100,8 +136,27 @@ const failure = (
       ...(f.high !== undefined ? { high: f.high } : {}),
       ...(f.highHash !== undefined ? { highHash: f.highHash } : {}),
       ...(f.head !== undefined ? { head: f.head } : {}),
+      ...(f.notice !== undefined ? { notice: f.notice } : {}),
     },
   });
+/** Plain words for a refused removal notice. */
+function removalRefusal(reason: string): string {
+  switch (reason) {
+    case 'signer_is_newer':
+      return 'A device can remove only devices added after it. Ask DawaTill to remove an older one.';
+    case 'self_not_retired':
+    case 'retired_by_other':
+      return 'Use Retire this device on the device itself';
+    case 'target_not_listed':
+      return 'That device is not on this licence';
+    case 'no_request':
+      return 'This removal does not carry the signed request its 24-hour wait began with. Ask to remove the device again.';
+    case 'superseded':
+      return "That removal is dated before the device was added back. If it was not added back, check this device's date and time.";
+    default:
+      return `The removal is not valid (${reason})`;
+  }
+}
 const refuse = (status: number, code: SyncErrorCode, message: string): Response =>
   failure({ status, code, message });
 
@@ -207,6 +262,13 @@ export class TenantSync {
         return await this.pairingCheck(request, core);
       }
       if (op === 'revision' && request.method === 'POST') return await this.revision(request, core);
+      if (
+        op === 'vendor/removals' &&
+        request.method === 'GET' &&
+        request.headers.get(VENDOR_FORWARD_HEADER) === 'checked'
+      ) {
+        return await this.vendorRemovals(request, core);
+      }
       return await this.authed(request, url, op, core);
     } catch {
       return refuse(500, 'server', 'Sync failed. It will try again.');
@@ -232,7 +294,11 @@ export class TenantSync {
       op === 'pairing' ||
       (isBlob && request.method === 'PUT') ||
       op.startsWith('compact/') ||
-      op === 'wipe';
+      op === 'wipe' ||
+      op === 'removal' ||
+      op === 'removal/ask' ||
+      op === 'removal/request' ||
+      op === 'removal/cancel';
     const proof = request.headers.get(SYNC_DEVICE_HEADER);
     // The proof says what it is bound to; the body is read only after the proof checks out, and
     // must then hash to exactly that.
@@ -248,15 +314,20 @@ export class TenantSync {
       nowMs: now,
       settings,
       usage: this.usage(core),
-      // `held` serves only a push's overlap check, which a read-only licence cannot make.
-      allowReadOnly: !writes && op !== 'held',
+      // An own overlap check still needs a licence that can push.
+      allowReadOnly: !writes && (op !== 'held' || url.searchParams.has('device')),
       mismatchMessage: 'The device signature does not match this request',
     });
     if (!who.ok) return refuse(401, 'licence_invalid', who.message);
     if (who.licence.licenceId !== core.tenant) {
       return refuse(403, 'wrong_tenant', 'This licence is for another pharmacy');
     }
-    if (licenceText) await core.rememberLicence(licenceText, who.licence.revision);
+    if (licenceText && (await core.rememberLicence(licenceText, who.licence.revision))) {
+      // A newer revision a till installed: a device it adds back is no longer removed, and the
+      // seats it frees leave the vendor's queue.
+      await core.dropSupersededRemovals(who.licence);
+      await this.dequeueIfFreed(core, request, now);
+    }
     if (!who.viaTestKey && !who.licence.features.includes(CLOUD_SYNC_FEATURE)) {
       return refuse(402, 'not_entitled', 'Cloud sync is not part of this licence');
     }
@@ -269,6 +340,19 @@ export class TenantSync {
         'This device is paused while the vendor updates the licence',
       );
     }
+    // Removed by the owner in the app (a signed notice, ADR-026): refused for good, so its bound
+    // stays put. Only that key: the vendor may add the device back with a new one.
+    const pubKey = who.licence.devices.find((d) => d.deviceId === device)?.pubKey;
+    const removedBy = await core.removalNoticeOf(device, pubKey);
+    if (removedBy !== null) {
+      // With the signed notice: the till locks only once it has verified it for its own key.
+      return failure({
+        status: 423,
+        code: 'device_removed',
+        message: 'This device was removed from the pharmacy. It can no longer sync.',
+        notice: JSON.parse(removedBy) as unknown,
+      });
+    }
     if (!core.hit(device, now))
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
 
@@ -279,18 +363,26 @@ export class TenantSync {
           ? SYNC_LIMITS.maxBlobBytes
           : op === 'pairing' || op === 'pairing/status' || op === 'compact/begin' || op === 'wipe'
             ? 256
-            : op === 'compact/commit'
-              ? COMMIT_BODY_BYTES
-              : 0;
+            : // A notice, an ask or a request may carry the signed request a 24-hour wait began with.
+              op === 'removal' || op === 'removal/ask' || op === 'removal/request'
+              ? 2048
+              : op === 'removal/status' || op === 'removal/cancel'
+                ? 512
+                : op === 'compact/commit'
+                  ? COMMIT_BODY_BYTES
+                  : 0;
     const body = await readLimited(request, limit);
     if (body === null) return refuse(413, 'too_large', 'The request is too large');
     const bind = await syncRequestBinding(request.method, url.pathname + url.search, body);
     if (bind !== claimed) {
       return refuse(401, 'licence_invalid', 'The device signature does not match this request');
     }
+    // A call after the pull that carried a request to remove this device: it got that reply.
+    // Counted only once the request is fully proven (its body matches what the proof signed).
+    await core.confirmRequestSeen(device, pubKey, now);
 
     if (op === 'push' && request.method === 'POST') {
-      const r = await core.push(device, body, now);
+      const r = await core.push(device, body, now, pubKey);
       if (!r.ok) return failure(r);
       if (!r.duplicate) this.announce(r.cursor, device);
       return reply(200, { cursor: r.cursor, duplicate: r.duplicate, high: r.high });
@@ -313,13 +405,50 @@ export class TenantSync {
         ...(own !== null ? { ownAfter: Number(own) } : {}),
         ...(only === 'own' ? { onlyOwn: true } : {}),
       });
-      return 'ok' in r ? failure(r) : reply(200, r);
+      if ('ok' in r) return failure(r);
+      // The owners' removal notices ride along (a few at most): every till enforces them. A device
+      // the owner asked to send everything before its removal is told so here too.
+      const removals = (await core.removalNotices()).map((j) => JSON.parse(j) as unknown);
+      // The signed ask itself: the till verifies it before it does anything (never on a flag).
+      const asked = await core.removalAsked(device, pubKey, now);
+      const removing = asked === null ? null : (JSON.parse(asked) as unknown);
+      // This device pulled: a request to remove it could be seen (the finish may then go ahead).
+      await core.markRequestShown(device, pubKey, now);
+      const removalRequests = await core.removalRequests(now, who.licence.devices);
+      return reply(200, {
+        ...r,
+        ...(removals.length > 0 ? { removals } : {}),
+        ...(removing !== null ? { removing } : {}),
+        ...(removalRequests.length > 0 ? { removalRequests } : {}),
+      });
     }
     if (op === 'heads' && request.method === 'GET') return reply(200, await core.heads(now));
+    if (op === 'rekey' && request.method === 'GET') {
+      // The signed key handoffs from a key id on (ADR-026, part c), whatever key id this till is
+      // on: a till left behind by a rekey asks here, and checks each one itself.
+      const from = url.searchParams.get('from') ?? '';
+      if (!KID_RE.test(from)) return refuse(400, 'invalid_request', 'Bad key id');
+      const messages = (await core.handoffsFrom(from)).map((j) => JSON.parse(j) as unknown);
+      return reply(200, { messages });
+    }
     if (op === 'held' && request.method === 'GET') {
       const seq = url.searchParams.get('seq') ?? '';
       if (!/^[1-9]\d{0,14}$/.test(seq)) return refuse(400, 'invalid_request', 'Bad seq');
-      return reply(200, { batch: await core.heldBatch(device, Number(seq)) });
+      const target = url.searchParams.get('device');
+      if (target !== null) {
+        const bound = who.licence.removed?.find((r) => r.deviceId === target);
+        if (
+          !bound ||
+          Number(seq) > bound.lastSeq ||
+          who.licence.devices.some((d) => d.deviceId === target)
+        ) {
+          return refuse(400, 'invalid_request', 'No removed history at this position');
+        }
+      }
+      return reply(200, {
+        batch: await core.heldBatch(target ?? device, Number(seq), target !== null),
+        ...(target === null ? {} : { head: await core.head(now) }),
+      });
     }
     if (op === 'wait' && request.method === 'GET') {
       // Answers at once (a held request would keep this object awake and billed): tills that
@@ -339,6 +468,144 @@ export class TenantSync {
         n: Array.from(n, (b) => b.toString(16).padStart(2, '0')).join(''),
       });
       return reply(200, { ticket });
+    }
+    if (op === 'removal' && request.method === 'POST') {
+      // The owner removed a device in the app (ADR-026): the notice is signed by THIS device, and
+      // checked against the licence it presented (at least the newest revision the relay knows).
+      const text = new TextDecoder().decode(body);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        return refuse(400, 'invalid_request', 'Not a removal notice');
+      }
+      const v = verifyRemovalNotice(parsed, who.licence);
+      if (!v.ok) return refuse(403, 'removal_refused', removalRefusal(v.reason));
+      if (v.notice.by !== device) {
+        return refuse(403, 'removal_refused', 'A device sends only the removals it signed');
+      }
+      // A new notice must be dated by a clock that is about right (#123 review S4): a notice dated
+      // far ahead would never be superseded when the vendor adds the device back. A notice this
+      // relay already holds is answered as before (a retry of a lost reply).
+      if (
+        (await core.removalNoticeOf(v.notice.deviceId, v.notice.pubKey)) === null &&
+        Math.abs(Date.parse(v.notice.at) - now) > REMOVAL_NOTICE_SKEW_MS
+      ) {
+        return refuse(
+          403,
+          'removal_refused',
+          "This device's clock is wrong. Set its date and time, then try again.",
+        );
+      }
+      const r = await core.recordRemoval(v.notice, text, who.licence.devices, now);
+      if (!r.ok) return failure(r);
+      // The seat frees only with the vendor's revision: queue it (never for the test licence,
+      // whose devices re-sign it themselves).
+      // A duplicate enqueues again (idempotent): a lost index write is repaired by the retry.
+      if (!who.viaTestKey) await this.enqueueForVendor(core, request, now);
+      return reply(200, { notice: JSON.parse(r.notice) as unknown, duplicate: r.duplicate });
+    }
+    if (op === 'removal/ask' && request.method === 'POST') {
+      // "Sync first, then remove" (ADR-026): the owner asks a broken or replaced device to send
+      // everything, then retire itself. Same rule as a removal: only a device added after this one.
+      // The ask is signed by this device; the target checks it again before it retires.
+      const v = verifyRemovalAsk(jsonOf(body), who.licence, now);
+      if (!v.ok) return refuse(403, 'removal_refused', removalRefusal(v.reason));
+      if (v.ask.by !== device) {
+        return refuse(403, 'removal_refused', 'A device sends only the asks it signed');
+      }
+      // A newer device asking an older one: only with its matured request, as this relay holds it.
+      if (
+        v.ask.waitFrom !== undefined &&
+        !(await core.maturedRequest(
+          {
+            deviceId: v.ask.deviceId,
+            pubKey: v.ask.pubKey,
+            by: device,
+            waitFrom: v.ask.waitFrom,
+            request: v.ask.request,
+          },
+          now,
+        ))
+      ) {
+        return refuse(
+          409,
+          'removal_refused',
+          'The 24-hour wait is not over, or the request was cancelled',
+        );
+      }
+      const target = { deviceId: v.ask.deviceId, pubKey: v.ask.pubKey };
+      const r = await core.askRemoval(
+        target,
+        device,
+        JSON.stringify(v.ask),
+        Date.parse(v.ask.until),
+        now,
+      );
+      if (r.state === 'waiting') this.tellRemoving(target.deviceId, now);
+      return reply(
+        200,
+        r.state === 'removed' ? { ...r, notice: JSON.parse(r.notice) as unknown } : r,
+      );
+    }
+    if (op === 'removal/request' && request.method === 'POST') {
+      // A newer device asks to remove an older one (ADR-026): it may after 24 hours, unless the
+      // older device (or any other) cancels. A device that may remove it at once is told so.
+      // The request is signed by THIS device (after the owner PIN there) and bound to the licence
+      // (removal-notice hardening): the notice that finishes it carries it.
+      const sent = (jsonOf(body) as { request?: unknown } | null)?.request;
+      const signed = verifyRemovalRequest(sent, who.licence);
+      if (!signed.ok) return refuse(400, 'invalid_request', 'Not a signed removal request');
+      const req = signed.request;
+      if (req.by !== device) {
+        return refuse(403, 'removal_refused', 'A device sends only the requests it signed');
+      }
+      if (Math.abs(Date.parse(req.at) - now) > REMOVAL_NOTICE_SKEW_MS) {
+        return refuse(
+          403,
+          'removal_refused',
+          "This device's clock is wrong. Set its date and time, then try again.",
+        );
+      }
+      const reason = req.reason;
+      const target = { deviceId: req.deviceId, pubKey: req.pubKey };
+      const may = mayRemoveDevice(who.licence, device, target, reason);
+      if (may.ok) return refuse(409, 'removal_refused', 'No wait needed: remove it directly');
+      if (may.reason !== 'signer_is_newer') {
+        return refuse(403, 'removal_refused', removalRefusal(may.reason));
+      }
+      const r = await core.requestRemoval(target, device, reason, now, JSON.stringify(req));
+      if (r.state === 'requested') this.tellRemoving(target.deviceId, now);
+      return reply(
+        200,
+        r.state === 'removed' ? { ...r, notice: JSON.parse(r.notice) as unknown } : r,
+      );
+    }
+    if (op === 'removal/cancel' && request.method === 'POST') {
+      // Any listed device may cancel (the owner PIN is asked there): cancelling only protects.
+      const req = jsonOf(body) as { deviceId?: unknown } | null;
+      if (!req || typeof req.deviceId !== 'string') {
+        return refuse(400, 'invalid_request', 'Name the device');
+      }
+      // "Already removed" only for the key the licence lists now (not an earlier key's removal).
+      const currentKey = who.licence.devices.find((d) => d.deviceId === req.deviceId)?.pubKey;
+      const outcome = await core.cancelRemovalRequest(req.deviceId, currentKey);
+      return reply(200, { cancelled: outcome === 'cancelled', outcome });
+    }
+    if (op === 'removal/status' && request.method === 'POST') {
+      const req = jsonOf(body) as { deviceId?: unknown } | null;
+      if (!req || typeof req.deviceId !== 'string') {
+        return refuse(400, 'invalid_request', 'Name the device');
+      }
+      // Only about a device of this pharmacy's licence.
+      if (!who.licence.devices.some((d) => d.deviceId === req.deviceId)) {
+        return refuse(404, 'not_found', 'No such device on this licence');
+      }
+      const r = await core.removalState(req.deviceId, now);
+      return reply(
+        200,
+        r.state === 'removed' ? { ...r, notice: JSON.parse(r.notice) as unknown } : r,
+      );
     }
     if (op === 'pairing' && request.method === 'POST') {
       let hash: unknown;
@@ -375,7 +642,7 @@ export class TenantSync {
     if (op.startsWith('compact/') && request.method === 'POST') {
       const id = url.searchParams.get('id') ?? '';
       if (op === 'compact/begin') {
-        const req = jsonOf(body) as { kid?: unknown } | null;
+        const req = jsonOf(body) as { kid?: unknown; check?: unknown } | null;
         if (!req || typeof req.kid !== 'string') {
           return refuse(400, 'invalid_request', 'The request is not valid');
         }
@@ -394,7 +661,9 @@ export class TenantSync {
             'A test licence cannot change its sync key. Pair again with a new key.',
           );
         }
-        const r = await core.beginCompaction(device, req.kid, now);
+        const check = req.check === true;
+        const r = await core.beginCompaction(device, req.kid, now, check);
+        if (r.ok && check) return reply(200, { check: true });
         return r.ok ? reply(200, { id: r.id, upTo: r.upTo }) : failure(r);
       }
       if (op === 'compact/part') {
@@ -422,7 +691,68 @@ export class TenantSync {
         ) {
           return refuse(400, 'invalid_request', 'The request is not valid');
         }
-        const r = await core.commitCompaction(id, erased as [string, number, number][], now);
+        // A key change carries its signed handoff (ADR-026, part c): checked here as each till
+        // will check it, against this device's licence and the removals this relay holds.
+        let handoff: { json: string; oldKid: string; newKid: string } | undefined;
+        const rekey = (req as { rekey?: unknown } | null)?.rekey;
+        // Nothing written yet: no key id to hand over from, the first base pins the key.
+        if (rekey !== undefined && (await core.kid(now)) !== null) {
+          const current = (await core.kid(now)) as string;
+          const text = JSON.stringify(rekey);
+          if (text.length > MAX_REKEY_BYTES) {
+            return refuse(400, 'invalid_request', 'The key handoff is not valid');
+          }
+          // Dated by a clock that is about right, like a notice (#128 review S1): an `at` far back
+          // would leave out every device activated since.
+          const at = Date.parse(String((rekey as { at?: unknown }).at));
+          if (!(Math.abs(at - now) <= REMOVAL_NOTICE_SKEW_MS)) {
+            return refuse(
+              400,
+              'invalid_request',
+              "The key change is dated by a clock that is wrong. Set this device's date and time, then try again.",
+            );
+          }
+          // Checked against the licence this device presented (never older than the newest this
+          // relay holds: older revisions are refused at the door) and the removals held here. It
+          // becomes the newest handoff, so it may give the key to no removed device at all.
+          const removed = new Set(
+            (await core.removalNotices()).map((j) => {
+              const n = JSON.parse(j) as { deviceId: string; pubKey: string };
+              return `${n.deviceId}|${n.pubKey}`;
+            }),
+          );
+          const v = await verifyRekey(rekey, {
+            licence: who.licence,
+            deviceId: device,
+            currentKid: current,
+            retiredKids: new Set(),
+            nowMs: now,
+            removed: (d, k) => removed.has(`${d}|${k}`),
+            tip: true,
+          });
+          if (!v.ok || v.message.by !== device) {
+            // A removal this relay took after the till's last pull: it runs the rekey again.
+            if (!v.ok && v.reason === 'coverage') {
+              return refuse(
+                409,
+                'handoff_coverage',
+                'A device was removed meanwhile. Change the sync key again.',
+              );
+            }
+            return refuse(
+              400,
+              'invalid_request',
+              `The key handoff is not valid (${v.ok ? 'signed by another device' : v.reason})`,
+            );
+          }
+          handoff = { json: text, oldKid: v.message.oldKid, newKid: v.message.newKid };
+        }
+        const r = await core.commitCompaction(
+          id,
+          erased as [string, number, number][],
+          now,
+          handoff,
+        );
         if (!r.ok) return failure(r);
         // Every till (the compacting one too) hears of a new epoch and starts over.
         this.announce(r.cursor, null);
@@ -659,7 +989,7 @@ export class TenantSync {
     if (held !== null && v.licence.revision === held) {
       // A no-op only for the very licence the relay holds: another licence signed with the same
       // revision number (a vendor working from a stale file) would skip the bound check.
-      if (json === (await core.newestLicence())) return reply(200, { revision: held });
+      if (sameLicence(json, await core.newestLicence())) return reply(200, { revision: held });
       return reply(409, {
         error: {
           code: 'revision_conflict',
@@ -687,8 +1017,65 @@ export class TenantSync {
     if (v.keyId !== TEST_KEY_ID) {
       await this.usage(core).raiseMax(`rev:${core.tenant}`, v.licence.revision);
     }
-    await core.rememberLicence(json, v.licence.revision);
+    if (await core.rememberLicence(json, v.licence.revision)) {
+      await core.dropSupersededRemovals(v.licence);
+      await this.dequeueIfFreed(core, request, now);
+    }
     return reply(200, { revision: v.licence.revision });
+  }
+
+  /** The route this object is (set by the Worker); a test-licence route is never queued. */
+  private vendorRoute(request: Request, core: TenantSyncCore): string | null {
+    const route = request.headers.get(ROUTE_HEADER) ?? routeName(core.tenant, null);
+    return route === routeName(core.tenant, null) ? route : null;
+  }
+
+  /**
+   * Puts this pharmacy in the vendor's queue index (KV, one key per pharmacy, gone after 30 days
+   * by itself): the vendor's CLI lists the index, then asks each object for its entries.
+   */
+  private async enqueueForVendor(core: TenantSyncCore, request: Request, now: number) {
+    const route = this.vendorRoute(request, core);
+    if (route === null) return;
+    // The index first: if it fails, the removal answers 500 and the app's retry (a duplicate)
+    // writes it again; `Q` is set only once the index holds the pharmacy.
+    await this.env.USAGE?.put(
+      `${QUEUE_KV_PREFIX}${route}`,
+      JSON.stringify({ tenant: core.tenant, route, at: now }),
+      { expirationTtl: Math.ceil(REMOVAL_QUEUE_MS / 1000) },
+    );
+    await core.setQueuedForVendor(true);
+  }
+
+  /**
+   * Takes the pharmacy out of the index once no removal waits for its seat. The index key goes
+   * first, then `Q`; a removal taken meanwhile (the object lets requests in during the KV write)
+   * is found by the check after and put back.
+   */
+  private async dequeueIfFreed(core: TenantSyncCore, request: Request, now: number) {
+    if (!(await core.queuedForVendor())) return;
+    if ((await core.pendingRemovals(now)).pending.length > 0) return;
+    const route = this.vendorRoute(request, core);
+    if (route !== null) await this.env.USAGE?.delete(`${QUEUE_KV_PREFIX}${route}`);
+    await core.setQueuedForVendor(false);
+    if ((await core.pendingRemovals(now)).pending.length > 0) {
+      await this.enqueueForVendor(core, request, now);
+    }
+  }
+
+  /**
+   * The vendor's queue entries of this pharmacy, with its newest licence (the Worker checked the
+   * vendor's signature). The vendor's CLI verifies every part of it again.
+   */
+  private async vendorRemovals(request: Request, core: TenantSyncCore): Promise<Response> {
+    const now = this.now();
+    const { licence, pending } = await core.pendingRemovals(now);
+    if (pending.length === 0) await this.dequeueIfFreed(core, request, now);
+    return reply(200, {
+      tenant: core.tenant,
+      licence,
+      pending: pending.map((p) => ({ ...p, notice: JSON.parse(p.notice) as unknown })),
+    });
   }
 
   /** Tells every other device's socket that there is something new (a cursor, nothing else). */
@@ -697,6 +1084,20 @@ export class TenantSync {
     for (const ws of this.ctx.getWebSockets()) {
       const a = ws.deserializeAttachment() as Attachment | null;
       if (!a || a.d === from) continue;
+      try {
+        ws.send(text);
+      } catch {
+        // A socket that cannot be written to is dropped by the runtime.
+      }
+    }
+  }
+
+  /** Wakes the device being removed (its socket, if open): it pulls, sees the ask, and answers. */
+  private tellRemoving(deviceId: string, now: number): void {
+    const text = JSON.stringify({ op: 'removing', at: now });
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment() as Attachment | null;
+      if (!a || a.d !== deviceId) continue;
       try {
         ws.send(text);
       } catch {

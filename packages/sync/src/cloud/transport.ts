@@ -1,12 +1,25 @@
 import {
+  canonicalJson,
+  computeOpHash,
+  isScrubPlaceholder,
+  OP_SCHEMA_VERSION,
+  PatientErasedPayloadSchema,
+} from '@dawa/core';
+import type { SyncBlock } from '../engine.js';
+import {
   TEST_LICENCE_ID,
+  verifyRemovalNotice,
   type Licence,
   type LicenceDevice,
   type LicenceRemovedDevice,
+  type RemovalAsk,
+  type RemovalNotice,
+  type RemovalRequest,
 } from '@dawa/licensing';
 import {
   isChainedSyncOp,
   type ChainedSyncOp,
+  type RelayPullResult,
   type SyncOpEnvelope,
   type SyncTransport,
 } from '../index.js';
@@ -26,7 +39,30 @@ import {
   type ScrubbedCheck,
   type SyncKeys,
 } from './crypto.js';
-import { COMPACTION_LOCK, memoryPartSpool, singleFlight, type PartSpool } from './spool.js';
+import {
+  MAX_RELAY_CLOCK_OFFSET_MS,
+  MAX_REKEY_CHAIN,
+  buildRekey,
+  openRekey,
+  verifyRekeyChain,
+  type KeyAgreement,
+  type RekeyMessage,
+  type RekeyRefusal,
+} from './rekey.js';
+import {
+  COMPACTION_LOCK,
+  CompactionRunningError,
+  memoryPartSpool,
+  singleFlight,
+  type PartSpool,
+} from './spool.js';
+import {
+  GENESIS_HASH,
+  HISTORY_OP_LIMIT,
+  HistoryState,
+  historyRetry,
+  type HistoryEraseTarget,
+} from './history-state.js';
 import {
   BLOB_KEY_RE,
   CURSOR_RE,
@@ -42,6 +78,8 @@ import {
   cursorAfter,
   fromB64u,
   parseCursor,
+  readCapped,
+  ResponseTooLargeError,
   pairingMac,
   scrubbedOffsetsOf,
   sha256Hex,
@@ -49,7 +87,9 @@ import {
   toB64u,
   type HeadsResponse,
   type PullResponse,
+  type PulledBatch,
   type PushResponse,
+  type RemovalRequestInfo,
   type SyncErrorBody,
   type SyncErrorCode,
 } from './protocol.js';
@@ -67,6 +107,17 @@ export interface SyncStateStore {
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<void>;
 }
+
+/**
+ * Where a till keeps the removals the handoff of its current sync key carried (one row: the
+ * current key only, by key id, so it outlives the relay id).
+ */
+export const KEY_REMOVALS_STATE = 'cloud.keyRemovals.v1';
+
+/** One notice, whatever key it is held under (its signature). */
+const noticeId = (n: RemovalNotice) => n.sig;
+/** At most this many removals travel in a pairing code (#131 review S4). */
+export const MAX_INHERITED_REMOVALS = 16;
 
 export function memoryStateStore(): SyncStateStore & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -111,6 +162,21 @@ export interface CloudTransportOptions {
    * device's compaction lock.
    */
   spool?: () => Promise<PartSpool>;
+  /**
+   * How requests are signed, when not the cloud's v1 (ADR-027: a LAN relay takes only its v2
+   * binding, with its relay id and the channel's challenge, under its own purpose).
+   */
+  proof?: {
+    purpose: string;
+    binding(method: string, pathAndQuery: string, body: Uint8Array): Promise<string>;
+  };
+  /**
+   * The relay's removal notices replace this till's on every pull page and refusal, instead of
+   * adding up (ADR-027 M7: a LAN hub's set, provisional ones included, is only as good as the
+   * hub's latest word). The licence's bounds and `savedNotices` (the till's global notices) always
+   * stay; give no `onNotices`, so what the relay serves is never kept as global.
+   */
+  replaceNotices?: boolean;
 }
 
 /**
@@ -127,6 +193,25 @@ export class CompactionTooSlowError extends Error {
     this.name = 'CompactionTooSlowError';
   }
 }
+
+const HISTORY_PAGES_PER_PULL = 16;
+const HISTORY_BATCH_BYTES = Math.ceil(SYNC_LIMITS.maxBatchBytes / 3) * 4;
+
+type PullWire = PullResponse & { licence?: unknown };
+type HistoryBudget = { pages: number; signal?: AbortSignal };
+interface HistoryScan {
+  after: string;
+  head: string;
+}
+interface HeldDelivery {
+  after: string;
+  batchCursor: string;
+  device: string;
+  scan: HistoryScan;
+  deliveryErase?: { target: HistoryEraseTarget; retryAt?: number; attempts?: number };
+}
+
+const historyKey = (licenceId: string, device: string) => JSON.stringify([licenceId, device]);
 
 export interface CloudInit {
   /** The tenant sync key (32 bytes). It never leaves the device except by pairing. */
@@ -147,6 +232,21 @@ export interface CloudInit {
    * same signed revision, so all refuse the same ops.
    */
   removedBounds?: readonly LicenceRemovedDevice[];
+  /** The local ledger already holds this device's signed bound. */
+  hasHistoryBound?: (device: string, seq: number, hash: string) => Promise<boolean>;
+  /** Trusted erase records already committed to this till's ledger. */
+  readHistoryErases?: (opId: string) => Promise<readonly { deviceId: string; payload: unknown }[]>;
+  /**
+   * Owners' removal notices this till verified before (kept on disk by the app): checked again
+   * and enforced from the start, so a relay that stops serving one cannot lift its bound.
+   */
+  savedNotices?: readonly unknown[];
+  /**
+   * Called with the notices verified for the first time in one batch (a pull page, a reply),
+   * and awaited, so the app keeps them before the batch counts as taken. If it throws, they are
+   * offered again next time (they are still enforced meanwhile).
+   */
+  onNotices?: (notices: RemovalNotice[]) => Promise<void>;
   /** Reads this device's own ops after `afterSeq` from the ledger, to fill a gap the server reports. */
   readOwnOps?: (afterSeq: number, limit: number) => Promise<ChainedSyncOp[]>;
   /**
@@ -155,6 +255,39 @@ export interface CloudInit {
    * without listing it, so a till that has not ingested an erasure cannot upload the original.
    */
   isScrubbed?: ScrubbedCheck;
+  /**
+   * The X25519 share of THIS device's key with a rekey message's ephemeral key (ADR-026, key
+   * handoff). Without it the till cannot follow a rekey and is paired again by QR.
+   */
+  keyAgreement?: KeyAgreement;
+  /** Called with the new sync key once this till switched to it: the app must keep it. */
+  onRekey?: (newSyncKey: Uint8Array) => void | Promise<void>;
+  /** Key ids this till moved away from before (it never follows a message back to one). */
+  retiredKids?: readonly string[];
+}
+
+/** A rekey this till could not follow (ADR-026, key handoff): it is paired again by QR. */
+export class RekeyRefusedError extends Error {
+  constructor(readonly reason: RekeyRefusal | 'no_message' | 'cannot_open' | 'no_key_agreement') {
+    // `chain_incomplete` is not a refusal for good: the app waits for the next link.
+    super(
+      reason === 'no_message'
+        ? 'The sync key changed, but the cloud holds no key for this device. Pair this device again.'
+        : 'The sync key changed and this device could not take the new one. Pair this device again.',
+    );
+    this.name = 'RekeyRefusedError';
+  }
+}
+
+/** A removal notice dated further ahead of this till's clock is not taken. */
+const NOTICE_MAX_AHEAD_MS = 24 * 60 * 60_000;
+
+/** The relay's clock and this till's differ by more than an hour: nothing is signed. */
+export class ClockSkewError extends Error {
+  constructor() {
+    super("Check this device's date and time, then try again.");
+    this.name = 'ClockSkewError';
+  }
 }
 
 export class SyncHttpError extends Error {
@@ -165,15 +298,38 @@ export class SyncHttpError extends Error {
     readonly high?: number,
     /** With `seq_overlap`, `seq_gap`, `fork`: the hash of the device's op at `high`. */
     readonly highHash?: string,
+    /** With `device_removed`: the signed notice the relay holds (unverified: check it). */
+    readonly notice?: unknown,
   ) {
     super(message);
     this.name = 'SyncHttpError';
   }
   get retryable(): boolean {
     if (this.code === 'not_enabled') return false;
+    // The day's compactions or key changes are used up: it continues tomorrow, not in a minute.
+    if (this.code === 'daily_limit') return false;
     // Another till is compacting, or the key is being changed: both clear within minutes.
     if (this.code === 'compaction_busy' || this.code === 'rekey_in_progress') return true;
     return this.code === 'network' || this.status === 429 || this.status >= 500;
+  }
+}
+
+/**
+ * A LAN relay refused this device as removed (ADR-027 M6): "refused on this local network", never
+ * the cloud's word. Not a `SyncHttpError` at all (re-review NIT), so nothing that locks on the
+ * cloud's refusal can match it, by type or by name.
+ */
+export class LanDeviceRefusedError extends Error {
+  readonly lan = true;
+  readonly code = 'device_removed' as const;
+  constructor(
+    readonly status: number,
+    message: string,
+    /** The signed notice the hub holds (unverified: check it). */
+    readonly notice?: unknown,
+  ) {
+    super(message);
+    this.name = 'LanDeviceRefusedError';
   }
 }
 
@@ -201,16 +357,45 @@ interface Ready {
   deviceId: string;
   signer: DeviceProofSigner;
   deviceKey: DeviceKeyLookup;
-  /** `deviceId|pubKey` → the last op that key may sign (`removedBounds`). */
+  /** Signed bounds for keys learned only from a removal entry, by device id. */
+  historyBounds: ReadonlyMap<string, LicenceRemovedDevice>;
+  hasHistoryBound?: CloudInit['hasHistoryBound'];
+  readHistoryErases?: CloudInit['readHistoryErases'];
+  historyTag: string;
+  /**
+   * `deviceId|pubKey` → the last op that key may sign: the licence's `removedBounds`, then the
+   * owners' removal notices this till verified (ADR-026).
+   */
   bounds: Map<string, { lastSeq: number; lastHash: string }>;
+  /** The bounds that stay when notices are replaced: the licence's, then `savedNotices`'. */
+  licenceBounds: ReadonlyMap<string, { lastSeq: number; lastHash: string }>;
+  /** The notices that stay when notices are replaced (`savedNotices`). */
+  fixedNotices: ReadonlyMap<string, RemovalNotice>;
+  /**
+   * With `replaceNotices`: per key, the notice the relay enforces (the first it served for that
+   * key) in its last served set (null before any).
+   */
+  served: ReadonlyMap<string, RemovalNotice> | null;
+  /** The licence the notices are checked against. */
+  licence: Pick<Licence, 'licenceId' | 'devices'>;
+  /** Owners' removal notices verified against `licence`, by `deviceId|pubKey`. */
+  notices: Map<string, RemovalNotice>;
+  onNotices?: (notices: RemovalNotice[]) => Promise<void>;
   readOwnOps?: CloudInit['readOwnOps'];
   isScrubbed?: ScrubbedCheck;
+  keyAgreement?: KeyAgreement;
+  onRekey?: CloudInit['onRekey'];
+  retiredKids: Set<string>;
+  /** Keys this device signed a removal for (never a recipient of its handoffs). */
+  signedRemovals: Set<string>;
 }
 
 export interface PairingStatus {
   state: 'waiting' | 'claimed' | 'used' | 'expired';
   /** The device that claimed it. */
   device?: string;
+  /** That device's public key. */
+  pubKey?: string;
   /** Other devices refused after the claim. */
   refused: number;
 }
@@ -241,6 +426,9 @@ export interface PullPage {
   more: boolean;
   /** The pharmacy's newest cursor. */
   head: string;
+  atomic?: true;
+  historyIssue?: SyncBlock;
+  checkpoint?: string;
 }
 
 interface OpenedPulled {
@@ -250,6 +438,16 @@ interface OpenedPulled {
   atts: Attestation[];
   /** Ids of the ops its header lists as scrubbed. */
   scrubbed: Set<string>;
+}
+
+interface OpenedPage {
+  batches: OpenedPulled[];
+  next: string;
+  more: boolean;
+  head: string;
+  atomic?: true;
+  historyIssue?: SyncBlock;
+  checkpoint?: string;
 }
 
 interface BeaconBody {
@@ -293,6 +491,7 @@ export interface PullOptions {
   includeOwnAfterSeq?: number;
   /** Only this device's own batches (with `includeOwnAfterSeq`). */
   onlyOwn?: boolean;
+  deferredHistory?: Set<string>;
 }
 
 /** Erased ops as ranges `[device, from, to]` (contiguous seqs folded), for the commit. */
@@ -321,6 +520,8 @@ export class CloudSyncTransport implements SyncTransport {
    * or `readOwnOps` fills what the server reports missing.
    */
   private outbox: ChainedSyncOp[] = [];
+  /** The notices the handoff of this till's last rekey carried (kept at the switch). */
+  private committedNotices: RekeyMessage['notices'] | null = null;
   private acked: number | null = null;
   private ackedLoaded = false;
   private ackedVerified = false;
@@ -328,6 +529,16 @@ export class CloudSyncTransport implements SyncTransport {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryRound = 0;
   private closed = false;
+  /** Removal notices not taken because they are dated more than a day ahead of this till. */
+  private datedAhead = 0;
+
+  /** How many removal notices were dated more than a day ahead (this till's clock is behind). */
+  get noticesDatedAhead(): number {
+    return this.datedAhead;
+  }
+
+  /** The relay's clock minus this till's, from the last answer's `Date` header (ms). */
+  private clockOffset = 0;
   /** When this till last wrote its beacon (kept in the state store: survives a restart). */
   private lastBeaconAt: { at: number; epoch: string } | null = null;
   private beaconLoaded = false;
@@ -345,14 +556,36 @@ export class CloudSyncTransport implements SyncTransport {
       throw new Error('This device is not listed in the licence');
     }
     const keys = await deriveSyncKeys(input.syncKey, input.licence.licenceId);
+    const deviceKey = deviceKeysFrom(
+      input.formerDevices ?? [],
+      input.removedBounds ?? [],
+      input.licence.devices,
+    );
     this.ready = {
       keys,
       relayId: await relayIdOf(this.opts.baseUrl, input.licence.licenceId, keys.kid),
       licenceHeader: toB64u(new TextEncoder().encode(input.licenceJson)),
       deviceId: input.deviceId,
       signer: input.signer,
-      deviceKey: deviceKeysFrom(input.formerDevices ?? [], input.licence.devices),
-      bounds: new Map(
+      deviceKey,
+      historyBounds: new Map(
+        (input.removedBounds ?? [])
+          .filter(
+            (r) =>
+              deviceKey(r.deviceId) === r.pubKey &&
+              !input.licence.devices.some(
+                (d) => d.deviceId === r.deviceId && d.pubKey === r.pubKey,
+              ),
+          )
+          .map((r) => [historyKey(input.licence.licenceId, r.deviceId), r]),
+      ),
+      ...(input.hasHistoryBound ? { hasHistoryBound: input.hasHistoryBound } : {}),
+      ...(input.readHistoryErases ? { readHistoryErases: input.readHistoryErases } : {}),
+      historyTag: await sha256Hex(
+        canonicalJson([input.licenceJson, input.licence.devices, input.removedBounds ?? []]),
+      ),
+      bounds: new Map(),
+      licenceBounds: new Map(
         (input.removedBounds ?? [])
           // A device the current licence lists with that key again was added back: unbounded.
           .filter(
@@ -363,9 +596,24 @@ export class CloudSyncTransport implements SyncTransport {
           )
           .map((r) => [`${r.deviceId}|${r.pubKey}`, { lastSeq: r.lastSeq, lastHash: r.lastHash }]),
       ),
+      licence: { licenceId: input.licence.licenceId, devices: input.licence.devices },
+      notices: new Map(),
+      signedRemovals: new Set(),
+      fixedNotices: new Map(),
+      served: null,
+      ...(input.onNotices ? { onNotices: input.onNotices } : {}),
       ...(input.readOwnOps ? { readOwnOps: input.readOwnOps } : {}),
       ...(input.isScrubbed ? { isScrubbed: input.isScrubbed } : {}),
+      ...(input.keyAgreement ? { keyAgreement: input.keyAgreement } : {}),
+      ...(input.onRekey ? { onRekey: input.onRekey } : {}),
+      retiredKids: new Set(input.retiredKids ?? []),
     };
+    this.r.bounds = new Map(this.r.licenceBounds);
+    // Notices kept from earlier sessions: enforced at once, not saved again.
+    // In the order this till took them: a notice taken before its signer's removal stays.
+    await this.applyRemovalNotices(input.savedNotices ?? [], false, { ordered: true });
+    this.r.licenceBounds = new Map(this.r.bounds);
+    this.r.fixedNotices = new Map(this.r.notices);
     this.lastBeaconAt = null;
     this.beaconLoaded = false;
     this.outbox = [];
@@ -396,9 +644,310 @@ export class CloudSyncTransport implements SyncTransport {
         throw new SyncCryptoError(
           'beyond_removal',
           `A change from ${op.deviceId} after it was removed from the licence (seq ${String(op.seq)}; its last allowed is ${String(b.lastSeq)})`,
+          op.deviceId,
         );
       }
     }
+  }
+
+  /**
+   * Takes the owners' removal notices the relay served (ADR-026): each one that verifies against
+   * this till's licence (signed by a listed device, allowed to remove that one) bounds the removed
+   * key from now on, exactly like a licence bound. Anything else is ignored: a notice whose
+   * device the licence no longer lists is superseded by the licence's own bound.
+   *
+   * A notice signed by a device this till knows was removed is ignored too, unless this till
+   * already held it (removal-notice hardening): a removed key can sign anything, and a relay
+   * that serves it is not trusted for order. "Known" includes a removal in the same list, whatever
+   * its place in it (the relay orders the list). With `ordered` (this till's own kept notices, in
+   * the order it took them), only removals before a notice count against it.
+   */
+  async applyRemovalNotices(
+    list: readonly unknown[],
+    save = true,
+    opts: { ordered?: boolean; held?: ReadonlySet<string> } = {},
+  ): Promise<void> {
+    const verified: RemovalNotice[] = [];
+    for (const item of list) {
+      const v = verifyRemovalNotice(item, this.r.licence);
+      if (v.ok) verified.push(v.notice);
+    }
+    const inList = opts.ordered
+      ? new Set<string>()
+      : new Set(verified.map((n) => `${n.deviceId}|${n.pubKey}`));
+    const fresh: RemovalNotice[] = [];
+    for (const notice of verified) {
+      // Dated more than a day ahead of this till's clock: it could never be superseded, so it
+      // is not taken (#128 review S7); an honest relay refuses such a notice anyway.
+      if (Date.parse(notice.at) > this.now() + NOTICE_MAX_AHEAD_MS) {
+        // A till whose own clock is more than a day behind ignores real removals: the app says
+        // to set its date and time (#128 review N13).
+        this.datedAhead += 1;
+        continue;
+      }
+      const key = `${notice.deviceId}|${notice.pubKey}`;
+      if (this.r.notices.has(key)) continue;
+      if (!opts.held?.has(noticeId(notice)) && this.signerRemoved(notice, inList)) {
+        this.signedByRemoved += 1;
+        continue;
+      }
+      this.r.notices.set(key, notice);
+      if (!this.r.bounds.has(key)) {
+        this.r.bounds.set(key, { lastSeq: notice.lastSeq, lastHash: notice.lastHash });
+      }
+      fresh.push(notice);
+    }
+    if (!save || fresh.length === 0 || !this.r.onNotices) return;
+    try {
+      // One awaited save for the whole batch (two notices on one page are both kept).
+      await this.r.onNotices(fresh);
+    } catch {
+      // Not kept: offered again on the next pull (the bounds stay enforced meanwhile).
+      for (const n of fresh) this.r.notices.delete(`${n.deviceId}|${n.pubKey}`);
+    }
+  }
+
+  /** Notices ignored because a device this till knows was removed signed them. */
+  private signedByRemoved = 0;
+  get noticesSignedByRemoved(): number {
+    return this.signedByRemoved;
+  }
+
+  /**
+   * Whether the device that signed `notice` (another device's removal) is known here to be
+   * removed: by a notice this till holds, a licence bound, a removal it signed, or `also`.
+   */
+  signerRemoved(notice: RemovalNotice, also: ReadonlySet<string> = new Set()): boolean {
+    if (notice.by === notice.deviceId) return false;
+    const signer = this.r.licence.devices.find((d) => d.deviceId === notice.by);
+    if (!signer) return false;
+    const key = `${signer.deviceId}|${signer.pubKey}`;
+    return this.isRemovedKey(signer.deviceId, signer.pubKey) || also.has(key);
+  }
+
+  /**
+   * Replaces the notices this till holds with `list` (the relay's whole current set): bounds from
+   * notices no longer listed are lifted; the licence's stay. With `replaceNotices` only.
+   */
+  private async replaceRemovalNotices(list: readonly unknown[]): Promise<void> {
+    const served = new Map<string, RemovalNotice>();
+    for (const item of list) {
+      const v = verifyRemovalNotice(item, this.r.licence);
+      const key = v.ok ? `${v.notice.deviceId}|${v.notice.pubKey}` : null;
+      if (v.ok && key !== null && !served.has(key)) served.set(key, v.notice);
+    }
+    this.r.served = served;
+    // Those it held before stay exempt from the signer check: it took them before it knew.
+    const held = new Set([...this.r.notices.values()].map(noticeId));
+    this.r.notices = new Map(this.r.fixedNotices);
+    this.r.bounds = new Map(this.r.licenceBounds);
+    await this.applyRemovalNotices(list, true, { held });
+  }
+
+  /**
+   * With `replaceNotices`: the fixed (global) notices the relay's last served set lacks, all of
+   * them before its first page. A till presents these before it pulls (ADR-027 M9).
+   */
+  fixedNoticesMissingFromRelay(): RemovalNotice[] {
+    const served = this.r.served;
+    // Counted as served only when the relay enforces this very notice, or a bound at or below it
+    // (review M-1): another notice for the key with a higher bound still leaves it missing.
+    const covers = (s: RemovalNotice | undefined, f: RemovalNotice) =>
+      !!s &&
+      (s.sig === f.sig ||
+        s.lastSeq < f.lastSeq ||
+        (s.lastSeq === f.lastSeq && s.lastHash === f.lastHash));
+    return [...this.r.fixedNotices.entries()]
+      .filter(([key, f]) => !covers(served?.get(key), f))
+      .map(([, n]) => n);
+  }
+
+  /** The fixed (global) notices this till holds (the LAN maps any `beyond_removal` to them). */
+  fixedNotices(): RemovalNotice[] {
+    return [...this.r.fixedNotices.values()];
+  }
+
+  /**
+   * Presents removal notices to a relay that takes them at `path` (a LAN hub's `POST notices`, at
+   * most 16 a call). Returns how many it took.
+   */
+  async presentRemovalNotices(path: string, notices: readonly unknown[]): Promise<number> {
+    const body = new TextEncoder().encode(JSON.stringify({ notices: notices.slice(0, 16) }));
+    const r = (await (await this.send('POST', path, body, 1)).json()) as { accepted?: unknown };
+    return typeof r.accepted === 'number' ? r.accepted : 0;
+  }
+
+  private servedLicenceJson: string | null = null;
+
+  /**
+   * The licence the relay last served (a LAN hub serves its newest with each page and with an
+   * old-revision refusal), as sent: NOT verified. `newerServedLicence` checks it.
+   */
+  servedLicence(): string | null {
+    return this.servedLicenceJson;
+  }
+
+  /** The owners' removal notices this till holds, verified (for the Devices screen). */
+  removalNotices(): RemovalNotice[] {
+    return [...this.r.notices.values()];
+  }
+
+  /**
+   * Sends an owner's removal notice this device signed (ADR-026). The relay blocks that device at
+   * once. Throws `SyncHttpError`: `removal_bound` (409) with the relay's head of that device in
+   * `high`/`highHash` when it sent more meanwhile (sign again with that), `removal_refused` (403 or
+   * 409) when the rule or the last-device check refuses it. Returns the notice the relay holds.
+   */
+  async postRemoval(notice: RemovalNotice): Promise<{ notice: RemovalNotice; duplicate: boolean }> {
+    // This device never hands the key to a device it signed a removal for, whatever any check
+    // says of the notice later (#128 review M2). Kept in memory only: after a restart the kept
+    // notices do this (a removal that would not count is never sent: below).
+    this.r.signedRemovals.add(`${notice.deviceId}|${notice.pubKey}`);
+    // A removal that would not count here (dated wrongly, so superseded) is never sent: it would
+    // look done while the device kept syncing.
+    // (Every other refusal is the relay's to answer, as before.)
+    const own = verifyRemovalNotice(notice, this.r.licence);
+    if (!own.ok && own.reason === 'superseded') {
+      throw new Error(
+        "This removal is dated before the device was added. Check this device's date and time, then try again.",
+      );
+    }
+    const body = new TextEncoder().encode(JSON.stringify(notice));
+    const r = (await (await this.send('POST', SYNC_PATHS.removal, body)).json()) as {
+      notice?: unknown;
+      duplicate?: unknown;
+    };
+    await this.applyRemovalNotices([r.notice]);
+    const held = verifyRemovalNotice(r.notice, this.r.licence);
+    return { notice: held.ok ? held.notice : notice, duplicate: r.duplicate === true };
+  }
+
+  private removalAsk: unknown = null;
+  private pendingRequests: RemovalRequestInfo[] = [];
+
+  /**
+   * Pending requests by a newer device to remove an older one, as of the last pull (ADR-026): the
+   * older device shows a banner with Cancel; the requester finishes once the wait is over.
+   */
+  get removalRequests(): readonly RemovalRequestInfo[] {
+    return this.pendingRequests;
+  }
+
+  /**
+   * Asks to remove an OLDER device (this one joined later): it may be removed after 24 hours,
+   * unless cancelled. `removed` when it already is.
+   */
+  async requestRemoval(
+    /** Signed by this device (`signRemovalRequest`): the relay keeps it for the finishing notice. */
+    signed: RemovalRequest,
+  ): Promise<
+    ({ state: 'requested' } & RemovalRequestInfo) | { state: 'removed'; notice: RemovalNotice }
+  > {
+    const reason = signed.reason;
+    const body = new TextEncoder().encode(JSON.stringify({ request: signed }));
+    const r = (await (await this.send('POST', SYNC_PATHS.removalRequest, body)).json()) as {
+      state?: unknown;
+      notice?: unknown;
+    } & Partial<RemovalRequestInfo>;
+    if (r.state === 'removed') {
+      const s = await this.removalStateOf(r);
+      if (s.state === 'removed') return s;
+    }
+    return {
+      state: 'requested',
+      deviceId: String(r.deviceId),
+      pubKey: String(r.pubKey),
+      by: String(r.by),
+      reason: r.reason ?? reason,
+      waitFrom: String(r.waitFrom),
+      until: Number(r.until),
+      seen: r.seen === true,
+      expires: Number(r.expires),
+      ...(r.request !== undefined ? { request: r.request } : {}),
+    };
+  }
+
+  /**
+   * Cancels a pending request to remove a device (and an ask it authorised). Says what was there:
+   * `cancelled`, `removed` (too late: it is removed already) or `none` (lapsed, or never made).
+   */
+  async cancelRemovalRequest(deviceId: string): Promise<'cancelled' | 'removed' | 'none'> {
+    const body = new TextEncoder().encode(JSON.stringify({ deviceId }));
+    const r = (await (await this.send('POST', SYNC_PATHS.removalCancel, body)).json()) as {
+      cancelled?: unknown;
+      outcome?: unknown;
+    };
+    if (r.outcome === 'cancelled' || r.outcome === 'removed' || r.outcome === 'none') {
+      return r.outcome;
+    }
+    return r.cancelled === true ? 'cancelled' : 'none';
+  }
+
+  /**
+   * The ask to THIS device, on the last pull, to send everything and retire (a broken or replaced
+   * device, ADR-026), as the relay served it: NOT verified. The app checks it with
+   * `verifyRemovalAsk` against its licence before it does anything.
+   */
+  get removalRequested(): unknown {
+    return this.removalAsk;
+  }
+
+  /**
+   * Asks a device (added after this one) to send everything it holds, then retire itself: the
+   * relay tells it at once if its socket is open, else on its next pull. `until` is when the ask
+   * lapses; the caller then removes it at its head. `removed` when it already is.
+   */
+  async askToSend(
+    ask: RemovalAsk,
+  ): Promise<{ state: 'waiting'; until: number } | { state: 'removed'; notice: RemovalNotice }> {
+    const body = new TextEncoder().encode(JSON.stringify(ask));
+    const r = (await (await this.send('POST', SYNC_PATHS.removalAsk, body)).json()) as {
+      state?: unknown;
+      until?: unknown;
+      notice?: unknown;
+    };
+    return (await this.removalStateOf(r)) as
+      | { state: 'waiting'; until: number }
+      | { state: 'removed'; notice: RemovalNotice };
+  }
+
+  /** Where the removal of a device stands at the relay. */
+  async removalStatus(
+    deviceId: string,
+  ): Promise<
+    | { state: 'waiting'; until: number }
+    | { state: 'removed'; notice: RemovalNotice }
+    | { state: 'none' }
+  > {
+    const body = new TextEncoder().encode(JSON.stringify({ deviceId }));
+    const r = (await (await this.send('POST', SYNC_PATHS.removalStatus, body)).json()) as {
+      state?: unknown;
+      until?: unknown;
+      notice?: unknown;
+    };
+    return this.removalStateOf(r);
+  }
+
+  private async removalStateOf(r: {
+    state?: unknown;
+    until?: unknown;
+    notice?: unknown;
+  }): Promise<
+    | { state: 'waiting'; until: number }
+    | { state: 'removed'; notice: RemovalNotice }
+    | { state: 'none' }
+  > {
+    if (r.state === 'removed') {
+      // Checked like any notice: one this till's licence does not accept is not taken as done.
+      await this.applyRemovalNotices([r.notice]);
+      const v = verifyRemovalNotice(r.notice, this.r.licence);
+      if (v.ok) return { state: 'removed', notice: v.notice };
+      return { state: 'none' };
+    }
+    if (r.state === 'waiting' && typeof r.until === 'number') {
+      return { state: 'waiting', until: r.until };
+    }
+    return { state: 'none' };
   }
 
   /** This device's id (as given to `init`). */
@@ -439,13 +988,18 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   /** One signed request (a fresh single-use proof per attempt). Throws `SyncHttpError`. */
-  private async once(method: string, pathAndQuery: string, body?: Uint8Array): Promise<Response> {
+  private async once(
+    method: string,
+    pathAndQuery: string,
+    body?: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<Response> {
     const { signer, licenceHeader, keys } = this.r;
     const payload = body ?? new Uint8Array(0);
-    const proof = await signer(
-      SYNC_PROOF_PURPOSE,
-      await syncRequestBinding(method, pathAndQuery, payload),
-    );
+    const custom = this.opts.proof;
+    const proof = custom
+      ? await signer(custom.purpose, await custom.binding(method, pathAndQuery, payload))
+      : await signer(SYNC_PROOF_PURPOSE, await syncRequestBinding(method, pathAndQuery, payload));
     const headers: Record<string, string> = {
       [SYNC_LICENCE_HEADER]: licenceHeader,
       [SYNC_DEVICE_HEADER]: proof,
@@ -456,26 +1010,41 @@ export class CloudSyncTransport implements SyncTransport {
     try {
       const init: RequestInit = { method, headers };
       if (body) init.body = payload;
+      if (signal) init.signal = signal;
       res = await this.fetchFn(
         new Request(new URL(pathAndQuery, this.opts.baseUrl).toString(), init),
       );
     } catch {
       throw new SyncHttpError(0, 'network', 'The sync server cannot be reached');
     }
+    // The relay's clock (its `Date` header): notices and handoffs are dated by it, so a till whose
+    // own clock is off can still remove a stolen device (#128 review S3).
+    const date = Date.parse(res.headers.get('date') ?? '');
+    if (Number.isFinite(date)) this.clockOffset = date - this.now();
     if (res.ok) return res;
     let err: SyncErrorBody['error'] | undefined;
     try {
-      err = ((await res.json()) as SyncErrorBody).error;
+      const b = (await res.json()) as SyncErrorBody & { removals?: unknown; licence?: unknown };
+      err = b.error;
+      // A hub gives a till on an older revision the newest it holds (unverified here).
+      if (typeof b.licence === 'string' && b.licence.length <= 64 * 1024) {
+        this.servedLicenceJson = b.licence;
+      }
+      // A refusal from a hub carries its whole notice set (ADR-027 M7).
+      if (this.opts.replaceNotices && Array.isArray(b.removals) && this.ready) {
+        await this.replaceRemovalNotices(b.removals);
+      }
     } catch {
       err = undefined;
     }
-    throw new SyncHttpError(
-      res.status,
-      err?.code ?? (res.status >= 500 ? 'server' : 'invalid_request'),
-      err?.message ?? `The sync server answered ${String(res.status)}`,
-      err?.high,
-      err?.highHash,
-    );
+    const code = err?.code ?? (res.status >= 500 ? 'server' : 'invalid_request');
+    const message = err?.message ?? `The sync server answered ${String(res.status)}`;
+    // A LAN relay's "removed" means only "refused on this local network": its own type, so the
+    // app can never take it for the cloud's word and lock the till (ADR-027 M6).
+    if (this.opts.replaceNotices && code === 'device_removed') {
+      throw new LanDeviceRefusedError(res.status, message, err?.notice);
+    }
+    throw new SyncHttpError(res.status, code, message, err?.high, err?.highHash, err?.notice);
   }
 
   /** `once` with retries and backoff for network errors, 429 and 5xx. */
@@ -520,24 +1089,28 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   /**
-   * Does the relay hold exactly this op of this device? Fetches the device's own batch holding
-   * `op.seq` (one lookup, however long the history) and compares the hash. The chain commits to
-   * every earlier op, so one matching hash proves the whole prefix is the same.
+   * Compare one indexed position to the op this device already holds. A redacted relay payload
+   * can still represent the same stored op, and the local ledger supplies the trusted hash.
    */
   private async holdsSameOp(op: ChainedSyncOp): Promise<boolean> {
-    const res = (await (
-      await this.send('GET', `${SYNC_PATHS.held}?seq=${String(op.seq)}`)
-    ).json()) as { batch: { cursor: string; device: string; data: string } | null };
-    if (!res.batch || res.batch.device !== this.r.deviceId) return false;
-    let opened: { ops: ChainedSyncOp[] };
+    const response = await this.send('GET', `${SYNC_PATHS.held}?seq=${String(op.seq)}`);
     try {
-      opened = await openBatch(this.r.keys, fromB64u(res.batch.data), this.r.deviceKey);
-    } catch (e) {
-      if (e instanceof SyncCryptoError) return false;
-      throw e;
+      const wire = await readCapped(response, HISTORY_BATCH_BYTES + 1024);
+      const { batch } = JSON.parse(new TextDecoder().decode(wire)) as { batch: PulledBatch | null };
+      if (!batch || batch.device !== this.r.deviceId) return false;
+      const opened = await openBatch(this.r.keys, fromB64u(batch.data), this.r.deviceKey);
+      if (opened.header.d !== this.r.deviceId) return false;
+      const held = opened.ops.find((entry) => entry.seq === op.seq);
+      return (
+        held !== undefined &&
+        held.id === op.id &&
+        held.hash === op.hash &&
+        held.prevHash === op.prevHash
+      );
+    } catch (err) {
+      if (err instanceof SyncCryptoError || err instanceof ResponseTooLargeError) return false;
+      throw err;
     }
-    const held = opened.ops.find((o) => o.seq === op.seq);
-    return held !== undefined && held.hash === op.hash && held.id === op.id;
   }
 
   /**
@@ -746,27 +1319,600 @@ export class CloudSyncTransport implements SyncTransport {
   // ---------------------------------------------------------------- pull
 
   /**
-   * One page of ops after `cursor`, opened and verified. Other devices' ops only, unless
+   * A verified page of ops after `cursor` (more than one wire page if needed for a removal bound).
+   * Other devices' ops only, unless
    * `includeOwnAfterSeq` asks for this device's own later ops too. Nothing is saved. A cursor this
    * relay does not recognise (another epoch, or past its head) throws `SyncHttpError`
    * `cursor_ahead`: start again from `null`.
    */
   async pullPage(cursor: string | null, options: PullOptions = {}): Promise<PullPage> {
-    const page = await this.fetchBatches(cursor, options, this.r.keys);
+    const page = await this.verifiedBatches(cursor, options, options.deferredHistory !== undefined);
     return {
       ops: page.batches.flatMap((b) => b.ops),
       cursor: page.next,
       more: page.more,
       head: page.head,
+      ...(page.atomic ? { atomic: true as const } : {}),
+      ...(page.historyIssue ? { historyIssue: page.historyIssue } : {}),
+      ...(page.checkpoint !== undefined ? { checkpoint: page.checkpoint } : {}),
     };
   }
 
-  /** One page of opened, verified batches, with their cursors and signatures. */
-  private async fetchBatches(
+  private historyScope(): string {
+    return `removed-history:v2:${this.r.relayId}:${this.r.historyTag}`;
+  }
+
+  private historyIssue(reason: SyncBlock['reason'], message: string, deviceId: string): SyncBlock {
+    return { reason, message, deviceId };
+  }
+
+  private checkingHistory(deviceId: string): SyncBlock {
+    return this.historyIssue(
+      'removed_history_checking',
+      'Still checking the removed device’s history. The next sync continues from here.',
+      deviceId,
+    );
+  }
+
+  private incompleteHistory(deviceId: string): SyncBlock {
+    return this.historyIssue(
+      'removed_history_incomplete',
+      'The relay has not supplied all of a removed device’s changes up to its signed bound. Sync will retry.',
+      deviceId,
+    );
+  }
+
+  private unverifiedErase(deviceId: string): SyncBlock {
+    return this.historyIssue(
+      'removed_history_unverifiable',
+      'A removed device’s history contains an erased record whose original hash cannot be checked. Contact DawaTill.',
+      deviceId,
+    );
+  }
+
+  private listedAuthor(deviceId: string): boolean {
+    return this.r.licence.devices.some(
+      (d) => d.deviceId === deviceId && !this.isRemovedKey(deviceId, d.pubKey),
+    );
+  }
+
+  private historyAuthors(): string {
+    return canonicalJson(
+      this.r.licence.devices
+        .filter((d) => !this.isRemovedKey(d.deviceId, d.pubKey))
+        .map((d) => [d.deviceId, d.pubKey]),
+    );
+  }
+
+  private eraseKey(
+    id: string,
+    patientId: string,
+    digest: string,
+    hash: string,
+    prevHash: string,
+  ): Promise<string> {
+    return sha256Hex(canonicalJson([id, patientId, digest, hash, prevHash]));
+  }
+
+  private async historyEraseAuthors(key: string): Promise<string[]> {
+    const saved = await this.opts.state.get(`${this.historyScope()}:erase:${key}`);
+    return saved ? (JSON.parse(saved) as string[]) : [];
+  }
+
+  private async *historyEraseKeys(op: ChainedSyncOp): AsyncGenerator<string> {
+    const parsed = PatientErasedPayloadSchema.safeParse(op.payload);
+    if (!parsed.success) return;
+    const { patientId, scrubbedOps, scrubbedOpLinks } = parsed.data;
+    for (const [id, link] of Object.entries(scrubbedOpLinks ?? {})) {
+      const digest = scrubbedOps[id];
+      if (digest === undefined) continue;
+      yield this.eraseKey(id, patientId, digest, link.hash, link.prevHash);
+    }
+  }
+
+  private async rememberHistoryErase(op: ChainedSyncOp): Promise<void> {
+    for await (const key of this.historyEraseKeys(op)) {
+      const authors = await this.historyEraseAuthors(key);
+      if (!authors.includes(op.deviceId)) {
+        await this.opts.state.set(
+          `${this.historyScope()}:erase:${key}`,
+          JSON.stringify([...authors, op.deviceId]),
+        );
+      }
+    }
+  }
+
+  /** An erase must be connected by recomputed hashes to a current author's signed endpoint. */
+  private async rememberHistoryErases(batches: readonly OpenedPulled[]): Promise<void> {
+    for (const batch of batches) {
+      if (!this.listedAuthor(batch.device) || !batch.ops.some((op) => op.type === 'patient.erased'))
+        continue;
+      const first = batch.ops[0];
+      if (!first) continue;
+      for (const attestation of batch.atts) {
+        let hash = attestation.h;
+        for (let seq = attestation.to; seq >= attestation.f; seq--) {
+          const op = batch.ops[seq - first.seq];
+          if (
+            !op ||
+            op.hash !== hash ||
+            batch.scrubbed.has(op.id) ||
+            (op.type === 'patient.upserted' && isScrubPlaceholder(op.payload)) ||
+            (await computeOpHash(op)) !== hash
+          )
+            break;
+          if (op.type === 'patient.erased') await this.rememberHistoryErase(op);
+          hash = op.prevHash;
+        }
+      }
+    }
+  }
+
+  private async eraseTarget(op: ChainedSyncOp): Promise<HistoryEraseTarget> {
+    const { patientId } = op.payload as { patientId: string };
+    const digest = await sha256Hex(canonicalJson(op.payload));
+    const witnessKey = await this.eraseKey(op.id, patientId, digest, op.hash, op.prevHash);
+    return { deviceId: op.deviceId, opId: op.id, seq: op.seq, witnessKey };
+  }
+
+  private async hasHistoryErase(target: HistoryEraseTarget): Promise<boolean> {
+    const { opId, witnessKey } = target;
+    if ((await this.historyEraseAuthors(witnessKey)).some((author) => this.listedAuthor(author)))
+      return true;
+    const local = (await this.r.readHistoryErases?.(opId)) ?? [];
+    for (const { deviceId, payload } of local) {
+      if (!this.listedAuthor(deviceId)) continue;
+      const parsed = PatientErasedPayloadSchema.safeParse(payload);
+      if (!parsed.success) continue;
+      const { patientId, scrubbedOps, scrubbedOpLinks } = parsed.data;
+      const link = scrubbedOpLinks?.[opId];
+      const digest = scrubbedOps[opId];
+      if (!link || digest === undefined) continue;
+      if ((await this.eraseKey(opId, patientId, digest, link.hash, link.prevHash)) === witnessKey)
+        return true;
+    }
+    return false;
+  }
+
+  private useHistoryPage(budget: HistoryBudget): boolean {
+    if (budget.pages >= HISTORY_PAGES_PER_PULL || budget.signal?.aborted) return false;
+    budget.pages++;
+    budget.signal ??= AbortSignal.timeout(20_000);
+    return true;
+  }
+
+  /** Look ahead for a signed erase without handing any of these pages to the engine. */
+  private async findHistoryErase(
+    target: HistoryEraseTarget,
+    held: HeldDelivery,
+    persist: () => Promise<void>,
+    budget: HistoryBudget,
+  ): Promise<'found' | 'missing' | 'checking'> {
+    while (this.useHistoryPage(budget)) {
+      const previous = parseCursor(held.scan.after);
+      let page: PullWire;
+      try {
+        page = await this.fetchWire(held.scan.after, { includeOwnAfterSeq: 0 }, budget.signal);
+      } catch (err) {
+        if (budget.signal?.aborted) return 'checking';
+        throw err;
+      }
+      const next = parseCursor(page.next);
+      if (
+        !previous ||
+        !next ||
+        previous.epoch !== next.epoch ||
+        next.n < previous.n ||
+        (page.more && next.n === previous.n)
+      ) {
+        throw new SyncBatchError(
+          new SyncCryptoError('bad_batch', 'Invalid cursor while looking for a recorded erase'),
+          page.next,
+          held.after,
+        );
+      }
+      await this.applyPullNotices(page);
+      const batches = await this.openPullBatches(
+        page.batches.filter((b) => this.listedAuthor(b.device)),
+        held.scan.after,
+        this.r.keys,
+      );
+      await this.rememberHistoryErases(batches);
+      held.scan = { after: page.next, head: page.head };
+      await persist();
+      if (await this.hasHistoryErase(target)) return 'found';
+      if (!page.more) return 'missing';
+    }
+    return 'checking';
+  }
+
+  private async checkDeliveryErase(
+    held: HeldDelivery,
+    persist: () => Promise<void>,
+    budget: HistoryBudget,
+  ): Promise<SyncBlock | null> {
+    const pending = held.deliveryErase;
+    if (!pending) return null;
+    if (!(await this.hasHistoryErase(pending.target))) {
+      if (pending.retryAt !== undefined && this.now() < pending.retryAt) {
+        return this.unverifiedErase(pending.target.deviceId);
+      }
+      const erase = await this.findHistoryErase(pending.target, held, persist, budget);
+      if (erase === 'checking') return this.checkingHistory(pending.target.deviceId);
+      if (erase === 'missing') {
+        pending.attempts = (pending.attempts ?? 0) + 1;
+        pending.retryAt = this.now() + historyRetry(pending.attempts);
+        await persist();
+        return this.unverifiedErase(pending.target.deviceId);
+      }
+    }
+    delete held.deliveryErase;
+    await persist();
+    return null;
+  }
+
+  private async checkHistoryContents(batch: OpenedPulled): Promise<HistoryEraseTarget[]> {
+    const placeholders: HistoryEraseTarget[] = [];
+    for (const op of batch.ops) {
+      if (op.type === 'patient.upserted' && isScrubPlaceholder(op.payload)) {
+        placeholders.push(await this.eraseTarget(op));
+      } else if (batch.scrubbed.has(op.id) || (await computeOpHash(op)) !== op.hash) {
+        throw new SyncCryptoError(
+          'bad_batch',
+          'Removed device history has an invalid content hash',
+          op.deviceId,
+        );
+      }
+    }
+    return placeholders;
+  }
+
+  private async historyState(bound: LicenceRemovedDevice, authors: string): Promise<HistoryState> {
+    const key = await sha256Hex(
+      canonicalJson([bound.deviceId, bound.pubKey, bound.lastSeq, bound.lastHash, authors, 2]),
+    );
+    return new HistoryState(this.opts.state, `${this.historyScope()}:proof:${key}`);
+  }
+
+  /** Walk only this device's indexed chain and persist bounded rows of hashes as it verifies. */
+  private async proveHistory(
+    bound: LicenceRemovedDevice,
+    held: HeldDelivery,
+    persist: () => Promise<void>,
+    budget: HistoryBudget,
+  ): Promise<HistoryState | SyncBlock> {
+    const { deviceId, lastSeq, lastHash } = bound;
+    const limit = () =>
+      this.historyIssue(
+        'removed_history_limit',
+        'A removed device’s history exceeded its verification limit. Contact DawaTill.',
+        deviceId,
+      );
+    if (lastSeq > HISTORY_OP_LIMIT) return limit();
+    const authors = this.historyAuthors();
+    const state = await this.historyState(bound, authors);
+    let position = await state.position();
+    if (
+      position.through > lastSeq ||
+      (position.through === lastSeq && position.hash !== lastHash)
+    ) {
+      await state.save({ through: 0, hash: GENESIS_HASH });
+      throw new SyncCryptoError(
+        'bad_batch',
+        'Removed device history checkpoint differs at its signed bound',
+        deviceId,
+      );
+    }
+    const brokenLink = () =>
+      new SyncCryptoError('bad_batch', 'Removed device history breaks the hash chain', deviceId);
+    if (position.retry && this.now() < position.retry.at) {
+      if (position.retry.missing === 'fork') throw brokenLink();
+      if (position.retry.missing === 'erase') return this.unverifiedErase(deviceId);
+      return this.incompleteHistory(deviceId);
+    }
+    const wait = async (missing: 'batch' | 'erase' | 'fork') => {
+      const attempts = (position.retry?.attempts ?? 0) + 1;
+      await state.save({
+        ...position,
+        retry: { missing, attempts, at: this.now() + historyRetry(attempts) },
+      });
+    };
+    while (position.through < lastSeq) {
+      if (!this.useHistoryPage(budget)) return this.checkingHistory(deviceId);
+      const seq = position.through + 1;
+      let wire: Uint8Array;
+      try {
+        const response = await this.once(
+          'GET',
+          `${SYNC_PATHS.held}?seq=${String(seq)}&device=${encodeURIComponent(deviceId)}`,
+          undefined,
+          budget.signal,
+        );
+        wire = await readCapped(response, HISTORY_BATCH_BYTES + 1024);
+      } catch (err) {
+        if (err instanceof ResponseTooLargeError) return limit();
+        if (budget.signal?.aborted) return this.checkingHistory(deviceId);
+        throw err;
+      }
+      const { batch, head } = JSON.parse(new TextDecoder().decode(wire)) as {
+        batch: PulledBatch | null;
+        head?: string;
+      };
+      const expectedEpoch = parseCursor(held.scan.head)?.epoch;
+      const currentEpoch = head === undefined ? undefined : parseCursor(head)?.epoch;
+      if (currentEpoch && currentEpoch !== expectedEpoch) {
+        throw new SyncHttpError(
+          409,
+          'cursor_ahead',
+          'The relay changed while checking removed history',
+        );
+      }
+      if (!batch || batch.device !== deviceId) {
+        await wait('batch');
+        return this.incompleteHistory(deviceId);
+      }
+      if (batch.data.length > HISTORY_BATCH_BYTES) return limit();
+      if (!expectedEpoch || parseCursor(batch.cursor)?.epoch !== expectedEpoch) {
+        throw new SyncHttpError(
+          409,
+          'cursor_ahead',
+          'The relay changed while checking removed history',
+        );
+      }
+      const containing = await this.openPullBatch(batch, this.r.keys);
+      const offset = seq - (containing.ops[0]?.seq ?? seq + 1);
+      const first = containing.ops[offset];
+      if (!first || first.seq !== seq || first.prevHash !== position.hash) {
+        // A rebuilt relay can replace an incomplete prefix. Keep a prefix that still links.
+        if (position.through > 0 && position.epoch !== expectedEpoch) {
+          position = { through: 0, hash: GENESIS_HASH };
+          await state.save(position);
+          continue;
+        }
+        await wait('fork');
+        throw brokenLink();
+      }
+      // A compacted relay may return a larger range containing our next seq.
+      const opened = { ...containing, ops: containing.ops.slice(offset) };
+      const pending = await this.checkHistoryContents(opened);
+      if (opened.ops.some((op) => op.schemaVersion > OP_SCHEMA_VERSION)) {
+        return this.historyIssue(
+          'update_app',
+          'Another device has a newer version of the app. Update this device to keep in sync.',
+          deviceId,
+        );
+      }
+      const last = opened.ops.at(-1);
+      if (!last || (last.seq === lastSeq && last.hash !== lastHash)) {
+        throw new SyncCryptoError(
+          'beyond_removal',
+          'Removed device history differs at its signed bound',
+          deviceId,
+        );
+      }
+      for (const op of opened.ops) {
+        if (op.type !== 'patient.erased') continue;
+        for await (const key of this.historyEraseKeys(op)) {
+          await state.rememberErase(key, op, position.through);
+        }
+      }
+      await state.append(
+        position,
+        opened.ops.map((op) => op.hash),
+        expectedEpoch,
+        pending,
+      );
+      position = await state.position();
+    }
+    // A self-erase can vouch only once its own chain reaches the signed bound.
+    for (let i = position.checkedPages ?? 0; i < (position.pendingPages ?? 0); i++) {
+      if (!this.useHistoryPage(budget)) return this.checkingHistory(deviceId);
+      for (const target of await state.pendingPage(i)) {
+        if (await state.hasErase(target, lastSeq)) continue;
+        if (await this.hasHistoryErase(target)) continue;
+        const erase = await this.findHistoryErase(target, held, persist, budget);
+        if (erase === 'checking') return this.checkingHistory(deviceId);
+        if (erase === 'missing') {
+          await wait('erase');
+          return this.unverifiedErase(deviceId);
+        }
+        if (this.historyAuthors() !== authors) return this.checkingHistory(deviceId);
+      }
+      delete position.retry;
+      position = { ...position, checkedPages: i + 1 };
+      await state.save(position);
+    }
+    return state;
+  }
+
+  private async verifiedBatches(
     cursor: string | null,
     options: PullOptions,
+    keepGoing = false,
+  ): Promise<OpenedPage> {
+    const bounds = this.r.historyBounds;
+    if (options.onlyOwn || bounds.size === 0) {
+      return this.openWire(await this.fetchWire(cursor, options), cursor);
+    }
+    try {
+      return await singleFlight(`${this.historyScope()}:lock`, () =>
+        this.deliverHistoryPage(cursor, options, keepGoing),
+      );
+    } catch (err) {
+      if (err instanceof CompactionRunningError && keepGoing) {
+        const after = cursor ?? '0';
+        return {
+          batches: [],
+          next: after,
+          head: after,
+          more: false,
+          historyIssue: this.checkingHistory(this.r.deviceId),
+          checkpoint: after,
+        };
+      }
+      throw err;
+    }
+  }
+
+  private async deliverHistoryPage(
+    cursor: string | null,
+    options: PullOptions,
+    keepGoing: boolean,
+  ): Promise<OpenedPage> {
+    const after = cursor ?? '0';
+    const budget: HistoryBudget = { pages: 0 };
+    const slot = `${this.historyScope()}:delivery:v2`;
+    const saved = keepGoing ? await this.opts.state.get(slot) : null;
+    let held: HeldDelivery | null = saved ? (JSON.parse(saved) as HeldDelivery) : null;
+    const persist = () =>
+      keepGoing && held ? this.opts.state.set(slot, JSON.stringify(held)) : Promise.resolve();
+    const stop = (issue: SyncBlock, head: string): OpenedPage => ({
+      batches: [],
+      next: after,
+      more: false,
+      head,
+      historyIssue: issue,
+      checkpoint: after,
+    });
+    let before = after;
+    let failedCursor = after;
+    try {
+      if (held?.after === after) {
+        const bound = this.r.historyBounds.get(historyKey(this.r.keys.tenant, held.device));
+        if (
+          bound &&
+          !(await this.r.hasHistoryBound?.(held.device, bound.lastSeq, bound.lastHash))
+        ) {
+          failedCursor = held.batchCursor;
+          const proof = await this.proveHistory(bound, held, persist, budget);
+          if ('reason' in proof) return stop(proof, held.scan.head);
+          const waiting = await this.checkDeliveryErase(held, persist, budget);
+          if (waiting) return stop(waiting, held.scan.head);
+        }
+      } else {
+        held = null;
+      }
+      const page = await this.openWire(await this.fetchWire(cursor, options), cursor);
+      if (held && parseCursor(held.scan.head)?.epoch !== parseCursor(page.head)?.epoch) held = null;
+      await this.rememberHistoryErases(page.batches);
+      const authors = this.historyAuthors();
+      let atomic = false;
+      for (const batch of page.batches) {
+        const bound = this.r.historyBounds.get(historyKey(this.r.keys.tenant, batch.device));
+        if (
+          bound &&
+          !(await this.r.hasHistoryBound?.(batch.device, bound.lastSeq, bound.lastHash))
+        ) {
+          failedCursor = batch.cursor;
+          const scan = held?.scan ?? { after: page.next, head: page.head };
+          held = { after, device: batch.device, batchCursor: batch.cursor, scan };
+          await persist();
+          const proof = await this.proveHistory(bound, held, persist, budget);
+          if ('reason' in proof) {
+            if (keepGoing) return stop(proof, page.head);
+            throw new SyncCryptoError(
+              proof.reason === 'removed_history_unverifiable'
+                ? proof.reason
+                : 'removed_history_incomplete',
+              proof.message,
+              batch.device,
+            );
+          }
+          for (const target of await this.checkHistoryContents(batch)) {
+            if (await proof.hasErase(target, bound.lastSeq)) continue;
+            if (await this.hasHistoryErase(target)) continue;
+            held.deliveryErase = { target };
+            await persist();
+            const issue = await this.checkDeliveryErase(held, persist, budget);
+            if (issue) {
+              if (keepGoing) return stop(issue, page.head);
+              throw new SyncCryptoError(
+                issue.reason === 'removed_history_unverifiable'
+                  ? issue.reason
+                  : 'removed_history_incomplete',
+                issue.message,
+                batch.device,
+              );
+            }
+          }
+          if (this.historyAuthors() !== authors) {
+            const sourceChanged = this.checkingHistory(batch.device);
+            if (keepGoing) return stop(sourceChanged, page.head);
+            throw new SyncCryptoError(
+              'removed_history_incomplete',
+              sourceChanged.message,
+              batch.device,
+            );
+          }
+          if (!(await proof.matches(batch.ops))) {
+            throw new SyncCryptoError(
+              'bad_batch',
+              'Removed device history differs from the verified chain',
+              batch.device,
+            );
+          }
+          atomic = true;
+        }
+        before = batch.cursor;
+      }
+      if (keepGoing && (saved || held)) await this.opts.state.set(slot, '');
+      // Only a batch withheld above can block delivery. A signed bound alone does not
+      // mean this relay holds any of that history.
+      return { ...page, ...(atomic ? { atomic: true as const } : {}) };
+    } catch (err) {
+      if (err instanceof SyncHttpError && err.code === 'cursor_ahead' && keepGoing) {
+        await this.opts.state.set(slot, '');
+      }
+      if (err instanceof SyncCryptoError) throw new SyncBatchError(err, failedCursor, before);
+      throw err;
+    }
+  }
+
+  private async openPullBatch(batch: PulledBatch, keys: SyncKeys): Promise<OpenedPulled> {
+    const opened = await openBatch(keys, fromB64u(batch.data), this.r.deviceKey);
+    if (opened.header.d !== batch.device) {
+      throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
+    }
+    this.checkRemovalBounds(opened.ops);
+    const scrubbed = new Set(
+      scrubbedOffsetsOf(opened.header)
+        .map((i) => opened.ops[i]?.id)
+        .filter((x) => x !== undefined),
+    );
+    return {
+      cursor: batch.cursor,
+      device: batch.device,
+      ops: opened.ops,
+      atts: opened.atts,
+      scrubbed,
+    };
+  }
+
+  private async openPullBatches(
+    wire: readonly PulledBatch[],
+    after: string,
     keys: SyncKeys,
-  ): Promise<{ batches: OpenedPulled[]; next: string; more: boolean; head: string }> {
+  ): Promise<OpenedPulled[]> {
+    const batches: OpenedPulled[] = [];
+    let before = after;
+    for (const batch of wire) {
+      try {
+        batches.push(await this.openPullBatch(batch, keys));
+      } catch (err) {
+        if (err instanceof SyncCryptoError) throw new SyncBatchError(err, batch.cursor, before);
+        throw err;
+      }
+      before = batch.cursor;
+    }
+    return batches;
+  }
+
+  /** Read one bounded wire page. A scan for erase evidence leaves delivery untouched. */
+  private async fetchWire(
+    cursor: string | null,
+    options: PullOptions,
+    signal?: AbortSignal,
+  ): Promise<PullWire> {
     const after = cursor ?? '0';
     if (!CURSOR_RE.test(after)) throw new Error('Not a sync cursor');
     let q = `${SYNC_PATHS.pull}?after=${after}`;
@@ -777,35 +1923,56 @@ export class CloudSyncTransport implements SyncTransport {
       q += `&own=${String(Math.max(0, Math.floor(options.includeOwnAfterSeq)))}`;
     }
     if (options.onlyOwn) q += '&only=own';
-    const res = (await (await this.send('GET', q)).json()) as PullResponse;
-    const batches: OpenedPulled[] = [];
-    let before = after;
-    for (const b of res.batches) {
-      try {
-        const opened = await openBatch(keys, fromB64u(b.data), this.r.deviceKey);
-        if (opened.header.d !== b.device) {
-          throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
-        }
-        this.checkRemovalBounds(opened.ops);
-        const scrubbed = new Set(
-          scrubbedOffsetsOf(opened.header)
-            .map((i) => opened.ops[i]?.id)
-            .filter((x) => x !== undefined),
+    const response = signal
+      ? await this.once('GET', q, undefined, signal)
+      : await this.send('GET', q);
+    let res: PullWire;
+    try {
+      const pageBytes = Math.ceil(SYNC_LIMITS.pullPageBytes / 3) * 4 + 1024 * 1024;
+      res = JSON.parse(
+        new TextDecoder().decode(await readCapped(response, pageBytes)),
+      ) as typeof res;
+      if (res.batches.length > SYNC_LIMITS.pullPageBatches) throw new ResponseTooLargeError();
+    } catch (err) {
+      if (err instanceof ResponseTooLargeError) {
+        throw new SyncBatchError(
+          new SyncCryptoError(
+            'pull_page_limit',
+            'A sync page exceeded its size limit. Contact DawaTill.',
+          ),
+          after,
+          after,
         );
-        batches.push({
-          cursor: b.cursor,
-          device: b.device,
-          ops: opened.ops,
-          atts: opened.atts,
-          scrubbed,
-        });
-      } catch (e) {
-        if (e instanceof SyncCryptoError) throw new SyncBatchError(e, b.cursor, before);
-        throw e;
       }
-      before = b.cursor;
+      throw err;
     }
-    return { batches, next: res.next, more: res.more && res.next !== after, head: res.head };
+    return res;
+  }
+
+  private async applyPullNotices(res: PullWire): Promise<void> {
+    // Before the batches: a notice bounds the removed key's ops in this very page.
+    // With `replaceNotices`, a page without a set leaves the notices as they are (no change).
+    if (Array.isArray(res.removals)) {
+      if (this.opts.replaceNotices) await this.replaceRemovalNotices(res.removals);
+      else await this.applyRemovalNotices(res.removals);
+    }
+  }
+
+  private async openWire(res: PullWire, cursor: string | null): Promise<OpenedPage> {
+    const after = cursor ?? '0';
+    if (typeof res.licence === 'string' && res.licence.length <= 64 * 1024) {
+      this.servedLicenceJson = res.licence;
+    }
+    await this.applyPullNotices(res);
+    this.removalAsk = res.removing ?? null;
+    this.pendingRequests = Array.isArray(res.removalRequests) ? res.removalRequests : [];
+    const batches = await this.openPullBatches(res.batches, after, this.r.keys);
+    return {
+      batches,
+      next: res.next,
+      more: res.more && res.next !== after,
+      head: res.head,
+    };
   }
 
   // ---------------------------------------------------------------- compaction, rekey, wipe
@@ -830,6 +1997,9 @@ export class CloudSyncTransport implements SyncTransport {
       // new, empty relay, and the rekeyed base would be left where nobody can reach it.
       throw new Error('A test licence cannot change its sync key. Pair again with a new key.');
     }
+    // A key change is dated by the relay's clock: refused at once, before anything is begun or
+    // counted, when that clock is too far from this till's (#128 review M2).
+    if (opts.newSyncKey) this.relayNow();
     const target = opts.newSyncKey
       ? await deriveSyncKeys(opts.newSyncKey, this.r.keys.tenant)
       : this.r.keys;
@@ -846,21 +2016,22 @@ export class CloudSyncTransport implements SyncTransport {
   ): Promise<{ epoch: string; cursor: string }> {
     for (let attempt = 0; ; attempt++) {
       try {
-        const done = await this.compactOnce(target, opts.scrub);
+        const done = await this.compactOnce(target, opts.scrub, opts.newSyncKey);
         if (opts.newSyncKey) {
-          this.ready = {
-            ...this.r,
-            keys: target,
-            relayId: await relayIdOf(this.opts.baseUrl, target.tenant, target.kid),
-          };
-          this.acked = null;
-          this.ackedLoaded = false;
-          this.ackedVerified = false;
-          this.outbox = [];
+          await this.switchKey(target, this.committedNotices);
+          await this.r.onRekey?.(opts.newSyncKey);
         }
         return done;
       } catch (e) {
         if (e instanceof CompactionTooSlowError) throw e;
+        // A removal that reached the relay after this run's last pull: the next run pulls it
+        // and leaves that device out (#128 review S6). Once.
+        const raced =
+          opts.newSyncKey !== undefined &&
+          e instanceof SyncHttpError &&
+          e.code === 'handoff_coverage' &&
+          attempt === 0;
+        if (raced) continue;
         if (!(e instanceof SyncHttpError) || e.code !== 'compaction_stale' || attempt >= 2) throw e;
       }
     }
@@ -874,9 +2045,212 @@ export class CloudSyncTransport implements SyncTransport {
     return this.compact({ newSyncKey, ...(scrub ? { scrub } : {}) });
   }
 
+  /** The signed handoff of `newKey` to every remaining till (ADR-026, key handoff). */
+  private async buildHandoff(newKey: Uint8Array): Promise<RekeyMessage> {
+    return buildRekey({
+      licenceId: this.r.licence.licenceId,
+      devices: this.r.licence.devices,
+      by: this.r.deviceId,
+      oldKid: this.r.keys.kid,
+      newKey,
+      nowMs: this.relayNow(),
+      notices: [...this.r.notices.values()],
+      removed: (d, k) => this.isRemovedKey(d, k),
+      signer: this.r.signer,
+    });
+  }
+
+  /**
+   * A key this till holds a removal for: a licence bound, or a verified owner notice (every
+   * notice is entered as a bound, `applyRemovalNotices`).
+   */
+  private isRemovedKey(deviceId: string, pubKey: string): boolean {
+    const k = `${deviceId}|${pubKey}`;
+    return this.r.bounds.has(k) || this.r.signedRemovals.has(k);
+  }
+
+  /** From now on this transport seals and opens under `target` (a fresh relay id and state). */
+  private async switchKey(
+    target: SyncKeys,
+    notices: RekeyMessage['notices'] | null,
+  ): Promise<void> {
+    // The removals the new key's (verified) handoff carried, kept before the switch: that handoff
+    // was built after each of them and leaves each device out, so a removal it carried needs no
+    // further key change (#131 review M1). Only those this till itself holds as removed (its
+    // verified notices and bounds, the carried ones applied just before): a carried notice it
+    // skipped (settled, or one it cannot verify) says nothing of who the handoff left out (S5).
+    // Only the current key's are kept (N1).
+    const removed = (notices ?? [])
+      .map((n) => n as { deviceId?: unknown; pubKey?: unknown })
+      .filter((n) => this.isRemovedKey(String(n.deviceId), String(n.pubKey)))
+      .map((n) => `${String(n.deviceId)}|${String(n.pubKey)}`);
+    await this.opts.state.set(KEY_REMOVALS_STATE, JSON.stringify({ kid: target.kid, removed }));
+    this.r.retiredKids.add(this.r.keys.kid);
+    this.ready = {
+      ...this.r,
+      keys: target,
+      relayId: await relayIdOf(this.opts.baseUrl, target.tenant, target.kid),
+    };
+    this.acked = null;
+    this.ackedLoaded = false;
+    this.ackedVerified = false;
+    // Unsent ops live in the ledger: the engine pushes them again under the new key.
+    this.outbox = [];
+  }
+
+  /**
+   * The removals (`deviceId|pubKey`) carried by the verified handoff that introduced the current
+   * sync key (this till's own rekey, or one it followed): each was made before that handoff, which
+   * leaves its device out. Null when the key did not come by a handoff this till saw (a key from
+   * pairing by QR, or one taken before this was kept).
+   */
+  async keyRemovals(): Promise<string[] | null> {
+    const raw = await this.opts.state.get(KEY_REMOVALS_STATE);
+    if (raw === null) return null;
+    try {
+      const v = JSON.parse(raw) as { kid?: unknown; removed?: unknown };
+      if (v.kid !== this.r.keys.kid || !Array.isArray(v.removed)) return null;
+      // Only removals this till itself holds (its verified notices and bounds), whoever wrote the
+      // row: the switch, or the device that paired it by QR (#131 review S4, S5).
+      return v.removed.filter((x): x is string => {
+        if (typeof x !== 'string') return false;
+        const [d, k] = x.split('|');
+        return d !== undefined && k !== undefined && this.isRemovedKey(d, k);
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * A device paired by QR inherits what the pairing device knew of the current key: the removals
+   * its handoff carried (#131 review S4). Kept only when this till knows nothing of the key yet;
+   * read back only as far as this till itself holds them as removed (`keyRemovals`).
+   */
+  async inheritKeyRemovals(removed: readonly string[]): Promise<void> {
+    const raw = await this.opts.state.get(KEY_REMOVALS_STATE);
+    if (raw !== null) {
+      try {
+        if ((JSON.parse(raw) as { kid?: unknown }).kid === this.r.keys.kid) return;
+      } catch {
+        // a damaged row: replaced below
+      }
+    }
+    await this.opts.state.set(
+      KEY_REMOVALS_STATE,
+      JSON.stringify({ kid: this.r.keys.kid, removed: removed.slice(0, MAX_INHERITED_REMOVALS) }),
+    );
+  }
+
+  /**
+   * The relay's time now, as far as this till can tell: its own clock corrected by the relay's
+   * last `Date` header (one-second precision; the local clock when none has been seen). Removal
+   * notices, asks and key handoffs are dated by it.
+   */
+  relayNow(): number {
+    // Only within an hour of this till's own clock (#128 review M2): a lying relay could otherwise
+    // date the owner's removal days back (so it is superseded and the stolen device keeps the
+    // key) or a handoff hours back. An hour can never reach the day of the supersede margin.
+    if (Math.abs(this.clockOffset) > MAX_RELAY_CLOCK_OFFSET_MS) throw new ClockSkewError();
+    return this.now() + this.clockOffset;
+  }
+
+  /** The key id this till seals under now. */
+  get kid(): string {
+    return this.r.keys.kid;
+  }
+
+  /** Key ids this till moved away from (the app keeps them with the key). */
+  get retiredKids(): string[] {
+    return [...this.r.retiredKids];
+  }
+
+  /**
+   * Follows the relay's key handoffs from this till's key id (ADR-026, part c): the chain to its
+   * tip is checked as a whole by `verifyRekeyChain` against this till's licence and the removals
+   * it knows, every key is opened with its own device key, and only then does it switch through
+   * them in order. Returns how many keys it moved through. Throws `RekeyRefusedError`:
+   * `no_message` (none from this key id), `chain_incomplete` (the chain ends handing the key to a
+   * device known to be removed: wait for the next link), or a refusal.
+   */
+  async followRekey(): Promise<number> {
+    const ctx = {
+      licence: this.r.licence,
+      deviceId: this.r.deviceId,
+      currentKid: this.r.keys.kid,
+      retiredKids: this.r.retiredKids,
+      nowMs: this.now(),
+      removed: (d: string, k: string) => this.isRemovedKey(d, k),
+    };
+    // The whole chain to its tip first (#128 review M3): a relay that answers in parts is asked
+    // again from where it stopped, and nothing is switched until the chain as a whole checks out.
+    const collected: unknown[] = [];
+    let from = this.r.keys.kid;
+    for (let round = 0; round < MAX_REKEY_CHAIN; round += 1) {
+      const res = await this.send('GET', `${SYNC_PATHS.rekey}?from=${from}`);
+      const chain = ((await res.json()) as { messages?: unknown }).messages;
+      const list = Array.isArray(chain) ? chain : [];
+      if (list.length === 0) break;
+      collected.push(...list);
+      const v = await verifyRekeyChain(collected, ctx);
+      // Ask on from the newest key reached (the relay may answer in parts), until it has nothing.
+      const tip = v.ok
+        ? v.messages.at(-1)?.newKid
+        : v.reason === 'chain_incomplete'
+          ? v.tipKid
+          : undefined;
+      if (!tip || tip === from) break;
+      from = tip;
+    }
+    const v = await verifyRekeyChain(collected, ctx);
+    if (!v.ok) throw new RekeyRefusedError(v.reason);
+    const self = this.r.licence.devices.find((d) => d.deviceId === this.r.deviceId);
+    if (!this.r.keyAgreement || !self) throw new RekeyRefusedError('no_key_agreement');
+    // Every key of the chain opens before any is taken.
+    const keys: Uint8Array[] = [];
+    try {
+      for (const m of v.messages) keys.push(await openRekey(m, self, this.r.keyAgreement));
+    } catch {
+      for (const k of keys) k.fill(0);
+      throw new RekeyRefusedError('cannot_open');
+    }
+    for (let i = 0; i < v.messages.length; i += 1) {
+      const key = keys[i] as Uint8Array;
+      // The notices that left devices out bound them here too, kept before the switch. One signed
+      // by a device whose removal a LATER link carries was signed before it: taken, whatever this
+      // till learned meanwhile (removal-notice hardening, the chain's order)...
+      const link = v.messages[i] as RekeyMessage;
+      const later = new Set(
+        v.messages.slice(i + 1).flatMap((m) => m.notices.map((n) => `${n.deviceId}|${n.pubKey}`)),
+      );
+      const signerKey = (n: RemovalNotice) => {
+        const d = this.r.licence.devices.find((x) => x.deviceId === n.by);
+        return d ? `${d.deviceId}|${d.pubKey}` : '';
+      };
+      // ...when the link's maker is not a device known to be removed (so not the notice's own
+      // signer either, #135 review M1): only then does the order say when it was signed.
+      const maker = this.r.licence.devices.find((x) => x.deviceId === link.by);
+      const honestMaker = maker !== undefined && !this.isRemovedKey(maker.deviceId, maker.pubKey);
+      await this.applyRemovalNotices(link.notices, true, {
+        held: new Set(
+          link.notices.filter((n) => honestMaker && later.has(signerKey(n))).map(noticeId),
+        ),
+      });
+      await this.switchKey(
+        await deriveSyncKeys(key, this.r.licence.licenceId),
+        (v.messages[i] as RekeyMessage).notices,
+      );
+      await this.r.onRekey?.(key);
+      key.fill(0);
+    }
+    return v.messages.length;
+  }
+
   private async compactOnce(
     target: SyncKeys,
     scrub: ((op: ChainedSyncOp) => ChainedSyncOp | Promise<ChainedSyncOp>) | undefined,
+    /** A rekey: the new key, handed to the other tills in the commit. */
+    newKey?: Uint8Array,
   ): Promise<{ epoch: string; cursor: string }> {
     const json = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
     interface Buf {
@@ -948,7 +2322,7 @@ export class CloudSyncTransport implements SyncTransport {
       const readThrough = async (from: string | null, upTo: number | null) => {
         let after = from;
         for (;;) {
-          const page = await this.fetchBatches(after, { includeOwnAfterSeq: 0 }, this.r.keys);
+          const page = await this.verifiedBatches(after, { includeOwnAfterSeq: 0 });
           for (const b of page.batches) {
             if (upTo !== null && (parseCursor(b.cursor)?.n ?? 0) > upTo) return after;
             await take(b);
@@ -962,10 +2336,27 @@ export class CloudSyncTransport implements SyncTransport {
       // scrubbed and sealed while nothing is held. Then the relay fixes where the base ends (its
       // head at the begin; during a rekey it holds old-key writes back from then on, at most 20
       // minutes), the few batches since are read, and the parts go up.
-      const early = await readThrough(null, null);
-      const begun = (await (
-        await this.send('POST', `${SYNC_PATHS.compact}begin`, json({ upTo: '0', kid: target.kid }))
-      ).json()) as { id: string; upTo: string };
+      // First a cheap check that it may begin at all (#131 review M2): a pharmacy past the day's
+      // compactions or key changes, or another till compacting, is told before the whole history
+      // is read. A relay without the check begins for real: that begin is used, and read after.
+      const pre = (await (
+        await this.send(
+          'POST',
+          `${SYNC_PATHS.compact}begin`,
+          json({ upTo: '0', kid: target.kid, check: true }),
+        )
+      ).json()) as { check?: unknown; id?: string; upTo?: string };
+      const checked = pre.check === true;
+      const early = checked ? await readThrough(null, null) : null;
+      const begun = checked
+        ? ((await (
+            await this.send(
+              'POST',
+              `${SYNC_PATHS.compact}begin`,
+              json({ upTo: '0', kid: target.kid }),
+            )
+          ).json()) as { id: string; upTo: string })
+        : { id: String(pre.id), upTo: String(pre.upTo) };
       id = begun.id;
       beganAt = this.now();
       const upTo = parseCursor(begun.upTo);
@@ -980,11 +2371,15 @@ export class CloudSyncTransport implements SyncTransport {
       }
       if (upTo.n > (read?.n ?? 0)) await readThrough(early, upTo.n);
       for (const device of buffers.keys()) await flush(device);
+      // A rekey carries the signed key handoff for the other tills (ADR-026, part c), made after
+      // every pull of this run, so it counts any removal notice that arrived meanwhile (#128 S6).
+      const handoff = newKey ? await this.buildHandoff(newKey) : undefined;
+      this.committedNotices = handoff?.notices ?? null;
       return (await (
         await this.send(
           'POST',
           `${SYNC_PATHS.compact}commit?id=${id}`,
-          json({ erased: erasedRanges(erased) }),
+          json({ erased: erasedRanges(erased), ...(handoff ? { rekey: handoff } : {}) }),
         )
       ).json()) as { epoch: string; cursor: string };
     } catch (e) {
@@ -1071,6 +2466,7 @@ export class CloudSyncTransport implements SyncTransport {
         }
         throw e;
       }
+      if (!this.r.licence.devices.some((d) => d.deviceId === opened.deviceId)) continue;
       if ((await beaconKeyFor(opened.deviceId)) !== b.key) continue;
       try {
         const body = JSON.parse(new TextDecoder().decode(opened.data)) as BeaconBody;
@@ -1221,6 +2617,7 @@ export class CloudSyncTransport implements SyncTransport {
     const r = (await (await this.send('POST', SYNC_PATHS.pairingStatus, body)).json()) as {
       state?: unknown;
       device?: unknown;
+      pubKey?: unknown;
       refused?: unknown;
     };
     const state =
@@ -1228,6 +2625,9 @@ export class CloudSyncTransport implements SyncTransport {
     return {
       state,
       ...(typeof r.device === 'string' ? { device: r.device } : {}),
+      ...(typeof r.pubKey === 'string' && /^[0-9a-f]{64}$/.test(r.pubKey)
+        ? { pubKey: r.pubKey }
+        : {}),
       refused: typeof r.refused === 'number' && r.refused > 0 ? Math.floor(r.refused) : 0,
     };
   }
@@ -1347,6 +2747,8 @@ export class CloudSyncTransport implements SyncTransport {
           try {
             const msg = JSON.parse(String(ev.data)) as { op?: unknown; cursor?: unknown };
             if (msg.op === 'new' || msg.op === 'ready') notify(msg.cursor);
+            // The owner asked this device to send everything, then retire: sync now.
+            else if (msg.op === 'removing') onNew(floor() ?? '0');
           } catch {
             // Ignore anything unreadable.
           }
@@ -1553,8 +2955,8 @@ export interface CloudOpRelay {
   pull(
     cursor: string | null,
     limit: number,
-    options?: { includeOwnAfterSeq?: number },
-  ): Promise<{ ops: ChainedSyncOp[]; cursor: string; more: boolean; reset?: true }>;
+    options?: { includeOwnAfterSeq?: number; deferredHistory?: Set<string> },
+  ): Promise<RelayPullResult>;
   /** Calls `onNew(cursor)` when the relay holds something past the cursor `pull` last returned. */
   subscribe(onNew: (cursor: string) => void): () => void;
 }
@@ -1577,6 +2979,7 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
     pull: async (cursor, limit, options = {}) => {
       const opts = {
         limit,
+        deferredHistory: options.deferredHistory ?? new Set<string>(),
         ...(options.includeOwnAfterSeq !== undefined
           ? { includeOwnAfterSeq: options.includeOwnAfterSeq }
           : {}),
@@ -1586,8 +2989,8 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
       try {
         page = await transport.pullPage(cursor, opts);
       } catch (e) {
-        if (!(e instanceof SyncHttpError) || e.code !== 'cursor_ahead' || cursor === null) throw e;
-        reset = true;
+        if (!(e instanceof SyncHttpError) || e.code !== 'cursor_ahead') throw e;
+        reset = cursor !== null;
         page = await transport.pullPage(null, opts);
       }
       if (pulledTo === null || reset || cursorAfter(page.cursor, pulledTo)) pulledTo = page.cursor;
@@ -1596,6 +2999,9 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
         cursor: page.cursor,
         more: page.more,
         ...(reset ? { reset: true as const } : {}),
+        ...(page.atomic ? { atomic: true as const } : {}),
+        ...(page.historyIssue ? { historyIssue: page.historyIssue } : {}),
+        ...(page.checkpoint !== undefined ? { checkpoint: page.checkpoint } : {}),
       };
     },
   };

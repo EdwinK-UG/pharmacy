@@ -1,4 +1,5 @@
 import type { CloudErrorBody, CloudInvoiceResponse, CloudPackResponse } from '@dawa/cloud-reading';
+import { SYNC_DEVICE_HEADER, SYNC_KID_HEADER, SYNC_LICENCE_HEADER } from '@dawa/sync';
 import { describe, expect, it } from 'vitest';
 import { handleRequest } from './index.js';
 import { PACK_PROMPT, INVOICE_PROMPT } from './prompts.js';
@@ -490,6 +491,12 @@ describe('privacy and secrets', () => {
     );
     expect(pre.status).toBe(204);
     expect(pre.headers.get('access-control-allow-headers')).toContain('x-dawa-device');
+    // Every header the sync client sends (a browser's preflight refuses anything else: on staging
+    // the test licence's kid header made every sync request look offline).
+    const allowed = (pre.headers.get('access-control-allow-headers') ?? '').split(/,\s*/);
+    for (const h of [SYNC_DEVICE_HEADER, SYNC_LICENCE_HEADER, SYNC_KID_HEADER, 'content-type']) {
+      expect(allowed).toContain(h);
+    }
     expect(
       (await handleRequest(new Request('https://reader.test/nope'), env(), h.deps)).status,
     ).toBe(400);

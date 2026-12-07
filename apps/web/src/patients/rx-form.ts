@@ -366,3 +366,22 @@ export function namesDiffer(onPaper: string, selected: string | null): boolean {
   const aw = new Set(a.split(' '));
   return !b.split(' ').some((w) => aw.has(w));
 }
+
+/** The command layer refused a cloud-sourced prescription: the patient's online-reading consent is gone. */
+export function isCloudConsentRefusal(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as { code?: unknown }).code === 'cloud_consent_required'
+  );
+}
+
+/**
+ * "Keep as manual entry" after the patient withdrew online-reading consent: nothing read online
+ * survives. The form is a fresh by-hand form (`source: manual`, no amber, no reader notes, no
+ * signature hint), and no patient-record update stays ticked. The photos are not part of the form
+ * and stay beside it.
+ */
+export function keepAsManualEntry(): { form: RxForm; ticked: PatientSuggestion['field'][] } {
+  return { form: emptyForm(), ticked: [] };
+}

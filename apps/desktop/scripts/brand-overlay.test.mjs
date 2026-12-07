@@ -6,6 +6,7 @@ import {
   buildBrandOverlay,
   mergePatch,
   smokeBrowserArgs,
+  HUB_BROWSER_ARGS,
   WEBVIEW2_DEFAULT_ARGS,
 } from './brand-overlay.mjs';
 
@@ -57,7 +58,11 @@ test('the base config really has a full window to carry over', () => {
 
 test('the debug port is added to the window only for a smoke build, after the default arguments', () => {
   const shipping = buildBrandOverlay({ brand: { appName: 'A' }, baseConfig: base });
-  assert.equal(shipping.app.windows[0].additionalBrowserArgs, undefined);
+  // A shipped build keeps the window's own arguments, and never a debug port.
+  assert.equal(
+    shipping.app.windows[0].additionalBrowserArgs,
+    base.app.windows[0].additionalBrowserArgs,
+  );
   assert.ok(!JSON.stringify(shipping).includes('remote-debugging'));
 
   const smoke = buildBrandOverlay({
@@ -66,10 +71,19 @@ test('the debug port is added to the window only for a smoke build, after the de
     smokeDebugPort: 9222,
   });
   const args = mergePatch(base, smoke).app.windows[0].additionalBrowserArgs;
-  assert.equal(args, `${WEBVIEW2_DEFAULT_ARGS} --remote-debugging-port=9222`);
+  assert.equal(args, `${base.app.windows[0].additionalBrowserArgs} --remote-debugging-port=9222`);
   assert.ok(args.startsWith('--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection'));
+  for (const a of HUB_BROWSER_ARGS) assert.ok(args.includes(a), a);
   // the rest of the window is untouched
   assert.equal(mergePatch(base, smoke).app.windows[0].minWidth, base.app.windows[0].minWidth);
+});
+
+test('the app window keeps WebView2 defaults and is never throttled or frozen in the background (ADR-027 §2a)', () => {
+  const args = base.app.windows[0].additionalBrowserArgs;
+  // Setting the arguments replaces wry's defaults: they must come first, unchanged.
+  assert.ok(args.startsWith(`${WEBVIEW2_DEFAULT_ARGS} `));
+  for (const a of HUB_BROWSER_ARGS) assert.ok(args.split(' ').includes(a), a);
+  assert.ok(!args.includes('remote-debugging'));
 });
 
 test('a bad debug port is refused', () => {

@@ -23,6 +23,7 @@ import {
   ERASED_NAME,
   firstName,
   healthFieldsIn,
+  matchesPatientScrub,
   normaliseSearchName,
   patientRef,
   renderContactMessage,
@@ -36,15 +37,17 @@ import {
   phoneSearchDigits,
 } from './phone.js';
 import { canonicalJson } from './canonical.js';
-import { computeOpHash, sha256Hex } from './hash-chain.js';
+import { computeOpHash, GENESIS_HASH, sha256Hex } from './hash-chain.js';
+import { formatHlc } from './hlc.js';
 import {
   checkpointAfterErasure,
   countOwedErasures,
   exportPatientRecord,
   finishPendingErasures,
+  readPatientScrubWitnesses,
 } from './patient-maintenance.js';
 import type { CommandBus } from './command-bus.js';
-import { rebuildProjections, verifyLedgerIntegrity } from './projections.js';
+import { rebuildProjections, rowToOp, verifyLedgerIntegrity } from './projections.js';
 import { generateUlid } from './ulid.js';
 import { DEFAULT_ROLE_PERMISSIONS, requiredPermissions, roleDecision } from './permissions.js';
 import { SYSTEM_PRINCIPAL_ID, type Role } from './permissions.js';
@@ -706,6 +709,12 @@ describe('erasure on request', () => {
 
   it('anonymises the row, scrubs the personal data out of the ops, and leaves other patients alone', async () => {
     const h = await erasable();
+    const originals = await h.db
+      .selectFrom('ops')
+      .select(['id', 'hash', 'prev_hash'])
+      .where('type', '=', 'patient.upserted')
+      .where(sql<boolean>`json_extract(payload, '$.patientId') = 'pat-1'`)
+      .execute();
     const op = await erase(h, 'pat-1');
     const row = await h.db
       .selectFrom('patients')
@@ -729,6 +738,9 @@ describe('erasure on request', () => {
 
     const scrubbed = Object.keys(op.payload.scrubbedOps);
     expect(scrubbed).toHaveLength(3); // the create and the two edits
+    expect(op.payload.scrubbedOpLinks).toEqual(
+      Object.fromEntries(originals.map((o) => [o.id, { hash: o.hash, prevHash: o.prev_hash }])),
+    );
     const all = await h.db.selectFrom('ops').select('payload').execute();
     const text = all.map((o) => o.payload).join('\n');
     for (const secret of [
@@ -744,6 +756,36 @@ describe('erasure on request', () => {
     expect(text).toContain('Mary Keep'); // another patient is untouched
     expect(text).toContain(ERASED_NAME);
     h.close();
+  });
+
+  it('finds the pinned erase for a placeholder only at its original hash and link', async () => {
+    const h = await erasable();
+    try {
+      const eraseOp = await erase(h, 'pat-1');
+      const id = Object.keys(eraseOp.payload.scrubbedOps)[0] as string;
+      const row = await h.db
+        .selectFrom('ops')
+        .selectAll()
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow();
+      const placeholder = rowToOp(row);
+      const witnesses = await readPatientScrubWitnesses(h.db, id);
+      expect(witnesses.map((w) => w.id)).toEqual([eraseOp.id]);
+      const witness = witnesses[0]?.payload;
+      if (!witness) throw new Error('Expected the pinned erasure');
+      expect(await matchesPatientScrub(witness, placeholder)).toBe(true);
+      expect(await matchesPatientScrub(witness, { ...placeholder, hash: '0'.repeat(64) })).toBe(
+        false,
+      );
+      expect(await matchesPatientScrub(witness, { ...placeholder, prevHash: '0'.repeat(64) })).toBe(
+        false,
+      );
+      const { scrubbedOpLinks: _links, ...legacy } = witness;
+      expect(await matchesPatientScrub(legacy, placeholder)).toBe(false);
+      expect(await readPatientScrubWitnesses(h.db, 'missing-op')).toEqual([]);
+    } finally {
+      h.close();
+    }
   });
 
   it('keeps the hash chain valid and a rebuild identical after an erasure', async () => {
@@ -1161,6 +1203,43 @@ describe('the system principal and erasure (PR 82 review)', () => {
       ['pat-2', false],
     ]);
     h.close();
+  });
+
+  it('pins a late edit and carries pins for already scrubbed originals into a follow-up erase', async () => {
+    const h = await staffed();
+    try {
+      await addPatient(h, 'pat-1', { name: 'Jane Test' });
+      const first = await h.bus.dispatch(
+        {
+          type: 'patient.erased',
+          payload: { patientId: 'pat-1', erasedAt: NOW, basis: 'other', scrubbedOps: {} },
+        },
+        h.ctx({ actorUserId: OWNER }),
+      );
+      expect(Object.keys(first.payload.scrubbedOpLinks ?? {})).toHaveLength(1);
+      const late = {
+        ...first,
+        id: 'op-late-patient-edit',
+        deviceId: 'dev-late',
+        seq: 1,
+        hlc: formatHlc(TEST_NOW, 0, 'dev-late'),
+        type: 'patient.upserted' as const,
+        payload: { patientId: 'pat-1', fields: { name: 'An offline edit' } },
+        prevHash: GENESIS_HASH,
+      };
+      const hash = await computeOpHash(late);
+      await h.bus.ingestRemoteOps([{ ...late, hash }], TEST_NOW);
+      expect(await countOwedErasures(h.db)).toBe(1);
+      const followUp = await asSystem(h, 'pat-1');
+      expect(followUp.payload.scrubbedOpLinks).toEqual({
+        ...first.payload.scrubbedOpLinks,
+        [late.id]: { hash, prevHash: GENESIS_HASH },
+      });
+      expect(followUp.payload.scrubbedOps).toMatchObject(first.payload.scrubbedOps);
+      expect((await verifyLedgerIntegrity(h.db)).valid).toBe(true);
+    } finally {
+      h.close();
+    }
   });
 
   it('the refusal message names what the system principal may do', async () => {

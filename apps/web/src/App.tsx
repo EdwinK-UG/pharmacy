@@ -102,11 +102,14 @@ import { silentUpdateCheck, useAvailableVersion } from './updates/notice.js';
 import { useLicence } from './licence/context.js';
 import { LicenceProvider } from './licence/LicenceProvider.js';
 import { useTenantIdentity } from './tenant.js';
+import { RemovedGate } from './sync/RemovedGate.js';
+import { RemovalRequestBanner } from './sync/RemovalRequestBanner.js';
 import { SyncProvider } from './sync/SyncProvider.js';
 import { SyncChip } from './sync/SyncChip.js';
 import { refreshContested } from './sync/contested.js';
 import { setDeskActive } from './sync/activity.js';
 import { getSyncService, onRemoteChanges } from './sync/service.js';
+import { getLanService } from './sync/lan/lan-service.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
@@ -169,13 +172,15 @@ export function App() {
       {__DAWA_TEST_MODE__ && <TestBuildBanner />}
       <LicenceProvider>
         <LicenceGate>
-          <SyncProvider>
-            <BackgroundServices>
-              <AuthProvider>
-                <AppShell />
-              </AuthProvider>
-            </BackgroundServices>
-          </SyncProvider>
+          <RemovedGate>
+            <SyncProvider>
+              <BackgroundServices>
+                <AuthProvider>
+                  <AppShell />
+                </AuthProvider>
+              </BackgroundServices>
+            </SyncProvider>
+          </RemovedGate>
         </LicenceGate>
       </LicenceProvider>
     </ToastProvider>
@@ -275,6 +280,7 @@ function AppShell() {
   // Something changed here: send it to the other devices soon.
   useEffect(() => {
     getSyncService()?.nudge();
+    getLanService()?.nudge();
   }, [catalogVersion, stockVersion]);
   // A barcode fixed or moved on this device (or a product removed) can end a clash: the till's
   // contested list must follow at once, not only when another device sends something (#88).
@@ -317,6 +323,7 @@ function AppShell() {
       >;
       __DAWA_TEST_SEED_PATIENTS__?: (n: number) => Promise<void>;
       __DAWA_TEST_OWE_ERASURE__?: (patientName: string) => Promise<void>;
+      __DAWA_TEST_WITHDRAW_CLOUD_CONSENT__?: (patientName: string) => Promise<void>;
       __DAWA_TEST_PATIENT_SEARCH_MS__?: (queries: string[]) => Promise<number[]>;
       __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{
         ops: number;
@@ -392,6 +399,33 @@ function AppShell() {
         .insertInto('pending_erasures')
         .values({ patient_id: row.id, restore_id: 'rs-e2e' })
         .execute();
+    };
+    // PT1: withdraws a patient's online-reading consent, as another window or till would.
+    win.__DAWA_TEST_WITHDRAW_CLOUD_CONSENT__ = async (patientName) => {
+      const { db, bus, deviceId } = await getAppLedger();
+      const row = await db
+        .selectFrom('patients')
+        .select('id')
+        .where('name', '=', patientName)
+        .executeTakeFirstOrThrow();
+      await bus.dispatch(
+        {
+          type: 'patient.consent_recorded',
+          payload: {
+            patientId: row.id,
+            kind: 'cloud_reading',
+            granted: false,
+            how: 'on_screen',
+            recordedAt: new Date().toISOString(),
+          },
+        },
+        {
+          tenantId: 'ten-local',
+          branchId: 'br-main',
+          deviceId,
+          actorUserId: actorIdOr('usr-e2e-seed'),
+        },
+      );
     };
     win.__DAWA_TEST_PATIENT_SEARCH_MS__ = async (queries) => {
       const { db } = await getAppLedger();
@@ -1044,6 +1078,7 @@ function AppShell() {
       delete win.__DAWA_TEST_SEED_USERS__;
       delete win.__DAWA_TEST_SEED_PATIENTS__;
       delete win.__DAWA_TEST_OWE_ERASURE__;
+      delete win.__DAWA_TEST_WITHDRAW_CLOUD_CONSENT__;
       delete win.__DAWA_TEST_PATIENT_SEARCH_MS__;
       delete win.__DAWA_TEST_SEED_20K__;
       delete win.__DAWA_TEST_LEDGER_STATS__;
@@ -1344,6 +1379,7 @@ function AppShell() {
             </div>
           </GlassPanel>
           <LicenceBanner onOpenLicence={() => setDesk('licence')} />
+          <RemovalRequestBanner />
           <ExpiryBanner
             expiry={expiry}
             compact={desk === 'retail_pos'}

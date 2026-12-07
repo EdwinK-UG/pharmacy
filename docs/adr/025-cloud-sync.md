@@ -489,6 +489,15 @@ PR).
   products offline, where the late change waits while the PC's cart is open ("Changes from other
   devices show when the till is free"), then both devices list the clash and a scan of the code adds
   neither product.
+- **Two devices through the real relay Worker** (`e2e-sync-worker/`, `pnpm test:sync-worker`, its own
+  CI job): the Worker runs under `wrangler dev --local --env staging` (Durable Objects in a local
+  SQLite) and the app is a TEST build pointed at it, as on staging. A PC and a phone join with the
+  code (the PC adds the phone to the test licence and hands it to the relay; the phone fetches it),
+  download, and a product made on the phone reaches the PC. It found two staging-only faults the
+  in-memory relay could not: the Worker's CORS allow-list lacked the `x-dawa-kid` header (every
+  browser sync request looked offline), and a staging Worker configured with only the real vendor
+  key refused the test licence (the built-in test key is now trusted wherever test licences are
+  allowed).
 - **Backup and restore.** A restore clears `sync_state`: positions described the replaced ledger,
   so sync starts over, which is idempotent. A restored ledger whose credential ops are placeholders
   does not resend what the relay already holds; a placeholder the relay never received stops the

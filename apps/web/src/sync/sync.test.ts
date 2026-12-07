@@ -7,9 +7,11 @@ import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import { MemoryRelay, type HeadFinding } from '@dawa/sync';
 import { describe, expect, it } from 'vitest';
+import { countJoinChanges, joinRoundComplete } from './join-progress.js';
 import {
   describeSyncStatus,
   getSyncStatus,
+  BEACONS_EVERY_MS,
   HEADS_EVERY_MS,
   onRemoteChanges,
   REMOVED_DEVICE_MESSAGE,
@@ -18,7 +20,14 @@ import {
   type SyncStatus,
 } from './service.js';
 import { describeHeadFindings, heldBeyondRemoval, ledgerHeads } from './heads.js';
-import { isValidKey, joinUrl, newSyncKey, parseJoin } from './sync-key.js';
+import {
+  isValidKey,
+  joinLinkIncomplete,
+  joinUrl,
+  newSyncKey,
+  parseJoin,
+  parsePastedJoin,
+} from './sync-key.js';
 
 describe('join link', () => {
   it('carries the key only in the fragment and reads back exactly', () => {
@@ -59,6 +68,41 @@ describe('join link', () => {
     expect(parseJoin(offline.search, offline.hash)?.pairing).toBeUndefined();
   });
 
+  it('carries what the showing device knows the key keeps out, in the fragment (#131 review S4)', () => {
+    const key = newSyncKey();
+    const gone = `dev-web-ph000001|${'a'.repeat(64)}`;
+    // Any printable character the relay takes in a device id, `.`, `:`, `,` and `|` included.
+    const odd = `till.1:a,b|c|${'d'.repeat(64)}`;
+    const removed = [
+      gone,
+      odd,
+      ...Array.from({ length: 20 }, (_, i) => `dev-${String(i)}|${'b'.repeat(64)}`),
+    ];
+    const u = new URL(
+      joinUrl('https://app.dawatill.app/', {
+        key,
+        licenceId: 'lic_TEST01',
+        fromDevice: 'x',
+        pharmacy: 'y',
+        removed,
+      }),
+    );
+    expect(u.search).toBe('?join');
+    const back = parseJoin(u.search, u.hash)?.removed ?? [];
+    // At most 16, in order.
+    expect(back).toEqual(removed.slice(0, 16));
+    // Anything that is not `deviceId|pubKey` is dropped.
+    const k = newSyncKey();
+    expect(back).toContain(odd);
+    expect(
+      parseJoin(
+        '?join',
+        `#l=lic_X&k=${k}&r=${encodeURIComponent(`${gone} x|y a b|${'c'.repeat(64)} sp ace|${'c'.repeat(63)}`)}`,
+      )?.removed,
+    ).toEqual([gone, `b|${'c'.repeat(64)}`]);
+    expect(parseJoin('?join', `#l=lic_X&k=${k}`)?.removed).toBeUndefined();
+  });
+
   it('refuses a damaged or missing key', () => {
     expect(parseJoin('?join=lic_X', '#k=short')).toBeNull();
     expect(parseJoin('?join=lic_X', '')).toBeNull();
@@ -80,6 +124,7 @@ describe('sync status words', () => {
     state: 'idle',
     lastSyncedAt: 1_000_000,
     pending: 0,
+    sentThroughPc: 0,
     offline: false,
     block: null,
     received: 0,
@@ -88,6 +133,10 @@ describe('sync status words', () => {
     replayProgress: null,
     headWarning: null,
     removalWarning: null,
+    clockWarning: null,
+    keyChangeWarning: null,
+    removalRequests: [],
+    removalProblems: {},
   };
   it('says when it last synced and what is waiting', () => {
     expect(describeSyncStatus(base, 1_010_000)).toEqual({ tone: 'ok', label: 'Synced 10 s ago' });
@@ -112,6 +161,17 @@ describe('sync status words', () => {
     expect(unsyncableDeviceId('dev-web-local')).toMatch(/cannot sync/);
     expect(unsyncableDeviceId('dev-web-k3x9a2b1')).toBeNull();
   });
+
+  it.each(['removed_history_checking', 'removed_history_incomplete'] as const)(
+    'shows %s as progress',
+    (reason) => {
+      const message = 'Still checking the removed device’s history.';
+      expect(describeSyncStatus({ ...base, block: { reason, message } }, 0)).toEqual({
+        tone: 'low',
+        label: message,
+      });
+    },
+  );
 });
 
 async function ledger(deviceId: string) {
@@ -149,6 +209,7 @@ describe('SyncService', () => {
       expect(getSyncStatus().pending).toBeGreaterThanOrEqual(0);
       await pcSync.run();
       expect(getSyncStatus()).toMatchObject({ pending: 0, offline: false, block: null });
+      expect(await countJoinChanges(pc.db, ctx.deviceId)).toBe(0);
 
       let changed = 0;
       const off = onRemoteChanges(() => (changed += 1));
@@ -168,6 +229,10 @@ describe('SyncService', () => {
         .where('id', '=', 'prod-1')
         .executeTakeFirst();
       expect(p?.brand_name).toBe('Sim Amoxicillin 250');
+
+      await phoneSync.run();
+      expect(getSyncStatus().received).toBe(0);
+      expect(await countJoinChanges(phone.db, 'dev-web-ph000001')).toBe(1);
 
       relay.offline = true;
       await phoneSync.run();
@@ -279,14 +344,31 @@ describe('devices of earlier licence revisions', () => {
           })
           .execute();
       }
-      const former = await formerDevicesFromLedger(
-        db,
-        current.devices,
-        current.licenceId,
-        [vendor.publicKeyHex],
-        false,
-      );
+      const former = await formerDevicesFromLedger(db, current, [vendor.publicKeyHex], false);
       expect(former.map((d) => d.deviceId)).toEqual(['dev-web-till0001']);
+      const newTill = dev('dev-web-new00001');
+      const bounded = lic.reissue(
+        current,
+        {
+          devices: [pcDev, newTill],
+          removed: [
+            {
+              deviceId: oldTill.deviceId,
+              pubKey: oldTill.pubKey,
+              lastSeq: 1,
+              lastHash: 'b'.repeat(64),
+              removedAt: '2026-12-03T08:00:00.000Z',
+            },
+          ],
+        },
+        vendor.secretKeyHex,
+        Date.UTC(2026, 11, 4),
+      );
+      const trusted = [vendor.publicKeyHex];
+      // A verified earlier licence still supplies a verification key. The transport decides
+      // whether the ledger already contains the signed bound.
+      expect(await formerDevicesFromLedger(db, bounded, trusted, false)).toEqual([oldTill]);
+      expect(await formerDevicesFromLedger(db, current, trusted, false)).toEqual([oldTill]);
     } finally {
       await db.destroy();
     }
@@ -377,6 +459,83 @@ describe('deferred replay at idle moments', () => {
 });
 
 describe('removal bound (ADR-026)', () => {
+  it('can finish joining after either relay catches up, once the ledger can show its data', () => {
+    const cloud = { state: 'idle' as const, lastSyncedAt: null, block: null, replayPending: false };
+    const lan = { connected: true, lastSyncedAt: 1, problem: null, historyProgress: null };
+    expect(joinRoundComplete(cloud, lan)).toBe(true);
+    expect(joinRoundComplete(cloud, { ...lan, historyProgress: 'Checking' })).toBe(false);
+    expect(joinRoundComplete({ ...cloud, replayPending: true }, lan)).toBe(false);
+    expect(joinRoundComplete({ ...cloud, lastSyncedAt: 1 }, { ...lan, connected: false })).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ['pull_page_limit', 'A sync page exceeded its size limit. Contact DawaTill.'],
+    [
+      'removed_history_limit',
+      'A removed device’s history exceeded its verification limit. Contact DawaTill.',
+    ],
+  ])('reports %s as its own finding', async (code, message) => {
+    const pc = await ledger('dev-web-pc000001');
+    const error = Object.assign(new Error('Local test error'), {
+      name: 'SyncBatchError',
+      reason: { code },
+    });
+    const sync = new SyncService({
+      ...pc,
+      deviceId: 'dev-web-pc000001',
+      relay: {
+        relayId: 'cloud:test',
+        kind: 'cloud',
+        push: () => Promise.resolve({ acceptedSeq: 0 }),
+        pull: () => Promise.reject(error),
+      },
+      manual: true,
+    });
+    try {
+      sync.start();
+      await sync.run();
+      expect(getSyncStatus().block).toEqual({ reason: code, message });
+    } finally {
+      sync.stop();
+      await pc.db.destroy();
+    }
+  });
+
+  it('publishes the incomplete-history finding while the normal pull continues', async () => {
+    const pc = await ledger('dev-web-pc000001');
+    const historyIssue = {
+      reason: 'removed_history_incomplete' as const,
+      deviceId: 'removed-dev',
+      message: 'A removed device’s history ends below its signed bound.',
+    };
+    const sync = new SyncService({
+      ...pc,
+      deviceId: 'dev-web-pc000001',
+      relay: {
+        relayId: 'cloud:test',
+        kind: 'cloud',
+        push: () => Promise.resolve({ acceptedSeq: 0 }),
+        pull: (cursor) =>
+          Promise.resolve(
+            cursor === null
+              ? { ops: [], cursor: '1', more: true, checkpoint: '0', historyIssue }
+              : { ops: [], cursor: '2', more: false },
+          ),
+      },
+      manual: true,
+    });
+    try {
+      sync.start();
+      await sync.run();
+      expect(getSyncStatus().block).toEqual(historyIssue);
+    } finally {
+      sync.stop();
+      await pc.db.destroy();
+    }
+  });
+
   it('changes from a device beyond its removal bound stop sync with plain words', async () => {
     const pc = await ledger('dev-web-pc000001');
     try {
@@ -599,6 +758,97 @@ describe('a contested barcode is refused in every form a scanner sends', () => {
   });
 });
 
+describe("the Devices list's beacons", () => {
+  it('are read from the relay at most once a minute, however often the list asks', async () => {
+    const pc = await ledger('dev-web-pc000001');
+    try {
+      let now = 1_000_000;
+      let reads = 0;
+      const sync = new SyncService({
+        ...pc,
+        deviceId: 'dev-web-pc000001',
+        relay: {
+          relayId: 'cloud:test',
+          kind: 'cloud',
+          push: () => Promise.resolve({ acceptedSeq: 0 }),
+          pull: () => Promise.resolve({ ops: [], cursor: '0', more: false }),
+          readBeacons: () => {
+            reads++;
+            return Promise.resolve([{ deviceId: 'dev-web-ph000002', at: now, holds: [] }]);
+          },
+        },
+        manual: true,
+        now: () => now,
+      });
+      for (let i = 0; i < 20; i++) await sync.beacons();
+      expect(reads).toBe(1);
+      now += BEACONS_EVERY_MS - 1;
+      await sync.beacons();
+      expect(reads).toBe(1);
+      now += 1;
+      expect(await sync.beacons()).toEqual([{ deviceId: 'dev-web-ph000002', at: now, holds: [] }]);
+      expect(reads).toBe(2);
+    } finally {
+      await pc.db.destroy();
+    }
+  });
+});
+
+describe('a joining device is never told to install a licence it just installed', () => {
+  it('unknown device while joining: plain words; otherwise the licence hint as before', async () => {
+    const m = new Map<string, string>();
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => m.get(k) ?? null,
+        setItem: (k: string, v: string) => void m.set(k, v),
+        removeItem: (k: string) => void m.delete(k),
+      },
+    };
+    const pc = await ledger('dev-web-pc000001');
+    try {
+      const unknown = (): never => {
+        const err = new Error('Not listed') as Error & { reason: { code: string } };
+        err.name = 'SyncBatchError';
+        err.reason = { code: 'unknown_device' };
+        throw err;
+      };
+      const k = await import('./sync-key.js');
+      const message = async () => {
+        const sync = new SyncService({
+          ...pc,
+          deviceId: 'dev-web-pc000001',
+          relay: {
+            relayId: 'cloud:test',
+            kind: 'cloud',
+            push: () => Promise.resolve({ acceptedSeq: 0 }),
+            pull: unknown,
+          },
+          manual: true,
+        });
+        sync.start();
+        await sync.run();
+        const said = getSyncStatus().block?.message ?? '';
+        sync.stop();
+        return said;
+      };
+      k.setPendingJoin({
+        key: newSyncKey(),
+        licenceId: 'lic_SIM01',
+        fromDevice: 'dev-web-pc000009',
+        pharmacy: 'Sim Pharmacy',
+      });
+      const joining = await message();
+      expect(joining).toMatch(/could not be checked on this device/);
+      expect(joining).not.toMatch(/licence/i);
+      k.setPendingJoin(null);
+      expect(await message()).toMatch(/Install the newest licence/);
+    } finally {
+      delete (globalThis as { window?: unknown }).window;
+      await pc.db.destroy();
+    }
+  });
+});
+
 describe('only a fresh device joins (ADR-025 §6, #88)', () => {
   function withStorage() {
     const m = new Map<string, string>();
@@ -700,6 +950,23 @@ describe('only a fresh device joins (ADR-025 §6, #88)', () => {
       expect(k.eraseAndJoinPending()).toBe(true);
       expect(k.takeEraseAndJoin()).toEqual(j);
       expect(k.eraseAndJoinPending()).toBe(false);
+    } finally {
+      done();
+    }
+  });
+
+  it('the incomplete-link paste takes only a link for the pharmacy already on the device', async () => {
+    const done = withStorage();
+    try {
+      const k = await import('./sync-key.js');
+      const j = join();
+      k.saveSyncSecret({ key: newSyncKey(), licenceId: j.licenceId });
+      const link = (licenceId: string) => joinUrl('https://sync.test/', { ...j, licenceId });
+      expect(k.consumePastedJoinLink(link('lic_OTHER'))).toBe('different_pharmacy');
+      expect(k.pendingJoin()).toBeNull();
+      expect(k.consumePastedJoinLink('https://sync.test/?join')).toBe('incomplete');
+      expect(k.consumePastedJoinLink(link(j.licenceId))).toBe('accepted');
+      expect(k.pendingJoin()).toEqual(j);
     } finally {
       done();
     }
@@ -843,5 +1110,114 @@ describe('head beacons (ADR-026)', () => {
     } finally {
       await pc.db.destroy();
     }
+  });
+});
+
+describe('test builds: the PC adds the joining device to the test licence (ADR-016)', () => {
+  it('re-signs the test licence with the claimant, never a real licence', async () => {
+    const { issueTestLicenceForDevice } = await import('@dawa/licensing/test-issuer');
+    const { generateDeviceKeyPair, verifyLicence, TEST_PUBLIC_KEY_HEX } =
+      await import('@dawa/licensing');
+    const { testLicenceWithJoinedDevice } = await import('./test-join.js');
+    const pcKey = generateDeviceKeyPair();
+    const phoneKey = generateDeviceKeyPair();
+    const pcLicence = issueTestLicenceForDevice(
+      { deviceId: 'dev-web-pc000001', pubKey: pcKey.publicKeyHex, fingerprintHash: 'a'.repeat(64) },
+      1_000_000,
+    );
+    const phone = { deviceId: 'dev-web-ph000002', pubKey: phoneKey.publicKeyHex };
+    const next = await testLicenceWithJoinedDevice(pcLicence, phone, 2_000_000);
+    expect(next?.devices.map((d) => d.deviceId)).toEqual(['dev-web-pc000001', 'dev-web-ph000002']);
+    expect(next?.revision).toBe(pcLicence.revision + 1);
+    expect(
+      verifyLicence(JSON.stringify(next), [TEST_PUBLIC_KEY_HEX], { allowTestLicence: true }).ok,
+    ).toBe(true);
+    // Already listed: nothing to do.
+    expect(next && (await testLicenceWithJoinedDevice(next, phone, 3_000_000))).toBeNull();
+    // A real licence (not the test licence) is never re-signed here.
+    const real = {
+      ...pcLicence,
+      licenceId: 'lic_REAL000001',
+      kid: '0a0b0c0d',
+      features: ['pos', 'cloud-sync'],
+    };
+    expect(await testLicenceWithJoinedDevice(real, phone, 3_000_000)).toBeNull();
+  });
+});
+
+describe('test builds: a failed hand-over to the relay is retried (review #108)', () => {
+  it('installs once, and posts again on the next try even though the licence already lists the device', async () => {
+    const { issueTestLicenceForDevice } = await import('@dawa/licensing/test-issuer');
+    const { generateDeviceKeyPair } = await import('@dawa/licensing');
+    const { joinTestDevice } = await import('./test-join.js');
+    let current = issueTestLicenceForDevice(
+      {
+        deviceId: 'dev-web-pc000001',
+        pubKey: generateDeviceKeyPair().publicKeyHex,
+        fingerprintHash: 'a'.repeat(64),
+      },
+      1_000_000,
+    );
+    const phone = { deviceId: 'dev-web-ph000002', pubKey: generateDeviceKeyPair().publicKeyHex };
+    const installed: string[] = [];
+    const posted: string[] = [];
+    let relayUp = false;
+    const run = () =>
+      joinTestDevice({
+        current,
+        device: phone,
+        nowMs: 2_000_000,
+        install: (json) => {
+          installed.push(json);
+          current = JSON.parse(json) as typeof current;
+          return Promise.resolve();
+        },
+        post: (json) => {
+          if (!relayUp) return Promise.reject(new Error('offline'));
+          posted.push(json);
+          return Promise.resolve();
+        },
+      });
+    // The install works, the hand-over fails (offline).
+    await expect(run()).rejects.toThrow('offline');
+    expect(installed).toHaveLength(1);
+    expect(posted).toEqual([]);
+    // Next try: nothing to re-sign, but the licence that lists the phone is handed over.
+    relayUp = true;
+    expect(await run()).toBe('posted-again');
+    expect(installed).toHaveLength(1);
+    expect(posted).toEqual([JSON.stringify(current)]);
+    expect(
+      (JSON.parse(posted[0] ?? '{}') as typeof current).devices.map((d) => d.deviceId),
+    ).toContain('dev-web-ph000002');
+  });
+});
+
+describe('a join link that lost its secret part', () => {
+  const key = newSyncKey();
+  const url = joinUrl('https://app.dawatill.app/', {
+    key,
+    licenceId: 'lic_TEST01',
+    fromDevice: 'dev-web-pc01',
+    pharmacy: 'Sim Pharmacy',
+    pairing: 'Abcdefghijklmnop1234',
+  });
+  const u = new URL(url);
+
+  it('is incomplete when the fragment was dropped or cut, never when it is whole', () => {
+    expect(joinLinkIncomplete(u.search, u.hash)).toBe(false);
+    expect(joinLinkIncomplete(u.search, '')).toBe(true);
+    expect(joinLinkIncomplete(u.search, u.hash.slice(0, u.hash.indexOf('k=') + 6))).toBe(true);
+    expect(joinLinkIncomplete(u.search, '#l=lic_TEST01&k=short')).toBe(true);
+    // Not a join link at all: nothing to say.
+    expect(joinLinkIncomplete('', '')).toBe(false);
+    expect(joinLinkIncomplete('?spike=1', u.hash)).toBe(false);
+  });
+
+  it('a pasted whole link joins; a pasted incomplete one or other text does not', () => {
+    expect(parsePastedJoin(`  ${url}  `)).toEqual(parseJoin(u.search, u.hash));
+    expect(parsePastedJoin(`${u.origin}/?join`)).toBeNull();
+    expect(parsePastedJoin('not a link')).toBeNull();
+    expect(parsePastedJoin('')).toBeNull();
   });
 });

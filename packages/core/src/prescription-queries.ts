@@ -1,5 +1,5 @@
 import type { LedgerDatabase } from '@dawa/db';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { loadRoleTable, loadUser, PermissionDeniedError } from './authorization.js';
 import type { CommandBus, CommandContext } from './command-bus.js';
 import type { LedgerOpPayloadMap } from './ops.js';
@@ -93,20 +93,46 @@ export async function recordPrescription(
   return sha;
 }
 
+/** A photo younger than this is never swept: a record is written in the same transaction as its photo, so a young orphan is a crash in progress, not a leak. */
+export const ORPHAN_IMAGE_GRACE_MS = 24 * 60 * 60 * 1000;
+
 /**
- * Deletes photos no prescription refers to (left by a crash between writing and recording, or by an
- * older build). Run once at start-up. Returns how many it removed.
+ * Deletes photos nothing refers to (left by a crash between writing and recording, or by an older
+ * build). Run at start-up. Photos are not in the ledger, so a deleted one cannot be rebuilt: this is
+ * deliberately hard to trigger by mistake.
+ *
+ * - It never touches a photo younger than `ORPHAN_IMAGE_GRACE_MS`.
+ * - It checks against the **ops** as well as the `prescriptions` projection: a photo named by any
+ *   `prescription.recorded` op is kept even if the projection lost its row.
+ * - It does nothing at all while the projection has fewer prescriptions than the ledger has
+ *   `prescription.recorded` ops (a failed or partial rebuild): nothing is deleted on a doubtful read.
+ *
+ * Returns how many photos it removed.
  */
-export async function sweepOrphanPrescriptionImages(db: Db): Promise<number> {
-  const r = await db
-    .deleteFrom('prescription_images')
-    .where(
-      'sha256',
-      'not in',
-      db.selectFrom('prescriptions').select('image_sha256').where('image_sha256', 'is not', null),
-    )
-    .executeTakeFirst();
-  return Number(r.numDeletedRows ?? 0);
+// Safety: the count check and the DELETE are separate statements, not one transaction, and that is
+// safe only because of the op-name check: a photo is inserted in the SAME transaction as the
+// `prescription.recorded` op that names it, so a recording in progress or a rebuild running at the
+// same time can never make a named photo look unreferenced. Do not weaken that check.
+export async function sweepOrphanPrescriptionImages(
+  db: Db,
+  nowMs: number = Date.now(),
+): Promise<number> {
+  const recorded = await sql<{ n: number }>`
+    SELECT COUNT(*) AS n FROM ops WHERE type = 'prescription.recorded'
+  `.execute(db);
+  const projected = await sql<{ n: number }>`SELECT COUNT(*) AS n FROM prescriptions`.execute(db);
+  if ((projected.rows[0]?.n ?? 0) < (recorded.rows[0]?.n ?? 0)) return 0;
+  const cutoff = new Date(nowMs - ORPHAN_IMAGE_GRACE_MS).toISOString();
+  const r = await sql`
+    DELETE FROM prescription_images
+    WHERE created_at < ${cutoff}
+      AND sha256 NOT IN (SELECT image_sha256 FROM prescriptions WHERE image_sha256 IS NOT NULL)
+      AND sha256 NOT IN (
+        SELECT json_extract(payload, '$.imageSha256') FROM ops
+        WHERE type = 'prescription.recorded' AND json_extract(payload, '$.imageSha256') IS NOT NULL
+      )
+  `.execute(db);
+  return Number(r.numAffectedRows ?? 0);
 }
 
 /**
@@ -161,6 +187,56 @@ export interface SimilarPrescription {
 const norm = (v: string | null | undefined): string =>
   (v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 
+/** Letters and digits only, lower case: "Co-Artem", "co artem" and "COARTEM" are one word. */
+const squash = (v: string): string => norm(v).replace(/[^a-z0-9]/g, '');
+
+function editDistance(a: string, b: string, limit: number): number {
+  if (Math.abs(a.length - b.length) > limit) return limit + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i += 1) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const v = Math.min(
+        (prev[j] ?? 0) + 1,
+        (cur[j - 1] ?? 0) + 1,
+        (prev[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+      cur.push(v);
+      rowMin = Math.min(rowMin, v);
+    }
+    if (rowMin > limit) return limit + 1;
+    prev = cur;
+  }
+  return prev[b.length] ?? limit + 1;
+}
+
+/**
+ * Do two drug names look like the same medicine misspelled ("Amoxicilin" and "Amoxicillin")? Strict,
+ * because a wrong yes can read as "already supplied" and turn away a different medicine:
+ * - letters and digits only, lower case, then equal, or
+ * - **one** edit at most, only for names of 7 or more letters (shorter names, and any name with a
+ *   digit, must match exactly), and
+ * - the first three letters must be identical, and the last letter too (or one name is the other
+ *   plus one letter at the end: "Paracetamole").
+ * So Amoxicillin/Ampicillin, Prednisone/Prednisolone, Nifedipine/Nimodipine, Cloxacillin/
+ * Dicloxacillin and Omeprazole/Esomeprazole are different medicines. Advice only: nothing is merged
+ * or blocked on it.
+ */
+export function sameDrugName(a: string, b: string): boolean {
+  const x = squash(a);
+  const y = squash(b);
+  if (x === '' || y === '') return false;
+  if (x === y) return true;
+  if (Math.min(x.length, y.length) < 7) return false;
+  if (/\d/.test(x) || /\d/.test(y)) return false;
+  if (x.slice(0, 3) !== y.slice(0, 3)) return false;
+  if (editDistance(x, y, 1) > 1) return false;
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+  const extendsByOneAtEnd = long.length === short.length + 1 && long.startsWith(short);
+  return x.slice(-1) === y.slice(-1) || extendsByOneAtEnd;
+}
+
 /**
  * Prescriptions this patient already has that look like the one being recorded: the same date and
  * prescriber, or the same medicines. The software cannot know a paper was supplied before unless it
@@ -191,8 +267,8 @@ export async function findSimilarPrescriptions(
     ) {
       reasons.push('same date and prescriber');
     }
-    const have = new Set(r.items.map((i) => norm(i.drug)));
-    const overlap = [...wanted].filter((d) => have.has(d));
+    const have = r.items.map((i) => i.drug);
+    const overlap = [...wanted].filter((d) => have.some((h) => sameDrugName(h, d)));
     if (wanted.size > 0 && overlap.length === wanted.size) reasons.push('same medicines');
     if (reasons.length > 0) {
       out.push({

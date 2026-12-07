@@ -2,7 +2,7 @@ import type { CloudErrorBody } from '@dawa/cloud-reading';
 import { keyIdOf, signLicence, TEST_PUBLIC_KEY_HEX, type LicenceBody } from '@dawa/licensing';
 import { testSecretKeyHex } from '@dawa/licensing/test-issuer';
 import { describe, expect, it } from 'vitest';
-import type { Env } from './env.js';
+import { readSettings, type Env } from './env.js';
 import { handleRequest } from './index.js';
 import {
   JPEG,
@@ -34,6 +34,35 @@ function testSigned(over: Partial<LicenceBody> = {}): string {
   });
   return JSON.stringify(signLicence(body, testSecretKeyHex()));
 }
+
+describe('the built-in test key on a staging Worker (C5)', () => {
+  it('is trusted with only the real vendor key configured, and only where test licences are allowed', () => {
+    const staging = readSettings({
+      LICENCE_PUBLIC_KEYS: vendor.publicKeyHex,
+      ALLOW_TEST_LICENCE: 'true',
+    });
+    expect(staging.licenceKeys).toEqual([vendor.publicKeyHex, TEST_PUBLIC_KEY_HEX]);
+    const production = readSettings({
+      LICENCE_PUBLIC_KEYS: vendor.publicKeyHex,
+      ALLOW_TEST_LICENCE: 'false',
+    });
+    expect(production.licenceKeys).toEqual([vendor.publicKeyHex]);
+    // No vendor key at all: still nothing (the Worker refuses every licence until one is set).
+    expect(readSettings({ ALLOW_TEST_LICENCE: 'true' }).licenceKeys).toEqual([]);
+  });
+
+  it('the one test licence is accepted on staging with only the real key configured', async () => {
+    const h = harness();
+    h.script(() => ok(PACK));
+    const lic = testSigned({ licenceId: 'lic_TESTBUILD0001' });
+    const res = await handleRequest(
+      await post('/v1/read/pack', form({ licence: lic }), await proofFor('lic_TESTBUILD0001')),
+      { ...env({ ALLOW_TEST_LICENCE: 'true' }), LICENCE_PUBLIC_KEYS: vendor.publicKeyHex },
+      h.deps,
+    );
+    expect(res.status).toBe(200);
+  });
+});
 
 describe('the test key cannot mint paid or fresh licences (review MUST 1)', () => {
   it('a test-key licence with a random id and cloud-reading is refused', async () => {

@@ -3,9 +3,15 @@ import { sql, type Transaction } from 'kysely';
 import { PermissionDeniedError } from './authorization.js';
 import { canonicalJson } from './canonical.js';
 import { isSystemPrincipal } from './permissions.js';
-import { sha256Hex } from './hash-chain.js';
+import { computeOpHash, sha256Hex } from './hash-chain.js';
 import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
-import { healthFieldsIn, scrubbedUpsertPayload } from './patients.js';
+import {
+  healthFieldsIn,
+  isScrubPlaceholder,
+  matchesPatientScrub,
+  scrubbedUpsertPayload,
+} from './patients.js';
+import { rowToOp } from './projections.js';
 
 type Trx = Transaction<LedgerDatabase>;
 
@@ -47,7 +53,8 @@ function hasValue(v: unknown): boolean {
  * - **health fields can only be saved with the "keep records" consent on file** (clearing one is
  *   always allowed: a withdrawal must be able to remove what was kept);
  * - a contact is only recorded if the contact consent is on file and there is a number;
- * - an erase lists the earlier ops it scrubs (their placeholder digests are chained).
+ * - an erase lists the earlier ops it scrubs, chaining their placeholder digests and verified
+ *   original links.
  *
  * Returns the payload to store (only an erase changes it).
  */
@@ -56,6 +63,7 @@ export async function guardPatientOp<T extends LedgerOpType>(
   type: T,
   payload: LedgerOpPayloadMap[T],
   actorUserId: string,
+  trustedEraseAuthors: () => Promise<readonly string[]>,
 ): Promise<LedgerOpPayloadMap[T]> {
   switch (type) {
     case 'patient.upserted': {
@@ -139,19 +147,40 @@ export async function guardPatientOp<T extends LedgerOpType>(
       }
       const ops = await trx
         .selectFrom('ops')
-        .select(['id', 'payload'])
+        .selectAll()
         .where('type', '=', 'patient.upserted')
         .where(sql<boolean>`json_extract(payload, '$.patientId') = ${p.patientId}`)
         .execute();
-      const scrubbedOps: Record<string, string> = {};
-      for (const o of ops) {
-        const current = JSON.parse(o.payload) as { patientId?: string; createdAt?: string };
+      const scrubbedOps = new Map<string, string>();
+      const scrubbedOpLinks = new Map<string, { hash: string; prevHash: string }>();
+      let priorByOp: Map<string, LedgerOpPayloadMap['patient.erased'][]> | undefined;
+      for (const row of ops) {
+        const o = rowToOp(row);
+        const current = o.payload as { patientId?: string; createdAt?: string };
         if (current.patientId !== p.patientId) continue;
-        scrubbedOps[o.id] = await sha256Hex(
-          canonicalJson(scrubbedUpsertPayload(p.patientId, current.createdAt)),
+        scrubbedOps.set(
+          o.id,
+          await sha256Hex(canonicalJson(scrubbedUpsertPayload(p.patientId, current.createdAt))),
         );
+        if (isScrubPlaceholder(current)) {
+          // Carry an existing pin only from a trusted erase for this exact placeholder. A
+          // follow-up must not certify an unvouched or legacy placeholder as original content.
+          priorByOp ??= await pinnedPatientErases(trx, p.patientId, await trustedEraseAuthors());
+          for (const witness of priorByOp.get(o.id) ?? []) {
+            if (await matchesPatientScrub(witness, o)) {
+              scrubbedOpLinks.set(o.id, { hash: o.hash, prevHash: o.prevHash });
+              break;
+            }
+          }
+        } else if ((await computeOpHash(o)) === o.hash) {
+          scrubbedOpLinks.set(o.id, { hash: o.hash, prevHash: o.prevHash });
+        }
       }
-      return { ...p, scrubbedOps } as LedgerOpPayloadMap[T];
+      return {
+        ...p,
+        scrubbedOps: Object.fromEntries(scrubbedOps),
+        scrubbedOpLinks: Object.fromEntries(scrubbedOpLinks),
+      } as LedgerOpPayloadMap[T];
     }
     case 'prescription.recorded': {
       const p = payload as LedgerOpPayloadMap['prescription.recorded'];
@@ -221,6 +250,34 @@ export async function guardPatientOp<T extends LedgerOpType>(
     default:
       return payload;
   }
+}
+
+async function pinnedPatientErases(
+  trx: Trx,
+  patientId: string,
+  authors: readonly string[],
+): Promise<Map<string, LedgerOpPayloadMap['patient.erased'][]>> {
+  const byOp = new Map<string, LedgerOpPayloadMap['patient.erased'][]>();
+  if (authors.length === 0) return byOp;
+  const rows = await trx
+    .selectFrom('ops')
+    .selectAll()
+    .where('type', '=', 'patient.erased')
+    .where('device_id', 'in', authors)
+    .where(sql<boolean>`json_extract(payload, '$.patientId') = ${patientId}`)
+    .where(sql<boolean>`json_type(payload, '$.scrubbedOpLinks') = 'object'`)
+    .execute();
+  for (const row of rows) {
+    const erase = rowToOp(row);
+    if ((await computeOpHash(erase)) !== erase.hash) continue;
+    const payload = erase.payload as LedgerOpPayloadMap['patient.erased'];
+    for (const opId of Object.keys(payload.scrubbedOpLinks ?? {})) {
+      const prior = byOp.get(opId);
+      if (prior) prior.push(payload);
+      else byOp.set(opId, [payload]);
+    }
+  }
+  return byOp;
 }
 
 async function requireLivePatient(

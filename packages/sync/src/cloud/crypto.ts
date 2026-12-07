@@ -29,6 +29,10 @@ export type SyncCryptoErrorCode =
   | 'corrupt'
   | 'wrong_tenant'
   | 'bad_batch'
+  | 'removed_history_unverifiable'
+  | 'removed_history_incomplete'
+  | 'removed_history_limit'
+  | 'pull_page_limit'
   | 'bad_signature'
   | 'unknown_device'
   /** An op of a device the licence removed, beyond the last op its signed bound allows. */
@@ -38,6 +42,8 @@ export class SyncCryptoError extends Error {
   constructor(
     readonly code: SyncCryptoErrorCode,
     message: string,
+    /** With `beyond_removal`: the device whose op went past its bound. */
+    readonly deviceId?: string,
   ) {
     super(message);
     this.name = 'SyncCryptoError';
@@ -286,7 +292,9 @@ export async function sealBatch(
 /** Looks up a device's Ed25519 public key (current licence, plus earlier revisions the app kept). */
 export type DeviceKeyLookup = (deviceId: string) => string | undefined;
 
-export function deviceKeysFrom(...lists: readonly (readonly LicenceDevice[])[]): DeviceKeyLookup {
+export function deviceKeysFrom(
+  ...lists: readonly (readonly Pick<LicenceDevice, 'deviceId' | 'pubKey'>[])[]
+): DeviceKeyLookup {
   const m = new Map<string, string>();
   for (const list of lists) for (const d of list) m.set(d.deviceId, d.pubKey);
   return (id) => m.get(id);

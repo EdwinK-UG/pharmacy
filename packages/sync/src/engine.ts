@@ -34,6 +34,11 @@ const ERASED_OP_REFUSED: SyncBlock = { reason: 'invalid', message: 'erased_op' }
 export type SyncBlockReason =
   /** An op from a newer app version (unknown type or envelope version): update this device. */
   | 'update_app'
+  | 'removed_history_incomplete'
+  | 'removed_history_checking'
+  | 'pull_page_limit'
+  | 'removed_history_limit'
+  | 'removed_history_unverifiable'
   /** An op of another pharmacy reached this ledger: never applied. */
   | 'wrong_pharmacy'
   /** A device chain does not verify (edited or forged op). */
@@ -88,6 +93,41 @@ export interface SyncEngineOptions {
    * (`CommandBus.replayIfDue`), never run in the middle of a sale. `now`: replay during the pull.
    */
   replay?: 'now' | 'defer';
+  /**
+   * Whether a `reset` (the relay's log started again) discards the projection checkpoint. Yes for
+   * the cloud (a compaction). No for a LAN hub (ADR-027 §3): a new hub epoch re-serves ops this
+   * ledger holds, and an op that sorts before the checkpoint drops it anyway (ADR-025 §7).
+   */
+  discardCheckpointOnReset?: boolean;
+  /**
+   * A round that has run this long makes no further relay call: the next pull or push throws
+   * `SyncRoundTimeoutError` before it starts (never halfway through a page; what was applied
+   * stays applied). The LAN uses 60 s (ADR-027 §3), so a hub that answers every request just
+   * inside the request timeout cannot hold the engine for ever. Measured with `clock`.
+   */
+  roundTimeoutMs?: number;
+  /** The wall clock for `roundTimeoutMs` (default `Date.now`; `now` may be a test's fixed clock). */
+  clock?: () => number;
+}
+
+/** A round passed its `roundTimeoutMs` (the next round starts where this one stopped). */
+export class SyncRoundTimeoutError extends Error {
+  constructor() {
+    super('The sync round took too long and stopped. It starts again on the next round.');
+    this.name = 'SyncRoundTimeoutError';
+  }
+}
+
+/**
+ * A push-only round through the hub's cloud proxy (ADR-027 §5): what it sent, and whether
+ * everything went. Nothing in it is a block: an answer through the proxy can be made up (P2), so a
+ * refusal means only "not delivered" and is retried directly.
+ */
+export interface ProxiedPushReport {
+  /** Own ops the proxied relay acknowledged in this round (provisionally). */
+  sent: number;
+  /** Everything this device holds was acknowledged (provisionally). */
+  done: boolean;
 }
 
 export interface SyncPosition {
@@ -104,7 +144,21 @@ export class SyncEngine {
   private readonly now: () => number;
   private readonly onProgress: SyncEngineOptions['onProgress'];
   private readonly replay: 'now' | 'defer';
+  private readonly discardOnReset: boolean;
+  private readonly roundTimeoutMs: number | undefined;
+  private readonly clock: () => number;
+  private deadline: number | null = null;
   private running: Promise<SyncReport> | null = null;
+  private proxying: Promise<ProxiedPushReport> | null = null;
+  /** Rounds and proxied pushes run one at a time (they share the position). */
+  private tail: Promise<unknown> = Promise.resolve();
+  /**
+   * How far a proxied relay acknowledged this device's chain (ADR-027 P2): in memory only, never
+   * the confirmed `pushed_seq`. A direct round pushes from the confirmed position again and clears it.
+   */
+  private provisionalSeq: number | null = null;
+  /** The route `provisionalSeq` came through. */
+  private provisionalVia: Pick<OpRelay, 'push'> | null = null;
 
   constructor(
     private readonly db: Kysely<LedgerDatabase>,
@@ -118,6 +172,15 @@ export class SyncEngine {
     this.now = options.now ?? Date.now;
     this.onProgress = options.onProgress;
     this.replay = options.replay ?? 'defer';
+    this.discardOnReset = options.discardCheckpointOnReset ?? true;
+    this.roundTimeoutMs = options.roundTimeoutMs;
+    this.clock = options.clock ?? Date.now;
+  }
+
+  /** The relay, refusing to start a call once the round's deadline has passed. */
+  private get live(): OpRelay {
+    if (this.deadline !== null && this.clock() > this.deadline) throw new SyncRoundTimeoutError();
+    return this.relay;
   }
 
   /** Where this device stands with the relay (zero / null before the first round). */
@@ -154,11 +217,113 @@ export class SyncEngine {
    */
   syncOnce(): Promise<SyncReport> {
     if (!this.running) {
-      this.running = this.round().finally(() => {
-        this.running = null;
+      const run = this.tail.then(() => {
+        this.deadline =
+          this.roundTimeoutMs === undefined ? null : this.clock() + this.roundTimeoutMs;
+        return this.round();
       });
+      this.running = run.finally(() => {
+        this.running = null;
+        this.deadline = null;
+      });
+      this.tail = this.running.catch(() => undefined);
     }
     return this.running;
+  }
+
+  /** Own ops sent through the hub's proxy that the cloud has not confirmed yet (P2). */
+  async provisionalCount(): Promise<number> {
+    const { pushedSeq } = await this.position();
+    return Math.max(0, (this.provisionalSeq ?? 0) - pushedSeq);
+  }
+
+  /**
+   * Pushes this device's own ops through `via`, the same cloud reached through the hub PC's proxy
+   * (ADR-027 §5), with no pull (P1). Its acknowledgements are provisional (P2): kept in memory so
+   * the next proxied push carries on from them, never saved as the confirmed position, so
+   * `pendingCount` ("waiting") still counts these ops until a direct round confirms them. Any
+   * refusal or failure through the proxy (a fork, a gap, `device_removed`, a timeout) means only
+   * "not delivered": nothing is thrown or shown, and the next direct round decides. Runs after any
+   * round in progress, never at the same time.
+   */
+  pushThrough(via: Pick<OpRelay, 'relayId' | 'push'>): Promise<ProxiedPushReport> {
+    if (via.relayId !== this.relay.relayId) {
+      return Promise.reject(new Error('The proxied relay is not this engine’s relay'));
+    }
+    if (!this.proxying) {
+      const run = this.tail.then(() => this.proxiedPush(via));
+      this.proxying = run.finally(() => {
+        this.proxying = null;
+      });
+      this.tail = this.proxying.catch(() => undefined);
+    }
+    return this.proxying;
+  }
+
+  private async proxiedPush(via: Pick<OpRelay, 'push'>): Promise<ProxiedPushReport> {
+    // A provisional mark is the word of the route that gave it (review N2): another route (another
+    // hub, or the same hub on a new connection) starts again from the confirmed position, so a
+    // made-up "accepted" from one route never stops this device sending through an honest one.
+    if (via !== this.provisionalVia) {
+      this.provisionalSeq = null;
+      this.provisionalVia = via;
+    }
+    const report: ProxiedPushReport = { sent: 0, done: false };
+    if ((await unfinishedRestoreIds(this.db)).length > 0) return report;
+    const deadline = this.roundTimeoutMs === undefined ? null : this.clock() + this.roundTimeoutMs;
+    try {
+      // A follow-up erase is owed before this device's original may leave it (as in a round).
+      await this.finishOwedErasures();
+      for (;;) {
+        const { pushedSeq } = await this.position();
+        const from = Math.max(pushedSeq, this.provisionalSeq ?? 0);
+        const rows = await this.db
+          .selectFrom('ops')
+          .selectAll()
+          .where('device_id', '=', this.deviceId)
+          .where('seq', '>', from)
+          .orderBy('seq', 'asc')
+          .limit(this.pushBatch)
+          .execute();
+        if (rows.length === 0) {
+          report.done = true;
+          return report;
+        }
+        // A restored ledger's placeholders are never sent (the direct round says why).
+        const redacted = await this.db
+          .selectFrom('redacted_ops')
+          .select('op_id')
+          .where(
+            'op_id',
+            'in',
+            rows.map((r) => r.id),
+          )
+          .executeTakeFirst();
+        if (redacted) return report;
+        if (deadline !== null && this.clock() > deadline) return report;
+        const { acceptedSeq, conflict } = await via.push(this.deviceId, rows.map(rowToChained));
+        // Only an answer that moves forward within this device's own chain counts (a mark past
+        // this batch: the cloud held more already, sent through the proxy before a restart);
+        // anything else (a conflict, a mark behind, or past what this ledger holds) is "not
+        // delivered" (P2).
+        if (conflict !== undefined || !Number.isSafeInteger(acceptedSeq) || acceptedSeq <= from) {
+          return report;
+        }
+        if (acceptedSeq > (rows[rows.length - 1]?.seq ?? from)) {
+          const mine = await this.db
+            .selectFrom('ops')
+            .select((eb) => eb.fn.max<number>('seq').as('seq'))
+            .where('device_id', '=', this.deviceId)
+            .executeTakeFirst();
+          if (acceptedSeq > Number(mine?.seq ?? 0)) return report;
+        }
+        report.sent += acceptedSeq - from;
+        this.provisionalSeq = acceptedSeq;
+      }
+    } catch {
+      // Not delivered: every error through the proxy is the hub's word, never acted on (P2, M6).
+      return report;
+    }
   }
 
   private async round(): Promise<SyncReport> {
@@ -199,11 +364,18 @@ export class SyncEngine {
 
   private async pullThenPush(report: SyncReport): Promise<SyncBlock | null> {
     const pulled = await this.pull(report);
-    if (pulled) return pulled;
+    if (
+      pulled &&
+      pulled.reason !== 'removed_history_incomplete' &&
+      pulled.reason !== 'removed_history_unverifiable' &&
+      pulled.reason !== 'removed_history_checking' &&
+      pulled.reason !== 'removed_history_limit'
+    )
+      return pulled;
     // Everything the relay holds is here: a scrubbed patient op that no erase vouches for by now
     // was emptied by someone without an erase (ADR-024 section 6, ADR-025 §2).
     const unvouched = (await this.bus.pendingScrubs())[0];
-    if (unvouched) {
+    if (unvouched && !pulled) {
       return {
         reason: 'chain',
         message:
@@ -216,7 +388,10 @@ export class SyncEngine {
     // before pushing, so this device's original never leaves it (ADR-024 section 6, ADR-025 §2).
     await this.finishOwedErasures();
     try {
-      return await this.push(report);
+      const blocked = await this.push(report);
+      // Direct contact: the cloud's real head decided what was sent; the proxy's word is spent.
+      this.provisionalSeq = null;
+      return blocked ?? pulled;
     } catch (err) {
       if (isErasedOpRefusal(err)) return ERASED_OP_REFUSED;
       throw err;
@@ -268,24 +443,35 @@ export class SyncEngine {
   }
 
   private async pull(report: SyncReport): Promise<SyncBlock | null> {
+    let { pullCursor } = await this.position();
+    let checkpoint: string | undefined;
+    let historyIssue: SyncBlock | null = null;
+    const deferredHistory = new Set<string>();
     for (;;) {
-      const { pullCursor } = await this.position();
       // Own ops come back only past what this ledger holds (normally none).
       const ownRow = await this.db
         .selectFrom('ops')
         .select((eb) => eb.fn.max<number>('seq').as('seq'))
         .where('device_id', '=', this.deviceId)
         .executeTakeFirst();
-      const page = await this.relay.pull(pullCursor, this.pageSize, {
+      const page = await this.live.pull(pullCursor, this.pageSize, {
         includeOwnAfterSeq: Number(ownRow?.seq ?? 0),
+        deferredHistory,
       });
+      if (page.reset) checkpoint = undefined;
+      checkpoint ??= page.checkpoint;
+      if (page.historyIssue) {
+        historyIssue ??= page.historyIssue;
+        if (page.historyIssue.deviceId) deferredHistory.add(page.historyIssue.deviceId);
+      }
+      const commitCursor = checkpoint ?? page.cursor;
       report.pulled += page.ops.length;
       if (page.reset) {
         // A rebuilt or compacted relay: start future replays from scratch too (ADR-025 §7).
-        await this.bus.discardCheckpoint();
+        if (this.discardOnReset) await this.bus.discardCheckpoint();
         // Another log (the relay was compacted or rebuilt): what it holds of this device's chain
         // may be less than this device last sent. An empty push asks; send again from there.
-        const { acceptedSeq } = await this.relay.push(this.deviceId, []);
+        const { acceptedSeq } = await this.live.push(this.deviceId, []);
         const { pushedSeq } = await this.position();
         if (Number.isSafeInteger(acceptedSeq) && acceptedSeq >= 0 && acceptedSeq < pushedSeq) {
           await this.savePosition({ pushedSeq: acceptedSeq });
@@ -293,11 +479,15 @@ export class SyncEngine {
       }
       if (page.ops.length === 0) {
         // A page of only this device's own ops (left out by the relay) still moves the cursor.
-        if (page.cursor !== pullCursor) await this.savePosition({ pullCursor: page.cursor });
-        if (!page.more) return null;
+        if (commitCursor !== pullCursor && (checkpoint !== '0' || page.reset)) {
+          await this.savePosition({ pullCursor: commitCursor });
+        }
+        if (!page.more) return historyIssue;
+        pullCursor = page.cursor;
         continue;
       }
       const { accept, block } = await this.admit(page.ops);
+      if (block && page.atomic) return block;
       // Own ops coming back from the relay are already there: no need to send them again.
       const ownSeen = accept.reduce(
         (m, o) => (o.deviceId === this.deviceId ? Math.max(m, o.seq) : m),
@@ -315,7 +505,7 @@ export class SyncEngine {
               : {
                   afterApply: async (trx) => {
                     await upsertPosition(trx, this.deviceId, this.relay, {
-                      pullCursor: page.cursor,
+                      pullCursor: commitCursor === '0' ? null : commitCursor,
                     });
                   },
                 }),
@@ -325,7 +515,8 @@ export class SyncEngine {
           if (ownSeen > 0) await this.raisePushed(ownSeen);
           if (res.replayed) report.replays += 1;
           // Nothing new to insert means the ingest returned before `afterApply`.
-          if (res.inserted === 0 && !block) await this.savePosition({ pullCursor: page.cursor });
+          if (res.inserted === 0 && !block)
+            await this.savePosition({ pullCursor: commitCursor === '0' ? null : commitCursor });
         } catch (err) {
           const blocked = classifyIngestError(err);
           // This device's own chain on the relay does not continue the one here: a second history.
@@ -339,11 +530,12 @@ export class SyncEngine {
           return blocked;
         }
       } else if (!block) {
-        await this.savePosition({ pullCursor: page.cursor });
+        await this.savePosition({ pullCursor: commitCursor === '0' ? null : commitCursor });
       }
       this.onProgress?.({ pulled: report.pulled, inserted: report.inserted });
       if (block) return block;
-      if (!page.more) return null;
+      if (!page.more) return historyIssue;
+      pullCursor = page.cursor;
     }
   }
 
@@ -422,7 +614,7 @@ export class SyncEngine {
         // backup was taken). An empty push asks how far; anything it holds needs no sending.
         // The relay's answer is trusted here without comparing hashes: a relay holding a different
         // chain for this device is caught later by the head beacons (`fork`, ADR-026).
-        const { acceptedSeq } = await this.relay.push(this.deviceId, []);
+        const { acceptedSeq } = await this.live.push(this.deviceId, []);
         const lastRow = rows[rows.length - 1];
         if (lastRow && acceptedSeq > pushedSeq) {
           await this.savePosition({ pushedSeq: Math.min(acceptedSeq, lastRow.seq) });
@@ -437,7 +629,7 @@ export class SyncEngine {
         };
       }
       const ops = rows.map(rowToChained);
-      const { acceptedSeq, conflict } = await this.relay.push(this.deviceId, ops);
+      const { acceptedSeq, conflict } = await this.live.push(this.deviceId, ops);
       const last = rows[rows.length - 1]?.seq ?? pushedSeq;
       if (!Number.isSafeInteger(acceptedSeq) || acceptedSeq < 0) {
         throw new Error(`The relay acknowledged an invalid position (${String(acceptedSeq)})`);

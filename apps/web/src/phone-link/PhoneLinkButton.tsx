@@ -15,6 +15,7 @@ const PhoneLinkPanel = lazy(() =>
  */
 export function PhoneLinkButton({
   label = 'Use my phone',
+  shortLabel,
   size = 'md',
   variant = 'secondary',
   testId = 'phone-link-btn',
@@ -22,6 +23,8 @@ export function PhoneLinkButton({
   onOpen,
 }: {
   label?: string;
+  /** What the button shows when the full label is too long (the name for screen readers stays `label`). */
+  shortLabel?: string;
   size?: 'sm' | 'md' | 'lg';
   variant?: 'secondary' | 'primary' | 'tonal' | 'ghost';
   testId?: string;
@@ -38,15 +41,20 @@ export function PhoneLinkButton({
         variant={variant}
         size={size}
         data-testid={testId}
-        aria-label={label}
-        {...(className ? { className } : {})}
+        aria-label={connected ? `${label} (connected)` : label}
+        title={connected ? `${label} (connected)` : label}
+        data-connected={connected ? 'true' : undefined}
+        // The phone link is for a computer; on a phone the phone's own camera button is the answer.
+        className={className ? `ds-hide-xs ${className}` : 'ds-hide-xs'}
         onClick={() => {
           onOpen?.();
           setOpen(true);
         }}
       >
-        <Icon name={connected ? 'check' : 'camera'} size={size === 'sm' ? 14 : 18} />
-        <span>{connected ? 'Phone connected' : label}</span>
+        <Icon name={connected ? 'check' : 'phone'} size={size === 'sm' ? 14 : 18} />
+        <span className={shortLabel ? 'ds-hide-narrow' : undefined}>
+          {connected ? 'Phone connected' : (shortLabel ?? label)}
+        </span>
       </Button>
       {open && (
         <Suspense fallback={null}>

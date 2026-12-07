@@ -1,8 +1,15 @@
+import { TEST_PUBLIC_KEY_HEX } from '@dawa/licensing';
 /** The minimal KV surface the Worker uses (so it can be tested without Cloudflare). */
 export interface KvLike {
   get(key: string): Promise<string | null>;
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
   delete(key: string): Promise<void>;
+  /** Keys by prefix (the vendor's removal queue index); optional so older fakes still fit. */
+  list?(options: {
+    prefix: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{ keys: { name: string }[]; list_complete: boolean; cursor?: string }>;
 }
 
 /** The two Durable Object surfaces the Worker uses (so a test can stand in for Cloudflare). */
@@ -99,9 +106,22 @@ export function readSettings(env: Env): Settings {
     dailyCeiling: int(env.DAILY_CEILING_PER_LICENCE, 600),
     trialGlobalDaily: int(env.TRIAL_GLOBAL_DAILY_CAP, 300),
     allowTestLicence: env.ALLOW_TEST_LICENCE === 'true',
-    licenceKeys: (env.LICENCE_PUBLIC_KEYS ?? '')
-      .split(',')
-      .map((k) => k.trim().toLowerCase())
-      .filter((k) => k !== ''),
+    licenceKeys: licenceKeysOf(env),
   };
+}
+
+/**
+ * The vendor keys this Worker trusts, plus the built-in test key on a Worker that accepts the test
+ * licence (staging: CLOUDFLARE.md C5 says only the real key is configured there). The test key
+ * still verifies only the one test licence id, never a paid one (`authenticate`).
+ */
+function licenceKeysOf(env: Env): string[] {
+  const keys = (env.LICENCE_PUBLIC_KEYS ?? '')
+    .split(',')
+    .map((k) => k.trim().toLowerCase())
+    .filter((k) => k !== '');
+  if (env.ALLOW_TEST_LICENCE === 'true' && keys.length > 0 && !keys.includes(TEST_PUBLIC_KEY_HEX)) {
+    keys.push(TEST_PUBLIC_KEY_HEX);
+  }
+  return keys;
 }
