@@ -329,6 +329,8 @@ export class TenantSync {
         claimed ===
           (await syncRequestBinding(request.method, url.pathname + url.search, new Uint8Array()))
       ) {
+        if (!core.hit(stale.deviceId, now))
+          return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
         const text = await core.removalNoticeOf(stale.deviceId, stale.pubKey);
         const notice = text ? (JSON.parse(text) as { reason?: unknown }) : null;
         if (notice?.reason === 'pharmacy_started_over') {
@@ -1211,7 +1213,7 @@ export class TenantSync {
   }
 
   async alarm(): Promise<void> {
-    // Only counters, tickets and pairings expire; purging them does not need to know the tenant.
+    // Cleanup uses only the storage keys and does not need to know the tenant.
     const core =
       this.core ?? new TenantSyncCore(wrapStorage(this.ctx.storage), '', readQuotas(this.env));
     const next = await core.purge(this.now());

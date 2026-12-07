@@ -1,5 +1,5 @@
 import {
-  mayRemoveDevice,
+  mayStartOverPharmacy,
   claimsTestLicence,
   signPharmacyReset,
   signPharmacyHistoryReset,
@@ -52,6 +52,9 @@ export async function prepareSharedStartOver(
   if (!current || !navigator.onLine) {
     throw new Error('Connect this device to the internet and sync before starting over.');
   }
+  if (!mayStartOverPharmacy(licence, deviceId)) {
+    throw new Error('Start over on the pharmacy’s first registered device.');
+  }
   const relay = await resetTransport(licenceJson, licence, deviceId, current.key);
   const nextKey = newSyncKey();
   const oldKid = (await deriveSyncKeys(fromB64url(current.key), licence.licenceId)).kid;
@@ -65,9 +68,6 @@ export async function prepareSharedStartOver(
     const status = await relay.removalStatus(target.deviceId);
     if (status.state === 'removed') continue;
     const reason = 'pharmacy_started_over' as const;
-    if (!mayRemoveDevice(licence, deviceId, target, reason).ok) {
-      throw new Error('Start over on the pharmacy’s first registered device.');
-    }
     const lastSeq = heads.devices[target.deviceId] ?? 0;
     const lastHash = lastSeq > 0 ? heads.hashes[target.deviceId] : '';
     if (lastHash === undefined)
@@ -97,6 +97,7 @@ export async function prepareSharedStartOver(
       by: deviceId,
       oldKid,
       newKid,
+      at,
       notices,
     },
     secretKeyHex,
@@ -146,6 +147,20 @@ async function licenceFor(licenceJson: string) {
 
 export class ResetDeclined extends Error {}
 
+export function throwResetFailure(err: unknown): never {
+  if (err instanceof SyncHttpError) {
+    if (err.code === 'reset_expired') {
+      throw new ResetDeclined("Nothing was erased. Start over again when you're online.", {
+        cause: err,
+      });
+    }
+    if (err.code === 'removal_bound' || err.code === 'removal_refused') {
+      throw new ResetDeclined(err.message, { cause: err });
+    }
+  }
+  throw err;
+}
+
 export async function resetCloudCopy(note: StartOverNote): Promise<string | undefined> {
   const shared = note.shared;
   if (!shared?.previousKey) throw new Error('The previous sync key could not be read.');
@@ -181,13 +196,7 @@ export async function resetCloudCopy(note: StartOverNote): Promise<string | unde
   } catch (err) {
     // The relay only returns these after refusing the transaction. An ambiguous network error
     // keeps the note and retries the exact signed request.
-    if (
-      err instanceof SyncHttpError &&
-      (err.code === 'removal_bound' || err.code === 'removal_refused')
-    ) {
-      throw new ResetDeclined(err.message, { cause: err });
-    }
-    throw err;
+    throwResetFailure(err);
   }
 }
 

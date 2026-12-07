@@ -561,7 +561,7 @@ export class CloudSyncTransport implements SyncTransport {
       throw new Error('This device is not listed in the licence');
     }
     const keys = await deriveSyncKeys(input.syncKey, input.licence.licenceId);
-    const reset = verifiedHistoryReset(input.historyReset, input.licence, keys.kid);
+    const reset = verifiedHistoryReset(input.historyReset, input.licence, keys.kid, this.now());
     const cleared = (input.removedBounds ?? []).filter(
       (bound) => reset && Date.parse(bound.removedAt) <= Date.parse(reset.at),
     );

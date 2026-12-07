@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- fixed, populated test fixtures */
 import {
   removeDevice,
+  PHARMACY_RESET_MAX_AGE_MS,
+  REMOVAL_NOTICE_SKEW_MS,
   verifyLicence,
   signPharmacyReset,
   signRemovalNotice,
@@ -10,6 +12,7 @@ import { deriveSyncKeys, newSyncKey } from '@dawa/sync';
 import { chain } from '@dawa/sync/testkit';
 import { describe, expect, it } from 'vitest';
 import { vendor } from '../test-helpers.js';
+import { RESET_RESULT_TTL_MS } from './core.js';
 import { SECRETS, TENANT, device2, device3, syncLicence3, syncRig } from './test-sync.js';
 
 async function fixture() {
@@ -30,6 +33,7 @@ async function fixture() {
       v: 1,
       id: crypto.randomUUID(),
       by: 'dev-1',
+      at: new Date(rig.clock.now).toISOString(),
       licenceId: TENANT,
       oldKid: (await deriveSyncKeys(oldKey, TENANT)).kid,
       newKid: (await deriveSyncKeys(nextKey, TENANT)).kid,
@@ -150,5 +154,77 @@ describe('atomic pharmacy reset', () => {
     );
     await expect(fresh.resetPharmacy(again)).resolves.not.toEqual(first);
     await expect(owner.resetPharmacy(reset)).resolves.toEqual(first);
+  });
+});
+
+describe('reset request age and cleanup', () => {
+  it('refuses an old empty reset even when the relay has no pinned key', async () => {
+    const rig = syncRig();
+    const key = newSyncKey();
+    const raw = verifyLicence(syncLicence3(), [vendor.publicKeyHex]);
+    if (!raw.ok) throw new Error('Invalid fixture licence');
+    const solo = syncLicence3({ devices: raw.licence.devices.slice(0, 1) });
+    const owner = await rig.client('dev-1', key, solo);
+    const reset = signPharmacyReset(
+      {
+        v: 1,
+        id: crypto.randomUUID(),
+        by: 'dev-1',
+        licenceId: TENANT,
+        oldKid: (await deriveSyncKeys(key, TENANT)).kid,
+        newKid: (await deriveSyncKeys(newSyncKey(), TENANT)).kid,
+        at: new Date(rig.clock.now - PHARMACY_RESET_MAX_AGE_MS - 1).toISOString(),
+        notices: [],
+      },
+      SECRETS['dev-1']!,
+    );
+    const before = await owner.heads();
+    await expect(owner.resetPharmacy(reset)).rejects.toMatchObject({
+      status: 409,
+      code: 'reset_expired',
+    });
+    expect(await owner.heads()).toEqual(before);
+  });
+
+  it('signs the creation time and still returns an applied reset after the age limit', async () => {
+    const { rig, owner, reset } = await fixture();
+    const future = new Date(rig.clock.now + 1).toISOString();
+    await expect(owner.resetPharmacy({ ...reset, at: future })).rejects.toMatchObject({
+      status: 403,
+    });
+    const applied = await owner.resetPharmacy(reset);
+    rig.clock.now += PHARMACY_RESET_MAX_AGE_MS + 1;
+    await expect(owner.resetPharmacy(reset)).resolves.toEqual(applied);
+  });
+
+  it('refuses dated removal notices that went stale while the owner was offline', async () => {
+    const { rig, owner, reset, heads } = await fixture();
+    rig.clock.now += REMOVAL_NOTICE_SKEW_MS + 1;
+    await expect(owner.resetPharmacy(reset)).rejects.toMatchObject({ code: 'reset_expired' });
+    expect(await owner.heads()).toEqual(heads);
+  });
+
+  it('deletes obsolete erasure rows and keeps reset receipts for the retry window', async () => {
+    const { rig, owner, reset } = await fixture();
+    await owner.resetPharmacy(reset);
+    const state = rig.ns.states.get(`tenant:${TENANT}`)!;
+    const object = rig.ns.objects.get(`tenant:${TENANT}`)!;
+    const retired = [
+      'E',
+      'E:till-old',
+      'E/00000000-0000-0000-0000-000000000000:till-old',
+      'E/ffffffff-ffff-ffff-ffff-ffffffffffff:till-old',
+    ];
+    for (const key of retired) state.map.set(key, {});
+    const live = `E/${reset.id}:till-current`;
+    state.map.set(live, {});
+    await object.alarm();
+    expect(retired.every((key) => !state.map.has(key))).toBe(true);
+    expect(state.map.has(live)).toBe(true);
+    expect(state.map.has(`reset:${reset.id}`)).toBe(true);
+    rig.clock.now += RESET_RESULT_TTL_MS;
+    await object.alarm();
+    expect(state.map.has(`reset:${reset.id}`)).toBe(false);
+    expect(state.map.has(live)).toBe(true);
   });
 });

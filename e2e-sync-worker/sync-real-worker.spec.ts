@@ -468,3 +468,61 @@ test('start over keeps the catalogue and lets a removed phone join the new ledge
   await pcCtx.close();
   await phoneCtx.close();
 });
+
+test('the later device can leave only with owner approval and syncs its retirement record', async ({
+  browser,
+}) => {
+  const pcCtx = await browser.newContext();
+  const phoneCtx = await browser.newContext();
+  await cheapHashes(pcCtx);
+  await cheapHashes(phoneCtx);
+  const pc = await pcCtx.newPage();
+  const phone = await phoneCtx.newPage();
+  await firstRun(pc);
+  await joinByLink(pc, phone, await addDeviceLink(pc));
+  await pc.getByTestId('add-device-close').click();
+
+  await phone.evaluate(async () => {
+    const hooks = window as unknown as { __DAWA_TEST_SEED_USERS__: () => Promise<void> };
+    await hooks.__DAWA_TEST_SEED_USERS__();
+  });
+  await phone.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await phone.getByTestId('login-user-Cara Cashier').click();
+  await phone.getByTestId('login-pin').fill('4321');
+  await phone.getByTestId('login-submit').click();
+  await expect(phone.getByTestId('session-user')).toHaveText('Cara Cashier');
+  if (await phone.getByTestId('nav-more').isVisible()) await phone.getByTestId('nav-more').click();
+  await expect(phone.getByTestId('nav-backup')).toHaveCount(0);
+  await expect(phone.getByRole('button', { name: /leave this pharmacy/i })).toHaveCount(0);
+  if (await phone.getByRole('button', { name: 'Close', exact: true }).isVisible()) {
+    await phone.getByRole('button', { name: 'Close', exact: true }).click();
+  }
+
+  await phone.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await signIn(phone);
+  const deviceId = await phone.evaluate(() => localStorage.getItem('dawa.deviceId'));
+  expect(deviceId).toBeTruthy();
+  await goTo(phone, 'nav-backup');
+  await expect(phone.getByRole('button', { name: 'Start over…', exact: true })).toHaveCount(0);
+  await phone.getByRole('button', { name: 'Leave this pharmacy and erase this device…' }).click();
+  const dialog = phone.getByTestId('retire-device-panel');
+  await dialog.getByLabel('Type RESET to confirm').fill('RESET');
+  const leave = dialog.getByRole('button', { name: 'Leave and erase' });
+  await expect(leave).toBeDisabled();
+  await dialog.getByPlaceholder('Owner PIN').fill('9876');
+  await leave.click();
+  await expect(dialog.getByTestId('retire-device-error')).toContainText('Wrong PIN');
+  await dialog.getByPlaceholder('Owner PIN').fill(OWNER.pin);
+  await leave.click();
+  await expect(phone.getByTestId('await-join-screen')).toBeVisible({ timeout: 60_000 });
+  await syncUntil(pc, async () => {
+    await goTo(pc, 'nav-audit');
+    return (
+      (await pc.getByTestId('audit-view').textContent())?.includes(
+        `Retired this device (${deviceId})`,
+      ) ?? false
+    );
+  });
+  await pcCtx.close();
+  await phoneCtx.close();
+});

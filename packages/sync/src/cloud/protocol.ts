@@ -492,6 +492,7 @@ export type SyncErrorCode =
   | 'revision_conflict'
   /** The removed device's stated last op is not the relay's head of it (409, with the head). */
   | 'removal_bound'
+  | 'reset_expired'
   /** The owner removed this device in the app (423): it can no longer sync. */
   | 'device_removed'
   /** `POST removal` refused: the notice does not verify, breaks who-may-remove-whom, or the last device. */

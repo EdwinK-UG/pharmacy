@@ -68,5 +68,5 @@ The owner device keeps its licence, ID and signing key. The new ledger starts
 at sequence 1 and uses a fresh sync key. Devices removed by the reset keep their
 local records until someone clears them. They can save an encrypted backup first
 and use **Set up as a new device** to scan the new code. A non-owner device can
-also leave on its own, after retiring and sending any pending changes. See
+also leave after the owner approves with their PIN and has permission to manage settings. The retirement is recorded and pending changes must sync before the erase. See
 ADR-026 for the signed reset and the handling of old removal bounds.

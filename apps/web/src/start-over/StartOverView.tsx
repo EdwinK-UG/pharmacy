@@ -1,55 +1,78 @@
 import { useEffect, useState } from 'react';
 import type { StartOverMode } from '@dawa/core';
-import { TEST_LICENCE_ID } from '@dawa/licensing';
+import { TEST_LICENCE_ID, type Licence } from '@dawa/licensing';
 import { useAuth } from '../auth/context.js';
 import { backupToFile, hasBackupKeys } from '../backup/actions.js';
 import { KeySetup } from '../backup/KeySetup.js';
 import { fileSha256 } from '../files/save-file.js';
 import { useLicence } from '../licence/context.js';
 import { useLanStatus } from '../sync/lan/lan-service.js';
-import { getSyncService, useSyncStatus } from '../sync/service.js';
-import { FRESH_START_PHRASE, confirmsFreshStart, requestFreshStart } from '../sync/fresh-start.js';
+import { useSyncStatus } from '../sync/service.js';
+import { getAppLedger } from '../db/client.js';
+import { RetireDeviceModal } from '../sync/RemoveDeviceModal.js';
 import { loadSyncSecret, pendingJoin } from '../sync/sync-key.js';
 import { sharedResetDevices } from './remote-reset.js';
 import { useTenantIdentity } from '../tenant.js';
 import { Button, Input, Modal } from '../ui/components.js';
-import { canConfirmStartOver, SHARED_RESET_MESSAGE } from './confirmation.js';
+import { canConfirmStartOver, deviceDataAction, SHARED_RESET_MESSAGE } from './confirmation.js';
 import { requestStartOver, startOverLedgerShared, startOverShared } from './start-over.js';
 
 export function StartOverSection() {
-  const { user } = useAuth();
+  const auth = useAuth();
+  const { status, deviceId } = useLicence();
   const sync = useSyncStatus();
   const lan = useLanStatus();
   const [open, setOpen] = useState(false);
-  const owner = user?.role === 'owner';
-  const [ledgerShared, setLedgerShared] = useState<boolean | null>(null);
+  const allowed = auth.user?.role === 'owner' && auth.can('settings.manage');
+  const [ledger, setLedger] = useState<{ shared: boolean; licence: Licence | null } | null>(null);
   useEffect(() => {
-    if (!owner) return;
+    if (!allowed) return;
     let active = true;
-    const show = (shared: boolean) => {
-      if (active) setLedgerShared(shared);
-    };
-    void startOverLedgerShared().then(show, () => show(true));
+    void (async () => {
+      const { bus } = await getAppLedger();
+      const shared = await startOverLedgerShared();
+      const licence = (await bus.readLicence())?.licence ?? null;
+      if (active) setLedger({ shared, licence });
+    })().catch(() => {
+      if (active) setLedger({ shared: true, licence: null });
+    });
     return () => {
       active = false;
     };
-  }, [owner]);
-  if (!user) return null;
-  const shared =
-    sync.state !== 'off' || lan.mode !== 'off' || startOverShared() || ledgerShared === true;
+  }, [allowed, status?.licenceId, sync.lastSyncedAt]);
+  if (!allowed || !ledger) return null;
+  const shared = sync.state !== 'off' || lan.mode !== 'off' || startOverShared() || ledger.shared;
+  const action = deviceDataAction(allowed, shared, ledger.licence, deviceId);
   const blocked = shared && (Boolean(pendingJoin()) || !navigator.onLine || !loadSyncSecret());
-  if (!owner)
-    return sync.state !== 'off' || lan.mode !== 'off' ? (
-      <LeavePharmacy pending={sync.pending} />
-    ) : null;
   return (
     <section className="ds-card space-y-3 p-4" data-testid="start-over-section">
       <h3 className="font-semibold">Data</h3>
-      <Button disabled={blocked || ledgerShared === null} onClick={() => setOpen(true)}>
-        Start over…
-      </Button>
-      {blocked && <p className="text-sm text-fg-2">{SHARED_RESET_MESSAGE}</p>}
-      {open && <StartOverDialog shared={shared} blocked={blocked} onClose={() => setOpen(false)} />}
+      {action === 'leave' && ledger.licence && deviceId ? (
+        <>
+          <Button onClick={() => setOpen(true)}>Leave this pharmacy and erase this device…</Button>
+          {open && (
+            <RetireDeviceModal
+              licence={ledger.licence}
+              deviceId={deviceId}
+              onClose={() => setOpen(false)}
+              leave
+              pending={sync.pending}
+            />
+          )}
+        </>
+      ) : action === 'start' ? (
+        <>
+          <Button disabled={blocked} onClick={() => setOpen(true)}>
+            Start over…
+          </Button>
+          {blocked && <p className="text-sm text-fg-2">{SHARED_RESET_MESSAGE}</p>}
+          {open && (
+            <StartOverDialog shared={shared} blocked={blocked} onClose={() => setOpen(false)} />
+          )}
+        </>
+      ) : (
+        <p className="text-sm text-fg-2">{SHARED_RESET_MESSAGE}</p>
+      )}
     </section>
   );
 }
@@ -291,71 +314,6 @@ export function SharedResetDevices({
             </li>
           ))}
         </ul>
-      )}
-    </section>
-  );
-}
-
-function LeavePharmacy({ pending }: { pending: number }) {
-  const [open, setOpen] = useState(false);
-  const [typed, setTyped] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  return (
-    <section className="ds-card space-y-3 p-4">
-      <h3 className="font-semibold">Data</h3>
-      <Button onClick={() => setOpen(true)}>Leave this pharmacy and erase this device…</Button>
-      {open && (
-        <Modal label="Leave this pharmacy">
-          <div className="space-y-3 p-4 text-sm">
-            <p>
-              This device will send its changes before it leaves. Any unsent changes must sync
-              before it can be erased.
-            </p>
-            <p>Unsent changes on this device: {pending}</p>
-            <label className="block">
-              Type {FRESH_START_PHRASE} to confirm
-              <Input
-                value={typed}
-                onChange={(event) => setTyped(event.target.value)}
-                disabled={busy}
-              />
-            </label>
-            {error && <p role="alert">{error}</p>}
-            <Button
-              variant="danger"
-              disabled={busy || !confirmsFreshStart(typed)}
-              onClick={() => {
-                setBusy(true);
-                setError('');
-                void (async () => {
-                  const service = getSyncService();
-                  if (!service)
-                    throw new Error('Connect this device to the internet and sync first.');
-                  await service.retire();
-                  requestFreshStart();
-                  window.location.reload();
-                })().catch((err: unknown) => {
-                  setError(err instanceof Error ? err.message : String(err));
-                  setBusy(false);
-                });
-              }}
-            >
-              Leave and erase
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={busy}
-              onClick={() => {
-                setOpen(false);
-                setTyped('');
-                setError('');
-              }}
-            >
-              Cancel
-            </Button>
-          </div>
-        </Modal>
       )}
     </section>
   );

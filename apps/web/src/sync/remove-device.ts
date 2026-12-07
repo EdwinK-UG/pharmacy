@@ -4,6 +4,7 @@
  * holds. The cloud blocks that device as it takes the notice, and every till refuses its later
  * changes. The vendor's licence revision (which frees the seat) follows.
  */
+import type { LedgerCommand } from '@dawa/core';
 import {
   TEST_LICENCE_ID,
   removalCode,
@@ -13,6 +14,30 @@ import {
   type RemovalReason,
 } from '@dawa/licensing';
 import type { HeadsResponse, SyncEngine } from '@dawa/sync';
+
+export async function retireDeviceWithApproval(input: {
+  allowed: boolean;
+  checkPin: () => Promise<string | null>;
+  device: { deviceId: string; pubKey: string };
+  write: (command: LedgerCommand<'sync.device_removed'>) => Promise<void>;
+  retire: () => Promise<void>;
+}): Promise<void> {
+  if (!input.allowed) throw new Error('Only the owner can retire this device.');
+  const bad = await input.checkPin();
+  if (bad) throw new Error(bad);
+  // The record goes first, so it is sent before this device stops.
+  await input.write({
+    type: 'sync.device_removed',
+    payload: {
+      deviceId: input.device.deviceId,
+      pubKey: input.device.pubKey,
+      reason: 'retired',
+      lastSeq: 0,
+      removedAt: new Date().toISOString(),
+    },
+  });
+  await input.retire();
+}
 
 export interface RemovalTransport {
   heads(): Promise<HeadsResponse>;

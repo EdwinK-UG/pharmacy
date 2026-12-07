@@ -2,15 +2,33 @@ import { z } from 'zod';
 import { canonicalJson } from './canonical.js';
 import { fromBase64Url, signBytes, toBase64Url, verifyBytes } from './keys.js';
 import type { Licence } from './licence.js';
-import { RemovalNoticeSchema } from './removal-notice.js';
+import { mayRemoveDevice, REMOVAL_NOTICE_SKEW_MS, RemovalNoticeSchema } from './removal-notice.js';
+
+export const PHARMACY_RESET_MAX_AGE_MS = 60 * 60_000;
+
+/** The device must be able to remove the other listed devices without a waiting request. */
+export function mayStartOverPharmacy(
+  licence: Pick<Licence, 'licenceId' | 'devices'>,
+  by: string,
+): boolean {
+  return (
+    licence.devices.some((device) => device.deviceId === by) &&
+    licence.devices.every(
+      (device) =>
+        device.deviceId === by || mayRemoveDevice(licence, by, device, 'pharmacy_started_over').ok,
+    )
+  );
+}
 
 const keyId = z.string().regex(/^[0-9a-f]{16}$/);
+const dateTime = z.string().datetime({ offset: true });
 const bodySchema = z
   .object({
     v: z.literal(1),
     id: z.string().uuid(),
     licenceId: z.string().min(1).max(100),
     by: z.string().min(1).max(100),
+    at: dateTime.optional(),
     oldKid: keyId,
     newKid: keyId,
     notices: z.array(RemovalNoticeSchema).max(1000),
@@ -18,15 +36,18 @@ const bodySchema = z
   .strict();
 const resetSchema = bodySchema.extend({ sig: z.string().min(1).max(200) }).strict();
 
-export type PharmacyResetBody = z.infer<typeof bodySchema>;
+export type PharmacyResetBody = z.infer<typeof bodySchema> & { at: string };
 export type PharmacyReset = z.infer<typeof resetSchema>;
 
-function signedBytes(body: PharmacyResetBody): Uint8Array {
+function signedBytes(body: z.infer<typeof bodySchema>): Uint8Array {
   return new TextEncoder().encode(`dawa-pharmacy-reset-v1\n${canonicalJson(body)}`);
 }
 
-export function signPharmacyReset(body: PharmacyResetBody, secretKeyHex: string): PharmacyReset {
-  const parsed = bodySchema.parse(body);
+export function signPharmacyReset(
+  body: PharmacyResetBody,
+  secretKeyHex: string,
+): PharmacyResetBody & { sig: string } {
+  const parsed = bodySchema.extend({ at: dateTime }).parse(body);
   return { ...parsed, sig: toBase64Url(signBytes(secretKeyHex, signedBytes(parsed))) };
 }
 
@@ -77,12 +98,15 @@ export function verifiedHistoryReset(
   input: unknown,
   licence: Pick<Licence, 'licenceId' | 'devices'>,
   kid: string,
+  nowMs = Date.now(),
 ): PharmacyHistoryReset | null {
   const parsed = historySchema.safeParse(input);
   if (
     !parsed.success ||
     parsed.data.licenceId !== licence.licenceId ||
-    parsed.data.oldKid === kid
+    parsed.data.oldKid === kid ||
+    Date.parse(parsed.data.at) > nowMs + REMOVAL_NOTICE_SKEW_MS ||
+    !mayStartOverPharmacy(licence, parsed.data.by)
   ) {
     return null;
   }

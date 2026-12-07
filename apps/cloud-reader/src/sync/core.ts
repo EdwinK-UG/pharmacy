@@ -19,6 +19,7 @@ import {
 import {
   REMOVAL_QUEUE_MS,
   REMOVAL_NOTICE_SKEW_MS,
+  PHARMACY_RESET_MAX_AGE_MS,
   verifyRemovalNotice,
   type PharmacyReset,
   REMOVAL_REQUEST_TTL_MS,
@@ -119,6 +120,7 @@ export const MAX_ERASED_RANGES = 20_000;
 export const COMMIT_BODY_BYTES = 1024 * 1024;
 /** Deleting an abandoned epoch: rows per alarm run, and the pause between runs. */
 const GC_BATCH = 512;
+export const RESET_RESULT_TTL_MS = 30 * 24 * 60 * 60_000;
 /** Keys per storage delete call (the KV API's limit). */
 const DELETE_BATCH = 128;
 const GC_STEP_MS = 1_000;
@@ -1434,6 +1436,22 @@ export class TenantSyncCore {
             : fail(409, 'invalid_request', 'This reset ID was already used');
         }
 
+        const age = reset.at === undefined ? Infinity : now - Date.parse(reset.at);
+        if (age > PHARMACY_RESET_MAX_AGE_MS) {
+          return fail(
+            409,
+            'reset_expired',
+            "Nothing was erased. Start over again when you're online.",
+          );
+        }
+        if (age < -REMOVAL_NOTICE_SKEW_MS) {
+          return fail(
+            403,
+            'removal_refused',
+            'Check the date and time on this device before starting over.',
+          );
+        }
+
         const meta = await this.meta(now, tx);
         if (meta.kid !== null && meta.kid !== reset.oldKid) {
           return fail(409, 'wrong_key', 'This device uses a different sync key. Pair it again.');
@@ -1444,6 +1462,15 @@ export class TenantSyncCore {
         const targets = new Set<string>();
         for (const notice of reset.notices) {
           const verified = verifyRemovalNotice(notice, licence);
+          if (now - Date.parse(notice.at) > REMOVAL_NOTICE_SKEW_MS) {
+            throw new ResetRefused(
+              fail(
+                409,
+                'reset_expired',
+                "Nothing was erased. Start over again when you're online.",
+              ),
+            );
+          }
           if (
             !verified.ok ||
             notice.by !== reset.by ||
@@ -1478,7 +1505,7 @@ export class TenantSyncCore {
         // Forget the old key and reserve the replacement immediately. An old in-flight owner push
         // must not re-pin the old key or let its old sequence claim a slot in the new ledger.
         const { epoch } = await this.wipeInTransaction(tx, meta, true, reset);
-        await tx.put(resultKey, { sig: reset.sig, pubKey, epoch });
+        await tx.put(resultKey, { sig: reset.sig, pubKey, epoch, exp: now + RESET_RESULT_TTL_MS });
         return { ok: true as const, epoch, duplicate: false };
       });
       if (result.ok && !result.duplicate) await this.scheduleGc(now);
@@ -1567,7 +1594,27 @@ export class TenantSyncCore {
         ...(expired ? { expired } : {}),
       });
     }
-    return garbage.length > 0;
+    if (garbage.length > 0) return true;
+
+    // A reset opens a new erasure namespace. Check which is active in the same transaction
+    // that deletes the old ones, so a concurrent reset cannot switch the namespace underneath it.
+    if (meta.erasureGeneration === undefined) return false;
+    return this.store.transaction(async (tx) => {
+      const generation = (await tx.get<Meta>('m'))?.erasureGeneration;
+      if (generation === undefined) return false;
+      const active = `E/${generation}:`;
+      const keys = [
+        ...((await tx.get('E')) !== undefined ? ['E'] : []),
+        ...(await tx.list({ prefix: 'E:', limit: GC_BATCH })).keys(),
+        ...(await tx.list({ prefix: 'E/', end: active, limit: GC_BATCH })).keys(),
+        ...(await tx.list({ prefix: 'E/', start: `${active}￿`, limit: GC_BATCH })).keys(),
+      ];
+      const batch = keys.slice(0, GC_BATCH);
+      for (let i = 0; i < batch.length; i += DELETE_BATCH) {
+        await tx.delete(batch.slice(i, i + DELETE_BATCH));
+      }
+      return keys.length > GC_BATCH;
+    });
   }
 
   // ------------------------------------------------------------ newest licence revision
@@ -2222,6 +2269,23 @@ export class TenantSyncCore {
       }
       for (let i = 0; i < dead.length; i += DELETE_BATCH) {
         await this.store.delete(dead.slice(i, i + DELETE_BATCH));
+      }
+    }
+    // Older reset receipts have no expiry. Give them a full retry window from first cleanup.
+    const receipts = await this.store.list<{
+      sig: string;
+      pubKey: string;
+      epoch: string;
+      exp?: number;
+    }>({ prefix: 'reset:' });
+    for (const [key, receipt] of receipts) {
+      if (receipt.exp !== undefined && receipt.exp <= now) {
+        await this.store.delete(key);
+      } else {
+        if (receipt.exp === undefined) {
+          await this.store.put(key, { ...receipt, exp: now + RESET_RESULT_TTL_MS });
+        }
+        left = true;
       }
     }
     return left ? now + PURGE_EVERY_MS : null;

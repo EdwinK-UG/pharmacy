@@ -8,15 +8,17 @@ import { useState } from 'react';
 import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
 import { useLicence } from '../licence/context.js';
-import { Banner, Button, Modal } from '../ui/components.js';
+import { Banner, Button, Input, Modal } from '../ui/components.js';
 import {
   REMOVAL_GRACE_MS,
   REMOVAL_REASON_TEXT,
   removalOutcomeText,
+  retireDeviceWithApproval,
   removeDeviceFlow,
   seatCodeText,
   canChangeSyncKey,
 } from './remove-device.js';
+import { confirmsFreshStart, FRESH_START_PHRASE, requestFreshStart } from './fresh-start.js';
 import { getSyncService } from './service.js';
 import { loadSyncSecret, restartSync } from './sync-key.js';
 
@@ -427,59 +429,60 @@ export function RetireDeviceModal({
   licence,
   deviceId,
   onClose,
+  leave = false,
+  pending = 0,
 }: {
   licence: Licence;
   deviceId: string;
   onClose: () => void;
+  leave?: boolean;
+  pending?: number;
 }) {
   const auth = useAuth();
   const checkPin = usePinCheck();
   const [pin, setPin] = useState('');
+  const [typed, setTyped] = useState('');
+  const allowed = auth.user?.role === 'owner' && auth.can('settings.manage');
+  const title = leave ? 'Leave this pharmacy and erase this device' : 'Retire this device';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const self = licence.devices.find((d) => d.deviceId === deviceId);
 
   const retire = async () => {
-    if (!self) return;
+    if (!self || (leave && !confirmsFreshStart(typed))) return;
     setBusy(true);
     setError(null);
     try {
-      const bad = await checkPin(pin);
-      if (bad) {
-        setPin('');
-        setError(bad);
-        return;
-      }
       const service = getSyncService();
       if (!service) throw new Error('Sync is not running on this device. Connect and try again.');
-      const { bus } = await getAppLedger();
-      const ctx = await auth.context();
-      // The record goes first, so it is among the changes sent before this device stops.
-      await bus.dispatch(
-        {
-          type: 'sync.device_removed',
-          payload: {
-            deviceId,
-            pubKey: self.pubKey,
-            reason: 'retired',
-            lastSeq: 0,
-            removedAt: new Date().toISOString(),
-          },
+      await retireDeviceWithApproval({
+        allowed,
+        device: self,
+        checkPin: () => checkPin(pin),
+        write: async (command) => {
+          const { bus } = await getAppLedger();
+          await bus.dispatch(command, await auth.context());
         },
-        ctx,
-      );
-      const notice = await service.retire();
-      // The app now shows the "retired" screen; on a TEST build the licence follows by itself.
-      await testBuildFollowUp(licence, notice, undefined);
+        retire: async () => {
+          const notice = await service.retire();
+          await testBuildFollowUp(licence, notice, undefined);
+          if (leave) {
+            requestFreshStart();
+            window.location.reload();
+          }
+        },
+      });
     } catch (e) {
+      setPin('');
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   };
 
+  if (!allowed) return null;
   return (
-    <Modal label="Retire this device" size="sm" data-testid="retire-device-panel">
+    <Modal label={title} size="sm" data-testid="retire-device-panel">
       <form
         className="space-y-4 text-sm"
         onSubmit={(e) => {
@@ -487,7 +490,7 @@ export function RetireDeviceModal({
           void retire();
         }}
       >
-        <h3 className="text-base font-semibold text-fg-1">Retire this device</h3>
+        <h3 className="text-base font-semibold text-fg-1">{title}</h3>
         <p className="text-fg-2">
           Use this when you replace this device. It sends everything it has to the other devices
           first, so nothing is lost. Then it stops: it can no longer sync or sell, and DawaTill
@@ -495,6 +498,19 @@ export function RetireDeviceModal({
         </p>
         <p className="text-fg-2">Enter your owner PIN to retire it.</p>
         <PinField pin={pin} setPin={setPin} />
+        {leave && (
+          <>
+            <p>Unsent changes on this device: {pending}. They must sync before it can be erased.</p>
+            <label className="block">
+              Type {FRESH_START_PHRASE} to confirm
+              <Input
+                value={typed}
+                onChange={(event) => setTyped(event.target.value)}
+                disabled={busy}
+              />
+            </label>
+          </>
+        )}
         {error && (
           <Banner tone="expired" data-testid="retire-device-error">
             {error}
@@ -505,9 +521,9 @@ export function RetireDeviceModal({
             type="submit"
             variant="primary"
             data-testid="retire-device-confirm"
-            disabled={busy || pin.length < 4 || !self}
+            disabled={busy || pin.length < 4 || !self || (leave && !confirmsFreshStart(typed))}
           >
-            {busy ? 'Sending everything…' : 'Retire this device'}
+            {busy ? 'Sending everything…' : leave ? 'Leave and erase' : 'Retire this device'}
           </Button>
           <Button variant="secondary" onClick={onClose}>
             Cancel

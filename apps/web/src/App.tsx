@@ -105,8 +105,6 @@ import { useTenantIdentity } from './tenant.js';
 import { RemovedGate } from './sync/RemovedGate.js';
 import { RemovalRequestBanner } from './sync/RemovalRequestBanner.js';
 import { SyncProvider } from './sync/SyncProvider.js';
-import { useSyncStatus } from './sync/service.js';
-import { useLanStatus } from './sync/lan/lan-service.js';
 import { SyncChip } from './sync/SyncChip.js';
 import { refreshContested } from './sync/contested.js';
 import { setDeskActive } from './sync/activity.js';
@@ -212,8 +210,6 @@ function licenceTone_(state: string | undefined): {
 
 function AppShell() {
   const auth = useAuth();
-  const sync = useSyncStatus();
-  const lan = useLanStatus();
   const brand = __DAWA_BRAND__;
   const tenant = useTenantIdentity();
   const licence = useLicence();
@@ -1207,7 +1203,7 @@ function AppShell() {
   ];
   const moreNav: NavItem[] = [
     { id: 'users', label: 'Users', testId: 'nav-users', area: 'admin', icon: 'users' },
-    ...(auth.can('backup.manage') || (auth.user && (sync.state !== 'off' || lan.mode !== 'off'))
+    ...(auth.can('backup.manage')
       ? [
           {
             id: 'backup',

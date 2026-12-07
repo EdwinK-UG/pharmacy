@@ -114,6 +114,7 @@ describe('start-over journal', () => {
           v: 1,
           id,
           by,
+          at: meta.at,
           licenceId,
           oldKid,
           newKid: '2'.repeat(16),
