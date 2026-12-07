@@ -277,7 +277,7 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
     return route.abort();
   });
 
-  // ---- PC: open Receive, "Use my phone" ---------------------------------------------------------
+  // ---- PC: open Receive and get a QR code for sending an invoice photo ------------------------
   await openApp(page);
   await page.evaluate(async () => {
     if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
@@ -329,7 +329,7 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   // No licence screen, no sign-in, nothing of the till on the phone.
   await expect(phone.getByTestId('licence-screen')).toHaveCount(0);
   await expect(phone.getByTestId('fr-name')).toHaveCount(0);
-  await expect(page.getByTestId('phone-link-status')).toContainText('1 phone connected', {
+  await expect(page.getByTestId('phone-link-status')).toContainText('1 phone paired for scans', {
     timeout: 20_000,
   });
 
@@ -352,7 +352,7 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   // The phone sees the PC took it.
   await expect(phone.getByTestId('link-sent')).toContainText('Received by PC', { timeout: 20_000 });
 
-  // ---- a pack photo goes to the line whose "Use my phone" was opened ----------------------------
+  // ---- a pack photo goes to the line whose phone photo button was opened ----------------------
   await page.getByTestId('phone-link-panel').getByRole('button', { name: 'Done' }).click();
   await page.getByTestId('grn-photo-0-phone').click();
   await page.getByTestId('phone-link-panel').getByRole('button', { name: 'Done' }).click();
@@ -368,7 +368,11 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
 
   // ---- a barcode from the phone goes where a USB scanner's would (Sell) -------------------------
   await goTo(page, 'nav-retail-pos');
-  await expect(page.getByTestId('pos-phone-link')).toBeVisible();
+  await phoneCtx.setOffline(true);
+  const scanButton = page.getByTestId('pos-phone-link');
+  await expect(scanButton).toHaveAccessibleName('Scan with another phone');
+  await expect(scanButton).toHaveText('Other phone');
+  await phoneCtx.setOffline(false);
   await phone.getByTestId('link-btn-scan').click();
   await phone.getByTestId('link-manual-code').fill('6161100999991');
   await phone.getByTestId('link-manual-send').click();
@@ -384,6 +388,7 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   // ---- disconnect: the phone is told and can send nothing more ----------------------------------
   await page.getByTestId('pos-phone-link').click();
   await page.getByTestId('phone-link-disconnect').click();
+  await expect(page.getByTestId('phone-link-restart')).toBeVisible();
   await expect(phone.getByTestId('link-ended')).toContainText(
     'Scan the QR code on the computer again',
     {

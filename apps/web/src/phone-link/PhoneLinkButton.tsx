@@ -1,7 +1,6 @@
 import { lazy, Suspense, useState } from 'react';
 import { Button } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
-import { usePcLinkState } from './pc.js';
 
 // The panel (and the QR code library) load only when someone opens it.
 const PhoneLinkPanel = lazy(() =>
@@ -9,12 +8,10 @@ const PhoneLinkPanel = lazy(() =>
 );
 
 /**
- * "Use my phone": the phone becomes this computer's camera and barcode scanner (ADR-023). The
- * button opens a panel with the QR code. The phone needs no licence and holds nothing: every photo
- * and barcode it sends is encrypted on the phone and opened here.
+ * Opens a QR code for using another phone as a camera or barcode scanner (ADR-023).
  */
 export function PhoneLinkButton({
-  label = 'Use my phone',
+  label = 'Scan with another phone',
   shortLabel,
   size = 'md',
   variant = 'secondary',
@@ -33,17 +30,15 @@ export function PhoneLinkButton({
   onOpen?: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const state = usePcLinkState();
-  const connected = state.status === 'active' && state.phones > 0;
   return (
     <>
       <Button
         variant={variant}
         size={size}
         data-testid={testId}
-        aria-label={connected ? `${label} (connected)` : label}
-        title={connected ? `${label} (connected)` : label}
-        data-connected={connected ? 'true' : undefined}
+        aria-label={label}
+        title={label}
+        aria-haspopup="dialog"
         // The phone link is for a computer; on a phone the phone's own camera button is the answer.
         className={className ? `ds-hide-xs ${className}` : 'ds-hide-xs'}
         onClick={() => {
@@ -51,14 +46,12 @@ export function PhoneLinkButton({
           setOpen(true);
         }}
       >
-        <Icon name={connected ? 'check' : 'phone'} size={size === 'sm' ? 14 : 18} />
-        <span className={shortLabel ? 'ds-hide-narrow' : undefined}>
-          {connected ? 'Phone connected' : (shortLabel ?? label)}
-        </span>
+        <Icon name="phone" size={size === 'sm' ? 14 : 18} />
+        <span className={shortLabel ? 'ds-hide-narrow' : undefined}>{shortLabel ?? label}</span>
       </Button>
       {open && (
         <Suspense fallback={null}>
-          <PhoneLinkPanel onClose={() => setOpen(false)} />
+          <PhoneLinkPanel label={label} onClose={() => setOpen(false)} />
         </Suspense>
       )}
     </>

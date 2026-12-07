@@ -1,35 +1,50 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ current: { status: 'idle', phones: 0 } as unknown }));
-vi.mock('./pc.js', () => ({ usePcLinkState: () => state.current }));
+const state = vi.hoisted(() => ({
+  current: {
+    status: 'active',
+    url: 'https://example.test/scan',
+    phones: 1,
+    expiresAt: Date.now() + 60_000,
+    transport: 'ws',
+  },
+}));
+vi.mock('./pc.js', () => ({ usePcLinkState: () => state.current, getPcLink: () => ({}) }));
 
 import { PhoneLinkButton } from './PhoneLinkButton.js';
-
-const render = () =>
-  renderToStaticMarkup(
-    <PhoneLinkButton label="Scan with my phone" shortLabel="Phone" testId="t" />,
-  );
+import { PhoneLinkPanel } from './PhoneLinkPanel.js';
 
 describe('PhoneLinkButton', () => {
-  beforeEach(() => {
-    state.current = { status: 'idle', phones: 0 };
+  it('keeps its scan action when a phone has paired', () => {
+    const html = renderToStaticMarkup(<PhoneLinkButton shortLabel="Other phone" />);
+    expect(html).toContain('aria-label="Scan with another phone"');
+    expect(html).toContain('title="Scan with another phone"');
+    expect(html).toContain('>Other phone<');
+    expect(html).not.toContain('connected');
+  });
+});
+
+describe('PhoneLinkPanel', () => {
+  const render = () =>
+    renderToStaticMarkup(
+      <PhoneLinkPanel label="Send invoice photo from phone" onClose={vi.fn()} />,
+    );
+
+  it('describes pairing and explains where to set up access to pharmacy records', () => {
+    const html = render();
+    expect(html).toContain('aria-label="Send invoice photo from phone"');
+    expect(html).toContain('1 phone paired for scans.');
+    expect(html).toContain('reopen the link on the phone while online');
+    expect(html).toContain('Devices &amp; sync');
+    expect(html).not.toContain('1 phone connected');
   });
 
-  it('is named "Scan with my phone" when no phone is linked, with the short word visible', () => {
+  it('offers a fresh link when the last reported pairing has expired', () => {
+    state.current.expiresAt = Date.now() - 1;
     const html = render();
-    expect(html).toContain('aria-label="Scan with my phone"');
-    expect(html).toContain('title="Scan with my phone"');
-    expect(html).not.toContain('data-connected');
-    expect(html).toContain('>Phone<');
-  });
-
-  it('says "(connected)" in its name and title, and marks itself, when a phone is linked (icon-only rows too)', () => {
-    state.current = { status: 'active', phones: 1 };
-    const html = render();
-    expect(html).toContain('aria-label="Scan with my phone (connected)"');
-    expect(html).toContain('title="Scan with my phone (connected)"');
-    expect(html).toContain('data-connected="true"');
-    expect(html).toContain('Phone connected');
+    expect(html).toContain('Make a new QR code');
+    expect(html).not.toContain('paired for scans');
+    expect(html).not.toContain('phone-link-qr');
   });
 });

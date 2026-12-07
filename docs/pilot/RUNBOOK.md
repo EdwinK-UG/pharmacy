@@ -500,15 +500,18 @@ cut off.
 
 ## 8. Barcode scanners
 
-USB scanners behave like a keyboard that types very fast and presses Enter. The POS recognises
-them by their speed, so **the cursor need not be in the search box**.
+USB scanners and Bluetooth scanners in keyboard mode behave like a keyboard that types the code
+and presses Enter. On Sell the POS recognises a fast scan even when the search box is unfocused.
+On Products, Receive and Opening count, click the barcode or search box before scanning.
 
 1. Plug in the scanner. Open the POS and scan any box: the line is added at once.
 2. A GS1 DataMatrix code (the square code on many packs) picks the exact **batch** and checks its
    expiry. An expired code is **blocked with a red message**; this block cannot be turned off.
 3. If a scanner adds a prefix or suffix, or types too slowly (some Bluetooth models), tell the
    vendor which model it is.
-4. A photo of a code can be read too: the **Scan Image** button in the POS takes a picture or an image file.
+4. Use **This camera** to scan with the device's camera or read a barcode from a photo. Use **Other
+   phone** to pair a separate phone for scanning. Pairing for scans sends barcodes and photos to
+   this computer. Use **Devices & sync** to set up a device that can see pharmacy records.
 5. A pack with **no barcode** gets an in-store one that the scanner reads like any other (§14.3).
 
 ---

@@ -36,11 +36,11 @@ test('Sell (1280): the field, Camera and Phone share one row; no filled button; 
   expect(await camera.getAttribute('data-variant')).toBe('secondary');
   expect(await phone.getAttribute('data-variant')).toBe('secondary');
   // words on both buttons at this width; the full names stay as aria-label and title
-  await expect(camera).toContainText('Camera');
-  await expect(phone).toContainText('Phone');
-  await expect(camera).toHaveAttribute('aria-label', 'Scan with camera');
-  await expect(phone).toHaveAttribute('aria-label', 'Scan with my phone');
-  await expect(camera).toHaveAttribute('title', 'Scan with camera');
+  await expect(camera).toContainText('This camera');
+  await expect(phone).toContainText('Other phone');
+  await expect(camera).toHaveAttribute('aria-label', 'Scan with this device’s camera');
+  await expect(phone).toHaveAttribute('aria-label', 'Scan with another phone');
+  await expect(camera).toHaveAttribute('title', 'Scan with this device’s camera');
   // no visible "Scan or search" label: the field is named for screen readers
   await expect(page.getByRole('textbox', { name: 'Scan or search' })).toBeVisible();
   const label = await page.locator('label[for="pos-search"]').boundingBox();
@@ -76,6 +76,32 @@ test('Sell (1280): a camera scan adds the line and the field keeps the focus', a
   await expect(page.getByTestId('pos-search-input')).toBeFocused();
 });
 
+test('Sell: a keyboard-mode barcode scanner adds a line with the search field unfocused', async ({
+  page,
+}) => {
+  await openApp(page);
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __DAWA_TEST_SEED_POS__: () => Promise<void> }
+    ).__DAWA_TEST_SEED_POS__();
+  });
+  await waitForSearchReady(page);
+  await openShiftOnPos(page);
+
+  const camera = page.getByTestId('scan-camera-btn');
+  await camera.focus();
+  await expect(camera).toBeFocused();
+  await page.evaluate((code) => {
+    // Deliver the burst in one browser task so runner scheduling cannot mimic a slow scanner.
+    for (const key of [...code, 'Enter']) {
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    }
+  }, PANADOL_CODE);
+
+  await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
+  await expect(page.getByRole('dialog', { name: 'Scan with camera' })).toHaveCount(0);
+});
+
 test('Sell: when the row is narrow (a 1100px window, two columns) the words drop and the icons stay, with names', async ({
   page,
 }) => {
@@ -85,8 +111,8 @@ test('Sell: when the row is narrow (a 1100px window, two columns) the words drop
   const phone = page.getByTestId('pos-phone-link');
   await expect(camera).toBeVisible();
   expect(((await camera.innerText()) ?? '').trim()).toBe('');
-  await expect(camera).toHaveAttribute('aria-label', 'Scan with camera');
-  await expect(phone).toHaveAttribute('aria-label', 'Scan with my phone');
+  await expect(camera).toHaveAttribute('aria-label', 'Scan with this device’s camera');
+  await expect(phone).toHaveAttribute('aria-label', 'Scan with another phone');
   const [f, c, p] = await Promise.all([
     page.getByTestId('pos-search-input').boundingBox(),
     camera.boundingBox(),

@@ -320,8 +320,8 @@ export function PhoneLinkApp() {
       )}
       {conn.s === 'full' && (
         <Banner tone="expired" role="alert" data-testid="link-full">
-          Two phones are already connected to this computer. Disconnect one on the computer, then
-          scan the QR code again.
+          This scan link already has two paired phones. End the link on the computer, then make a
+          new QR code and scan it.
         </Banner>
       )}
       {problem && (

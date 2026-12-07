@@ -5,14 +5,15 @@ import { Icon } from '../ui/Icon.js';
 import { getPcLink, usePcLinkState } from './pc.js';
 
 function minutesLeft(expiresAt: number, now: number): string {
-  const mins = Math.max(0, Math.round((expiresAt - now) / 60_000));
+  const mins = Math.max(0, Math.ceil((expiresAt - now) / 60_000));
   return mins >= 90 ? `${String(Math.round(mins / 60))} hours` : `${String(mins)} minutes`;
 }
 
-export function PhoneLinkPanel({ onClose }: { onClose: () => void }) {
+export function PhoneLinkPanel({ label, onClose }: { label: string; onClose: () => void }) {
   const state = usePcLinkState();
   const link = getPcLink();
   const [now, setNow] = useState(() => Date.now());
+  const [ending, setEnding] = useState(false);
 
   // Opening the panel gets a link going: carry on with this tab's, or open a new one.
   useEffect(() => {
@@ -36,20 +37,22 @@ export function PhoneLinkPanel({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
-  const url = state.status === 'active' ? state.url : null;
+  const active = state.status === 'active' && state.expiresAt > now;
+  const endedManually = state.status === 'idle' && ending;
+  const url = active ? state.url : null;
   const qr = useMemo(() => (url ? renderSVG(url, { ecc: 'M', border: 2 }) : null), [url]);
 
   return (
-    <Modal label="Use my phone" size="sm" data-testid="phone-link-panel">
+    <Modal label={label} size="sm" data-testid="phone-link-panel">
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xl font-bold">Use my phone</h3>
+          <h3 className="text-xl font-bold">{label}</h3>
           <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close">
             <Icon name="x" />
           </Button>
         </div>
 
-        {(state.status === 'starting' || state.status === 'idle') && (
+        {(state.status === 'starting' || (state.status === 'idle' && !ending)) && (
           <p className="text-sm text-fg-2" data-testid="phone-link-starting">
             Getting the link ready…
           </p>
@@ -66,22 +69,28 @@ export function PhoneLinkPanel({ onClose }: { onClose: () => void }) {
           </>
         )}
 
-        {state.status === 'ended' && (
+        {(endedManually || state.status === 'ended' || (state.status === 'active' && !active)) && (
           <>
             <Banner tone="low" data-testid="phone-link-ended">
-              {state.reason}
+              {state.status === 'ended' && state.reason}
+              {endedManually && 'The phone scan link has ended.'}
+              {state.status === 'active' && 'The phone scan link has expired.'}
             </Banner>
             <Button
               variant="primary"
               data-testid="phone-link-restart"
-              onClick={() => void link.start()}
+              onClick={() => {
+                setEnding(false);
+                setNow(Date.now());
+                void link.start();
+              }}
             >
               Make a new QR code
             </Button>
           </>
         )}
 
-        {state.status === 'active' && (
+        {active && (
           <>
             <div className="mx-auto w-56 rounded-[var(--r-lg)] bg-white p-2" aria-hidden={false}>
               {qr && (
@@ -98,14 +107,15 @@ export function PhoneLinkPanel({ onClose }: { onClose: () => void }) {
               <li>Tap the link. Allow the camera.</li>
               <li>Photograph invoices and pack labels, or scan barcodes: they appear here.</li>
             </ol>
-            <p className="text-sm" data-testid="phone-link-status">
+            <p className="text-sm" role="status" data-testid="phone-link-status">
               {state.phones > 0
-                ? `${String(state.phones)} phone${state.phones === 1 ? '' : 's'} connected.`
-                : 'Waiting for a phone…'}{' '}
-              <span className="text-fg-3">
-                {state.transport === 'poll' ? 'Checking every few seconds. ' : ''}
-                Link ends in {minutesLeft(state.expiresAt, now)}.
-              </span>
+                ? `${String(state.phones)} phone${state.phones === 1 ? '' : 's'} paired for scans.`
+                : 'Waiting for a phone to scan the QR code.'}
+            </p>
+            <p className="text-xs text-fg-3">
+              {state.phones > 0 &&
+                'To resume scanning, reopen the link on the phone while online. '}
+              Link ends in {minutesLeft(state.expiresAt, now)}.
             </p>
             <details className="text-xs text-fg-3">
               <summary className="cursor-pointer">Cannot scan? Show the link</summary>
@@ -117,16 +127,20 @@ export function PhoneLinkPanel({ onClose }: { onClose: () => void }) {
               </p>
             </details>
             <p className="text-xs text-fg-3">
-              Photos and barcodes are scrambled on the phone and only opened on this computer. The
-              phone does not keep your stock, sales or prices.
+              This link sends only barcodes and photos to this computer. To use the pharmacy app on
+              another device, add it in Devices &amp; sync.
             </p>
             <div className="flex flex-wrap justify-between gap-2">
               <Button
                 variant="secondary"
                 data-testid="phone-link-disconnect"
-                onClick={() => void link.disconnect()}
+                disabled={ending}
+                onClick={() => {
+                  setEnding(true);
+                  void link.disconnect();
+                }}
               >
-                Disconnect phone
+                {ending ? 'Ending link…' : 'End phone scan link'}
               </Button>
               <Button variant="primary" onClick={onClose}>
                 Done
