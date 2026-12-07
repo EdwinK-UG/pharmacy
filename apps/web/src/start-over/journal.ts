@@ -42,7 +42,7 @@ export interface StartOverDriver {
   deleteSnapshot(): Promise<void>;
   digest(text: string): Promise<string>;
   checkSeed(snapshot: StartOverSnapshot, note: StartOverNote): Promise<void>;
-  resetRelay(note: StartOverNote): Promise<string | void>;
+  resetRelay(note: StartOverNote): Promise<string | undefined>;
   publish(note: StartOverNote): Promise<void>;
   wipe(mode: StartOverMode): Promise<void>;
   seed(snapshot: StartOverSnapshot, note: StartOverNote): Promise<void>;

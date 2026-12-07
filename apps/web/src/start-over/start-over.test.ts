@@ -51,7 +51,7 @@ function harness() {
       return Promise.resolve();
     },
     checkSeed: () => Promise.resolve(),
-    resetRelay: () => Promise.resolve(),
+    resetRelay: () => Promise.resolve(undefined),
     publish: () => Promise.resolve(),
     digest: (text) => Promise.resolve(text),
     wipe: () => {
@@ -134,7 +134,7 @@ describe('start-over journal', () => {
         calls.push('relay');
         if (!note.shared) throw new Error('Missing reset');
         committed.add(note.shared.reset.id);
-        return Promise.resolve();
+        return Promise.resolve(undefined);
       };
       driver.publish = (note) => {
         expect(note.shared?.reset.id).toBe(id);

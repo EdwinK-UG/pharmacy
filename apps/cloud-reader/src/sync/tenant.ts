@@ -321,7 +321,27 @@ export class TenantSync {
       allowReadOnly: !writes && (op !== 'held' || url.searchParams.has('device')),
       mismatchMessage: 'The device signature does not match this request',
     });
-    if (!who.ok) return refuse(401, 'licence_invalid', who.message);
+    if (!who.ok) {
+      const stale = who.staleDevice;
+      if (
+        stale?.licenceId === core.tenant &&
+        request.method === 'GET' &&
+        claimed ===
+          (await syncRequestBinding(request.method, url.pathname + url.search, new Uint8Array()))
+      ) {
+        const text = await core.removalNoticeOf(stale.deviceId, stale.pubKey);
+        const notice = text ? (JSON.parse(text) as { reason?: unknown }) : null;
+        if (notice?.reason === 'pharmacy_started_over') {
+          return failure({
+            status: 423,
+            code: 'device_removed',
+            message: 'The owner started the pharmacy over.',
+            notice,
+          });
+        }
+      }
+      return refuse(401, 'licence_invalid', who.message);
+    }
     if (who.licence.licenceId !== core.tenant) {
       return refuse(403, 'wrong_tenant', 'This licence is for another pharmacy');
     }

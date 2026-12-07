@@ -1,8 +1,15 @@
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- fixed, populated test fixtures */
-import { signPharmacyReset, signRemovalNotice, type PharmacyReset } from '@dawa/licensing';
+import {
+  removeDevice,
+  verifyLicence,
+  signPharmacyReset,
+  signRemovalNotice,
+  type PharmacyReset,
+} from '@dawa/licensing';
 import { deriveSyncKeys, newSyncKey } from '@dawa/sync';
 import { chain } from '@dawa/sync/testkit';
 import { describe, expect, it } from 'vitest';
+import { vendor } from '../test-helpers.js';
 import { SECRETS, TENANT, device2, device3, syncLicence3, syncRig } from './test-sync.js';
 
 async function fixture() {
@@ -47,7 +54,7 @@ async function fixture() {
     },
     SECRETS['dev-1']!,
   );
-  return { rig, licence, owner, phone, tablet, nextKey, reset, heads, oldOps };
+  return { rig, licence, owner, phone, tablet, oldKey, nextKey, reset, heads, oldOps };
 }
 
 describe('atomic pharmacy reset', () => {
@@ -88,6 +95,29 @@ describe('atomic pharmacy reset', () => {
     const tampered: PharmacyReset = { ...reset, id: crypto.randomUUID() };
     await expect(owner.resetPharmacy(tampered)).rejects.toMatchObject({ status: 403 });
     expect(await phone.heads()).toEqual(heads);
+  });
+
+  it('returns the signed reset to a device whose seat was already freed by the vendor', async () => {
+    const { rig, licence, owner, phone, reset, oldKey } = await fixture();
+    const result = await owner.resetPharmacy(reset);
+    const verified = verifyLicence(licence, [vendor.publicKeyHex]);
+    if (!verified.ok) throw new Error('Fixture licence was not accepted');
+    const revised = removeDevice(verified.licence, 'dev-2', vendor.secretKeyHex, rig.clock.now, {
+      lastSeq: 0,
+      lastHash: '',
+    });
+    const body = JSON.stringify(revised);
+    const response = await rig.send(
+      new Request('https://reader.test/v1/sync/revision', {
+        method: 'POST',
+        headers: { 'content-length': String(new TextEncoder().encode(body).length) },
+        body,
+      }),
+    );
+    expect(response.status).toBe(200);
+    await expect(phone.heads()).rejects.toMatchObject({ status: 423, notice: reset.notices[0] });
+    const resumed = await rig.client('dev-1', oldKey, body);
+    await expect(resumed.resetPharmacy(reset)).resolves.toEqual(result);
   });
 
   it('accepts sequence 1 on the new key, refuses the old devices and returns the first epoch on retry', async () => {

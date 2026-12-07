@@ -146,7 +146,7 @@ async function licenceFor(licenceJson: string) {
 
 export class ResetDeclined extends Error {}
 
-export async function resetCloudCopy(note: StartOverNote): Promise<string | void> {
+export async function resetCloudCopy(note: StartOverNote): Promise<string | undefined> {
   const shared = note.shared;
   if (!shared?.previousKey) throw new Error('The previous sync key could not be read.');
   const key = shared.previousKey;
@@ -163,6 +163,7 @@ export async function resetCloudCopy(note: StartOverNote): Promise<string | void
   try {
     try {
       await send(note.licence.licenceJson);
+      return undefined;
     } catch (err) {
       if (!(err instanceof SyncHttpError) || err.status !== 401) throw err;
       // A vendor may already have freed the old seats after an acknowledged or lost reply.
