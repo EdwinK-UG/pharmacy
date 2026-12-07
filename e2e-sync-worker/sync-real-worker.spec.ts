@@ -372,6 +372,13 @@ test('start over keeps the catalogue and lets a removed phone join the new ledge
   const phoneCtx = await browser.newContext({ viewport: { width: 412, height: 915 } });
   await cheapHashes(pcCtx);
   await cheapHashes(phoneCtx);
+  await phoneCtx.addInitScript(() => {
+    (window as unknown as { __DAWA_TEST_KDF_COST__?: unknown }).__DAWA_TEST_KDF_COST__ = {
+      m: 64,
+      t: 1,
+      p: 1,
+    };
+  });
   const pc = await pcCtx.newPage();
   const phone = await phoneCtx.newPage();
   await firstRun(pc);
@@ -382,7 +389,15 @@ test('start over keeps the catalogue and lets a removed phone join the new ledge
 
   await joinByLink(pc, phone, await addDeviceLink(pc));
   await pc.getByTestId('add-device-close').click();
-  for (const till of [pc, phone]) {
+  const saleCount = (till: Page) =>
+    till.evaluate(async () => {
+      const hooks = window as unknown as {
+        __DAWA_TEST_LEDGER_STATS__: () => Promise<{ sales: number }>;
+      };
+      return (await hooks.__DAWA_TEST_LEDGER_STATS__()).sales;
+    });
+  for (const [before, till] of [pc, phone].entries()) {
+    await expect.poll(() => saleCount(till)).toBe(before);
     await goTo(till, 'nav-retail-pos');
     const shift = till.getByTestId('shift-zreport-btn');
     await expect(shift).toBeEnabled();
@@ -400,7 +415,7 @@ test('start over keeps the catalogue and lets a removed phone join the new ledge
       .first()
       .click();
     await till.getByTestId('exact-cash-btn').click();
-    await expect(till.getByTestId('pos-status-banner')).toContainText('completed');
+    await expect.poll(() => saleCount(till)).toBe(before + 1);
     await syncUntil(till, async () =>
       /Synced/.test((await till.getByTestId('sync-status-text').textContent()) ?? ''),
     );
@@ -425,7 +440,21 @@ test('start over keeps the catalogue and lets a removed phone join the new ledge
     'The owner started this pharmacy over',
     { timeout: 45_000 },
   );
-  await expect(phone.getByRole('button', { name: 'Back up this device to a file' })).toBeVisible();
+  await phone.getByRole('button', { name: 'Back up this device to a file' }).click();
+  const backup = phone.getByRole('dialog', { name: 'Back up this device' });
+  await backup.getByLabel('Owner PIN').fill(OWNER.pin);
+  await backup.getByRole('button', { name: 'Continue' }).click();
+  await backup.getByTestId('bk-pass').fill('fixture reset backup passphrase');
+  await backup.getByTestId('bk-pass2').fill('fixture reset backup passphrase');
+  await backup.getByTestId('bk-create-keys').click();
+  await backup.getByTestId('recovery-saved').check();
+  await backup.getByTestId('recovery-continue').click();
+  const [download] = await Promise.all([
+    phone.waitForEvent('download'),
+    backup.getByRole('button', { name: 'Save backup file' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toMatch(/\.dawabak$/);
+  await backup.getByRole('button', { name: 'Close', exact: true }).click();
   await phone.getByTestId('fresh-start-open').click();
   await phone.getByTestId('fresh-start-input').fill('RESET');
   await phone.getByTestId('fresh-start-go').click();
@@ -434,14 +463,7 @@ test('start over keeps the catalogue and lets a removed phone join the new ledge
   await goTo(phone, 'nav-products');
   await expect(phone.getByTestId('catalogue-list')).toContainText('Panadol');
   for (const till of [pc, phone]) {
-    expect(
-      await till.evaluate(async () => {
-        const hooks = window as unknown as {
-          __DAWA_TEST_LEDGER_STATS__: () => Promise<{ sales: number }>;
-        };
-        return (await hooks.__DAWA_TEST_LEDGER_STATS__()).sales;
-      }),
-    ).toBe(0);
+    expect(await saleCount(till)).toBe(0);
   }
   await pcCtx.close();
   await phoneCtx.close();

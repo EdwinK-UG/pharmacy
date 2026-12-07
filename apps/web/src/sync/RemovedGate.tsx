@@ -80,7 +80,7 @@ export function StartedOverMessage({ at, unsent }: { at: string; unsent: number 
 
 function RemovedBackup() {
   const [open, setOpen] = useState(false);
-  const [approved, setApproved] = useState(false);
+  const [approvedOwnerId, setApprovedOwnerId] = useState<string | null>(null);
   const [ready, setReady] = useState(hasBackupKeys);
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
@@ -105,13 +105,13 @@ function RemovedBackup() {
       {open && (
         <Modal label="Back up this device">
           <div className="space-y-3 p-4 text-sm">
-            {approved ? (
+            {approvedOwnerId ? (
               ready ? (
                 <Button
                   disabled={busy}
                   onClick={() =>
                     void work(async () => {
-                      await backupToFile();
+                      await backupToFile(false, approvedOwnerId);
                       setSaved(true);
                     })
                   }
@@ -137,7 +137,7 @@ function RemovedBackup() {
                     );
                     for (const owner of owners) {
                       if ((await auth.verifyPin(owner.id, pin)).ok) {
-                        setApproved(true);
+                        setApprovedOwnerId(owner.id);
                         setPin('');
                         return;
                       }
@@ -170,7 +170,7 @@ function RemovedBackup() {
               disabled={busy}
               onClick={() => {
                 setOpen(false);
-                setApproved(false);
+                setApprovedOwnerId(null);
                 setPin('');
                 setError('');
               }}
