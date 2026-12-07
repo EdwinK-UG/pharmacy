@@ -24,8 +24,10 @@ export {
   type DayCloseUserRow,
 } from './day-close.js';
 export {
+  dailySalesSummary,
   productLabel,
   salesReport,
+  type DailySalesSummary,
   type SalesChannelFilter,
   type SalesGroupBy,
   type SalesReport,

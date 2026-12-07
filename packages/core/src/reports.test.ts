@@ -4,6 +4,7 @@ import { PermissionDeniedError } from './authorization.js';
 import { rebuildProjections } from './projections.js';
 import {
   ageingBucket,
+  dailySalesSummary,
   dayCloseReport,
   expiryLossesReport,
   expiryRiskBatches,
@@ -602,6 +603,50 @@ describe('M13 report maths on a seeded pharmacy', () => {
       expect(wholesaleOnly.totals.revenueUgx).toBe(88_000);
       const retailOnly = await salesReport(h.db, { ...RANGE, groupBy: 'day', channel: 'retail' });
       expect(retailOnly.totals.revenueUgx).toBe(71_900);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('summarizes one Kampala day using the sales report numbers, with optional staff rows', async () => {
+    const h = await seed();
+    try {
+      const day = RANGE.toDay;
+      const report = await salesReport(h.db, { fromDay: day, toDay: day, groupBy: 'staff' });
+      const summary = await dailySalesSummary(h.db, {
+        day,
+        actorUserId: 'own',
+        includeStaff: true,
+      });
+      expect(summary).toMatchObject({ salesCount: 5, revenueUgx: 156_000 });
+      expect(summary.staff).toEqual(
+        expect.arrayContaining(
+          report.rows.map((row) => ({
+            id: row.key,
+            name: 'Unknown staff member',
+            salesCount: row.salesCount,
+            revenueUgx: row.revenueUgx,
+          })),
+        ),
+      );
+      expect(
+        await dailySalesSummary(h.db, { day, actorUserId: 'own', includeStaff: false }),
+      ).toEqual({
+        salesCount: 5,
+        revenueUgx: 156_000,
+        staff: [],
+      });
+      expect(
+        await dailySalesSummary(h.db, {
+          day: '2026-11-28',
+          actorUserId: 'own',
+          includeStaff: true,
+        }),
+      ).toEqual({
+        salesCount: 0,
+        revenueUgx: 0,
+        staff: [],
+      });
     } finally {
       h.close();
     }
@@ -1346,6 +1391,9 @@ describe('M13 permissions: cost and profit only with costs.view', () => {
       await expect(
         salesReport(h.db, { ...RANGE, groupBy: 'day', actorUserId: 'cash' }),
       ).rejects.toBeInstanceOf(PermissionDeniedError);
+      await expect(
+        dailySalesSummary(h.db, { day: RANGE.toDay, actorUserId: 'cash', includeStaff: true }),
+      ).rejects.toMatchObject({ permission: 'reports.view' });
       await expect(
         dayCloseReport(h.db, { day: '2026-11-27', actorUserId: null }),
       ).rejects.toMatchObject({ code: 'unknown_actor' });

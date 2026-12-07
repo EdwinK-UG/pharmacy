@@ -57,6 +57,9 @@ const DevicesView = lazy(() =>
 const BackupView = lazy(() =>
   import('./backup/BackupView.js').then((m) => ({ default: m.BackupView })),
 );
+const DashboardView = lazy(() =>
+  import('./dashboard/DashboardView.js').then((m) => ({ default: m.DashboardView })),
+);
 const PatientsView = lazy(() =>
   import('./patients/PatientsView.js').then((m) => ({ default: m.PatientsView })),
 );
@@ -125,6 +128,7 @@ type DeskMode =
   | 'alerts'
   | 'users'
   | 'audit'
+  | 'dashboard'
   | 'reports'
   | 'licence'
   | 'backup'
@@ -1192,6 +1196,13 @@ function AppShell() {
     ...(auth.can('reports.view')
       ? [
           {
+            id: 'dashboard',
+            label: 'Dashboard',
+            testId: 'nav-dashboard',
+            area: 'reports' as const,
+            icon: 'chart' as const,
+          },
+          {
             id: 'reports',
             label: 'Reports',
             testId: 'nav-reports',
@@ -1466,6 +1477,19 @@ function AppShell() {
                     <UsersView />
                   ) : desk === 'audit' ? (
                     <AuditView />
+                  ) : desk === 'dashboard' ? (
+                    auth.user && auth.can('reports.view') ? (
+                      <DashboardView
+                        key={auth.user.id}
+                        userId={auth.user.id}
+                        stockVersion={stockVersion}
+                        onOpen={setDesk}
+                      />
+                    ) : (
+                      <p className="text-sm text-fg-2">
+                        You are not allowed to open the dashboard.
+                      </p>
+                    )
                   ) : desk === 'reports' ? (
                     auth.can('reports.view') ? (
                       <ReportsView />
