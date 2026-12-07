@@ -7,6 +7,7 @@ import { CameraScanButton } from '../ui/CameraScanner.js';
 import { phoneHub } from '../phone-link/hub.js';
 import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
 import { EditProductModal } from '../components/EditProductModal.js';
+import { AdjustStockModal } from './AdjustStockModal.js';
 import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { OverflowMenu, type MenuEntry } from '../ui/Popover.js';
@@ -47,6 +48,8 @@ export function ProductsView({
   onCatalogChanged,
   canEdit = false,
   canRemove = false,
+  canAdjust = false,
+  onStockAdjusted,
   footer,
 }: {
   catalogVersion: number;
@@ -59,6 +62,8 @@ export function ProductsView({
   canEdit?: boolean;
   /** May remove, discontinue and reactivate a product (owner, pharmacist). */
   canRemove?: boolean;
+  canAdjust?: boolean;
+  onStockAdjusted?: () => void;
   /** Test builds: the sample-data panel. */
   footer?: ReactNode;
 }) {
@@ -86,6 +91,7 @@ export function ProductsView({
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [showDiscontinued, setShowDiscontinued] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
+  const [adjusting, setAdjusting] = useState<string | null>(null);
   const [justMade, setJustMade] = useState<string[]>([]);
   const [job, setJob] = useState<PrintJobStatus | null>(null);
   const queueRef = useRef<ReturnType<typeof createPrintQueue> | null>(null);
@@ -472,6 +478,9 @@ export function ProductsView({
                     onRemove={() => setEditing(item.id)}
                     canEdit={canEdit}
                     canRemove={canRemove}
+                    {...(canAdjust && item.lifecycle === 'active'
+                      ? { onAdjust: () => setAdjusting(item.id) }
+                      : {})}
                   />
                 </div>
               </li>
@@ -485,9 +494,29 @@ export function ProductsView({
           canEdit={canEdit}
           canRemove={canRemove}
           onClose={() => setEditing(null)}
+          {...(canAdjust
+            ? {
+                onAdjust: () => {
+                  setEditing(null);
+                  setAdjusting(editing);
+                },
+              }
+            : {})}
           onChanged={() => {
             setVersion((v) => v + 1);
             onCatalogChanged?.();
+          }}
+        />
+      )}
+      {adjusting && canAdjust && (
+        <AdjustStockModal
+          key={adjusting}
+          productId={adjusting}
+          onClose={() => setAdjusting(null)}
+          onChanged={() => {
+            setVersion((v) => v + 1);
+            onCatalogChanged?.();
+            onStockAdjusted?.();
           }}
         />
       )}
@@ -503,6 +532,7 @@ function ItemMenu({
   onPrint,
   onEdit,
   onRemove,
+  onAdjust,
   canEdit,
   canRemove,
 }: {
@@ -511,6 +541,7 @@ function ItemMenu({
   onPrint: () => void;
   onEdit: () => void;
   onRemove: () => void;
+  onAdjust?: () => void;
   canEdit: boolean;
   canRemove: boolean;
 }) {
@@ -518,6 +549,8 @@ function ItemMenu({
   if (canEdit) {
     entries.push({ label: 'Edit product…', testId: 'item-edit', onSelect: onEdit });
   }
+  if (onAdjust)
+    entries.push({ label: 'Adjust stock', testId: 'item-adjust-stock', onSelect: onAdjust });
   if (canRemove) {
     entries.push({
       label: item.lifecycle === 'discontinued' ? 'Reactivate product…' : 'Remove or discontinue…',

@@ -195,6 +195,20 @@ export const StockMovedPayloadSchema = z.object({
   refType: z.string().nullable().optional(),
   refId: z.string().nullable().optional(),
   reason: z.string().nullable().optional(),
+  adjustment: z
+    .object({
+      productName: z.string(),
+      batchNo: z.string().min(1),
+      beforeQtyBase: safeInt.nonnegative(),
+      note: z.string().max(300).nullable(),
+      found: z
+        .object({
+          expiryDate: z.iso.date(),
+          costPerBaseUnit: safeInt.nonnegative(),
+        })
+        .optional(),
+    })
+    .optional(),
 });
 
 export const SaleLinePayloadSchema = z.object({

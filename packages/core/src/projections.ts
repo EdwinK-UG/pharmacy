@@ -1025,12 +1025,45 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
 
     case 'stock.moved': {
       const p = validateOpPayload('stock.moved', op.payload);
+      const found = p.adjustment?.found;
+      if (found && p.adjustment) {
+        await trx
+          .insertInto('batches')
+          .values({
+            id: p.batchId,
+            product_id: p.productId,
+            batch_no: p.adjustment.batchNo,
+            expiry_date: found.expiryDate,
+            cost_per_base_unit: found.costPerBaseUnit,
+            received_at: new Date(parseHlc(op.hlc).wallMs).toISOString(),
+            status: 'available',
+            gtin: null,
+            supplier_id: null,
+            location_id: null,
+            batch_auto: 0,
+          })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute();
+        await shouldApplyField(trx, 'batch', p.batchId, 'status', op.hlc, op.id);
+      }
+      let qtyBase = p.qtyBase;
+      // Two tills can count the same stock offline. Apply reductions in ledger order and stop
+      // removing units once the available balance has been used by earlier movements.
+      if (p.adjustment && qtyBase < 0) {
+        const row = await trx
+          .selectFrom('stock_levels')
+          .select('qty_base')
+          .where('batch_id', '=', p.batchId)
+          .executeTakeFirst();
+        qtyBase = Math.max(qtyBase, -Math.max(0, row?.qty_base ?? 0));
+      }
+      if (qtyBase === 0) return;
       await recordMovement(trx, {
         id: p.movementId,
         opId: op.id,
         batchId: p.batchId,
         productId: p.productId,
-        qtyBase: p.qtyBase,
+        qtyBase,
         type: p.movementType,
         refType: p.refType ?? null,
         refId: p.refId ?? null,

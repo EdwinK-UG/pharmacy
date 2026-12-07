@@ -830,8 +830,21 @@ the same sitting, while the shop is quiet.** A sale made after the shelf was cou
 the counted batch even if the pack really came from the back store; counting the back store later
 then subtracts it a second time. Counting every place of the same product together avoids this.
 
-**Expired stock** you find on the shelf is counted too (so it is on the books), with a note that it
-cannot be sold; write it off from the stock adjustment.
+**Expired stock** you find during the opening count is counted too (so it is on the books), with a
+note that it cannot be sold. Use **Expiry review** to quarantine or write it off.
+
+**Correct stock after the opening count.** In **Products**, open the product’s menu or edit
+screen and choose **Adjust stock**. Enter the quantity you counted in the unit shown for each
+batch. For stock in a new batch, choose **Add found batch**, enter the pack’s batch number and
+expiry, and enter the quantity. Medicines need an expiry. A found batch takes the product’s
+last known non-zero batch cost, or zero if there is no recorded cost.
+
+Choose a reason and add a note if you select **Other**. Check the difference on each row and
+the total, then save. The audit shows who made and approved the change and what they counted.
+A change that empties a batch, or whose total difference at cost exceeds UGX 50,000 by default,
+requires write-off approval. Staff without that permission ask an approver to enter their PIN.
+The owner can change the limit under **Wholesale → Settings**. Expired stock can only be reduced here.
+If another till changes the count while this form is open, reopen it and check the quantities.
 
 ### 14.2a Count with staff phones (no scanners needed)
 

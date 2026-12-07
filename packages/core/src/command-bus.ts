@@ -23,6 +23,7 @@ import {
   guardDutyOp,
   guardPharmacistOnDuty,
   guardUserOp,
+  PermissionDeniedError,
 } from './authorization.js';
 import {
   enforceLicence,
@@ -32,6 +33,7 @@ import {
   type LicenceReadout,
 } from './licence-gate.js';
 import { loadSettings } from './settings.js';
+import { planStockAdjustment, type StockAdjustment } from './stock-adjustment.js';
 import {
   guardOpeningSectionFinished,
   guardOpeningStockCounted,
@@ -223,15 +225,57 @@ export class CommandBus {
      */
     within?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
   ): Promise<Op<T>> {
+    if (cmd.type === 'stock.moved' && (cmd.payload as LedgerOpPayloadMap['stock.moved']).adjustment)
+      throw new Error('Use Adjust stock to record a counted quantity.');
+    return this.dispatchCommand(cmd, ctx, within);
+  }
+
+  /** Applies the complete count, or leaves every batch untouched. */
+  async adjustStock(input: StockAdjustment, ctx: CommandContext): Promise<Op<'stock.moved'>[]> {
+    return this.db.transaction().execute(async (trx) => {
+      const { moves, valueUgx, emptiesBatch } = await planStockAdjustment(trx, input, ctx);
+      const first = moves[0];
+      if (!first) return [];
+      const auth = await authorizeOp(trx, 'stock.moved', first, {
+        actorUserId: ctx.actorUserId,
+        approverUserId: ctx.approverUserId ?? null,
+        deviceId: this.deviceId,
+      });
+      const { stock } = await loadSettings(trx);
+      if (
+        (emptiesBatch || valueUgx > BigInt(stock.adjustmentApprovalUgx)) &&
+        !auth.bootstrap &&
+        !auth.holds('stock.writeoff')
+      ) {
+        throw new PermissionDeniedError(
+          'approval_required',
+          'A large adjustment or one that empties a batch needs approval.',
+          'stock.writeoff',
+          'stock.writeoff',
+        );
+      }
+      const ops: Op<'stock.moved'>[] = [];
+      for (const payload of moves) {
+        ops.push(await this.dispatchCommand({ type: 'stock.moved', payload }, ctx, undefined, trx));
+      }
+      return ops;
+    });
+  }
+
+  private async dispatchCommand<T extends LedgerOpType>(
+    cmd: LedgerCommand<T>,
+    ctx: CommandContext,
+    within?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
+    transaction?: Transaction<LedgerDatabase>,
+  ): Promise<Op<T>> {
     if (ctx.deviceId !== this.deviceId) {
       throw new Error(
         `CommandContext deviceId (${ctx.deviceId}) does not match CommandBus deviceId (${this.deviceId})`,
       );
     }
-
     let validatedPayload = validateOpPayload(cmd.type, cmd.payload);
 
-    return this.db.transaction().execute(async (trx) => {
+    const write = async (trx: Transaction<LedgerDatabase>) => {
       if (!this.seeded) {
         await this.seedClockFromDb(trx);
       }
@@ -659,7 +703,8 @@ export class CommandBus {
 
       await applyOpToProjections(trx, op);
       return op;
-    });
+    };
+    return transaction ? write(transaction) : this.db.transaction().execute(write);
   }
 
   /**

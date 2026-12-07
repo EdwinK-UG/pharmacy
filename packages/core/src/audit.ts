@@ -162,6 +162,10 @@ export function describeOp(type: string, payload: unknown): string {
       return `Finished opening stock section ${(p as LedgerOpPayloadMap['opening_section.finished']).sectionId}`;
     case 'stock.moved': {
       const m = p as LedgerOpPayloadMap['stock.moved'];
+      if (m.adjustment) {
+        const { productName, batchNo, beforeQtyBase, note } = m.adjustment;
+        return `Adjusted stock: ${productName}, batch ${batchNo}, ${String(beforeQtyBase)} → ${String(beforeQtyBase + m.qtyBase)} (${m.reason ?? 'Counted'})${note ? ` · ${note}` : ''}`;
+      }
       return `Stock ${m.movementType}: ${String(m.qtyBase)} units of ${m.productId}${m.reason ? ` (${m.reason})` : ''}`;
     }
     case 'product_unit.upserted': {

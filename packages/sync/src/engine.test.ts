@@ -179,6 +179,58 @@ async function expectSame(a: Device, b: Device): Promise<void> {
 }
 
 describe('SyncEngine (ADR-025)', () => {
+  it('syncs counted and found stock from one till to another', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('adjust-pc', relay);
+    const phone = await device('adjust-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    pc.clockMs += 1_000;
+    const moves = await pc.bus.adjustStock(
+      {
+        productId: 'prod-a',
+        reason: 'counted',
+        batches: [{ batchId: 'b-prod-a', expectedQtyBase: 100, countedQtyBase: 95 }],
+        found: [{ batchNo: 'FOUND-01', expiryDate: '2029-08-31', countedQtyBase: 3 }],
+      },
+      ctx(pc),
+    );
+    expect(await pc.engine.syncOnce()).toMatchObject({ pushed: 2, blocked: null });
+    expect(await phone.engine.syncOnce()).toMatchObject({ inserted: 2, blocked: null });
+    expect(await stockOf(phone, 'b-prod-a')).toBe(95);
+    expect(await stockOf(phone, moves[1]?.payload.batchId ?? '')).toBe(3);
+  });
+
+  it('converges without overdrawing a batch counted independently by two offline tills', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('count-pc', relay);
+    const phone = await device('count-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    const count = {
+      productId: 'prod-a',
+      reason: 'counted' as const,
+      batches: [{ batchId: 'b-prod-a', expectedQtyBase: 100, countedQtyBase: 40 }],
+      found: [],
+    };
+    phone.clockMs = pc.clockMs + 1_000;
+    pc.clockMs += 2_000;
+    await pc.bus.adjustStock(count, ctx(pc));
+    await phone.bus.adjustStock(count, ctx(phone));
+    expect(await pc.engine.syncOnce()).toMatchObject({ pushed: 1, blocked: null });
+    expect(await phone.engine.syncOnce()).toMatchObject({ pushed: 1, inserted: 1, blocked: null });
+    expect(await pc.engine.syncOnce()).toMatchObject({
+      inserted: 1,
+      replayDue: true,
+      blocked: null,
+    });
+    expect(await pc.bus.replayIfDue()).toBe(true);
+    expect(await stockOf(pc, 'b-prod-a')).toBe(0);
+    expect(await stockOf(phone, 'b-prod-a')).toBe(0);
+  });
+
   it('a phone joins, both sell offline, both sync: identical stock and sales, nothing waiting', async () => {
     const relay = new MemoryRelay();
     const pc = await device('dev-pc', relay);

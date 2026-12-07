@@ -538,3 +538,5 @@ export * from './patient-queries.js';
 export * from './prescription-queries.js';
 export * from './rx-checklist.js';
 export * from './patient-maintenance.js';
+
+export { STOCK_ADJUSTMENT_REASONS, type StockAdjustment } from './stock-adjustment.js';
