@@ -1,5 +1,19 @@
+import { mayStartOverPharmacy, type Licence } from '@dawa/licensing';
+
+export function deviceDataAction(
+  allowed: boolean,
+  shared: boolean,
+  licence: Pick<Licence, 'licenceId' | 'devices'> | null,
+  deviceId: string | null,
+): 'start' | 'leave' | null {
+  if (!allowed) return null;
+  if (!shared) return 'start';
+  if (!licence || !deviceId || !licence.devices.some((d) => d.deviceId === deviceId)) return null;
+  return mayStartOverPharmacy(licence, deviceId) ? 'start' : 'leave';
+}
+
 export const SHARED_RESET_MESSAGE =
-  'This device syncs with your other devices. Starting over a shared pharmacy comes in a later update.';
+  'Connect this device to the internet and sync before starting over.';
 
 export function canConfirmStartOver(input: {
   owner: boolean;

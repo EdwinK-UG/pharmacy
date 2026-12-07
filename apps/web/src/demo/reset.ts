@@ -102,7 +102,11 @@ export async function wipeBrowserData(
   // leave local storage and IndexedDB alone too. Clearing them under a running tab would half-reset
   // the demo; the note stays, so the next clean start finishes the job.
   if (stuck.length > 0) return stuck;
-  for (const name of await env.idbNames()) await env.idbDelete(name);
+  for (const name of await env.idbNames()) {
+    // Workbox keeps app-asset cache timestamps open in the active service worker. This database
+    // holds no pharmacy data and is needed by the cached app that the reset leaves in place.
+    if (name !== 'workbox-expiration') await env.idbDelete(name);
+  }
   env.sessionStorage.clear();
   if (options) options.clearLocalStorage();
   else env.localStorage.clear();

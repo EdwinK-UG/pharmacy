@@ -17,6 +17,8 @@ import type { Settings } from './env.js';
 import type { UsageStore } from './usage.js';
 
 export interface Denied {
+  /** Verified device with a stale licence, used only to return its own signed reset notice. */
+  staleDevice?: { licenceId: string; deviceId: string; pubKey: string };
   ok: false;
   status: 401 | 402 | 429;
   code: CloudErrorCode;
@@ -154,7 +156,11 @@ export async function authenticate(input: AuthenticateInput): Promise<Authentica
   if (!viaTestKey) {
     const seenRevision = await usage.raiseMax(`rev:${id}`, licence.revision);
     if (licence.revision < seenRevision) {
-      return bad('This computer has an old copy of the licence. Load the current licence file.');
+      const pubKey = licence.devices.find((d) => d.deviceId === proof.deviceId)?.pubKey;
+      return {
+        ...bad('This computer has an old copy of the licence. Load the current licence file.'),
+        ...(pubKey ? { staleDevice: { licenceId: id, deviceId: proof.deviceId, pubKey } } : {}),
+      };
     }
   }
   return { ok: true, licence, viaTestKey, deviceId: proof.deviceId, canWrite: status.canWrite };

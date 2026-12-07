@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { StartOverSnapshot } from '@dawa/core';
+import {
+  generateDeviceKeyPair,
+  signPharmacyHistoryReset,
+  signPharmacyReset,
+} from '@dawa/licensing';
 import { canConfirmStartOver } from './confirmation.js';
 import {
   clearOrphanStartOverSnapshot,
@@ -46,6 +51,8 @@ function harness() {
       return Promise.resolve();
     },
     checkSeed: () => Promise.resolve(),
+    resetRelay: () => Promise.resolve(undefined),
+    publish: () => Promise.resolve(),
     digest: (text) => Promise.resolve(text),
     wipe: () => {
       ledger = '';
@@ -87,6 +94,76 @@ describe('start-over journal', () => {
         Object.assign(driver, { [method]: finished });
       }
       await resumeStartOver(driver);
+      expect(ledger()).toBe(meta.id);
+      expect(file()).toBeNull();
+      expect(driver.readNote()).toBeNull();
+    },
+  );
+
+  it.each(['resetRelay', 'wipe', 'seed', 'publish', 'deleteSnapshot'] as const)(
+    'resumes a shared reset after interruption in %s using the same reset ID',
+    async (interrupted) => {
+      const { driver, ledger, file } = harness();
+      const { secretKeyHex } = generateDeviceKeyPair();
+      const id = crypto.randomUUID();
+      const by = 'test-owner-device';
+      const licenceId = 'lic_fixture';
+      const oldKid = '1'.repeat(16);
+      const reset = signPharmacyReset(
+        {
+          v: 1,
+          id,
+          by,
+          at: meta.at,
+          licenceId,
+          oldKid,
+          newKid: '2'.repeat(16),
+          notices: [],
+        },
+        secretKeyHex,
+      );
+      const history = signPharmacyHistoryReset(
+        { id, by, licenceId, oldKid, at: meta.at },
+        secretKeyHex,
+      );
+      const shared = { reset, history, previousKey: 'old-key', nextKey: 'next-key' };
+      const calls: string[] = [];
+      const committed = new Set<string>();
+      driver.resetRelay = (note) => {
+        expect(driver.readNote()?.shared?.reset.id).toBe(id);
+        expect(note.shared?.previousKey).toBe('old-key');
+        calls.push('relay');
+        if (!note.shared) throw new Error('Missing reset');
+        committed.add(note.shared.reset.id);
+        return Promise.resolve(undefined);
+      };
+      driver.publish = (note) => {
+        expect(note.shared?.reset.id).toBe(id);
+        expect(note.shared?.previousKey).toBeUndefined();
+        expect(ledger()).toBe(meta.id);
+        calls.push('publish');
+        return Promise.resolve();
+      };
+      await stageStartOver(driver, 'keep', setup, { ...meta, shared });
+      expect(driver.readNote()?.step).toBe('relay');
+      const run = driver[interrupted] as (...args: unknown[]) => Promise<void>;
+      Object.assign(driver, {
+        [interrupted]: async (...args: unknown[]) => {
+          await run(...args);
+          throw new Error('Interrupted');
+        },
+      });
+      await expect(resumeStartOver(driver)).rejects.toThrow('Interrupted');
+      expect(driver.readNote()?.shared?.reset.id).toBe(id);
+      Object.assign(driver, { [interrupted]: run });
+      await resumeStartOver(driver);
+      expect(committed).toEqual(new Set([id]));
+      expect(calls.filter((call) => call === 'relay')).toHaveLength(
+        interrupted === 'resetRelay' ? 2 : 1,
+      );
+      expect(calls.filter((call) => call === 'publish')).toHaveLength(
+        interrupted === 'publish' ? 2 : 1,
+      );
       expect(ledger()).toBe(meta.id);
       expect(file()).toBeNull();
       expect(driver.readNote()).toBeNull();

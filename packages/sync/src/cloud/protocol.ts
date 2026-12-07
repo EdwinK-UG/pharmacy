@@ -9,6 +9,8 @@
  * Constants, types and pure parsing only: no key, no network.
  */
 
+export const PHARMACY_RESET_MAX_BYTES = 1024 * 1024;
+
 export const SYNC_PATHS = {
   prefix: '/v1/sync/',
   push: '/v1/sync/push',
@@ -38,6 +40,7 @@ export const SYNC_PATHS = {
   compact: '/v1/sync/compact/',
   /** Delete the pharmacy's whole cloud copy (tills push again to rebuild it). */
   wipe: '/v1/sync/wipe',
+  reset: '/v1/sync/reset',
   /** `GET blobs?prefix=`: names, writers and versions of stored blobs (no content). */
   blobs: '/v1/sync/blobs',
   /** `POST removal`: an owner's signed notice removing a device (ADR-026); it is blocked at once. */
@@ -489,6 +492,7 @@ export type SyncErrorCode =
   | 'revision_conflict'
   /** The removed device's stated last op is not the relay's head of it (409, with the head). */
   | 'removal_bound'
+  | 'reset_expired'
   /** The owner removed this device in the app (423): it can no longer sync. */
   | 'device_removed'
   /** `POST removal` refused: the notice does not verify, breaks who-may-remove-whom, or the last device. */

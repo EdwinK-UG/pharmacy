@@ -10,6 +10,8 @@
  * never in a backup, never synced.
  */
 
+import type { PharmacyHistoryReset } from '@dawa/licensing';
+
 export const JOIN_PARAM = 'join';
 const STORE_KEY = 'dawa.sync.v1';
 const PENDING_KEY = 'dawa.sync.joining.v1';
@@ -21,6 +23,7 @@ export interface SyncSecret {
   licenceId: string;
   /** Key ids this device moved away from after a key change (ADR-026, key handoff). */
   retired?: string[];
+  historyReset?: PharmacyHistoryReset;
 }
 
 export interface JoinRequest extends SyncSecret {
@@ -148,6 +151,7 @@ export function joinUrl(base: string, req: JoinRequest): string {
     n: req.pharmacy,
     k: req.key,
   });
+  if (req.historyReset) frag.set('h', JSON.stringify(req.historyReset));
   if (req.pairing) frag.set('p', req.pairing);
   if (req.removed && req.removed.length > 0) {
     // Space-separated: a device id may hold any printable character but a space.
@@ -184,6 +188,16 @@ export function parseJoin(search: string, hash: string): JoinRequest | null {
   const key = frag.get('k') ?? '';
   if (!isValidKey(key)) return null;
   const pairing = frag.get('p') ?? '';
+  const historyRaw = frag.get('h');
+  let historyReset: PharmacyHistoryReset | undefined;
+  if (historyRaw && historyRaw.length <= 600) {
+    try {
+      // Transport verifies the signature against the installed licence before using it.
+      historyReset = JSON.parse(historyRaw) as PharmacyHistoryReset;
+    } catch {
+      return null;
+    }
+  }
   const removed = (frag.get('r') ?? '')
     .split(' ')
     .filter((x) => REMOVED_RE.test(x))
@@ -193,6 +207,7 @@ export function parseJoin(search: string, hash: string): JoinRequest | null {
     key,
     fromDevice: frag.get('f') ?? q.get('from') ?? '',
     pharmacy: (frag.get('n') ?? q.get('name') ?? '').slice(0, 120),
+    ...(historyReset ? { historyReset } : {}),
     ...(PAIRING_RE.test(pairing) ? { pairing } : {}),
     ...(removed.length > 0 ? { removed } : {}),
   };

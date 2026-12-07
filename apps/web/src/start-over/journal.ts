@@ -1,4 +1,5 @@
 import type { StartOverMode, StartOverSnapshot } from '@dawa/core';
+import type { PharmacyHistoryReset, PharmacyReset } from '@dawa/licensing';
 
 export const START_OVER_NOTE = 'dawa.start-over.v1';
 export const START_OVER_FILE = 'dawa-start-over.json';
@@ -11,8 +12,16 @@ export function startOverPending(): boolean {
   }
 }
 
+export interface SharedStartOver {
+  reset: PharmacyReset;
+  previousKey?: string;
+  nextKey: string;
+  history: PharmacyHistoryReset;
+  licenceAfterReset?: string;
+}
+
 export interface StartOverNote {
-  step: 'wipe' | 'seed' | 'cleanup';
+  step: 'relay' | 'wipe' | 'seed' | 'publish' | 'cleanup';
   mode: StartOverMode;
   id: string;
   at: string;
@@ -21,6 +30,7 @@ export interface StartOverNote {
   ownerName: string;
   licence: StartOverSnapshot['licence'];
   snapshotDigest?: string;
+  shared?: SharedStartOver;
 }
 
 export interface StartOverDriver {
@@ -32,6 +42,8 @@ export interface StartOverDriver {
   deleteSnapshot(): Promise<void>;
   digest(text: string): Promise<string>;
   checkSeed(snapshot: StartOverSnapshot, note: StartOverNote): Promise<void>;
+  resetRelay(note: StartOverNote): Promise<string | undefined>;
+  publish(note: StartOverNote): Promise<void>;
   wipe(mode: StartOverMode): Promise<void>;
   seed(snapshot: StartOverSnapshot, note: StartOverNote): Promise<void>;
 }
@@ -41,11 +53,16 @@ export async function stageStartOver(
   driver: StartOverDriver,
   mode: StartOverMode,
   snapshot: StartOverSnapshot,
-  audit: { id: string; at: string; backupChecksum: string },
+  audit: { id: string; at: string; backupChecksum: string; shared?: SharedStartOver },
 ) {
   if (driver.readNote()) throw new Error('A start-over request is already pending.');
   const { setup, ...identity } = snapshot;
-  const note = { ...identity, ...audit, mode, step: 'wipe' as const };
+  const note: StartOverNote = {
+    ...identity,
+    ...audit,
+    mode,
+    step: audit.shared ? 'relay' : 'wipe',
+  };
   try {
     await driver.checkSeed(snapshot, note);
   } catch (err) {
@@ -73,23 +90,40 @@ export async function clearOrphanStartOverSnapshot(
 }
 
 export async function resumeStartOver(driver: StartOverDriver): Promise<void> {
-  const note = driver.readNote();
+  let note = driver.readNote();
   if (!note) return;
-  if (note.step !== 'cleanup') {
+  if (note.step === 'relay' || note.step === 'wipe' || note.step === 'seed') {
     const setup = await readSetup(driver, note);
+    if (note.step === 'relay') {
+      const newerLicence = await driver.resetRelay(note);
+      if (!note.shared) throw new Error('The pharmacy reset is missing.');
+      const { previousKey: _previousKey, ...shared } = note.shared;
+      note = {
+        ...note,
+        shared: { ...shared, ...(newerLicence ? { licenceAfterReset: newerLicence } : {}) },
+        step: 'wipe',
+      };
+      driver.saveNote(note);
+    }
     if (note.step === 'wipe') {
       await driver.wipe(note.mode);
-      driver.saveNote({ ...note, step: 'seed' });
+      note = { ...note, step: 'seed' };
+      driver.saveNote(note);
     }
     await driver.seed(
       {
         ownerId: note.ownerId,
         ownerName: note.ownerName,
-        licence: note.licence,
+        licence: seedLicence(note),
         setup,
       },
       note,
     );
+    note = { ...note, step: note.shared ? 'publish' : 'cleanup' };
+    driver.saveNote(note);
+  }
+  if (note.step === 'publish') {
+    await driver.publish(note);
     driver.saveNote({ ...note, step: 'cleanup' });
   }
   // Cleanup is idempotent. A missing snapshot is fine only after the seed committed.
@@ -108,4 +142,9 @@ async function readSetup(
   const setup: unknown = JSON.parse(text);
   if (!Array.isArray(setup)) throw new Error('The saved setup could not be read.');
   return setup as StartOverSnapshot['setup'];
+}
+
+export function seedLicence(note: StartOverNote): StartOverSnapshot['licence'] {
+  const licenceJson = note.shared?.licenceAfterReset;
+  return licenceJson ? { ...note.licence, licenceJson } : note.licence;
 }

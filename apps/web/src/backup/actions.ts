@@ -100,7 +100,10 @@ export async function setUpBackupKeys(
 }
 
 /** "Back up now": an encrypted `.dawabak` file. Needs no internet. */
-export function backupToFile(verifyDownload = false): Promise<{
+export function backupToFile(
+  verifyDownload = false,
+  approvedOwnerId?: string,
+): Promise<{
   fileName: string;
   bytes: number;
   opCount: number;
@@ -110,7 +113,10 @@ export function backupToFile(verifyDownload = false): Promise<{
   downloadDigest: string | null;
 }> {
   return serial(async () => {
-    const taken = await createFileBackup(await env('user'));
+    const backup = await env('user');
+    const taken = await createFileBackup(
+      approvedOwnerId ? { ...backup, actorUserId: approvedOwnerId } : backup,
+    );
     const saved = await saveFile(taken.fileName, taken.bytes, 'application/octet-stream');
     publishBackupStatus({ changed: Date.now() });
     return {

@@ -44,6 +44,66 @@ const JOIN_PROGRESS = 'apps/web/src/sync/join-progress.ts';
  */
 const MUTATIONS = [
   [
+    'retire requires the owner and settings permission',
+    'apps/web/src/sync/remove-device.ts',
+    "if (!input.allowed) throw new Error('Only the owner can retire this device.');",
+    '',
+  ],
+  [
+    'retire requires the owner PIN',
+    'apps/web/src/sync/remove-device.ts',
+    'if (bad) throw new Error(bad);',
+    '',
+  ],
+  [
+    'retire records the removal before it can erase',
+    'apps/web/src/sync/remove-device.ts',
+    'await input.write({',
+    'if (false) await input.write({',
+  ],
+  [
+    'later devices leave rather than starting the pharmacy over',
+    'apps/web/src/start-over/confirmation.ts',
+    "return mayStartOverPharmacy(licence, deviceId) ? 'start' : 'leave';",
+    "return 'start';",
+  ],
+  [
+    'history reset signer may remove the other devices',
+    'packages/licensing/src/pharmacy-reset.ts',
+    '    !mayStartOverPharmacy(licence, parsed.data.by)',
+    '    false',
+  ],
+  [
+    'history reset cutoff allows only small clock skew',
+    'packages/licensing/src/pharmacy-reset.ts',
+    '    Date.parse(parsed.data.at) > nowMs + REMOVAL_NOTICE_SKEW_MS ||',
+    '',
+  ],
+  [
+    'new reset expires even without removal notices',
+    CORE,
+    'if (age > PHARMACY_RESET_MAX_AGE_MS) {',
+    'if (false) {',
+  ],
+  [
+    'reset rolls back earlier removals if any signed notice is invalid',
+    CORE,
+    "throw new ResetRefused(fail(403, 'removal_refused', 'A reset notice is not valid'));",
+    "return fail(403, 'removal_refused', 'A reset notice is not valid');",
+  ],
+  [
+    'reset returns the old epoch on a retry before touching the new ledger',
+    CORE,
+    '        if (prior) {\n          return prior.sig === reset.sig',
+    '        if (prior && false) {\n          return prior.sig === reset.sig',
+  ],
+  [
+    'wipe clears old device sequences before a fresh ledger pushes',
+    CORE,
+    '      heads: {},\n      usedBytes: 0,\n      kid: reset?.newKid ?? (forgetKey ? null : meta.kid),',
+    '      heads: meta.heads,\n      usedBytes: 0,\n      kid: reset?.newKid ?? (forgetKey ? null : meta.kid),',
+  ],
+  [
     'malformed message',
     REKEY,
     "if (!m) return { ok: false, reason: 'malformed' };",
@@ -655,6 +715,12 @@ const MUTATIONS = [
 
 const JOIN_MUTATIONS = [
   [
+    'reset excludes history removed before the new ledger',
+    TRANSPORT,
+    '(bound) => reset && Date.parse(bound.removedAt) <= Date.parse(reset.at),',
+    '() => false,',
+  ],
+  [
     'pull: recompute contents while proving removed history',
     TRANSPORT,
     'const pending = await this.checkHistoryContents(opened);',
@@ -900,7 +966,7 @@ const run = (cmd, args, cwd) => {
 const build = (pkg) =>
   run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noCheck'], `packages/${pkg}`);
 const TEST_GROUPS = [
-  ['packages/licensing', ['src/removal-notice.test.ts']],
+  ['packages/licensing', ['src/removal-notice.test.ts', 'src/pharmacy-reset.test.ts']],
   ['packages/sync', ['src/cloud/rekey.test.ts']],
   [
     'apps/cloud-reader',
@@ -909,9 +975,17 @@ const TEST_GROUPS = [
       'src/sync/vendor-queue.test.ts',
       'src/sync/lifecycle-followup.test.ts',
       'src/sync/removal.test.ts',
+      'src/sync/pharmacy-reset.test.ts',
     ],
   ],
-  ['apps/web', ['src/sync/remove-device.test.tsx', 'src/sync/sync.test.ts']],
+  [
+    'apps/web',
+    [
+      'src/sync/remove-device.test.tsx',
+      'src/sync/sync.test.ts',
+      'src/start-over/StartOverView.test.tsx',
+    ],
+  ],
 ];
 const testsPass = (file = '') => {
   const first = TEST_GROUPS.find(([cwd]) => file.startsWith(`${cwd}/`));

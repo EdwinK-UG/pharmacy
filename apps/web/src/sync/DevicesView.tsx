@@ -226,16 +226,20 @@ export function DevicesView() {
           </Banner>
         )}
         <p className="text-xs text-fg-3">Device id: {deviceId ?? '…'}</p>
-        {isOwner && available && licence && (licence.devices.length ?? 0) > 1 && (
-          <Button
-            size="sm"
-            variant="secondary"
-            data-testid="retire-device"
-            onClick={() => setRetiring(true)}
-          >
-            Retire this device
-          </Button>
-        )}
+        {isOwner &&
+          auth.can('settings.manage') &&
+          available &&
+          licence &&
+          licence.devices.length > 1 && (
+            <Button
+              size="sm"
+              variant="secondary"
+              data-testid="retire-device"
+              onClick={() => setRetiring(true)}
+            >
+              Retire this device
+            </Button>
+          )}
         {isOwner && available && licence && canChangeSyncKey(licence) && (
           <Button
             size="sm"

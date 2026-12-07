@@ -63,7 +63,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const load = useCallback(async () => {
     try {
-      const { db, bus } = await getAppLedger();
+      const { db, bus, deviceId } = await getAppLedger();
       const svc = new AuthService(db, new AttemptLimiter(new LocalStorageAttemptStore()));
       setService(svc);
       setRoleTable(await svc.roleTable());
@@ -96,7 +96,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           apply(fresh);
         }
       }
-      setPhase(await ownerSetupPhase(hasUsers, () => bus.readLicence()));
+      const reset = hasUsers
+        ? undefined
+        : await db
+            .selectFrom('ops')
+            .select('payload')
+            .where('type', '=', 'ledger.started_over')
+            .where('device_id', '=', deviceId)
+            .orderBy('seq', 'desc')
+            .limit(1)
+            .executeTakeFirst();
+      const resetId = reset
+        ? (JSON.parse(reset.payload) as { resetId?: string }).resetId
+        : undefined;
+      setPhase(await ownerSetupPhase(hasUsers, () => bus.readLicence(), resetId));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setPhase('error');

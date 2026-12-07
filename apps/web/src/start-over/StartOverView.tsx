@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { StartOverMode } from '@dawa/core';
-import { TEST_LICENCE_ID } from '@dawa/licensing';
+import { TEST_LICENCE_ID, type Licence } from '@dawa/licensing';
 import { useAuth } from '../auth/context.js';
 import { backupToFile, hasBackupKeys } from '../backup/actions.js';
 import { KeySetup } from '../backup/KeySetup.js';
@@ -8,45 +8,84 @@ import { fileSha256 } from '../files/save-file.js';
 import { useLicence } from '../licence/context.js';
 import { useLanStatus } from '../sync/lan/lan-service.js';
 import { useSyncStatus } from '../sync/service.js';
+import { getAppLedger } from '../db/client.js';
+import { RetireDeviceModal } from '../sync/RemoveDeviceModal.js';
+import { loadSyncSecret, pendingJoin } from '../sync/sync-key.js';
+import { sharedResetDevices } from './remote-reset.js';
 import { useTenantIdentity } from '../tenant.js';
 import { Button, Input, Modal } from '../ui/components.js';
-import { canConfirmStartOver, SHARED_RESET_MESSAGE } from './confirmation.js';
+import { canConfirmStartOver, deviceDataAction, SHARED_RESET_MESSAGE } from './confirmation.js';
 import { requestStartOver, startOverLedgerShared, startOverShared } from './start-over.js';
 
 export function StartOverSection() {
-  const { user } = useAuth();
+  const auth = useAuth();
+  const { status, deviceId } = useLicence();
   const sync = useSyncStatus();
   const lan = useLanStatus();
   const [open, setOpen] = useState(false);
-  const owner = user?.role === 'owner';
-  const [ledgerShared, setLedgerShared] = useState<boolean | null>(null);
+  const allowed = auth.user?.role === 'owner' && auth.can('settings.manage');
+  const [ledger, setLedger] = useState<{ shared: boolean; licence: Licence | null } | null>(null);
   useEffect(() => {
-    if (!owner) return;
+    if (!allowed) return;
     let active = true;
-    const show = (shared: boolean) => {
-      if (active) setLedgerShared(shared);
-    };
-    void startOverLedgerShared().then(show, () => show(true));
+    void (async () => {
+      const { bus } = await getAppLedger();
+      const shared = await startOverLedgerShared();
+      const licence = (await bus.readLicence())?.licence ?? null;
+      if (active) setLedger({ shared, licence });
+    })().catch(() => {
+      if (active) setLedger({ shared: true, licence: null });
+    });
     return () => {
       active = false;
     };
-  }, [owner]);
-  if (!owner) return null;
-  const shared =
-    sync.state !== 'off' || lan.mode !== 'off' || startOverShared() || ledgerShared === true;
+  }, [allowed, status?.licenceId, sync.lastSyncedAt]);
+  if (!allowed || !ledger) return null;
+  const shared = sync.state !== 'off' || lan.mode !== 'off' || startOverShared() || ledger.shared;
+  const action = deviceDataAction(allowed, shared, ledger.licence, deviceId);
+  const blocked = shared && (Boolean(pendingJoin()) || !navigator.onLine || !loadSyncSecret());
   return (
     <section className="ds-card space-y-3 p-4" data-testid="start-over-section">
       <h3 className="font-semibold">Data</h3>
-      <Button disabled={shared || ledgerShared === null} onClick={() => setOpen(true)}>
-        Start over…
-      </Button>
-      {shared && <p className="text-sm text-fg-2">{SHARED_RESET_MESSAGE}</p>}
-      {open && <StartOverDialog shared={shared} onClose={() => setOpen(false)} />}
+      {action === 'leave' && ledger.licence && deviceId ? (
+        <>
+          <Button onClick={() => setOpen(true)}>Leave this pharmacy and erase this device…</Button>
+          {open && (
+            <RetireDeviceModal
+              licence={ledger.licence}
+              deviceId={deviceId}
+              onClose={() => setOpen(false)}
+              leave
+              pending={sync.pending}
+            />
+          )}
+        </>
+      ) : action === 'start' ? (
+        <>
+          <Button disabled={blocked} onClick={() => setOpen(true)}>
+            Start over…
+          </Button>
+          {blocked && <p className="text-sm text-fg-2">{SHARED_RESET_MESSAGE}</p>}
+          {open && (
+            <StartOverDialog shared={shared} blocked={blocked} onClose={() => setOpen(false)} />
+          )}
+        </>
+      ) : (
+        <p className="text-sm text-fg-2">{SHARED_RESET_MESSAGE}</p>
+      )}
     </section>
   );
 }
 
-function StartOverDialog({ shared, onClose }: { shared: boolean; onClose: () => void }) {
+function StartOverDialog({
+  shared,
+  blocked,
+  onClose,
+}: {
+  shared: boolean;
+  blocked: boolean;
+  onClose: () => void;
+}) {
   const { user, service } = useAuth();
   const { status } = useLicence();
   const testBuild = __DAWA_TEST_MODE__ && status?.licenceId === TEST_LICENCE_ID;
@@ -63,7 +102,7 @@ function StartOverDialog({ shared, onClose }: { shared: boolean; onClose: () => 
   const backupChecksum = confirmed ? (backup?.contentDigest ?? null) : null;
   const ready = canConfirmStartOver({
     owner: user?.role === 'owner',
-    shared,
+    shared: blocked,
     testBuild,
     skipBackup,
     backupChecksum,
@@ -93,7 +132,8 @@ function StartOverDialog({ shared, onClose }: { shared: boolean; onClose: () => 
             Close
           </Button>
         </div>
-        <fieldset disabled={busy || shared} className="space-y-2 text-sm">
+        {shared && <SharedResetWarning />}
+        <fieldset disabled={busy || blocked} className="space-y-2 text-sm">
           <legend className="font-semibold">Choose what to keep</legend>
           <label className="flex gap-2">
             <input
@@ -124,7 +164,7 @@ function StartOverDialog({ shared, onClose }: { shared: boolean; onClose: () => 
           </p>
           {keys ? (
             <Button
-              disabled={busy || shared}
+              disabled={busy || blocked}
               onClick={() =>
                 void work(async () => {
                   setBackup(null);
@@ -170,7 +210,7 @@ function StartOverDialog({ shared, onClose }: { shared: boolean; onClose: () => 
               <input
                 type="checkbox"
                 checked={skipBackup}
-                disabled={busy || shared}
+                disabled={busy || blocked}
                 onChange={(e) => setSkipBackup(e.target.checked)}
               />
               Skip the backup (test data)
@@ -181,7 +221,7 @@ function StartOverDialog({ shared, onClose }: { shared: boolean; onClose: () => 
           className="space-y-2 border-t border-hairline pt-3 text-sm"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!ready || busy || !user || startOverShared()) return;
+            if (!ready || busy || !user) return;
             void work(async () => {
               const result = await service.verifyPin(user.id, pin);
               setPin('');
@@ -196,7 +236,7 @@ function StartOverDialog({ shared, onClose }: { shared: boolean; onClose: () => 
           }}
         >
           <h4 className="font-semibold">Confirm</h4>
-          {shared && <p>{SHARED_RESET_MESSAGE}</p>}
+          {blocked && <p>{SHARED_RESET_MESSAGE}</p>}
           {error && (
             <p role="alert" className="text-st-expired-ink">
               {error}
@@ -208,7 +248,7 @@ function StartOverDialog({ shared, onClose }: { shared: boolean; onClose: () => 
               className="w-full"
               value={typedName}
               onChange={(e) => setTypedName(e.target.value)}
-              disabled={busy || shared}
+              disabled={busy || blocked}
             />
           </label>
           <label className="block">
@@ -221,7 +261,7 @@ function StartOverDialog({ shared, onClose }: { shared: boolean; onClose: () => 
               maxLength={8}
               value={pin}
               onChange={(e) => setPin(e.target.value)}
-              disabled={busy || shared}
+              disabled={busy || blocked}
             />
           </label>
           <Button type="submit" variant="danger" disabled={!ready || busy}>
@@ -233,13 +273,67 @@ function StartOverDialog({ shared, onClose }: { shared: boolean; onClose: () => 
   );
 }
 
-export function StartOverStuck({ message }: { message: string }) {
+function SharedResetWarning() {
+  const [devices, setDevices] = useState<Awaited<ReturnType<typeof sharedResetDevices>>>([]);
+  useEffect(() => {
+    let active = true;
+    void sharedResetDevices()
+      .then((rows) => {
+        if (active) setDevices(rows);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+  return <SharedResetDevices devices={devices} />;
+}
+
+export function SharedResetDevices({
+  devices,
+}: {
+  devices: Awaited<ReturnType<typeof sharedResetDevices>>;
+}) {
+  return (
+    <section className="space-y-2 text-sm" aria-label="Other devices">
+      <p>
+        Open DawaTill on these devices and let them sync first. Anything they have not sent will be
+        lost.
+      </p>
+      {devices.length > 0 && (
+        <ul className="list-disc pl-5">
+          {devices.map((device) => (
+            <li key={device.deviceId}>
+              <strong>{device.deviceId}</strong>{' '}
+              {device.at === null
+                ? 'No cloud sync time available.'
+                : `Last reported sync ${new Date(device.at).toLocaleString()}.`}{' '}
+              {device.pending === null
+                ? 'It may have unsent changes.'
+                : `${String(device.pending)} changes may be unsent.`}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+export function StartOverStuck({ message, declined }: { message: string; declined: boolean }) {
   return (
     <main className="ds-fullscreen mx-auto max-w-md space-y-3 p-6" role="alert">
-      <h1 className="font-semibold">Start over is incomplete</h1>
-      <p>Close other DawaTill windows, then try again.</p>
+      <h1 className="font-semibold">
+        {declined ? 'Start over stopped before erasing' : 'Start over is incomplete'}
+      </h1>
+      <p>
+        {declined
+          ? 'The records on this device are intact.'
+          : 'Check the connection, close other DawaTill windows, then try again.'}
+      </p>
       <p className="text-xs text-fg-3">{message}</p>
-      <Button onClick={() => window.location.reload()}>Try again</Button>
+      <Button onClick={() => window.location.reload()}>
+        {declined ? 'Return to DawaTill' : 'Try again'}
+      </Button>
     </main>
   );
 }

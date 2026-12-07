@@ -91,7 +91,7 @@ export function getTauriInvoke(): TauriInvokeFn | null {
     : null;
 }
 
-async function trustedLicenceKeys(invoke: TauriInvokeFn | null): Promise<readonly string[]> {
+export async function trustedLicenceKeys(invoke: TauriInvokeFn | null): Promise<readonly string[]> {
   if (invoke) {
     try {
       const fromRust = await invoke<string[]>('licence_trusted_keys');
