@@ -808,6 +808,40 @@ describe('cloud transport against an in-memory server', () => {
         };
       }
 
+      it('refuses a self-erase from a prefix the relay replaced', async () => {
+        const advance = useRetryClock();
+        const server = new FakeSyncServer();
+        const fixture = await pinnedEraseFixture('before');
+        const replacement = fixture.removed[2]!;
+        const erase = { ...replacement, type: fixture.erase.type, payload: fixture.erase.payload };
+        const discarded = { ...erase, hash: await computeOpHash(erase) };
+        const last = (await chain('till-B', 4, 1, replacement.hash))[0]!;
+        const writer = (
+          await client(server, 'till-B', { isScrubbed: (op) => op.id === fixture.placeholder.id })
+        ).t;
+        const options = {
+          removedBounds: [{ ...fixture.bound, lastSeq: last.seq, lastHash: last.hash }],
+          state: memoryStateStore(),
+        };
+        await writer.pushOnce([...fixture.removed.slice(0, 2), discarded]);
+        const relay = await readerRelay(server, options);
+        expect(await relay.pull(null, 30)).toMatchObject({
+          ops: [],
+          checkpoint: '0',
+          historyIssue: { reason: 'removed_history_incomplete' },
+        });
+
+        server.wipe('f'.repeat(16));
+        await writer.pushOnce([...fixture.removed, last]);
+        advance(1);
+        const restarted = await readerRelay(server, options);
+        expect(await restarted.pull(null, 30)).toMatchObject({
+          ops: [],
+          checkpoint: '0',
+          historyIssue: { reason: 'removed_history_unverifiable' },
+        });
+      });
+
       it.each(['inside bound', 'past bound', 'legacy', 'wrong pin'] as const)(
         'keeps syncing sales with a retired till’s own erase (%s)',
         async (variant) => {
@@ -925,8 +959,8 @@ describe('cloud transport against an in-memory server', () => {
                         lineId: `line-${String(n)}`,
                         productId: 'p-a',
                         batchId: null,
-                      movementId: `movement-${String(n)}`,
-                      unitLevel: 'tab',
+                        movementId: `movement-${String(n)}`,
+                        unitLevel: 'tab',
                         qty: 1,
                         qtyBase: 1,
                         unitPriceUgx: 500,

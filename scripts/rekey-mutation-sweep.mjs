@@ -21,6 +21,7 @@ const tsc = join(dirname(require.resolve('typescript/package.json')), 'bin/tsc')
 
 const REKEY = 'packages/sync/src/cloud/rekey.ts';
 const TRANSPORT = 'packages/sync/src/cloud/transport.ts';
+const HISTORY_STATE = 'packages/sync/src/cloud/history-state.ts';
 const ENGINE = 'packages/sync/src/engine.ts';
 const CORE = 'apps/cloud-reader/src/sync/core.ts';
 const TENANT = 'apps/cloud-reader/src/sync/tenant.ts';
@@ -689,6 +690,12 @@ const JOIN_MUTATIONS = [
     '',
   ],
   [
+    'erase: match the self-erase to the proven chain after a relay rebuild',
+    HISTORY_STATE,
+    '(await this.matches([witness]))',
+    'true',
+  ],
+  [
     'erase: keep the previous link in the verified witness',
     TRANSPORT,
     'canonicalJson([id, patientId, digest, hash, prevHash])',
@@ -894,7 +901,7 @@ const testsPass = (file = '') => {
 };
 
 const joinTestsPass = (file) =>
-  ((file !== TRANSPORT && file !== ENGINE) ||
+  (![TRANSPORT, HISTORY_STATE, ENGINE].includes(file) ||
     run(process.execPath, [vitest, 'run', 'src/cloud/transport.test.ts'], 'packages/sync')) &&
   ((file !== SYNC_KEY && file !== ENGINE) ||
     run(process.execPath, [vitest, 'run', 'src/sync/sync.test.ts'], 'apps/web')) &&
@@ -924,7 +931,7 @@ for (const mutation of [...JOIN_MUTATIONS, ...MUTATIONS]) {
     const join = JOIN_MUTATIONS.includes(mutation);
     const rebuilt =
       pkg === null ||
-      (join && file === TRANSPORT) ||
+      (join && [TRANSPORT, HISTORY_STATE].includes(file)) ||
       (build(pkg) && (pkg === 'licensing' ? build('sync') : true));
     const killed = join ? rebuilt && !joinTestsPass(file) : !rebuilt || !testsPass(file);
     if (killed) caught += 1;
