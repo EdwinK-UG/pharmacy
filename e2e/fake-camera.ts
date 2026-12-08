@@ -3,17 +3,14 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { expect, type Page } from '@playwright/test';
 
-/**
- * Draws `code` as a Code 128 barcode on a canvas and serves it as the camera. (The demo seed's
- * made-up EAN-13 numbers do not pass the EAN check digit, so a real EAN symbol would be rejected by
- * the decoder; Code 128 carries the same digits.) The symbol comes from the same zxing-wasm package
- * the app decodes with.
- */
-export async function installFakeCamera(page: Page, code: string): Promise<void> {
+async function createBarcode(code: string, scale: number) {
   const require = createRequire(new URL('../apps/web/package.json', import.meta.url));
   type Writer = {
     prepareZXingModule: (options: { overrides: { wasmBinary: Uint8Array } }) => void;
-    writeBarcode: (text: string, options: object) => Promise<{ svg: string; error: string }>;
+    writeBarcode: (
+      text: string,
+      options: object,
+    ) => Promise<{ svg: string; image: Blob | null; error: string }>;
   };
   const mod = (await import(
     pathToFileURL(require.resolve('zxing-wasm/writer')).href
@@ -25,8 +22,22 @@ export async function installFakeCamera(page: Page, code: string): Promise<void>
   // Generate the test barcode from the installed package, even when the test runner is offline.
   const wasmBinary = readFileSync(require.resolve('zxing-wasm/writer/zxing_writer.wasm'));
   prepareZXingModule({ overrides: { wasmBinary } });
-  const symbol = await writeBarcode(code, { format: 'Code128', withQuietZones: true });
+  // Code 128 carries the demo seed's made-up numbers without requiring an EAN-13 check digit.
+  const symbol = await writeBarcode(code, { format: 'Code128', withQuietZones: true, scale });
   expect(symbol.error).toBe('');
+  return symbol;
+}
+
+/** A synthetic barcode PNG for tests that select a saved image. */
+export async function barcodePhoto(code: string): Promise<Buffer> {
+  const { image } = await createBarcode(code, 3);
+  if (!image) throw new Error('zxing-wasm did not produce a barcode PNG');
+  return Buffer.from(await image.arrayBuffer());
+}
+
+/** Draws a synthetic barcode on a canvas and serves it as the camera. */
+export async function installFakeCamera(page: Page, code: string): Promise<void> {
+  const symbol = await createBarcode(code, 1);
   const svg = `data:image/svg+xml;base64,${Buffer.from(symbol.svg).toString('base64')}`;
   await page.addInitScript((src) => {
     const canvas = document.createElement('canvas');
