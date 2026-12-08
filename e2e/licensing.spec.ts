@@ -250,6 +250,7 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(panel.getByTestId('licence-id')).toHaveText(licence.licenceId);
     await expect(panel).toContainText('Accepted');
 
+    await page.getByTestId('nav-retail-pos').click();
     await seedPos(page);
     await sellOnePanadol(page);
     await expect(page.getByTestId('pos-status-banner')).toContainText('completed');
