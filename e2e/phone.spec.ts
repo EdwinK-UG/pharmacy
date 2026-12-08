@@ -95,8 +95,13 @@ test('phone: a sale with a scanned barcode, sticky Pay, tender as a bottom sheet
   await shot(page, `${testInfo.project.name}-sell-empty`);
 
   // scan with the camera: the line lands in the cart
-  await page.getByTestId('scan-camera-btn').click();
+  await expect(page.getByTestId('pos-scan-options')).toHaveCount(0);
+  await expect(page.getByTestId('pos-phone-link')).toHaveCount(0);
+  const scanner = page.getByRole('button', { name: 'Scan with camera', exact: true });
+  await expect(scanner).toHaveText('Scan with camera');
+  await scanner.click();
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500', { timeout: 15_000 });
+  await expect(scanner).toBeFocused();
 
   // search and cart are stacked: the cart sits below the search field
   const search = await page.getByTestId('pos-search-input').boundingBox();
@@ -128,12 +133,15 @@ test('phone: a sale with a scanned barcode, sticky Pay, tender as a bottom sheet
   await pay.click();
   const dialog = page.getByRole('dialog', { name: 'Tender Payment' });
   await expect(dialog).toBeVisible();
-  const box = await dialog.boundingBox();
-  expect(box).not.toBeNull();
-  if (box) {
-    expect(Math.round(box.y + box.height)).toBe(vh);
-    expect(box.x).toBeLessThanOrEqual(1);
-  }
+  // The sheet becomes visible while it is still moving into place.
+  await expect(async () => {
+    const box = await dialog.boundingBox();
+    expect(box).not.toBeNull();
+    if (box) {
+      expect(Math.round(box.y + box.height)).toBe(vh);
+      expect(box.x).toBeLessThanOrEqual(1);
+    }
+  }).toPass({ timeout: 2_000 });
   await expectTouchTargets(page, '[role="dialog"]');
   // Tab stays inside the sheet, forwards and backwards
   for (let i = 0; i < 40; i++) await page.keyboard.press('Tab');

@@ -66,9 +66,9 @@ import { NotInYourProducts } from './NotInYourProducts.js';
 import { DirectPrintSetup } from '../print/DirectPrintSetup.js';
 import { PrinterModelSetup } from '../print/PrinterModelSetup.js';
 import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill } from '../ui/components.js';
-import { CameraScanButton } from '../ui/CameraScanner.js';
 import { phoneHub } from '../phone-link/hub.js';
-import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
+import { isTauriRuntime } from '../pwa.js';
+import { SellScanControl } from './SellScanControl.js';
 import { Icon } from '../ui/Icon.js';
 import { useMedia } from '../ui/use-media.js';
 import { SellPatientBar } from '../patients/SellPatientBar.js';
@@ -184,6 +184,8 @@ export function RetailPos({
 }: RetailPosProps) {
   const tenant = useTenantIdentity();
   const phone = useMedia('(max-width: 639px)');
+  // A narrow computer window still has the desktop scan controls.
+  const isPhone = !isTauriRuntime() && /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent);
   // Phone: the cart line whose options (unit, discount, dose) are open. Desktop shows them always.
   const [openLineKey, setOpenLineKey] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -578,6 +580,7 @@ export function RetailPos({
         replaceKeys?: string[];
         /** A request that already carries a no-stock line keeps that approval when it shrinks. */
         keepNegativeApproval?: boolean;
+        focusSearch?: boolean;
       },
     ): void {
       if (cartChanging.current) {
@@ -624,7 +627,7 @@ export function RetailPos({
         updateCart((prev) => replaceGroups(prev, replaceKeys, newLines));
         if (replaceKeys.length === 0) {
           setQuery('');
-          searchInputRef.current?.focus();
+          if (options?.focusSearch !== false) searchInputRef.current?.focus();
         }
       };
 
@@ -691,16 +694,17 @@ export function RetailPos({
   );
 
   const handleBarcodeOrGs1Scan = useCallback(
-    function handleScan(raw: string): void {
+    function handleScan(raw: string, focusSearch = true): void {
       if (cartChanging.current) {
         setRescanRequired(true);
         return;
       }
       if (!catalogue.isCurrent(catalogVersion)) {
-        afterCatalogueRefresh(() => handleScan(raw));
+        afterCatalogueRefresh(() => handleScan(raw, focusSearch));
         return;
       }
       const { barcodeToProductId, discontinuedBarcodes, productsById } = catalogue.snapshot();
+      const cartOptions = focusSearch ? undefined : { focusSearch: false };
       setSafetyAlert(null);
       setUnknownBatch(null);
       try {
@@ -768,7 +772,7 @@ export function RetailPos({
           // Only override FEFO when the scanned batch actually has local stock > 0
           const usableOverrideId =
             matchedBatch && (matchedBatch.qtyBase as number) > 0 ? matchedBatch.id : undefined;
-          addProductToCart(prodId, 1, usableOverrideId);
+          addProductToCart(prodId, 1, usableOverrideId, cartOptions);
           return;
         }
 
@@ -789,7 +793,7 @@ export function RetailPos({
           );
           return;
         }
-        addProductToCart(prodId, 1);
+        addProductToCart(prodId, 1, undefined, cartOptions);
       } catch (err) {
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
@@ -2123,28 +2127,32 @@ export function RetailPos({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
-                placeholder={phone ? 'Scan or type a name…' : 'USB scanner or product name…'}
-                title="Scan with a USB or Bluetooth barcode scanner in keyboard mode."
+                placeholder={isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'}
+                title={
+                  isPhone
+                    ? undefined
+                    : 'Scan with a USB or Bluetooth barcode scanner in keyboard mode.'
+                }
                 aria-describedby="pos-scan-hint"
                 autoComplete="off"
               />
             </div>
-            <CameraScanButton
-              shortLabel="This camera"
-              iconOnlyOnPhone
+            <SellScanControl
+              isPhone={isPhone}
               onDetected={(text) => {
                 setSafetyAlert(null);
-                handleBarcodeOrGs1Scan(text);
+                handleBarcodeOrGs1Scan(text, !isPhone);
                 // The field keeps the focus after a scan, so the next scan or key goes straight
                 // into it (after the scanner closes). Not on a phone: that would raise the keyboard.
-                if (!phone) window.setTimeout(() => searchInputRef.current?.focus(), 0);
+                if (!isPhone) window.setTimeout(() => searchInputRef.current?.focus(), 0);
               }}
             />
-            <PhoneLinkButton testId="pos-phone-link" shortLabel="Other phone" />
           </div>
           <p id="pos-scan-hint" className="sr-only">
-            Scan a pack with a USB or Bluetooth barcode scanner in keyboard mode. You can also type
-            &ldquo;3*amox&rdquo; to add 3.
+            {isPhone
+              ? 'Use the camera to scan a barcode.'
+              : 'Scan a pack with a USB or Bluetooth barcode scanner in keyboard mode.'}{' '}
+            You can also type &ldquo;3*amox&rdquo; to add 3.
           </p>
 
           <ul data-testid="pos-search-results" className="mt-3 space-y-1 empty:hidden">
