@@ -88,6 +88,8 @@ export interface SyncEngineOptions {
   now?: () => number;
   /** After each pull page: what the round received and added so far (a joining device's progress). */
   onProgress?: (p: { pulled: number; inserted: number }) => void;
+  /** After a pull commits changes to the projections, before any further relay requests. */
+  onProjectionsCommitted?: () => void;
   /**
    * `defer` (default): a needed projection replay is left due for an idle moment
    * (`CommandBus.replayIfDue`), never run in the middle of a sale. `now`: replay during the pull.
@@ -143,6 +145,7 @@ export class SyncEngine {
   private readonly pushBatch: number;
   private readonly now: () => number;
   private readonly onProgress: SyncEngineOptions['onProgress'];
+  private readonly onProjectionsCommitted: SyncEngineOptions['onProjectionsCommitted'];
   private readonly replay: 'now' | 'defer';
   private readonly discardOnReset: boolean;
   private readonly roundTimeoutMs: number | undefined;
@@ -171,6 +174,7 @@ export class SyncEngine {
     this.pushBatch = options.pushBatch ?? 500;
     this.now = options.now ?? Date.now;
     this.onProgress = options.onProgress;
+    this.onProjectionsCommitted = options.onProjectionsCommitted;
     this.replay = options.replay ?? 'defer';
     this.discardOnReset = options.discardCheckpointOnReset ?? true;
     this.roundTimeoutMs = options.roundTimeoutMs;
@@ -510,6 +514,7 @@ export class SyncEngine {
                   },
                 }),
           });
+          if (res.inserted > 0 && !res.replayDue) this.onProjectionsCommitted?.();
           report.inserted += res.inserted;
           if (res.replayDue) report.replayDue = true;
           if (ownSeen > 0) await this.raisePushed(ownSeen);

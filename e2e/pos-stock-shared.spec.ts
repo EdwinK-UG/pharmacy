@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { openApp, openShiftOnPos } from './auth-helpers.js';
 
 /**
@@ -211,4 +211,131 @@ test('the first scan after a receiving price change waits for the updated Sell c
   await expect(results).toContainText('UGX 3,800');
   await search.press('Enter');
   await expect(cart).toHaveText('UGX 3,800');
+});
+
+async function scanBarcode(page: Page, code: string): Promise<void> {
+  await page.evaluate((barcode) => {
+    for (const key of [...barcode, 'Enter']) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    }
+  }, code);
+}
+
+test('a pending scan keeps checkout and parking on the same cart and leaves a rescan reminder', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const controls = window as Window & {
+      holdPosBuild?: boolean;
+      releasePosBuild?: () => void;
+    };
+    Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, {
+      apply(post, worker: Worker, args: [{ kind?: string }, ...unknown[]]) {
+        if (controls.holdPosBuild && args[0]?.kind === 'build') {
+          controls.releasePosBuild = () => {
+            controls.holdPosBuild = false;
+            Reflect.apply(post, worker, args);
+          };
+          return;
+        }
+        return Reflect.apply(post, worker, args);
+      },
+    });
+  });
+  await openApp(page);
+  await page.evaluate(async () => {
+    const win = window as Window & { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
+    await win.__DAWA_TEST_SEED_POS__?.();
+  });
+  await openShiftOnPos(page);
+  const search = page.getByTestId('pos-search-input');
+  await search.fill('pcm');
+  await expect(page.getByTestId('pos-search-results')).toContainText('Panadol');
+  const barcode = '6161100123456';
+  const cart = page.getByTestId('cart-total');
+  await scanBarcode(page, barcode);
+  await expect(cart).toHaveText('UGX 2,500');
+
+  await page.evaluate(() => {
+    (window as Window & { holdPosBuild?: boolean }).holdPosBuild = true;
+  });
+  await page.keyboard.press('Alt+n');
+  await page.getByTestId('qa-brand').fill('Fictitious Refresh Syrup');
+  await page.getByTestId('qa-generic').selectOption('gen-paracetamol');
+  await page.getByTestId('qa-strength').fill('125');
+  await page.getByTestId('qa-form').selectOption('syrup');
+  await page.getByTestId('qa-price').fill('2500');
+  await page.getByTestId('qa-submit').click();
+  await expect(page.getByTestId('qa-submit')).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate(() => !!(window as Window & { releasePosBuild?: () => void }).releasePosBuild),
+    )
+    .toBe(true);
+
+  await scanBarcode(page, barcode);
+  await scanBarcode(page, barcode);
+  const reminder = page.getByTestId('pos-rescan-reminder');
+  await expect(reminder).toBeVisible();
+  for (const key of ['F9', 'F4']) {
+    await page.keyboard.press(key);
+    await expect(page.getByTestId('pos-status-banner')).toContainText('An item is waiting');
+    await expect(cart).toHaveText('UGX 2,500');
+  }
+  await page.evaluate(() => {
+    (window as Window & { releasePosBuild?: () => void }).releasePosBuild?.();
+  });
+  await expect(cart).toHaveText('UGX 5,000');
+  await expect(reminder).toBeVisible();
+  await scanBarcode(page, barcode);
+  await expect(cart).toHaveText('UGX 7,500');
+  await reminder.getByRole('button', { name: 'Dismiss rescan reminder' }).click();
+  await expect(reminder).toHaveCount(0);
+
+  await page.keyboard.press('F4');
+  await expect(page.getByTestId('pos-status-banner')).toContainText('Parked cart:');
+  await expect(cart).toHaveText('UGX 0');
+  await page.getByRole('button', { name: /Customer #1/ }).click();
+  await expect(cart).toHaveText('UGX 7,500');
+  await page.keyboard.press('F9');
+  await expect(page.getByTestId('pos-status-banner')).toContainText('completed (UGX 7,500)');
+  await expect(cart).toHaveText('UGX 0');
+});
+
+test('Sell can retry after the search worker script fails to load', async ({ page }) => {
+  await page.addInitScript(() => {
+    const controls = window as Window & { interruptPosWorker?: boolean; posWorkers?: number };
+    controls.interruptPosWorker = true;
+    controls.posWorkers = 0;
+    window.Worker = new Proxy(window.Worker, {
+      construct(WorkerClass, args: ConstructorParameters<typeof Worker>) {
+        if (String(args[0]).includes('pos-search.worker')) {
+          controls.posWorkers = (controls.posWorkers ?? 0) + 1;
+          if (controls.interruptPosWorker) {
+            return new WorkerClass('/missing-test-search-worker.js', { type: 'module' });
+          }
+        }
+        return new WorkerClass(...args);
+      },
+    });
+  });
+  await openApp(page);
+  await page.evaluate(async () => {
+    const win = window as Window & { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
+    await win.__DAWA_TEST_SEED_POS__?.();
+  });
+  await scanBarcode(page, '6161100123456');
+  await expect(page.getByTestId('pos-safety-alert')).toContainText('Scan or search again');
+  await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');
+  const failedAttempts = await page.evaluate(() => {
+    const controls = window as Window & { interruptPosWorker?: boolean; posWorkers?: number };
+    controls.interruptPosWorker = false;
+    return controls.posWorkers ?? 0;
+  });
+  expect(failedAttempts).toBeGreaterThan(0);
+  await scanBarcode(page, '6161100123456');
+  await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
+  expect(
+    await page.evaluate(() => (window as Window & { posWorkers?: number }).posWorkers),
+  ).toBeGreaterThan(failedAttempts);
 });

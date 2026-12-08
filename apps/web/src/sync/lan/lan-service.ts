@@ -506,6 +506,7 @@ export class LanSyncService {
     this.engine = new SyncEngine(ctx.db, ctx.bus, ctx.deviceId, lanOpRelay(transport), {
       // Keep the projection checkpoint on a new hub epoch; stop a round at 60 s (§3).
       ...LAN_ENGINE_OPTIONS,
+      onProjectionsCommitted: ctx.onRemoteChanges,
     });
     if (ctx.manual) return;
     const timer = setInterval(() => {
@@ -699,7 +700,6 @@ export class LanSyncService {
     try {
       const report = await this.engine.syncOnce();
       if (this.stopped) return;
-      if (report.inserted > 0) this.ctx.onRemoteChanges();
       if (report.blocked) {
         // Said under the LAN status only: the cloud's status and its blocks are untouched.
         this.publish(

@@ -34,7 +34,15 @@ import {
   type WarningCode,
 } from '@dawa/print';
 import type { SearchHit } from '@dawa/search';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { batchNosEqual } from '@dawa/ingest';
 import { getAppLedger } from '../db/client.js';
 import { isWholesaleDraftId } from '../db/draft-ids.js';
@@ -238,6 +246,9 @@ export function RetailPos({
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   const catalogueActionPending = useRef(false);
+  const cartChanging = useRef(false);
+  const cartGeneration = useRef(0);
+  const [rescanRequired, setRescanRequired] = useState(false);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -246,36 +257,51 @@ export function RetailPos({
     };
   }, []);
   const afterCatalogueRefresh = useCallback(
-    (action: () => void) => {
-      if (catalogueActionPending.current) {
-        setSafetyAlert(
-          'Catalogue is updating. Scan or select any additional items again when ready.',
-        );
+    (action: () => void | Promise<void>) => {
+      if (catalogueActionPending.current || cartChanging.current) {
+        setRescanRequired(true);
         return;
       }
       const user = getCurrentUser();
       if (!user) return;
+      const generation = cartGeneration.current;
       catalogueActionPending.current = true;
       setStatusBanner('Updating the catalogue…');
-      void catalogue.ensureCurrent(catalogVersion).then(
-        () => {
-          catalogueActionPending.current = false;
-          if (mounted.current && getCurrentUser() === user) {
+      void (async () => {
+        try {
+          do {
+            await catalogue.ensureCurrent(catalogVersion);
+          } while (!catalogue.isCurrent(catalogVersion));
+          if (
+            mounted.current &&
+            getCurrentUser() === user &&
+            cartGeneration.current === generation
+          ) {
             setStatusBanner(null);
-            action();
+            await action();
           }
-        },
-        () => {
-          catalogueActionPending.current = false;
+        } catch {
           if (mounted.current && getCurrentUser() === user) {
             setStatusBanner(null);
             setSafetyAlert('Could not update the catalogue. Scan or search again.');
           }
-        },
-      );
+        } finally {
+          catalogueActionPending.current = false;
+        }
+      })();
     },
     [catalogue, catalogVersion],
   );
+
+  const canChangeCart = useCallback(() => {
+    if (catalogueActionPending.current) {
+      setStatusBanner(
+        'An item is waiting for the catalogue. Wait for it before paying, parking, or switching carts.',
+      );
+      return false;
+    }
+    return !cartChanging.current;
+  }, []);
 
   // Print jobs of the last sale (receipt and, with a label printer, its labels), kept live.
   const [lastSaleJobs, setLastSaleJobs] = useState<{
@@ -503,7 +529,7 @@ export function RetailPos({
 
   // The cart as it is right now, for async work that must not act on a copy taken earlier.
   const cartRef = useRef(cart);
-  useEffect(() => {
+  useLayoutEffect(() => {
     cartRef.current = cart;
   }, [cart]);
 
@@ -553,6 +579,10 @@ export function RetailPos({
         keepNegativeApproval?: boolean;
       },
     ): void {
+      if (cartChanging.current) {
+        setRescanRequired(true);
+        return;
+      }
       if (!catalogue.isCurrent(catalogVersion)) {
         afterCatalogueRefresh(() => addProduct(productId, qty, overrideBatchId, options));
         return;
@@ -577,13 +607,19 @@ export function RetailPos({
         };
 
       const replaceKeys = options?.replaceKeys ?? [];
-      const replaced = cart.filter((l) => replaceKeys.includes(lineGroupKey(l)));
-      const existingAllocations = cart
+      const currentCart = cartRef.current;
+      const generation = cartGeneration.current;
+      const replaced = currentCart.filter((l) => replaceKeys.includes(lineGroupKey(l)));
+      const existingAllocations = currentCart
         .filter((l) => l.productId === productId && !replaceKeys.includes(lineGroupKey(l)))
         .map((l) => ({ batchId: l.batchId, qtyBase: l.qty * l.unitBaseQty }));
       const todayIso = toKampalaIsoDate(Date.now());
 
       const applyLines = (newLines: CartLine[]) => {
+        if (cartChanging.current || generation !== cartGeneration.current) {
+          setRescanRequired(true);
+          return;
+        }
         updateCart((prev) => replaceGroups(prev, replaceKeys, newLines));
         if (replaceKeys.length === 0) {
           setQuery('');
@@ -650,11 +686,15 @@ export function RetailPos({
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
-    [cart, catalogue, catalogVersion, afterCatalogueRefresh, updateCart, askApproval],
+    [catalogue, catalogVersion, afterCatalogueRefresh, updateCart, askApproval],
   );
 
   const handleBarcodeOrGs1Scan = useCallback(
     function handleScan(raw: string): void {
+      if (cartChanging.current) {
+        setRescanRequired(true);
+        return;
+      }
       if (!catalogue.isCurrent(catalogVersion)) {
         afterCatalogueRefresh(() => handleScan(raw));
         return;
@@ -801,6 +841,7 @@ export function RetailPos({
 
   /** Every sale lands in a shift's Z-report (final review A, item 6): no shift, no payment. */
   const ensureShiftOpen = useCallback((): boolean => {
+    if (!canChangeCart()) return false;
     if (activeShiftId) return true;
     setTenderOpen(false);
     if (!viewReady) {
@@ -815,7 +856,7 @@ export function RetailPos({
     setSafetyAlert('Open a shift before taking payment, so the sale is counted in a Z-report.');
     setShiftModalOpen(true);
     return false;
-  }, [activeShiftId, viewReady, viewError]);
+  }, [activeShiftId, canChangeCart, viewReady, viewError]);
 
   const completeSale = useCallback(
     async (explicitPayments?: TenderPaymentLine[]) => {
@@ -845,6 +886,8 @@ export function RetailPos({
         return;
       }
 
+      cartChanging.current = true;
+      cartGeneration.current += 1;
       setSubmittingSale(true);
       setSafetyAlert(null);
       setTenderError(null);
@@ -1077,6 +1120,7 @@ export function RetailPos({
             .catch(() => undefined);
         }
       } finally {
+        cartChanging.current = false;
         setSubmittingSale(false);
       }
     },
@@ -1108,49 +1152,62 @@ export function RetailPos({
   );
 
   const parkCurrentCart = useCallback(async () => {
-    if (cart.length === 0) return;
-    const { db, deviceId } = await getAppLedger();
-    const id = `park-${generateUlid()}`;
-    const seq = parkSeqRef.current++;
-    const label = `Customer #${String(seq)} (${String(cart.length)} items)`;
-    await db
-      .insertInto('parked_carts')
-      .values({
-        id,
-        label,
-        branch_id: 'br-main',
-        device_id: deviceId,
-        payload_json: JSON.stringify(cart),
-        updated_at: new Date().toISOString(),
-      })
-      .execute();
-    setCart([]);
-    await persistActiveDraft([]);
-    await loadPosView();
-    setStatusBanner(`Parked cart: ${label}`);
-    searchInputRef.current?.focus();
-  }, [cart, persistActiveDraft, loadPosView]);
+    if (!canChangeCart() || cart.length === 0) return;
+    cartChanging.current = true;
+    cartGeneration.current += 1;
+    try {
+      const { db, deviceId } = await getAppLedger();
+      const id = `park-${generateUlid()}`;
+      const seq = parkSeqRef.current++;
+      const label = `Customer #${String(seq)} (${String(cart.length)} items)`;
+      await db
+        .insertInto('parked_carts')
+        .values({
+          id,
+          label,
+          branch_id: 'br-main',
+          device_id: deviceId,
+          payload_json: JSON.stringify(cart),
+          updated_at: new Date().toISOString(),
+        })
+        .execute();
+      setCart([]);
+      await persistActiveDraft([]);
+      await loadPosView();
+      setStatusBanner(`Parked cart: ${label}`);
+      searchInputRef.current?.focus();
+    } finally {
+      cartChanging.current = false;
+    }
+  }, [canChangeCart, cart, persistActiveDraft, loadPosView]);
 
   const resumeParkedCart = useCallback(
     async (parked: ParkedCartRecord) => {
-      const { db } = await getAppLedger();
-      await db.deleteFrom('parked_carts').where('id', '=', parked.id).execute();
-      const re = reallocateCart(
-        parked.lines,
-        productsById,
-        toKampalaIsoDate(Date.now()),
-        () => `restored-${generateUlid()}`,
-      );
-      updateCart(() => re.cart);
-      if (re.changed) {
-        setStatusBanner(
-          'Stock or prices changed since this cart was parked: its batches were checked again.',
+      if (!canChangeCart()) return;
+      cartChanging.current = true;
+      cartGeneration.current += 1;
+      try {
+        const { db } = await getAppLedger();
+        await db.deleteFrom('parked_carts').where('id', '=', parked.id).execute();
+        const re = reallocateCart(
+          parked.lines,
+          productsById,
+          toKampalaIsoDate(Date.now()),
+          () => `restored-${generateUlid()}`,
         );
+        updateCart(() => re.cart);
+        if (re.changed) {
+          setStatusBanner(
+            'Stock or prices changed since this cart was parked: its batches were checked again.',
+          );
+        }
+        await loadPosView();
+        searchInputRef.current?.focus();
+      } finally {
+        cartChanging.current = false;
       }
-      await loadPosView();
-      searchInputRef.current?.focus();
     },
-    [updateCart, loadPosView, productsById],
+    [canChangeCart, updateCart, loadPosView, productsById],
   );
 
   const cycleLineUnit = useCallback(
@@ -1332,8 +1389,12 @@ export function RetailPos({
   ]);
 
   const submitSearch = async (trimmed: string): Promise<void> => {
+    if (cartChanging.current) {
+      setRescanRequired(true);
+      return;
+    }
     if (!catalogue.isCurrent(catalogVersion)) {
-      afterCatalogueRefresh(() => void submitSearch(trimmed));
+      afterCatalogueRefresh(() => submitSearch(trimmed));
       return;
     }
     const { barcodeToProductId, discontinuedBarcodes } = catalogue.snapshot();
@@ -1356,7 +1417,21 @@ export function RetailPos({
     let idx = selectedHitIdxRef.current;
     // Avoid Enter-vs-worker race: if worker hasn't returned results for cleanQ yet, await it
     if (hitsQueryRef.current !== cleanQ) {
-      activeHits = await catalogue.search(cleanQ, 8);
+      const generation = cartGeneration.current;
+      const user = getCurrentUser();
+      try {
+        activeHits = await catalogue.search(cleanQ, 8);
+      } catch {
+        if (mounted.current && getCurrentUser() === user) {
+          setSafetyAlert('Could not update the catalogue. Scan or search again.');
+        }
+        return;
+      }
+      if (!mounted.current || getCurrentUser() !== user) return;
+      if (cartChanging.current || cartGeneration.current !== generation) {
+        setRescanRequired(true);
+        return;
+      }
       hitsQueryRef.current = cleanQ;
       hitsRef.current = activeHits;
       selectedHitIdxRef.current = 0;
@@ -1404,7 +1479,7 @@ export function RetailPos({
    */
   const addRxItems = async (matches: ConfirmedMatch[], prescriptionId: string) => {
     if (!catalogue.isCurrent(catalogVersion)) {
-      afterCatalogueRefresh(() => void addRxItems(matches, prescriptionId));
+      afterCatalogueRefresh(() => addRxItems(matches, prescriptionId));
       return;
     }
     for (const m of matches) {
@@ -1941,6 +2016,19 @@ export function RetailPos({
       )}
 
       {/* Alerts */}
+      {rescanRequired && (
+        <Banner
+          tone="low"
+          role="alert"
+          data-testid="pos-rescan-reminder"
+          className="!py-3 !text-sm"
+        >
+          An additional item was not added. Scan or select it again, then dismiss this reminder.
+          <Button size="sm" variant="ghost" onClick={() => setRescanRequired(false)}>
+            Dismiss rescan reminder
+          </Button>
+        </Banner>
+      )}
       {safetyAlert && (
         <Banner
           tone="expired"
