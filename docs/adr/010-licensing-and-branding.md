@@ -43,7 +43,9 @@ traceability, white-label brand packs, and rules for what a lapsed or tampered l
    a signed request code `DAWA-REQ-…` → vendor `dawa-licence sign-activation` (checks the device
    signature and seats) → re-signed licence (`DAWA-LIC-…` code or file) → install. The same
    `activateDevice` function will run in the Phase 3 online service.
-6. **Issuer CLI** (`dawa-licence`: keygen, issue, verify, sign-activation, remove-device, renew).
+6. **Issuer CLI** (`dawa-licence`: keygen, issue, verify, sign-activation, remove-device, renew,
+   update-details). `update-details` verifies the current licence with the signing key and re-issues
+   it at the next revision with the requested premises licence number, address or TIN.
    `keygen` refuses to write a secret key inside a git working tree. Secret keys are read from a
    file or `DAWA_LICENCE_SECRET_KEY`; the repository holds none. Tests, E2E and PR installer builds
    use ephemeral keys (Q11). `packages/licensing/testdata/vectors.json` holds only public data (a
