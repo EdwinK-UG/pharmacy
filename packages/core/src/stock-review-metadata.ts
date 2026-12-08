@@ -10,11 +10,17 @@ export const StockCountSchema = z.object({
   note: z.string().max(300).nullable(),
   review: z.boolean(),
   approvedByActor: z.boolean().optional(),
+  reviewBatchIds: z.array(z.string().min(1)).min(2).optional(),
 });
 
 export type StockCount = z.infer<typeof StockCountSchema>;
 export const StockSeenSchema = z.record(z.string(), z.number().int().safe().positive());
 export type StockSeen = z.infer<typeof StockSeenSchema>;
+
+/** Identity shared by tills that counted the same product lot independently. */
+export function physicalBatchKey(productId: string, batchNo: string, expiryDate: string): string {
+  return JSON.stringify([productId, batchNo.trim().toLowerCase(), expiryDate]);
+}
 
 export const STOCK_REVIEW_PREFIX = 'stock-review:';
 

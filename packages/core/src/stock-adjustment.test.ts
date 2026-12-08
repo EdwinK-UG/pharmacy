@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { listAuditEntries } from './audit.js';
-import { buildUserCreatedPayload } from './auth.js';
+import { AuthService, buildUserCreatedPayload } from './auth.js';
+import { AttemptLimiter, MemoryAttemptStore } from './attempt-limiter.js';
 import {
   addProduct,
   receiveBatch,
@@ -9,7 +10,7 @@ import {
   type TestHarness,
 } from './test-harness.js';
 import type { Role } from './permissions.js';
-import type { StockAdjustment } from './stock-adjustment.js';
+import { STOCK_ADJUSTMENT_APPROVAL_ROLES, type StockAdjustment } from './stock-adjustment.js';
 
 let h: TestHarness;
 const owner = 'owner-fixture';
@@ -140,6 +141,45 @@ describe('counted stock adjustments', () => {
     ]);
     expect(await qty()).toBe(7);
     expect(await qty('batch-b')).toBe(13);
+  });
+
+  it('rechecks stock adjustment access on the picker, PIN and command after revocation', async () => {
+    const auth = new AuthService(h.db, new AttemptLimiter(new MemoryAttemptStore()));
+    const roles = STOCK_ADJUSTMENT_APPROVAL_ROLES;
+    const approving = () => auth.listApprovers('stock.adjust', clerk, roles);
+    const verify = () => auth.approve(manager, '1248', 'stock.adjust', clerk, roles);
+    expect((await approving()).map((user) => user.id)).toEqual([manager, owner]);
+    const verified = await verify();
+    expect(verified).toMatchObject({ ok: true, user: { id: manager } });
+
+    const setManagerPermissions = (allowed: boolean) =>
+      h.bus.dispatch(
+        {
+          type: 'role.permissions_set',
+          payload: {
+            role: 'pharmacist',
+            allow: allowed ? ['stock.adjust'] : ['stock.writeoff'],
+            request: allowed ? [] : ['stock.adjust'],
+          },
+        },
+        h.ctx({ actorUserId: owner }),
+      );
+    const highCost = { batches: [line(4)] };
+    await setManagerPermissions(false);
+    expect((await approving()).map((user) => user.id)).toEqual([owner]);
+    expect(await verify()).toEqual({ ok: false, reason: 'cannot_approve' });
+    await expect(adjust(highCost, clerk, manager)).rejects.toMatchObject({
+      code: 'approval_required',
+    });
+    expect(await qty()).toBe(10);
+
+    await setManagerPermissions(true);
+    expect((await approving()).map((user) => user.id)).toEqual([manager, owner]);
+    expect(await verify()).toMatchObject({ ok: true, user: { id: manager } });
+    await expect(adjust(highCost, clerk, manager)).resolves.toMatchObject([
+      { approverUserId: manager, schemaVersion: 1 },
+    ]);
+    expect(await qty()).toBe(4);
   });
 
   it('allows exactly UGX 50,000 but requires approval to empty a batch at that cost', async () => {

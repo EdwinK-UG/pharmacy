@@ -41,10 +41,10 @@ export function ApprovalPrompt({
   onCancel: () => void;
   onApproved: (o: ApprovalOutcome) => void;
 }) {
-  const { user, can, service } = useAuth();
-  const selfHolds = request.roles
-    ? user !== null && request.roles.includes(user.role)
-    : can(request.permission);
+  const { user, can, service, roleTable } = useAuth();
+  const selfHolds =
+    can(request.permission) &&
+    (!request.roles || (user !== null && request.roles.includes(user.role)));
   const [approvers, setApprovers] = useState<SignInUser[]>([]);
   const [approverId, setApproverId] = useState('');
   const [pin, setPin] = useState('');
@@ -58,11 +58,18 @@ export function ApprovalPrompt({
 
   useEffect(() => {
     if (selfHolds) return;
+    let active = true;
     void service.listApprovers(request.permission, user?.id, request.roles).then((list) => {
+      if (!active) return;
       setApprovers(list);
-      setApproverId((cur) => cur || list[0]?.id || '');
+      setApproverId((cur) =>
+        list.some((approver) => approver.id === cur) ? cur : (list[0]?.id ?? ''),
+      );
     });
-  }, [selfHolds, service, request.permission, request.roles, user?.id]);
+    return () => {
+      active = false;
+    };
+  }, [selfHolds, service, roleTable, request.permission, request.roles, user?.id]);
 
   // Focus the first field once the dialog is ready, but never take focus from a field the person
   // is already typing in (the approver list loads a moment after the dialog opens).

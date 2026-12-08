@@ -5,8 +5,8 @@ import type { CommandContext } from './command-bus.js';
 import { toKampalaIsoDate } from './fefo.js';
 import type { LedgerOpPayloadMap, Op } from './ops.js';
 import type { Role } from './permissions.js';
-import { listStockReviews } from './stock-review.js';
-import { STOCK_REVIEW_PREFIX, type StockCount } from './stock-review-metadata.js';
+import { listStockReviews, type StockReview } from './stock-review.js';
+import { physicalBatchKey, STOCK_REVIEW_PREFIX, type StockCount } from './stock-review-metadata.js';
 import { NO_EXPIRY_DATE } from './product-kind.js';
 import { generateUlid } from './ulid.js';
 
@@ -60,6 +60,7 @@ export async function planStockAdjustment(
     throw new Error('Adjust stock on an active product.');
   }
   const productName = product.brand_name;
+  let review: StockReview | undefined;
   if (input.review) {
     const [row] = await listStockReviews(db, input.review.batchId);
     if (
@@ -72,6 +73,7 @@ export async function planStockAdjustment(
     ) {
       throw new Error('Stock review has changed. Reopen it and check the shelf count again.');
     }
+    review = row;
   }
 
   const batches = await db
@@ -92,7 +94,7 @@ export async function planStockAdjustment(
   const byId = new Map(batches.map((batch) => [batch.id, batch]));
   const seen = new Set<string>();
   const numbers = new Set(
-    batches.map((b) => JSON.stringify([b.batch_no.toLowerCase(), b.expiry_date])),
+    batches.map((b) => physicalBatchKey(input.productId, b.batch_no, b.expiry_date)),
   );
   const foundCost = batches.find((b) => b.cost_per_base_unit > 0)?.cost_per_base_unit ?? 0;
   const now = ctx.nowMs ?? Date.now();
@@ -100,6 +102,18 @@ export async function planStockAdjustment(
   const commands: AdjustmentCommand[] = [];
   let valueUgx = 0n;
   let emptiesBatch = false;
+
+  function confirm(stockCount: StockCount) {
+    // A confirmation without a movement uses an existing v1 resolution record.
+    commands.push({
+      type: 'alert.resolved',
+      payload: {
+        dedupeKey: STOCK_REVIEW_PREFIX + stockCount.batchId,
+        resolvedAt: new Date(now).toISOString(),
+        stockCount,
+      },
+    });
+  }
 
   function add(
     batchId: string,
@@ -122,15 +136,10 @@ export async function planStockAdjustment(
       afterQtyBase: after,
       reason,
       note,
-      review: input.review !== undefined,
+      review: review?.batchIds.length === 1,
     };
-    const receivedAt = new Date(now).toISOString();
     if (qtyBase === 0) {
-      // A zero-delta confirmation is a resolution, so legacy tills see no stock movement.
-      commands.push({
-        type: 'alert.resolved',
-        payload: { dedupeKey: STOCK_REVIEW_PREFIX + batchId, resolvedAt: receivedAt, stockCount },
-      });
+      confirm(stockCount);
       return;
     }
 
@@ -146,7 +155,7 @@ export async function planStockAdjustment(
           batchNo,
           expiryDate: foundExpiry,
           costPerBaseUnit: cost,
-          receivedAt,
+          receivedAt: new Date(now).toISOString(),
           qtyBase,
           refType: 'stock_adjustment',
           stockCount,
@@ -167,6 +176,50 @@ export async function planStockAdjustment(
         stockCount,
       },
     });
+  }
+
+  const groupCount = input.batches[0];
+  if (review && review.batchIds.length > 1 && groupCount) {
+    const { expectedQtyBase, countedQtyBase } = groupCount;
+    if (!Number.isSafeInteger(countedQtyBase) || countedQtyBase < 0) {
+      throw new Error('The counted quantity must be a whole number of zero or more.');
+    }
+    if (expectedQtyBase !== review.ledgerQtyBase) {
+      throw new Error('Stock review has changed. Reopen it and check the shelf count again.');
+    }
+
+    const members = review.batchIds.map((id) => {
+      const batch = byId.get(id);
+      if (!batch)
+        throw new Error('Stock review has changed. Reopen it and check the shelf count again.');
+      const blocked = batch.status !== 'available' || batch.expiry_date < today;
+      return { batch, blocked };
+    });
+    // Keep existing blocked units first, so reconciling a duplicate receipt does not release them.
+    members.sort((a, b) => Number(b.blocked) - Number(a.blocked));
+    let remaining = countedQtyBase;
+    const targets = members.map(({ batch }) => {
+      const keep = Math.min(remaining, Math.max(0, batch.qty_base ?? 0));
+      remaining -= keep;
+      return keep;
+    });
+    for (const [index, { batch }] of members.entries()) {
+      const before = batch.qty_base ?? 0;
+      const after = (targets[index] ?? 0) + (index === 0 ? remaining : 0);
+      if (before !== after) add(batch.id, batch.batch_no, before, after, batch.cost_per_base_unit);
+    }
+    confirm({
+      batchId: review.batchId,
+      productName,
+      batchNo: review.batchNo,
+      beforeQtyBase: expectedQtyBase,
+      afterQtyBase: countedQtyBase,
+      reason,
+      note,
+      review: true,
+      reviewBatchIds: review.batchIds,
+    });
+    return { commands, valueUgx, emptiesBatch };
   }
 
   for (const line of input.batches) {
@@ -204,7 +257,7 @@ export async function planStockAdjustment(
       throw new Error('Enter a valid expiry date for stock that has not expired.');
     if (!Number.isSafeInteger(line.countedQtyBase) || line.countedQtyBase <= 0)
       throw new Error('Enter a positive whole quantity for each found batch.');
-    const key = JSON.stringify([batchNo.toLowerCase(), expiry]);
+    const key = physicalBatchKey(input.productId, batchNo, expiry);
     if (numbers.has(key)) throw new Error('That batch already exists. Adjust its existing row.');
     numbers.add(key);
     add(`batch-${generateUlid(now)}`, batchNo, 0, line.countedQtyBase, foundCost, expiry);

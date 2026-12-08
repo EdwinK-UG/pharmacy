@@ -33,7 +33,11 @@ interface FoundLine {
   qty: string;
 }
 
-async function loadCountInfo(productId: string, reviewBatchId?: string): Promise<CountInfo> {
+async function loadCountInfo(
+  productId: string,
+  reviewBatchId?: string,
+  reviewQtyBase?: number,
+): Promise<CountInfo> {
   const { db } = await getAppLedger();
   const product = await db
     .selectFrom('products')
@@ -70,7 +74,7 @@ async function loadCountInfo(productId: string, reviewBatchId?: string): Promise
       id: b.id,
       number: b.batch_no,
       expiry: b.expiry_date,
-      qty: b.qty_base,
+      qty: reviewQtyBase ?? b.qty_base,
       downOnly: !reviewBatchId && (b.status !== 'available' || b.expiry_date < today),
     })),
   };
@@ -300,9 +304,10 @@ export function AdjustStockModal({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const reviewBatchId = review?.batchId;
+  const reviewQtyBase = review?.ledgerQtyBase;
   useEffect(() => {
     let alive = true;
-    void loadCountInfo(productId, reviewBatchId).then(
+    void loadCountInfo(productId, reviewBatchId, reviewQtyBase).then(
       (value) => {
         if (alive) setInfo(value);
       },
@@ -313,7 +318,7 @@ export function AdjustStockModal({
     return () => {
       alive = false;
     };
-  }, [productId, reviewBatchId]);
+  }, [productId, reviewBatchId, reviewQtyBase]);
 
   async function save(input: StockAdjustment) {
     setBusy(true);

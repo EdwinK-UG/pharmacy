@@ -382,7 +382,8 @@ export function ProductsView({
               type="search"
               data-testid="products-search"
               aria-label="Find a product"
-              placeholder={phone ? 'Scan or type a name' : 'Scan a barcode or type a name'}
+              placeholder={phone ? 'Scan or type a name' : 'USB scanner or product name'}
+              title="Click here to scan with a USB or Bluetooth barcode scanner in keyboard mode."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               autoComplete="off"
@@ -390,14 +391,10 @@ export function ProductsView({
           </div>
           <CameraScanButton
             iconOnlyOnPhone
-            shortLabel="Camera"
+            shortLabel="This camera"
             onDetected={(text) => setQuery(barcodeFromScan(text))}
           />
-          <PhoneLinkButton
-            testId="products-phone-link"
-            label="Scan with my phone"
-            shortLabel="Phone"
-          />
+          <PhoneLinkButton testId="products-phone-link" shortLabel="Other phone" />
         </div>
 
         <label className="flex items-center gap-2 text-sm text-fg-2">

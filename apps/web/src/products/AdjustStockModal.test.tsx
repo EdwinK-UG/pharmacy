@@ -45,6 +45,7 @@ it('asks for a fresh count of the review batch, including when the ledger is neg
         productId: 'p-fixture',
         productName: 'Cedar Test Tablets',
         batchId: 'b-fixture',
+        batchIds: ['b-fixture'],
         batchNo: 'B-01',
         observedQtyBase: 4,
         ledgerQtyBase: -2,

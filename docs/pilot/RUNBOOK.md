@@ -500,15 +500,18 @@ cut off.
 
 ## 8. Barcode scanners
 
-USB scanners behave like a keyboard that types very fast and presses Enter. The POS recognises
-them by their speed, so **the cursor need not be in the search box**.
+USB scanners and Bluetooth scanners in keyboard mode behave like a keyboard that types the code
+and presses Enter. On Sell the POS recognises a fast scan even when the search box is unfocused.
+On Products, Receive and Opening count, click the barcode or search box before scanning.
 
 1. Plug in the scanner. Open the POS and scan any box: the line is added at once.
 2. A GS1 DataMatrix code (the square code on many packs) picks the exact **batch** and checks its
    expiry. An expired code is **blocked with a red message**; this block cannot be turned off.
 3. If a scanner adds a prefix or suffix, or types too slowly (some Bluetooth models), tell the
    vendor which model it is.
-4. A photo of a code can be read too: the **Scan Image** button in the POS takes a picture or an image file.
+4. Use **This camera** to scan with the device's camera or read a barcode from a photo. Use **Other
+   phone** to pair a separate phone for scanning. Pairing for scans sends barcodes and photos to
+   this computer. Use **Devices & sync** to set up a device that can see pharmacy records.
 5. A pack with **no barcode** gets an in-store one that the scanner reads like any other (§14.3).
 
 ---
@@ -842,15 +845,16 @@ last known non-zero batch cost, or zero if there is no recorded cost.
 Choose a reason and add a note if you select **Other**. Check the difference on each row and
 the total, then save. The audit shows who made and approved the change and what they counted.
 An adjustment that empties a batch or changes more than UGX 50,000 of stock at cost requires
-the owner or pharmacist-in-charge to approve it. If they are not the person making the adjustment,
-they enter their own PIN. Ordinary adjustments can reduce expired or blocked stock. Reopen the form
+an owner or pharmacist-in-charge with stock adjustment permission to approve it. If they are not
+the person making the adjustment, they enter their own PIN. Ordinary adjustments can reduce expired or blocked stock. Reopen the form
 and check the quantities if stock changes while you are counting.
 
 **Review offline changes.** In **Products → Stock Review**, each affected batch appears once.
 If a till could not tell whether a shelf count included activity on another till, the combined
 ledger balance can temporarily differ from the shelf count or become negative. The till keeps the
-original sale and count records. Check the observed count and activity on the row, count the batch
-again, and choose **Confirm shelf count**. The same approval rule applies to the correction.
+original sale and count records. If two tills found the same product, batch number and expiry
+offline, the row shows the combined ledger balance for both receipts. Check the observed count
+and activity on the row, count the physical batch again, and choose **Confirm shelf count**. The same approval rule applies to the correction.
 The audit records the confirmation even if the ledger quantity was already correct. A later
 offline change that the confirmation could not account for can open the batch for review again.
 

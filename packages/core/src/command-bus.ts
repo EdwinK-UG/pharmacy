@@ -34,6 +34,7 @@ import {
   type LicenceReadout,
 } from './licence-gate.js';
 import { loadSettings } from './settings.js';
+import { roleCan } from './permissions.js';
 import {
   planStockAdjustment,
   STOCK_ADJUSTMENT_APPROVAL_ROLES,
@@ -135,6 +136,8 @@ export class CommandBus {
   private seeded = false;
   /** Highest PHYSICAL clock reading this device wrote an op at (not raised by other devices). */
   private physicalHighMs = 0;
+  private accessVersion = 0;
+  private readonly accessListeners = new Set<() => void>();
 
   constructor(
     private readonly db: Kysely<LedgerDatabase>,
@@ -155,6 +158,25 @@ export class CommandBus {
   async readLicence(nowMs: number = Date.now()): Promise<LicenceReadout | null> {
     if (this.licence === 'unenforced') return null;
     return readLicence(this.db, this.licence, this.deviceId, nowMs);
+  }
+
+  /** Observes committed changes that may affect a signed-in user's access to local data. */
+  subscribeAccessChanges = (listener: () => void): (() => void) => {
+    this.accessListeners.add(listener);
+    return () => this.accessListeners.delete(listener);
+  };
+
+  getAccessVersion = (): number => this.accessVersion;
+
+  private notifyAccessChanged(): void {
+    this.accessVersion += 1;
+    for (const listener of this.accessListeners) {
+      try {
+        listener();
+      } catch {
+        // A view callback cannot turn a committed write into a reported failure.
+      }
+    }
   }
 
   /**
@@ -244,7 +266,11 @@ export class CommandBus {
     ) {
       throw new Error('Use Adjust stock to record a counted quantity.');
     }
-    return this.dispatchCommand(cmd, ctx, within);
+    const write = this.dispatchCommand(cmd, ctx, within);
+    if (!mayChangeAccess(cmd.type)) return write;
+    const op = await write;
+    if (changesAccess(op)) this.notifyAccessChanged();
+    return op;
   }
 
   /** Re-seeds an empty ledger once. An interruption before commit leaves it empty. */
@@ -875,13 +901,15 @@ export class CommandBus {
    * run it at an idle moment (no open cart). Returns true when it replayed.
    */
   async replayIfDue(onProgress?: (done: number, total: number) => void): Promise<boolean> {
-    return this.db.transaction().execute(async (trx) => {
+    const replayed = await this.db.transaction().execute(async (trx) => {
       if (!(await isReplayDue(trx))) return false;
       const pendingRestore = await readPendingRestoreRows(trx);
       await replayProjections(trx, { fromCheckpoint: true, ...(onProgress ? { onProgress } : {}) });
       if (pendingRestore) await writePendingRestoreRows(trx, pendingRestore);
       return true;
     });
+    if (replayed) this.notifyAccessChanged();
+    return replayed;
   }
 
   /**
@@ -916,7 +944,8 @@ export class CommandBus {
       }
     }
 
-    return this.db.transaction().execute(async (trx) => {
+    let accessChanged = false;
+    const result = await this.db.transaction().execute(async (trx) => {
       if (!this.seeded) {
         await this.seedClockFromDb(trx);
       }
@@ -1099,9 +1128,22 @@ export class CommandBus {
           .execute();
       }
       if (options.afterApply) await options.afterApply(trx);
+      accessChanged = replay || (!deferReplay && newOps.some(changesAccess));
       return { inserted, replayed: replay, late: lateOps.length, replayDue: deferReplay };
     });
+    if (accessChanged) this.notifyAccessChanged();
+    return result;
   }
+}
+
+function mayChangeAccess(type: LedgerOpType): boolean {
+  return type === 'user.created' || type === 'user.updated' || type === 'role.permissions_set';
+}
+
+function changesAccess(op: Op): boolean {
+  if (op.type !== 'user.updated') return mayChangeAccess(op.type);
+  const { fields } = op.payload as LedgerOpPayloadMap['user.updated'];
+  return fields.role !== undefined || fields.active !== undefined;
 }
 
 type ErasePayload = LedgerOpPayloadMap['patient.erased'];
@@ -1315,12 +1357,17 @@ async function lateOpsCommute(
 /** `sync_local` key: projections must be replayed to show ops already stored (ADR-025 §3). */
 function requireStockAdjustmentApproval(auth: AuthorizationResult): void {
   const approver = auth.approver ?? auth.actor;
-  if (auth.bootstrap || (approver && STOCK_ADJUSTMENT_APPROVAL_ROLES.includes(approver.role))) {
+  if (
+    auth.bootstrap ||
+    (approver &&
+      STOCK_ADJUSTMENT_APPROVAL_ROLES.includes(approver.role) &&
+      roleCan(auth.table, approver.role, 'stock.adjust'))
+  ) {
     return;
   }
   throw new PermissionDeniedError(
     'approval_required',
-    'An owner or pharmacist-in-charge must approve a count change over UGX 50,000 at cost or one that empties a batch.',
+    'An owner or pharmacist-in-charge with stock adjustment access must approve a count change over UGX 50,000 at cost or one that empties a batch.',
     'stock.adjust',
     'stock.adjust',
     STOCK_ADJUSTMENT_APPROVAL_ROLES,

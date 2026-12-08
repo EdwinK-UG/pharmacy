@@ -90,6 +90,7 @@ interface Item {
   data: string;
 }
 interface Session {
+  expiresAt: number;
   pcHash: string;
   joinHash: string;
   hello: string | null;
@@ -103,6 +104,8 @@ interface Session {
 
 class MockRelay {
   sessions = new Map<string, Session>();
+  expiresAt: number | null = null;
+  failDisconnect = false;
   created: { body: string; proof: string | undefined } | null = null;
   /** Every request body the relay was sent, as text, to check it never sees plain content. */
   seenBodies: Buffer[] = [];
@@ -140,7 +143,9 @@ class MockRelay {
         pcTokenHash: string;
         hello: string | null;
       };
+      const expiresAt = this.expiresAt ?? Date.now() + 12 * 3600_000;
       this.sessions.set(b.sessionId, {
+        expiresAt,
         pcHash: b.pcTokenHash,
         joinHash: b.joinHash,
         hello: b.hello,
@@ -151,7 +156,7 @@ class MockRelay {
         sockets: [],
         seq: 0,
       });
-      return this.json(route, 200, { expiresAt: Date.now() + 12 * 3600_000 });
+      return this.json(route, 200, { expiresAt });
     }
     const [, , , id, op] = url.pathname.split('/');
     const s = this.sessions.get(id ?? '');
@@ -173,13 +178,16 @@ class MockRelay {
         for (const w of s.sockets)
           w.send(JSON.stringify({ op: 'phones', phones: s.phones.length }));
       }
-      return this.json(route, 200, { phone: s.phones.indexOf(tokenHash) + 1 });
+      return this.json(route, 200, {
+        phone: s.phones.indexOf(tokenHash) + 1,
+        expiresAt: s.expiresAt,
+      });
     }
     if (op === 'status') {
       if (!phone) return this.json(route, 401, { error: { code: 'unauthorized', message: 'no' } });
       return this.json(route, 200, {
         state: 'active',
-        expiresAt: Date.now() + 3600_000,
+        expiresAt: s.expiresAt,
         acked: [...(s.acked.get(phone) ?? [])],
         hello: s.hello,
       });
@@ -210,6 +218,7 @@ class MockRelay {
       return this.json(route, 200, { removed: 1 });
     }
     if (op === 'disconnect' && isPc) {
+      if (this.failDisconnect) return this.json(route, 503, { error: { code: 'server' } });
       s.gone = true;
       s.items = [];
       for (const w of s.sockets) {
@@ -277,8 +286,8 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
     return route.abort();
   });
 
-  // ---- PC: open Receive, "Use my phone" ---------------------------------------------------------
-  await openApp(page);
+  // ---- PC: open Receive and get a QR code for sending an invoice photo ------------------------
+  const licence = await openApp(page);
   await page.evaluate(async () => {
     if ('serviceWorker' in navigator) await navigator.serviceWorker.ready;
     const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
@@ -323,13 +332,13 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   // The session id and key are taken out of the visible address once the page has read them.
   await expect.poll(() => phone.url()).toMatch(/\/\?link=start$/);
   await expect(phone.getByTestId('link-connected')).toHaveText(
-    'Connected to Titanium Family Medicare',
+    `Paired for scans with ${licence.tenant.tradingName}`,
     { timeout: 20_000 },
   );
   // No licence screen, no sign-in, nothing of the till on the phone.
   await expect(phone.getByTestId('licence-screen')).toHaveCount(0);
   await expect(phone.getByTestId('fr-name')).toHaveCount(0);
-  await expect(page.getByTestId('phone-link-status')).toContainText('1 phone connected', {
+  await expect(page.getByTestId('phone-link-status')).toContainText('1 phone paired for scans', {
     timeout: 20_000,
   });
 
@@ -352,7 +361,7 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   // The phone sees the PC took it.
   await expect(phone.getByTestId('link-sent')).toContainText('Received by PC', { timeout: 20_000 });
 
-  // ---- a pack photo goes to the line whose "Use my phone" was opened ----------------------------
+  // ---- a pack photo goes to the line whose phone photo button was opened ----------------------
   await page.getByTestId('phone-link-panel').getByRole('button', { name: 'Done' }).click();
   await page.getByTestId('grn-photo-0-phone').click();
   await page.getByTestId('phone-link-panel').getByRole('button', { name: 'Done' }).click();
@@ -368,7 +377,11 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
 
   // ---- a barcode from the phone goes where a USB scanner's would (Sell) -------------------------
   await goTo(page, 'nav-retail-pos');
-  await expect(page.getByTestId('pos-phone-link')).toBeVisible();
+  await phoneCtx.setOffline(true);
+  const scanButton = page.getByTestId('pos-phone-link');
+  await expect(scanButton).toHaveAccessibleName('Scan with another phone');
+  await expect(scanButton).toHaveText('Other phone');
+  await phoneCtx.setOffline(false);
   await phone.getByTestId('link-btn-scan').click();
   await phone.getByTestId('link-manual-code').fill('6161100999991');
   await phone.getByTestId('link-manual-send').click();
@@ -384,6 +397,7 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   // ---- disconnect: the phone is told and can send nothing more ----------------------------------
   await page.getByTestId('pos-phone-link').click();
   await page.getByTestId('phone-link-disconnect').click();
+  await expect(page.getByTestId('phone-link-restart')).toBeVisible();
   await expect(phone.getByTestId('link-ended')).toContainText(
     'Scan the QR code on the computer again',
     {
@@ -402,6 +416,80 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   expect(external).toEqual([]);
   expect(phoneExternal).toEqual([]);
   await phoneCtx.close();
+});
+
+test('phone scan QR and closure retry disappear at the local expiry deadline', async ({
+  page,
+  context,
+}) => {
+  const relay = new MockRelay();
+  await relay.attach(context);
+  await page.route('**/*', (route) => {
+    const url = route.request().url();
+    if (/^(http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/|data:|blob:)/.test(url))
+      return route.continue();
+    if (url.startsWith(READER)) return route.fallback();
+    return route.abort();
+  });
+  await openApp(page);
+  await page.clock.install();
+
+  async function setNextDeadline() {
+    relay.expiresAt = await page.evaluate(() => Date.now() + 15_000);
+  }
+
+  await setNextDeadline();
+  await page.getByTestId('pos-phone-link').click();
+  const qr = page.getByTestId('phone-link-qr');
+  const restart = page.getByTestId('phone-link-restart');
+  await expect(qr).toBeVisible();
+  await page.clock.fastForward(16_000);
+  await expect(qr).toHaveCount(0);
+  await expect(restart).toBeVisible();
+
+  await setNextDeadline();
+  await restart.click();
+  await expect(qr).toBeVisible();
+  relay.failDisconnect = true;
+  await page.getByTestId('phone-link-disconnect').click();
+  const retry = page.getByRole('button', { name: 'Retry ending link' });
+  await expect(retry).toBeVisible();
+  await expect(page.getByTestId('phone-link-end-pending')).toContainText('The link expires in');
+  await page.clock.fastForward(16_000);
+  await expect(retry).toHaveCount(0);
+  await expect(qr).toHaveCount(0);
+  await expect(restart).toBeVisible();
+});
+
+test('a paired phone expires its scanner when it returns offline, including after a reload', async ({
+  page,
+}) => {
+  const expiresAt = Date.now() + 60_000;
+  let online = true;
+  let relayRequests = 0;
+  await page.route(`${READER}/**`, (route) => {
+    relayRequests += 1;
+    if (!online) return route.abort();
+    return route.fulfill({
+      headers: CORS,
+      json: { expiresAt, acked: [] },
+    });
+  });
+  await page.clock.install();
+  await page.goto('/?link=AAAAAAAAAAAAAAAAAAAAAA#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+  await page.getByTestId('link-btn-scan').click();
+  await expect(page.getByTestId('link-manual-code')).toBeVisible();
+
+  online = false;
+  await page.clock.setSystemTime(expiresAt + 1);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByTestId('link-ended')).toBeVisible();
+  await expect(page.getByTestId('link-manual-code')).toHaveCount(0);
+  const beforeReload = relayRequests;
+  await page.reload();
+  await expect(page.getByTestId('link-ended')).toBeVisible();
+  await expect(page.getByTestId('link-btn-scan')).toHaveCount(0);
+  expect(relayRequests).toBe(beforeReload);
 });
 
 test('phone link: a link with no key, or one that was never opened, says to scan again', async ({

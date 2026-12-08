@@ -204,6 +204,120 @@ describe('SyncEngine (ADR-025)', () => {
     expect(await stockOf(phone, moves[1]?.payload.stockCount?.batchId ?? '')).toBe(3);
   });
 
+  it('reconciles two offline found receipts for the same physical batch without rewriting either', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('found-pc', relay);
+    const phone = await device('found-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    pc.clockMs += 2_000;
+    phone.clockMs = pc.clockMs + 1_000;
+    const input = {
+      productId: 'prod-a',
+      reason: 'found' as const,
+      batches: [],
+      found: [{ batchNo: 'FOUND-07', expiryDate: '2029-10-01', countedQtyBase: 6 }],
+    };
+    const originals = [
+      ...(await pc.bus.adjustStock(input, ctx(pc))),
+      ...(await phone.bus.adjustStock(
+        {
+          ...input,
+          found: [
+            { batchNo: ' found-07 ', expiryDate: '2029-10-01', countedQtyBase: 6 },
+            { batchNo: 'FOUND-07', expiryDate: '2029-11-01', countedQtyBase: 4 },
+          ],
+        },
+        ctx(phone),
+      )),
+    ];
+    expect(originals).toHaveLength(3);
+    expect(originals.every((op) => op.type === 'batch.received' && op.schemaVersion === 1)).toBe(
+      true,
+    );
+    const [first, second, differentExpiry] = originals.map(
+      (op) => op.payload.stockCount?.batchId ?? '',
+    );
+    if (!first || !second || !differentExpiry)
+      throw new Error('Expected three found receipt records');
+    expect(first).not.toBe(second);
+
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await pc.engine.syncOnce();
+    await pc.bus.replayIfDue();
+    await phone.bus.replayIfDue();
+
+    const [row] = await listStockReviews(pc.db);
+    if (!row) throw new Error('Expected one physical batch in Stock Review');
+    expect(row).toMatchObject({
+      batchIds: [first, second].sort(),
+      observedQtyBase: 6,
+      ledgerQtyBase: 12,
+      activity: [{ opId: originals[0]?.id, countedQtyBase: 6 }],
+    });
+    expect(await listStockReviews(phone.db)).toEqual([row]);
+    expect(await listStockReviews(pc.db, second)).toEqual([row]);
+    expect(await pc.engine.syncOnce()).toMatchObject({ inserted: 0, blocked: null });
+    expect(await phone.engine.syncOnce()).toMatchObject({ inserted: 0, blocked: null });
+    expect(await listStockReviews(pc.db)).toEqual([row]);
+
+    pc.clockMs += 2_000;
+    const correction = await pc.bus.adjustStock(
+      {
+        productId: 'prod-a',
+        reason: 'counted',
+        note: 'Checked the physical shelf',
+        batches: [{ batchId: row.batchId, expectedQtyBase: 12, countedQtyBase: 6 }],
+        found: [],
+        review: { batchId: row.batchId, token: row.token },
+      },
+      ctx(pc),
+    );
+    expect(correction).toMatchObject([
+      { type: 'stock.moved', schemaVersion: 1, payload: { qtyBase: -6 } },
+      {
+        type: 'alert.resolved',
+        schemaVersion: 1,
+        payload: {
+          stockCount: { beforeQtyBase: 12, afterQtyBase: 6, reviewBatchIds: row.batchIds },
+        },
+      },
+    ]);
+
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await phone.bus.replayIfDue();
+    for (const till of [pc, phone]) {
+      expect((await stockOf(till, first)) + (await stockOf(till, second))).toBe(6);
+      expect(await stockOf(till, differentExpiry)).toBe(4);
+      const stored = await till.db
+        .selectFrom('ops')
+        .select(['id', 'hash', 'schema_version'])
+        .where(
+          'id',
+          'in',
+          originals.map((op) => op.id),
+        )
+        .orderBy('id')
+        .execute();
+      expect(stored).toEqual(
+        originals
+          .map((op) => ({ id: op.id, hash: op.hash, schema_version: 1 }))
+          .sort((a, b) => a.id.localeCompare(b.id)),
+      );
+      expect((await verifyLedgerIntegrity(till.db)).valid).toBe(true);
+      expect(await listStockReviews(till.db)).toEqual([]);
+      expect(await till.engine.syncOnce()).toMatchObject({ inserted: 0, blocked: null });
+      expect(await listStockReviews(till.db)).toEqual([]);
+      const audit = await listAuditEntries(till.db, { categories: ['stock'] });
+      expect(audit.entries.find((entry) => entry.opId === correction[1]?.id)?.summary).toContain(
+        '12 → 6 (Counted (stock take)) · Checked the physical shelf',
+      );
+    }
+  });
+
   it('keeps both offline counts and updates one Stock Review row through repeated sync', async () => {
     const relay = new MemoryRelay();
     const pc = await device('count-pc', relay);

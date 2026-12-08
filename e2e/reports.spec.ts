@@ -4,6 +4,7 @@ import { strFromU8, unzipSync } from 'fflate';
 import {
   CASHIER,
   openApp,
+  OWNER,
   PHARMACIST,
   seedUsers,
   switchTo,
@@ -34,6 +35,48 @@ async function seedAndSell(page: Page): Promise<void> {
   await expect(page.getByTestId('pos-status-banner')).toContainText('UGX 26,000');
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');
 }
+
+test('dashboard shows local sales and saves card choices per user', async ({ page, context }) => {
+  await openApp(page);
+  await seedAndSell(page);
+  await seedUsers(page);
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker?.controller));
+  await context.setOffline(true);
+
+  await page.getByTestId('nav-dashboard').click();
+  const dashboard = page.getByTestId('dashboard-view');
+  await expect(dashboard.getByRole('region', { name: 'Net sales' })).toContainText('UGX 26,000');
+  const staff = dashboard.getByRole('region', { name: 'Sales by staff' });
+  await expect(staff.getByRole('row').filter({ hasText: OWNER.name })).toContainText('26,000');
+  await expect(
+    dashboard.getByRole('region', { name: 'Completed sales' }).getByText('1', { exact: true }),
+  ).toBeVisible();
+  await expect(dashboard.getByRole('region', { name: 'Device sync' })).toContainText('Sync off');
+  await expect(dashboard.getByRole('region', { name: 'Last backup' })).toBeVisible();
+  await dashboard.getByRole('button', { name: 'Yesterday' }).click();
+  await expect(dashboard.getByRole('region', { name: 'Net sales' })).toContainText('UGX 0');
+  await dashboard.getByRole('button', { name: 'Today' }).click();
+  await expect(dashboard.getByRole('region', { name: 'Net sales' })).toContainText('UGX 26,000');
+
+  await dashboard.getByText('Choose cards', { exact: true }).click();
+  await dashboard.getByRole('checkbox', { name: 'Net sales' }).uncheck();
+  await expect(dashboard.getByRole('region', { name: 'Net sales' })).toHaveCount(0);
+  await page.getByTestId('nav-retail-pos').click();
+  await page.getByTestId('nav-dashboard').click();
+  await expect(dashboard.getByRole('region', { name: 'Sales by staff' })).toBeVisible();
+  await expect(dashboard.getByRole('region', { name: 'Net sales' })).toHaveCount(0);
+
+  await context.setOffline(false);
+  await switchTo(page, CASHIER.name, CASHIER.pin);
+  await expect(page.getByTestId('nav-dashboard')).toHaveCount(0);
+  await expect(dashboard).toHaveCount(0);
+  await switchTo(page, PHARMACIST.name, PHARMACIST.pin);
+  if (!(await dashboard.isVisible())) await page.getByTestId('nav-dashboard').click();
+  await expect(dashboard.getByRole('region', { name: 'Net sales' })).toContainText('UGX 26,000');
+  await expect(dashboard.getByRole('region', { name: 'Last backup' })).toHaveCount(0);
+  await dashboard.getByText('Choose cards', { exact: true }).click();
+  await expect(dashboard.getByRole('checkbox', { name: 'Last backup' })).toHaveCount(0);
+});
 
 test('M13 reports: sales and profit on screen, Excel and PDF export offline with the licence watermark, costs hidden from a cashier', async ({
   page,

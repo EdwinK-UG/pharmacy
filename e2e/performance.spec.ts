@@ -354,6 +354,19 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
     '[PERF_COLD]',
     JSON.stringify({ x1: coldUnthrottled, [`x${String(THROTTLE)}`]: coldThrottled }),
   );
+  // First open includes the lazy dashboard chunk, a one-day ledger read and the rendered cards.
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
+  const dashboardButton = page.getByTestId('nav-dashboard');
+  await expect(dashboardButton).toBeVisible();
+  const dashboardStart = Date.now();
+  await dashboardButton.click();
+  await expect(page.getByRole('region', { name: 'Net sales' })).toContainText(/UGX [\d,]+/);
+  const dashboardMs = Date.now() - dashboardStart;
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  results[`dashboardX${String(THROTTLE)}Ms`] = dashboardMs;
+  console.log('[PERF_DASHBOARD]', JSON.stringify({ throttle: THROTTLE, dashboardMs }));
+  expect(dashboardMs, 'dashboard first open, main thread throttled').toBeLessThan(1_500);
+
   // Budgets. Ready-to-sell stays at the PLAN's 4 s: the last 8 CI runs of this job (before PERF1)
   // gave 2.7 to 3.9 s at 4x (median about 3.0 s), so a lower figure would fail on noise alone. The
   // sign-in screen budget (PERF1) is new: those runs gave 0.5 to 1.2 s at 4x, so 1.8 s catches a real

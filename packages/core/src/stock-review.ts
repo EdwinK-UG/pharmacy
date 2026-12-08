@@ -3,11 +3,13 @@ import { sql, type Kysely } from 'kysely';
 import { z } from 'zod';
 import type { LedgerOpType } from './ops.js';
 import {
+  physicalBatchKey,
   StockCountSchema,
   StockSeenSchema,
   type StockCount,
   type StockSeen,
 } from './stock-review-metadata.js';
+import { compareOpOrder } from './sync-order.js';
 
 const STOCK_ACTIVITY: ReadonlySet<LedgerOpType> = new Set([
   'batch.received',
@@ -70,6 +72,7 @@ export interface StockReviewActivity {
 
 export interface StockReview {
   batchId: string;
+  batchIds: string[];
   productId: string;
   productName: string;
   batchNo: string;
@@ -100,49 +103,97 @@ export async function listStockReviews(
   batchId?: string,
 ): Promise<StockReview[]> {
   let countsQuery = db
-    .selectFrom('ops')
-    .select(['id', 'device_id', 'seq', 'hlc', 'type', 'payload'])
-    .where('type', 'in', ['stock.moved', 'batch.received', 'alert.resolved'])
-    .where(sql<boolean>`json_type(payload, '$.stockCount') = 'object'`)
-    .orderBy('hlc', 'desc')
-    .orderBy('id', 'desc');
+    .selectFrom('ops as o')
+    .innerJoin('batches as b', (join) =>
+      join.on((eb) =>
+        eb(sql<string>`json_extract(o.payload, '$.stockCount.batchId')`, '=', eb.ref('b.id')),
+      ),
+    )
+    .leftJoin('stock_levels as s', 's.batch_id', 'b.id')
+    .select([
+      'o.id',
+      'o.device_id',
+      'o.seq',
+      'o.hlc',
+      'o.type',
+      'o.payload',
+      'b.product_id',
+      'b.batch_no',
+      'b.expiry_date',
+      's.qty_base',
+    ])
+    .where('o.type', 'in', ['stock.moved', 'batch.received', 'alert.resolved'])
+    .orderBy('o.hlc', 'desc')
+    .orderBy('o.id', 'desc');
   if (batchId !== undefined) {
-    countsQuery = countsQuery.where(
-      sql<string>`json_extract(payload, '$.stockCount.batchId')`,
-      '=',
-      batchId,
-    );
+    const batch = await db
+      .selectFrom('batches')
+      .select(['product_id', 'expiry_date'])
+      .where('id', '=', batchId)
+      .executeTakeFirst();
+    if (!batch) return [];
+    countsQuery = countsQuery
+      .where('b.product_id', '=', batch.product_id)
+      .where('b.expiry_date', '=', batch.expiry_date);
   }
-  const counts = new Map<string, { row: ReviewOp; count: StockCount; seen?: StockSeen }>();
-  for (const row of await countsQuery.execute()) {
+  const rows = await countsQuery.execute();
+  const counts = new Map<
+    string,
+    Array<{
+      row: (typeof rows)[number];
+      count: StockCount;
+      seen: StockSeen | undefined;
+      physicalKey: string;
+    }>
+  >();
+  const found = new Map<string, Set<string>>();
+  for (const row of rows) {
     const payload = reviewPayload(row);
     const count = payload?.stockCount;
-    if (count && !counts.has(count.batchId)) {
-      counts.set(count.batchId, {
-        row,
-        count,
-        ...(payload.stockSeen ? { seen: payload.stockSeen } : {}),
-      });
+    if (!count) continue;
+    const physicalKey = physicalBatchKey(row.product_id, row.batch_no, row.expiry_date);
+    const history = counts.get(count.batchId) ?? [];
+    history.push({ row, count, seen: payload.stockSeen, physicalKey });
+    counts.set(count.batchId, history);
+    if (row.type === 'batch.received') {
+      const ids = found.get(physicalKey) ?? new Set<string>();
+      ids.add(count.batchId);
+      found.set(physicalKey, ids);
     }
   }
 
   const reviews: StockReview[] = [];
-  for (const [id, latest] of counts) {
-    const batch = await db
-      .selectFrom('batches as b')
-      .leftJoin('stock_levels as s', 's.batch_id', 'b.id')
-      .select(['b.product_id', 's.qty_base'])
-      .where('b.id', '=', id)
-      .executeTakeFirst();
-    if (!batch) continue;
+  for (const [id, history] of counts) {
+    const first = history[0];
+    if (!first) continue;
+    const aliases = found.get(first.physicalKey);
+    const batchIds = aliases?.has(id) ? [...aliases].sort() : [id];
+    if (batchIds[0] !== id || (batchId !== undefined && !batchIds.includes(batchId))) continue;
+
+    // A count of one ledger batch cannot close a review for multiple found receipts. Only
+    // an explicit confirmation that covered every member supersedes the original observations.
+    const latest =
+      batchIds.length === 1
+        ? first
+        : batchIds
+            .flatMap((member) => counts.get(member) ?? [])
+            .sort((a, b) => compareOpOrder(b.row, a.row))
+            .find(
+              ({ row, count }) =>
+                row.type === 'batch.received' ||
+                (count.review &&
+                  batchIds.every((member) => count.reviewBatchIds?.includes(member))),
+            );
+    if (!latest) continue;
 
     const moves = await db
       .selectFrom('stock_movements as m')
       .innerJoin('ops as o', 'o.id', 'm.op_id')
       .select(['o.id', 'o.device_id', 'o.seq', 'o.hlc', 'o.type', 'o.payload', 'm.qty_base'])
-      .where('m.batch_id', '=', id)
+      .where('m.batch_id', 'in', batchIds)
       .orderBy('o.hlc')
       .orderBy('o.id')
+      .orderBy('m.id')
       .execute();
     const activity = new Map<string, StockReviewActivity>();
     for (const move of moves) {
@@ -166,13 +217,21 @@ export async function listStockReviews(
     if (activity.size === 0) continue;
     reviews.push({
       batchId: id,
-      productId: batch.product_id,
+      batchIds,
+      productId: latest.row.product_id,
       productName: latest.count.productName,
       batchNo: latest.count.batchNo,
       observedQtyBase: latest.count.afterQtyBase,
-      ledgerQtyBase: batch.qty_base ?? 0,
+      ledgerQtyBase: batchIds.reduce(
+        (sum, member) => sum + (counts.get(member)?.[0]?.row.qty_base ?? 0),
+        0,
+      ),
       activity: [...activity.values()],
-      token: JSON.stringify([latest.row.id, moves.map((move) => move.id)]),
+      token: JSON.stringify([
+        latest.row.id,
+        batchIds,
+        moves.map((move) => [move.id, move.qty_base]),
+      ]),
     });
   }
   return reviews;

@@ -4,6 +4,7 @@ export {
   resolveReportAccess,
   type ReportAccess,
 } from './access.js';
+export { readDashboardAccess, type DashboardAccess } from './dashboard-access.js';
 export {
   addDaysIso,
   addMonthsToMonth,
@@ -24,8 +25,10 @@ export {
   type DayCloseUserRow,
 } from './day-close.js';
 export {
+  dailySalesSummary,
   productLabel,
   salesReport,
+  type DailySalesSummary,
   type SalesChannelFilter,
   type SalesGroupBy,
   type SalesReport,

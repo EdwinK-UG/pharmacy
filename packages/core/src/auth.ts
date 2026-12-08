@@ -172,7 +172,8 @@ export class AuthService {
       (u) =>
         u.hasPin &&
         u.id !== excludeUserId &&
-        (roles ? roles.includes(u.role) : roleCan(table, u.role, permission)),
+        roleCan(table, u.role, permission) &&
+        (!roles || roles.includes(u.role)),
     );
   }
 
@@ -246,7 +247,7 @@ export class AuthService {
     if (
       peek &&
       peek.active &&
-      !(roles ? roles.includes(peek.role) : roleCan(table, peek.role, permission))
+      (!roleCan(table, peek.role, permission) || (roles && !roles.includes(peek.role)))
     ) {
       return { ok: false, reason: 'cannot_approve' };
     }
