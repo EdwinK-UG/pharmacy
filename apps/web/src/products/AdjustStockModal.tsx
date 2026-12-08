@@ -58,9 +58,7 @@ async function loadCountInfo(productId: string, reviewBatchId?: string): Promise
     .orderBy('b.expiry_date')
     .orderBy('b.batch_no');
   const batches = await (
-    reviewBatchId
-      ? batchQuery.where('b.id', '=', reviewBatchId)
-      : batchQuery.where('s.qty_base', '>=', 0)
+    reviewBatchId ? batchQuery.where('b.id', '=', reviewBatchId) : batchQuery
   ).execute();
   const today = toKampalaIsoDate(Date.now());
   return {
@@ -126,7 +124,9 @@ export function StockAdjustmentForm({
     (reason !== 'other' || Boolean(note.trim())) &&
     hasChange &&
     Number.isSafeInteger(total) &&
-    batches.every((b, i) => !info.batches[i]?.downOnly || b.countedQtyBase <= b.expectedQtyBase) &&
+    batches.every(
+      (b, i) => !info.batches[i]?.downOnly || b.countedQtyBase <= Math.max(0, b.expectedQtyBase),
+    ) &&
     foundRows.every(
       (b) => b.countedQtyBase > 0 && b.batchNo.trim() && (!info.medicine || b.expiryDate),
     );
@@ -169,7 +169,7 @@ export function StockAdjustmentForm({
             type="number"
             min={0}
             step={1}
-            max={b.downOnly ? b.qty : undefined}
+            max={b.downOnly ? Math.max(0, b.qty) : undefined}
             value={counts[i]}
             required
             disabled={busy}

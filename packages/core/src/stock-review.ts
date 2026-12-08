@@ -2,7 +2,12 @@ import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import { z } from 'zod';
 import type { LedgerOpType } from './ops.js';
-import { StockCountSchema, type StockCount } from './stock-review-metadata.js';
+import {
+  StockCountSchema,
+  StockSeenSchema,
+  type StockCount,
+  type StockSeen,
+} from './stock-review-metadata.js';
 
 const STOCK_ACTIVITY: ReadonlySet<LedgerOpType> = new Set([
   'batch.received',
@@ -21,13 +26,10 @@ export function recordsStockActivity(type: LedgerOpType, payload: object): boole
   return STOCK_ACTIVITY.has(type) || (type === 'alert.resolved' && 'stockCount' in payload);
 }
 
-const SeenSchema = z.record(z.string(), z.number().int().safe().positive());
 const ReviewPayloadSchema = z.object({
   stockCount: StockCountSchema.optional(),
-  stockSeen: SeenSchema.optional(),
+  stockSeen: StockSeenSchema.optional(),
 });
-
-type StockSeen = z.infer<typeof SeenSchema>;
 
 /** Capture contiguous remote device sequences without scanning the ledger on every sale. */
 export async function readStockSeen(

@@ -178,12 +178,12 @@ export async function planStockAdjustment(
       throw new Error('The counted quantity must be a whole number of zero or more.');
     if (current !== line.expectedQtyBase)
       throw new Error('Stock has changed. Reopen Adjust stock and check the quantities again.');
-    if (!input.review && (current < 0 || (await listStockReviews(db, batch.id)).length > 0)) {
+    if (!input.review && (await listStockReviews(db, batch.id)).length > 0) {
       throw new Error('Check this batch in Stock Review before adjusting it.');
     }
     if (
       !input.review &&
-      line.countedQtyBase > current &&
+      line.countedQtyBase > Math.max(0, current) &&
       (batch.status !== 'available' || batch.expiry_date < today)
     ) {
       throw new Error(

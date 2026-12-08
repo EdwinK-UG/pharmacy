@@ -239,6 +239,7 @@ export class CommandBus {
     if (cmd.type === 'ledger.started_over') throw new Error('Use the start-over recovery flow.');
     if (
       ('stockCount' in cmd.payload && cmd.payload.stockCount !== undefined) ||
+      ('stockSeen' in cmd.payload && cmd.payload.stockSeen !== undefined) ||
       (cmd.type === 'alert.resolved' && isStockReviewResolution(cmd.payload))
     ) {
       throw new Error('Use Adjust stock to record a counted quantity.');
@@ -751,9 +752,11 @@ export class CommandBus {
         this.physicalHighMs = nowMs;
       }
       // Older version 1 readers keep the signed payload but ignore these review-only fields.
-      if (recordsStockActivity(cmd.type, validatedPayload) && !(await isReplayDue(trx))) {
+      if (recordsStockActivity(cmd.type, validatedPayload)) {
         const stockSeen = await readStockSeen(trx, this.deviceId);
-        validatedPayload = { ...validatedPayload, stockSeen };
+        if (Object.keys(stockSeen).length > 0 && !(await isReplayDue(trx))) {
+          validatedPayload = { ...validatedPayload, stockSeen };
+        }
       }
       const schemaVersion = OP_SCHEMA_VERSION;
 

@@ -13,6 +13,8 @@ export const StockCountSchema = z.object({
 });
 
 export type StockCount = z.infer<typeof StockCountSchema>;
+export const StockSeenSchema = z.record(z.string(), z.number().int().safe().positive());
+export type StockSeen = z.infer<typeof StockSeenSchema>;
 
 export const STOCK_REVIEW_PREFIX = 'stock-review:';
 
