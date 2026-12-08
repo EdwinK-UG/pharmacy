@@ -20,9 +20,11 @@ ADR-019 already lets a phone count stock, but that is a one-shot, file-based flo
 
 ### Pairing
 
-On the PC, **Other phone** beside **This camera** opens the barcode scan link on Sell, Products,
-Receive and Opening count. **Send invoice photo from phone** and **Send pack photo from phone**
-open the same scan link from their photo controls. The panel shows a QR code for
+On the PC, **Connect phone** in Sell opens the barcode scan link. Its dropdown also offers
+**This camera**. On a phone, **Scan with camera** opens that phone's camera directly from Sell.
+On Products, Receive and Opening count, use **Other phone** beside **This camera**.
+**Send invoice photo from phone** and **Send pack photo from phone** open the same scan link from
+their photo controls. The panel shows a QR code for
 
 ```
 https://app.dawatill.app/?link=<sessionId>#<key>

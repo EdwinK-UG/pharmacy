@@ -231,13 +231,13 @@ export function useSyncStatus(): SyncStatus {
   );
 }
 
-/** Called after a round brought other devices' changes in (screens refresh stock and catalogue). */
+/** Called after other devices' changes commit to the local projections. */
 export function onRemoteChanges(listener: () => void): () => void {
   changeListeners.add(listener);
   return () => changeListeners.delete(listener);
 }
 
-/** Another relay's round (the local network, ADR-027) brought other devices' changes in. */
+/** Refresh listeners once the cloud or LAN pull (or a deferred replay) applies changes locally. */
 export function notifyRemoteChanges(): void {
   for (const l of changeListeners) l();
 }
@@ -383,6 +383,7 @@ export class SyncService {
     this.engine = new SyncEngine(deps.db, deps.bus, deps.deviceId, deps.relay, {
       ...(deps.now ? { now: deps.now } : {}),
       onProgress: ({ pulled }) => publish({ received: pulled }),
+      onProjectionsCommitted: notifyRemoteChanges,
     });
   }
 
@@ -504,7 +505,6 @@ export class SyncService {
         replayPending,
         ...(report.blocked ? {} : { lastSyncedAt: (this.deps.now ?? Date.now)() }),
       });
-      if (report.inserted > 0 && !replayPending) for (const l of changeListeners) l();
       if (!report.blocked && this.deps.relay.removalRequested?.()) {
         // Only once it verifies (signed by an older device, for this key, in time): see there.
         if (await this.answerRemoval()) return;
@@ -753,7 +753,7 @@ export class SyncService {
       ran = await this.deps.bus.replayIfDue((done, total) =>
         publish({ replayProgress: { done, total } }),
       );
-      if (ran) for (const l of changeListeners) l();
+      if (ran) notifyRemoteChanges();
       return ran;
     } finally {
       // Still pending if it did not run (another caller ran it meanwhile, or it failed).

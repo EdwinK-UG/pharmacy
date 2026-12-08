@@ -16,6 +16,8 @@ export function PopoverButton({
   align = 'right',
   up,
   className,
+  variant = 'ghost',
+  disclosure = false,
   children,
 }: {
   icon: IconName;
@@ -27,7 +29,10 @@ export function PopoverButton({
   /** Open upwards (bottom bars). */
   up?: boolean;
   className?: string;
-  children: ReactNode | ((close: () => void) => ReactNode);
+  variant?: 'ghost' | 'secondary';
+  /** Use the disclosure pattern for inline controls with ordinary Tab order. */
+  disclosure?: boolean;
+  children: ReactNode | ((close: (restoreFocus?: boolean) => void) => ReactNode);
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -40,6 +45,11 @@ export function PopoverButton({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (disclosure) {
+          // The disclosure handles Escape before it reaches page shortcuts.
+          e.preventDefault();
+          e.stopPropagation();
+        }
         setOpen(false);
         // Focus goes back to the button that opened it.
         trigger.current?.focus();
@@ -51,17 +61,30 @@ export function PopoverButton({
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [open]);
-  const close = () => setOpen(false);
+  }, [disclosure, open]);
+  const close = (restoreFocus = false) => {
+    if (restoreFocus) trigger.current?.focus();
+    setOpen(false);
+  };
   return (
-    <div ref={root} className="relative">
+    <div
+      ref={root}
+      className="relative"
+      onBlur={
+        disclosure && open
+          ? (event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+            }
+          : undefined
+      }
+    >
       <Button
-        variant="ghost"
+        variant={variant}
         size="sm"
         aria-label={label}
         title={label}
         ref={trigger}
-        aria-haspopup="true"
+        aria-haspopup={disclosure ? undefined : true}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         data-testid={testId}

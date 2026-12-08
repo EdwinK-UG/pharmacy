@@ -126,20 +126,18 @@ test('printed pages use the light theme even when the system is dark', async ({ 
   expect(Math.min(...nums(screenText))).toBeGreaterThan(150);
 });
 
-test('Scan with camera is obvious on Sell, opens a scanner, and offers a photo when there is no camera', async ({
+test('This camera in Sell opens a scanner and offers a photo when there is no camera', async ({
   page,
 }) => {
   await openApp(page);
-  // The scan field and the camera button are the first things on the Sell screen.
+  // The scan field and the split scan control are the first things on the Sell screen.
   await expect(page.getByTestId('pos-search-input')).toHaveAttribute(
     'placeholder',
     /USB scanner or product name/,
   );
-  const camera = page.getByTestId('scan-camera-btn');
+  await page.getByTestId('pos-scan-options').click();
+  const camera = page.getByRole('button', { name: 'This camera' });
   await expect(camera).toBeVisible();
-  // compact label on the button; the full name is what a screen reader hears
-  await expect(camera).toContainText('This camera');
-  await expect(camera).toHaveAttribute('aria-label', 'Scan with this device’s camera');
 
   // Headless Chromium has no camera: the dialog says so and offers a photo instead.
   await camera.click();

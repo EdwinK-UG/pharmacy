@@ -2887,6 +2887,30 @@ button:hover:not(:disabled):is(
   padding: 0 14px;
   white-space: nowrap;
 }
+.ds-sell-scan .ds-sell-scan-main,
+.ds-sell-scan .ds-sell-scan-toggle,
+.ds-sell-scan .ds-sell-scan-camera {
+  height: 44px;
+  min-height: 44px;
+}
+.ds-sell-scan .ds-sell-scan-camera {
+  padding: 0 10px;
+}
+.ds-sell-scan .ds-sell-scan-main {
+  padding: 0 10px;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.ds-sell-scan .ds-sell-scan-toggle {
+  width: 44px;
+  border-inline-start: 0;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+.ds-sell-scan .ds-sell-scan-main:hover,
+.ds-sell-scan .ds-sell-scan-toggle:hover {
+  transform: none;
+}
 /* Receive: the row sits among 30px form fields, so with a mouse on a large screen it is 36px. Any touch
    screen (a tablet, a touch laptop) and any phone keep the 44px touch size. */
 @media (min-width: 1024px) and (pointer: fine) {

@@ -509,9 +509,11 @@ On Products, Receive and Opening count, click the barcode or search box before s
    expiry. An expired code is **blocked with a red message**; this block cannot be turned off.
 3. If a scanner adds a prefix or suffix, or types too slowly (some Bluetooth models), tell the
    vendor which model it is.
-4. Use **This camera** to scan with the device's camera or read a barcode from a photo. Use **Other
-   phone** to pair a separate phone for scanning. Pairing for scans sends barcodes and photos to
-   this computer. Use **Devices & sync** to set up a device that can see pharmacy records.
+4. On Sell on a computer, use **Connect phone** to pair a phone for scanning. The dropdown next to
+   it offers **This camera** to use the computer's camera or read a barcode from a photo. On Sell
+   on a phone, tap **Scan with camera**. On Products, Receive and Opening count, use **Other phone**
+   or **This camera**. Pairing for scans sends barcodes and photos to the computer. Use
+   **Devices & sync** to set up a device that can see pharmacy records.
 5. A pack with **no barcode** gets an in-store one that the scanner reads like any other (§14.3).
 
 ---

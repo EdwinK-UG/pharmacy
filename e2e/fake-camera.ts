@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { expect, type Page } from '@playwright/test';
@@ -10,13 +11,21 @@ import { expect, type Page } from '@playwright/test';
  */
 export async function installFakeCamera(page: Page, code: string): Promise<void> {
   const require = createRequire(new URL('../apps/web/package.json', import.meta.url));
-  const mod = (await import(pathToFileURL(require.resolve('zxing-wasm/writer')).href)) as {
-    writeBarcode?: (t: string, o: object) => Promise<{ svg: string; error: string }>;
-    default?: { writeBarcode: (t: string, o: object) => Promise<{ svg: string; error: string }> };
+  type Writer = {
+    prepareZXingModule: (options: { overrides: { wasmBinary: Uint8Array } }) => void;
+    writeBarcode: (text: string, options: object) => Promise<{ svg: string; error: string }>;
   };
-  const write = mod.writeBarcode ?? mod.default?.writeBarcode;
-  if (!write) throw new Error('zxing-wasm writer not found');
-  const symbol = await write(code, { format: 'Code128', withQuietZones: true });
+  const mod = (await import(
+    pathToFileURL(require.resolve('zxing-wasm/writer')).href
+  )) as Partial<Writer> & {
+    default?: Writer;
+  };
+  const { prepareZXingModule, writeBarcode } = mod.default ?? mod;
+  if (!prepareZXingModule || !writeBarcode) throw new Error('zxing-wasm writer not found');
+  // Generate the test barcode from the installed package, even when the test runner is offline.
+  const wasmBinary = readFileSync(require.resolve('zxing-wasm/writer/zxing_writer.wasm'));
+  prepareZXingModule({ overrides: { wasmBinary } });
+  const symbol = await writeBarcode(code, { format: 'Code128', withQuietZones: true });
   expect(symbol.error).toBe('');
   const svg = `data:image/svg+xml;base64,${Buffer.from(symbol.svg).toString('base64')}`;
   await page.addInitScript((src) => {

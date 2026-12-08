@@ -7,6 +7,14 @@ const PhoneLinkPanel = lazy(() =>
   import('./PhoneLinkPanel.js').then((m) => ({ default: m.PhoneLinkPanel })),
 );
 
+export function PhoneScanLinkDialog({ label, onClose }: { label: string; onClose: () => void }) {
+  return (
+    <Suspense fallback={null}>
+      <PhoneLinkPanel label={label} onClose={onClose} />
+    </Suspense>
+  );
+}
+
 /**
  * Opens a QR code for using another phone as a camera or barcode scanner (ADR-023).
  */
@@ -49,11 +57,7 @@ export function PhoneLinkButton({
         <Icon name="phone" size={size === 'sm' ? 14 : 18} />
         <span className={shortLabel ? 'ds-hide-narrow' : undefined}>{shortLabel ?? label}</span>
       </Button>
-      {open && (
-        <Suspense fallback={null}>
-          <PhoneLinkPanel label={label} onClose={() => setOpen(false)} />
-        </Suspense>
-      )}
+      {open && <PhoneScanLinkDialog label={label} onClose={() => setOpen(false)} />}
     </>
   );
 }
