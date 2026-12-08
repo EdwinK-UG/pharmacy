@@ -662,6 +662,74 @@ describe('move-in core writer (planMoveIn / runMoveIn)', () => {
     expect(res.failed.length).toBeGreaterThan(0);
     expect(res.finished).toBe(false);
   });
+
+  it('defaults imported medicines with no class to Unclassified, inherits matched seed generic class, and omits conflicting barcodes from product_units', async () => {
+    const h = await setupHarness();
+    // Seed gen-amoxicillin (defaultRegClass: ClassB) in generics table
+    await h.bus.dispatch(
+      {
+        type: 'generic.upserted',
+        payload: {
+          genericId: 'gen-amoxicillin',
+          fields: { innName: 'Amoxicillin', synonyms: ['amox'] },
+        },
+      },
+      ctxOf(h),
+    );
+
+    const input: MoveInPlanInput = {
+      fileSha256: '3'.repeat(64),
+      asOf: AS_OF,
+      products: [
+        {
+          productId: 'prd_mv_unclassified',
+          brandName: 'Zentaprine 10mg Tabs',
+          genericName: 'Zentaprine',
+          newGenericId: 'gen_mv_zentaprine',
+          kind: 'medicine',
+          dosageForm: 'tablet',
+          sellingUnit: 'Strip',
+          sellPriceUgx: 4000,
+          barcode: '6005555555555',
+        },
+        {
+          productId: 'prd_mv_amox_seed',
+          brandName: 'Aurexil 500mg Caps',
+          matchedGenericId: 'gen-amoxicillin',
+          kind: 'medicine',
+          dosageForm: 'capsule',
+          sellingUnit: 'Strip',
+          sellPriceUgx: 5000,
+          barcode: '6005555555555', // duplicate barcode -> skipped!
+        },
+      ],
+      lots: [],
+      suppliers: [],
+    };
+
+    const plan = await planMoveIn(input, makeDecisions(h), h.db);
+    const res = await runMoveIn(plan, h.bus, ctxOf(h));
+    expect(res.finished).toBe(true);
+    expect(res.failed).toEqual([]);
+
+    const prods = await h.db
+      .selectFrom('products')
+      .select(['id', 'reg_class'])
+      .where('id', 'in', ['prd_mv_unclassified', 'prd_mv_amox_seed'])
+      .execute();
+    expect(prods.find((p) => p.id === 'prd_mv_unclassified')?.reg_class).toBe('Unclassified');
+    expect(prods.find((p) => p.id === 'prd_mv_amox_seed')?.reg_class).toBe('ClassB');
+
+    const units = await h.db
+      .selectFrom('product_units')
+      .select(['product_id', 'barcode'])
+      .where('product_id', 'in', ['prd_mv_unclassified', 'prd_mv_amox_seed'])
+      .execute();
+    expect(units.find((u) => u.product_id === 'prd_mv_unclassified')?.barcode).toBe(
+      '6005555555555',
+    );
+    expect(units.find((u) => u.product_id === 'prd_mv_amox_seed')?.barcode).toBeNull();
+  });
 });
 
 describe.skipIf(!process.env.MOVE_IN_BENCH)('move-in performance benchmark', () => {

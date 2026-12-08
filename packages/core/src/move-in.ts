@@ -1,6 +1,7 @@
 import type { LedgerDatabase } from '@dawa/db';
 import type { Kysely } from 'kysely';
 import { autoBatchNo, nextAutoBatchSeq } from './auto-batch.js';
+import { SEED_GENERICS, type RegulatoryClass } from './catalogue-seeds.js';
 import type { CommandBus, CommandContext, LedgerCommand } from './command-bus.js';
 import { toKampalaIsoDate } from './fefo.js';
 import { sha256Hex } from './hash-chain.js';
@@ -26,6 +27,8 @@ import type { z } from 'zod';
 type BarcodeSymbology = z.infer<typeof BarcodeSymbologySchema>;
 type Db = Kysely<LedgerDatabase>;
 
+const SEED_GENERIC_BY_ID = new Map(SEED_GENERICS.map((g) => [g.id, g]));
+
 export const DEFAULT_MOVE_IN_CHUNK_SIZE = 200;
 export const DEFAULT_MOVE_IN_SECTION_LABEL = 'Moved in from old system';
 export const DEFAULT_WHOLESALE_PRICE_LIST_NAME = 'Wholesale (from old system)';
@@ -43,6 +46,8 @@ export interface MoveInProductInput {
   strength?: string | null;
   kind: ProductKind;
   dosageForm?: string | null;
+  /** Optional regulatory class; defaults to matched seed generic's class or `'Unclassified'`. */
+  regClass?: RegulatoryClass | null;
   sellingUnit: string;
   /** Whole UGX integer (> 0). */
   sellPriceUgx: number;
@@ -571,6 +576,42 @@ export async function planMoveIn(
     }
   }
 
+  // Pre-resolve which products have a valid (non-conflicting) barcode so `product_unit.upserted`
+  // only records a barcode when `product_barcode.upserted` is actually planned (or already owned).
+  const validBarcodeByProdId = new Map<string, string>();
+  const barcodeOpsToPlan: Array<{ product: MoveInProductInput; code: string }> = [];
+  const plannedBarcodes = new Set<string>();
+  for (const p of input.products) {
+    const code = p.barcode?.trim();
+    if (!code) continue;
+    const owner = existingBarcodeOwner.get(code);
+    if (owner === p.productId) {
+      validBarcodeByProdId.set(p.productId, code);
+      continue;
+    }
+    if (owner && owner !== p.productId) {
+      skipped.push({
+        step: 'barcode',
+        refKey: p.productId,
+        label: p.brandName,
+        reason: `Barcode "${code}" already belongs to another product (${owner}).`,
+      });
+      continue;
+    }
+    if (plannedBarcodes.has(code)) {
+      skipped.push({
+        step: 'barcode',
+        refKey: p.productId,
+        label: p.brandName,
+        reason: `Duplicate barcode "${code}" in import file.`,
+      });
+      continue;
+    }
+    plannedBarcodes.add(code);
+    validBarcodeByProdId.set(p.productId, code);
+    barcodeOpsToPlan.push({ product: p, code });
+  }
+
   // 2. Products
   const productById = new Map<string, MoveInProductInput>();
   const unitLevelByProdId = new Map<string, string>();
@@ -590,6 +631,9 @@ export async function planMoveIn(
       continue;
     }
     const { strengthValue, strengthUnit } = splitStrength(p.strength);
+    const resolvedGenericId = resolvedGenericIdByProd.get(p.productId) ?? null;
+    const seedGeneric = resolvedGenericId ? SEED_GENERIC_BY_ID.get(resolvedGenericId) : undefined;
+    const regClass: RegulatoryClass = p.regClass ?? seedGeneric?.defaultRegClass ?? 'Unclassified';
     commands.push({
       step: 'product',
       refKey: p.productId,
@@ -599,15 +643,15 @@ export async function planMoveIn(
         payload: {
           productId: p.productId,
           fields: {
-            genericId: resolvedGenericIdByProd.get(p.productId) ?? null,
+            genericId: resolvedGenericId,
             brandName: p.brandName.trim(),
             strengthValue,
             strengthUnit,
             dosageForm: p.dosageForm ?? null,
             kind: p.kind,
-            regClass: 'OTC',
-            isControlled: false,
-            coldChain: false,
+            regClass,
+            isControlled: regClass === 'Controlled',
+            coldChain: seedGeneric?.coldChain ?? false,
             active: true,
           },
         },
@@ -621,6 +665,7 @@ export async function planMoveIn(
     const existingProd = existingProductMap.get(p.productId);
     const unitLevel = unitLevelByProdId.get(p.productId) ?? toUnitLevel(p.sellingUnit);
     const existingUnit = existingUnitMap.get(`${p.productId}|${unitLevel}`);
+    const unitBarcode = validBarcodeByProdId.get(p.productId) ?? null;
 
     if (p.alreadyInDawaTill || existingProd) {
       if (!p.updatePriceFromFile) continue;
@@ -637,7 +682,7 @@ export async function planMoveIn(
             name: existingUnit?.name ?? (p.sellingUnit.trim() || 'Each'),
             baseQty: existingUnit?.base_qty ?? 1,
             sellPriceUgx: p.sellPriceUgx,
-            barcode: existingUnit?.barcode ?? (p.barcode?.trim() || null),
+            barcode: existingUnit?.barcode ?? unitBarcode,
             splittable: existingUnit ? existingUnit.splittable === 1 : false,
           },
         },
@@ -659,7 +704,7 @@ export async function planMoveIn(
           name: p.sellingUnit.trim() || 'Each',
           baseQty: 1,
           sellPriceUgx: p.sellPriceUgx,
-          barcode: p.barcode?.trim() || null,
+          barcode: unitBarcode,
           splittable: false,
         },
       },
@@ -668,31 +713,7 @@ export async function planMoveIn(
   }
 
   // 4. Barcodes
-  const plannedBarcodes = new Set<string>();
-  for (const p of input.products) {
-    const code = p.barcode?.trim();
-    if (!code) continue;
-    const owner = existingBarcodeOwner.get(code);
-    if (owner === p.productId) continue; // already registered to this product
-    if (owner && owner !== p.productId) {
-      skipped.push({
-        step: 'barcode',
-        refKey: p.productId,
-        label: p.brandName,
-        reason: `Barcode "${code}" already belongs to another product (${owner}).`,
-      });
-      continue;
-    }
-    if (plannedBarcodes.has(code)) {
-      skipped.push({
-        step: 'barcode',
-        refKey: p.productId,
-        label: p.brandName,
-        reason: `Duplicate barcode "${code}" in import file.`,
-      });
-      continue;
-    }
-    plannedBarcodes.add(code);
+  for (const { product: p, code } of barcodeOpsToPlan) {
     const unitLevel = unitLevelByProdId.get(p.productId) ?? toUnitLevel(p.sellingUnit);
     const barcodeId = await moveInBarcodeId(p.productId, code);
     commands.push({
