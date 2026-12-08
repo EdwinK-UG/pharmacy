@@ -295,7 +295,9 @@ test('a pending scan keeps checkout and parking on the same cart and leaves a re
   await page.keyboard.press('F4');
   await expect(page.getByTestId('pos-status-banner')).toContainText('Parked cart:');
   await expect(cart).toHaveText('UGX 0');
-  await page.getByRole('button', { name: /Customer #1/ }).click();
+  const parked = page.getByRole('button', { name: /Customer #1/ });
+  await parked.click();
+  await expect(parked).toHaveCount(0);
   await expect(cart).toHaveText('UGX 7,500');
   await page.keyboard.press('F9');
   await expect(page.getByTestId('pos-status-banner')).toContainText('completed (UGX 7,500)');
