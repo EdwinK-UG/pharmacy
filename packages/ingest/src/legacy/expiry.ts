@@ -368,6 +368,17 @@ export function localDateTimeToUtcMs(
 ): number | null {
   const guessUtc = Date.UTC(year, month - 1, day, hour, minute, second);
   if (Number.isNaN(guessUtc)) return null;
+  const check = new Date(guessUtc);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    check.getUTCMinutes() !== minute ||
+    check.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
 
   if (timeZone === 'UTC' || timeZone === 'Etc/UTC') {
     return guessUtc;

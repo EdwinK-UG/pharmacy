@@ -654,7 +654,6 @@ function buildGenericSpreadsheetBundle(
   // (filling in missing barcode/shelf/generic/category), while rows with DIFFERENT prices stay
   // distinct LegacyProducts so `cleanMoveInBundle` raises `same_name_different_price` / "Name (2)".
   const productsByNamePrice = new Map<string, LegacyProduct>();
-  const baseKeySeenPrices = new Map<string, Set<string>>();
   const lots: LegacyLot[] = [];
   const negativeStock: LegacyNegativeStockRecord[] = [];
   const warnings: ParseWarning[] = [];
@@ -667,6 +666,40 @@ function buildGenericSpreadsheetBundle(
   const getCell = (row: readonly RawCell[], idx: number | null): RawCell =>
     idx !== null && idx >= 0 && idx < row.length ? (row[idx] ?? null) : null;
 
+  // Pass 1: discover distinct valid sell prices per baseKey so:
+  // (a) blank-price batch rows inherit the price when a product has exactly one priced variant
+  //     (whichever row comes first), and
+  // (b) when a product has multiple prices, the lowest price deterministically gets the bare
+  //     `baseKey` regardless of row order.
+  const validPricesByBaseKey = new Map<string, Set<number>>();
+  for (let r = headerRowIndex + 1; r < rows.length; r++) {
+    const row = rows[r] ?? [];
+    const brandName = cleanDisplayText(cellToString(getCell(row, map.productName)));
+    if (!brandName) continue;
+    const strength = cleanDisplayText(cellToString(getCell(row, map.strength))) || null;
+    const normName = normalizeNameKey(brandName);
+    const normStrength = strength ? normalizeNameKey(strength) : '';
+    const baseKey = normStrength
+      ? `spreadsheet|product|${normName}|${normStrength}`
+      : `spreadsheet|product|${normName}`;
+
+    const sellParsed = parseSellPriceUgx(getCell(row, map.sellPrice));
+    if (sellParsed.priceUgx !== null) {
+      const set = validPricesByBaseKey.get(baseKey);
+      if (set) set.add(sellParsed.priceUgx);
+      else validPricesByBaseKey.set(baseKey, new Set([sellParsed.priceUgx]));
+    }
+  }
+
+  const canonicalPriceByBaseKey = new Map<string, number>();
+  for (const [bk, priceSet] of validPricesByBaseKey) {
+    if (priceSet.size > 0) {
+      const minPrice = Math.min(...priceSet);
+      canonicalPriceByBaseKey.set(bk, minPrice);
+    }
+  }
+
+  // Pass 2: build LegacyProducts and LegacyLots
   for (let r = headerRowIndex + 1; r < rows.length; r++) {
     const row = rows[r] ?? [];
     const fmtRow = formats?.[r];
@@ -682,13 +715,23 @@ function buildGenericSpreadsheetBundle(
 
     const sellCell = getCell(row, map.sellPrice);
     const sellParsed = parseSellPriceUgx(sellCell);
-    const priceTag = sellParsed.priceUgx === null ? 'null' : String(sellParsed.priceUgx);
-    const seenPrices = baseKeySeenPrices.get(baseKey);
-    if (seenPrices) seenPrices.add(priceTag);
-    else baseKeySeenPrices.set(baseKey, new Set([priceTag]));
+    const distinctPrices = validPricesByBaseKey.get(baseKey);
 
-    // First price variant keeps the canonical `baseKey` for stable deterministic IDs;
-    // any conflicting price variant gets a distinct `baseKey|price|<p>` key.
+    // If this row's sell price cell is blank AND this product has exactly one valid price
+    // elsewhere in the sheet, inherit that price (typical one-row-per-batch spreadsheet).
+    let effectivePrice = sellParsed.priceUgx;
+    let effectivePriceIssue = sellParsed.issue;
+    if (
+      effectivePrice === null &&
+      sellParsed.issue === 'missing' &&
+      distinctPrices &&
+      distinctPrices.size === 1
+    ) {
+      effectivePrice = canonicalPriceByBaseKey.get(baseKey) ?? null;
+      effectivePriceIssue = null;
+    }
+
+    const priceTag = effectivePrice === null ? 'null' : String(effectivePrice);
     const mapKey = `${baseKey}|${priceTag}`;
     const existingProd = productsByNamePrice.get(mapKey);
 
@@ -718,8 +761,10 @@ function buildGenericSpreadsheetBundle(
 
     let legacyKey: string;
     if (!existingProd) {
-      const isAdditionalPriceVariant = (baseKeySeenPrices.get(baseKey)?.size ?? 1) > 1;
-      legacyKey = isAdditionalPriceVariant ? `${baseKey}|price|${priceTag}` : baseKey;
+      const canonicalPrice = canonicalPriceByBaseKey.get(baseKey);
+      const isCanonicalVariant =
+        canonicalPrice === undefined ? effectivePrice === null : effectivePrice === canonicalPrice;
+      legacyKey = isCanonicalVariant ? baseKey : `${baseKey}|price|${priceTag}`;
       productsByNamePrice.set(mapKey, {
         legacyKey,
         sno: null,
@@ -729,9 +774,9 @@ function buildGenericSpreadsheetBundle(
         rawCategory: rawCat,
         rawKind,
         sellingUnit,
-        sellPriceUgx: sellParsed.priceUgx,
+        sellPriceUgx: effectivePrice,
         sellPriceRaw: cellToString(sellCell) || null,
-        sellPriceIssue: sellParsed.issue,
+        sellPriceIssue: effectivePriceIssue,
         wholesalePriceUgx: wsPrice,
         wholesalePriceRaw: cellToString(getCell(row, map.wholesalePrice)) || null,
         barcode,

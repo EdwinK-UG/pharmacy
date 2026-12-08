@@ -254,7 +254,8 @@ export type ProductBlockingIssue =
   | 'no_selling_price'
   | 'category_not_chosen'
   | 'same_name_different_price'
-  | 'ambiguous_existing_match';
+  | 'ambiguous_existing_match'
+  | 'barcode_conflict';
 
 export type ProductSoftNote = LegacyProductFlag | 'merged_duplicates' | 'already_in_dawatill';
 
@@ -797,10 +798,13 @@ export async function cleanMoveInBundle(
     cleanedProductByKey.set(p.legacyKey, cleaned);
   }
 
-  // Step 3b (MUST #2 invariant): Ensure EVERY CleanedProduct has a unique `productId`.
-  // If multiple price variants claimed the same existing product ID, allow at most ONE winner
-  // (only if `existingRef.sellPriceUgx` uniquely matches one variant's price); give all other
-  // colliding variants their own deterministic `prd_mv_` ID.
+  // Step 3b (MUST #2 + SHOULD #2): Ensure EVERY CleanedProduct has a unique `productId`.
+  // If multiple products claimed the same existing product ID:
+  // - If `existingRef.sellPriceUgx` uniquely matches one variant's price, that single variant keeps
+  //   the existing match and losers become new `prd_mv_` products.
+  // - If there is NO unique winner, every member gets its own unique deterministic `prd_mv_` ID,
+  //   keeps `existingProductId` as a candidate hint for the UI, and gets `ambiguous_existing_match`
+  //   so they never slip in silently as new duplicates next to the existing product.
   const byProductId = new Map<string, CleanedProduct[]>();
   for (const cp of cleanedProducts) {
     const list = byProductId.get(cp.productId);
@@ -833,16 +837,51 @@ export async function cleanMoveInBundle(
       usedIds.add(candidateId);
       cp.productId = candidateId;
       cp.alreadyInDawaTill = false;
-      cp.existingProductId = null;
       cp.matchedBy = null;
       cp.softNotes = cp.softNotes.filter((n) => n !== 'already_in_dawatill');
+
+      if (winner === null && existingRef) {
+        // Keep existingProductId as candidate hint and block so the owner resolves it
+        cp.existingProductId = sharedId;
+        if (!cp.blockingIssues.includes('ambiguous_existing_match')) {
+          cp.blockingIssues.push('ambiguous_existing_match');
+        }
+      } else {
+        cp.existingProductId = null;
+      }
     }
   }
 
-  // Build final existing-stock map from the deduplicated productIds
+  // Step 3c (SHOULD #1): Detect barcode conflicts (`product_barcodes.code` is UNIQUE).
+  // Flag any cleaned product whose barcode belongs to an existing product it isn't matched to,
+  // or is shared by another cleaned product in the same import.
+  const cleanedByBarcode = new Map<string, CleanedProduct[]>();
+  for (const cp of cleanedProducts) {
+    const code = cp.barcode?.trim();
+    if (!code) continue;
+    const list = cleanedByBarcode.get(code);
+    if (list) list.push(cp);
+    else cleanedByBarcode.set(code, [cp]);
+  }
+  for (const cp of cleanedProducts) {
+    const code = cp.barcode?.trim();
+    if (!code) continue;
+    const existingOwner = existingProductByBarcode.get(code);
+    const conflictWithExisting =
+      existingOwner !== undefined && (!cp.alreadyInDawaTill || existingOwner.id !== cp.productId);
+    const conflictWithPeer = (cleanedByBarcode.get(code)?.length ?? 0) > 1;
+    if (
+      (conflictWithExisting || conflictWithPeer) &&
+      !cp.blockingIssues.includes('barcode_conflict')
+    ) {
+      cp.blockingIssues.push('barcode_conflict');
+    }
+  }
+
+  // Build final existing-stock map from confirmed existing matches only (not unresolved hints)
   const existingStockByProductId = new Map<string, number>();
   for (const cp of cleanedProducts) {
-    if (cp.existingProductId) {
+    if (cp.alreadyInDawaTill && cp.existingProductId) {
       const ref = existingProductById.get(cp.existingProductId);
       if (ref && (ref.stockOnHandBase ?? 0) > 0) {
         existingStockByProductId.set(cp.productId, ref.stockOnHandBase ?? 0);

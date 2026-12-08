@@ -1259,6 +1259,15 @@ export async function* readDumpTables(
           await skipToTupleEnd(stream);
           await skipWsAndComments(stream);
           const nextAfterBad = await stream.peek(0);
+          if (nextAfterBad === -1) {
+            options.onWarning?.({
+              code: 'truncated_or_unbalanced_quote',
+              message: `The file may be cut off or damaged after byte ${String(tupleOffset)}; later data could not be read`,
+              offset: tupleOffset,
+              table: tableName,
+            });
+            break;
+          }
           if (nextAfterBad === CH_COMMA) {
             stream.advance(1);
             continue;
@@ -1299,13 +1308,27 @@ export async function* readDumpTables(
         if (after === -1) break;
         // e.g. ON DUPLICATE KEY UPDATE ... or unexpected trailing tokens
         const maybeOn = (await readIdentifier(stream, scratch)).toLowerCase();
-        if (maybeOn !== 'on') {
-          options.onWarning?.({
-            code: 'unexpected_after_tuple',
-            message: `Unexpected token "${maybeOn || '?'}" after tuple in ${tableName}`,
-            offset: stream.offset,
-            table: tableName,
-          });
+        if (maybeOn === 'on') {
+          await skipUntilSemicolon(stream);
+          break;
+        }
+        droppedRows += 1;
+        options.onWarning?.({
+          code: 'unexpected_after_tuple',
+          message: `Unexpected token "${maybeOn || '?'}" after tuple in ${tableName} (${String(droppedRows)} row(s) skipped)`,
+          offset: stream.offset,
+          table: tableName,
+        });
+        while (true) {
+          const c = await stream.peek(0);
+          if (c === -1 || c === CH_SEMI || c === CH_COMMA) break;
+          stream.advance(1);
+          if (c === CH_SQUOTE) await skipSingleQuoted(stream);
+          else if (c === CH_DQUOTE) await skipDoubleQuoted(stream);
+        }
+        if ((await stream.peek(0)) === CH_COMMA) {
+          stream.advance(1);
+          continue;
         }
         await skipUntilSemicolon(stream);
         break;

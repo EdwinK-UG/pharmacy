@@ -191,10 +191,9 @@ export async function readLayoutASqlDump(
   }> = [];
   const suppliers: LegacySupplier[] = [];
 
-  // Sales activity per sno — computed on the fly; if `asOf` is not known yet (e.g. a one-pass
-  // stream with no header timestamp), track latest sale overall as `asOfHint` and also keep
-  // compact (monthBucket -> qty) per sno so we can still evaluate the 12-month window if a
-  // footer timestamp arrives at EOF.
+  // Sales activity per sno — computed on the fly whenever `asOf` is known (all Uint8Array/Blob
+  // sources and phpMyAdmin dumps with a header timestamp). Only for one-pass streams lacking a
+  // header timestamp are sale timestamps deferred until EOF so a footer timestamp can be applied.
   const salesBySno = new Map<string, { lastSoldMs: number | null; qtySold12m: number }>();
   const deferredSalesBySno = new Map<string, Array<{ dtMs: number; qty: number }>>();
   let latestSaleMsOverall: number | null = null;

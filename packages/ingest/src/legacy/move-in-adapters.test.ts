@@ -322,6 +322,103 @@ describe('Generic spreadsheet, template round-trip, duplicate prices, strength m
     expect(amox200?.existingProductId).toBeNull();
   });
 
+  it('flags barcode conflicts (with existing products and between peers) and blocks unresolved existing-product collisions with candidate hint', async () => {
+    const csv = [
+      'Product name,Form / type,Sell price,Barcode,Quantity,Expiry',
+      'Alpha,Tablet,100,6001,5,2027-06-30',
+      'Beta,Tablet,200,6001,5,2027-06-30',
+      'Delta,Tablet,300,6002,5,2027-06-30',
+      'Epsilon,Tablet,400,6002,5,2027-06-30',
+      'Amoxil,Capsule,100,,5,2027-06-30',
+      'Amoxil,Capsule,200,,7,2027-06-30',
+    ].join('\n');
+
+    const bundle = await readMoveInSpreadsheet(
+      { kind: 'csv', text: csv },
+      { fileName: 'conflicts.csv', asOf: '2026-12-01T15:00:00.000Z' },
+    );
+    const cleaned = await cleanMoveInBundle(bundle, {
+      existing: {
+        products: [
+          { id: 'EX9', brandName: 'Gamma', barcodes: ['6001'] },
+          { id: 'EX1', brandName: 'Amoxil' }, // no sellPriceUgx -> no unique winner!
+        ],
+      },
+    });
+
+    expect(new Set(cleaned.products.map((p) => p.productId)).size).toBe(cleaned.products.length);
+
+    // SHOULD #1a: Alpha & Beta share barcode 6001 with existing EX9 -> both flagged barcode_conflict + ambiguous_existing_match
+    for (const name of ['Alpha', 'Beta']) {
+      const p = cleaned.products.find((x) => x.brandName === name);
+      expect(p?.blockingIssues, name).toContain('barcode_conflict');
+      expect(p?.blockingIssues, name).toContain('ambiguous_existing_match');
+      expect(p?.existingProductId, name).toBe('EX9');
+    }
+
+    // SHOULD #1b: Delta & Epsilon share barcode 6002 with no existing product -> both flagged barcode_conflict
+    for (const name of ['Delta', 'Epsilon']) {
+      const p = cleaned.products.find((x) => x.brandName === name);
+      expect(p?.blockingIssues, name).toContain('barcode_conflict');
+    }
+
+    // SHOULD #2: Amoxil @ 100 and @ 200 against existing EX1 (no price) -> BOTH get ambiguous_existing_match & keep EX1 hint
+    const amox = cleaned.products.filter((p) => p.brandName === 'Amoxil');
+    expect(amox).toHaveLength(2);
+    for (const a of amox) {
+      expect(a.alreadyInDawaTill).toBe(false);
+      expect(a.existingProductId).toBe('EX1');
+      expect(a.blockingIssues).toContain('ambiguous_existing_match');
+    }
+  });
+
+  it('inherits blank sell prices from a product sole priced row in either order and keeps multi-price IDs order-independent', async () => {
+    const csvPricedFirst = [
+      'Product name,Form / type,Sell price,Quantity,Expiry,Batch number',
+      'Zentamol,Tablet,1000,5,2027-06-30,A1',
+      'Zentamol,Tablet,,7,2027-09-30,A2',
+      'Bexatril,Tablet,200,4,2027-06-30,B1',
+      'Bexatril,Tablet,100,4,2027-09-30,B2',
+    ].join('\n');
+
+    const csvBlankFirst = [
+      'Product name,Form / type,Sell price,Quantity,Expiry,Batch number',
+      'Zentamol,Tablet,,7,2027-09-30,A2',
+      'Zentamol,Tablet,1000,5,2027-06-30,A1',
+      'Bexatril,Tablet,100,4,2027-09-30,B2',
+      'Bexatril,Tablet,200,4,2027-06-30,B1',
+    ].join('\n');
+
+    const c1 = await cleanMoveInBundle(
+      await readMoveInSpreadsheet(
+        { kind: 'csv', text: csvPricedFirst },
+        { fileName: 'order1.csv', asOf: '2026-12-01T15:00:00.000Z' },
+      ),
+    );
+    const c2 = await cleanMoveInBundle(
+      await readMoveInSpreadsheet(
+        { kind: 'csv', text: csvBlankFirst },
+        { fileName: 'order2.csv', asOf: '2026-12-01T15:00:00.000Z' },
+      ),
+    );
+
+    // SHOULD #3: Both orders produce ONE clean Zentamol product at 1000 UGX with 2 lots and 0 blocking issues
+    for (const c of [c1, c2]) {
+      const z = c.products.filter((p) => p.brandName === 'Zentamol');
+      expect(z).toHaveLength(1);
+      expect(z[0]?.sellPriceUgx).toBe(1000);
+      expect(z[0]?.blockingIssues).toEqual([]);
+      expect(z[0]?.lotCount).toBe(2);
+      expect(z[0]?.totalStockQty).toBe(12);
+    }
+
+    // NIT #7: Bexatril 100 and Bexatril 200 get identical productIds regardless of row order
+    const idOf = (c: typeof c1, price: number) =>
+      c.products.find((p) => p.brandName === 'Bexatril' && p.sellPriceUgx === price)?.productId;
+    expect(idOf(c1, 100)).toBe(idOf(c2, 100));
+    expect(idOf(c1, 200)).toBe(idOf(c2, 200));
+  });
+
   it('flags fractional quantities (0.5 and 0.4) as blocking instead of rounding up or silently dropping', async () => {
     const csv = [
       'Product name,Form / type,Sell price,Quantity,Expiry',

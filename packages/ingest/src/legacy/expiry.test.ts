@@ -120,10 +120,12 @@ describe('parseStockDate & localDateTimeToUtcIso', () => {
     expect(parseStockDate('#VALUE!')).toBeNull();
   });
 
-  it('converts local Africa/Kampala (UTC+3) timestamps to UTC accurately', () => {
+  it('converts local Africa/Kampala (UTC+3) timestamps to UTC and rejects impossible dates', () => {
     expect(localDateTimeToUtcIso(2026, 12, 1, 18, 30, 0, 'Africa/Kampala')).toBe(
       '2026-12-01T15:30:00.000Z',
     );
     expect(localDateTimeToUtcIso(2026, 12, 1, 18, 30, 0, 'UTC')).toBe('2026-12-01T18:30:00.000Z');
+    expect(localDateTimeToUtcIso(2026, 13, 1, 10, 0, 0, 'Africa/Kampala')).toBeNull();
+    expect(localDateTimeToUtcIso(2026, 2, 30, 10, 0, 0, 'Africa/Kampala')).toBeNull();
   });
 });
