@@ -273,6 +273,39 @@ export class CommandBus {
     return op;
   }
 
+  /**
+   * Dispatches a batch of commands inside a single SQLite transaction, enforcing every normal
+   * validation, permission check, and guard. If any command fails, the whole batch rolls back.
+   */
+  async dispatchBatch(commands: readonly LedgerCommand[], ctx: CommandContext): Promise<Op[]> {
+    if (commands.length === 0) return [];
+    for (const cmd of commands) {
+      if (cmd.type === 'ledger.started_over') throw new Error('Use the start-over recovery flow.');
+      if (
+        ('stockCount' in cmd.payload && cmd.payload.stockCount !== undefined) ||
+        ('stockSeen' in cmd.payload && cmd.payload.stockSeen !== undefined) ||
+        (cmd.type === 'alert.resolved' && isStockReviewResolution(cmd.payload))
+      ) {
+        throw new Error('Use Adjust stock to record a counted quantity.');
+      }
+    }
+    const baseNow = ctx.nowMs ?? Date.now();
+    const ops = await this.db.transaction().execute(async (trx) => {
+      const out: Op[] = [];
+      for (let i = 0; i < commands.length; i++) {
+        const cmd = commands[i];
+        if (!cmd) continue;
+        const opCtx = ctx.nowMs !== undefined ? { ...ctx, nowMs: baseNow + i } : ctx;
+        out.push(await this.dispatchCommand(cmd, opCtx, undefined, trx));
+      }
+      return out;
+    });
+    if (ops.some((op) => mayChangeAccess(op.type) && changesAccess(op))) {
+      this.notifyAccessChanged();
+    }
+    return ops;
+  }
+
   /** Re-seeds an empty ledger once. An interruption before commit leaves it empty. */
   async seedStartOver(
     snapshot: StartOverSnapshot,
