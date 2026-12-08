@@ -40,6 +40,7 @@ test('dashboard shows local sales and saves card choices per user', async ({ pag
   await openApp(page);
   await seedAndSell(page);
   await seedUsers(page);
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker?.controller));
   await context.setOffline(true);
 
   await page.getByTestId('nav-dashboard').click();
