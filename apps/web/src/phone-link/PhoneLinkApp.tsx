@@ -148,11 +148,15 @@ export function PhoneLinkApp() {
       }
       const token = await phoneTokenFor(storage, addr.sessionId, newLinkToken);
       if (!alive || !checkDeadline()) return;
-      const client = new PhoneClient({
+      const client: PhoneClient = new PhoneClient({
         baseUrl: relayBaseUrl(),
         sessionId: addr.sessionId,
         key: addr.key,
         token,
+        canRequest: () =>
+          alive &&
+          clientRef.current === client &&
+          (expiresAtRef.current === null || expiresAtRef.current > Date.now()),
       });
       clientRef.current = client;
       let joined = false;

@@ -21,7 +21,7 @@ export class LinkRequestError extends Error {
   }
   /** The link is over: disconnected by the PC, expired, or never existed. */
   get ended(): boolean {
-    return this.status === 410 || this.status === 404;
+    return this.code === 'gone' || this.status === 410 || this.status === 404;
   }
 }
 
@@ -32,6 +32,7 @@ export interface PhoneClientOptions {
   key: Uint8Array;
   /** The secret that proves "this is the phone that joined"; the relay stores only its hash. */
   token: string;
+  canRequest: () => boolean;
 }
 
 /** What the phone does with the relay: join, send encrypted items, read its own acknowledgements. */
@@ -46,6 +47,8 @@ export class PhoneClient {
   }
 
   private async call(op: string, init: RequestInit): Promise<Response> {
+    // Joining and sending can finish preparing after the view's link has ended.
+    if (!this.o.canRequest()) throw new LinkRequestError('gone', 'This scan link has ended');
     let res: Response;
     try {
       res = await this.doFetch(this.url(op), {
