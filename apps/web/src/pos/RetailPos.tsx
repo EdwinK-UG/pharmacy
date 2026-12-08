@@ -1,3 +1,4 @@
+import { NO_SHIFT_PAYMENT_MESSAGE, SHIFT_DRAWER_NOTE } from './shift-drawer-note.js';
 import { setCartOpen } from '../sync/activity.js';
 import { getSyncService } from '../sync/service.js';
 import { isContestedBarcode, isContestedScan } from '../sync/contested.js';
@@ -758,7 +759,7 @@ export function RetailPos({
       );
       return false;
     }
-    setSafetyAlert('Open a shift before taking payment, so the sale is counted in a Z-report.');
+    setSafetyAlert(NO_SHIFT_PAYMENT_MESSAGE);
     setShiftModalOpen(true);
     return false;
   }, [activeShiftId, viewReady, viewError]);
@@ -2588,25 +2589,28 @@ export function RetailPos({
               </Banner>
             )}
             {!activeShiftId ? (
-              <div className="flex items-end gap-2">
-                <div className="flex-1">
-                  <label className="ds-field-label">Opening Float (UGX)</label>
-                  <input
-                    type="number"
-                    step="1"
-                    value={openingFloatStr}
-                    onChange={(e) => setOpeningFloatStr(e.target.value)}
-                    className="ds-input ds-num"
-                  />
+              <div className="space-y-2">
+                <p className="text-sm text-fg-2">{SHIFT_DRAWER_NOTE}</p>
+                <div className="flex items-end gap-2">
+                  <div className="flex-1">
+                    <label className="ds-field-label">Opening Float (UGX)</label>
+                    <input
+                      type="number"
+                      step="1"
+                      value={openingFloatStr}
+                      onChange={(e) => setOpeningFloatStr(e.target.value)}
+                      className="ds-input ds-num"
+                    />
+                  </div>
+                  <Button
+                    variant="primary"
+                    onClick={() => {
+                      void handleOpenShift();
+                    }}
+                  >
+                    Open Shift
+                  </Button>
                 </div>
-                <Button
-                  variant="primary"
-                  onClick={() => {
-                    void handleOpenShift();
-                  }}
-                >
-                  Open Shift
-                </Button>
               </div>
             ) : (
               zReport && (

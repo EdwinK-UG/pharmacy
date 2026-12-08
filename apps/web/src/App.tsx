@@ -1420,9 +1420,12 @@ function AppShell() {
                   ) : desk === 'products' ? (
                     <ProductsView
                       catalogVersion={catalogVersion}
+                      stockVersion={stockVersion}
                       onAdd={() => openQuickAdd()}
                       canEdit={auth.can('catalogue.edit')}
                       canRemove={auth.can('catalogue.remove')}
+                      canAdjust={auth.can('stock.adjust')}
+                      onStockAdjusted={onStockChanged}
                       {...(auth.can('stock.adjust')
                         ? { onCountOpeningStock: () => setDesk('opening_count') }
                         : {})}

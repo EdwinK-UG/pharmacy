@@ -22,6 +22,7 @@ export interface EditProductModalProps {
   onClose: () => void;
   /** Something changed: the lists and the till's catalogue must read it again. */
   onChanged: () => void;
+  onAdjust?: () => void;
 }
 
 /**
@@ -36,6 +37,7 @@ export function EditProductModal({
   canEdit,
   onClose,
   onChanged,
+  onAdjust,
 }: EditProductModalProps) {
   const [info, setInfo] = useState<ProductEditInfo | null>(null);
   const [kind, setKind] = useState<ProductKind>('medicine');
@@ -126,6 +128,11 @@ export function EditProductModal({
 
         {info && (
           <div className="space-y-6">
+            {info.lifecycle === 'active' && onAdjust && (
+              <Button size="sm" onClick={onAdjust}>
+                Adjust stock
+              </Button>
+            )}
             {info.lifecycle === 'discontinued' && (
               <p className="text-sm text-fg-2" data-testid="edit-product-discontinued">
                 This product is <strong>discontinued</strong>: it is hidden from search, Sell,
@@ -217,8 +224,9 @@ export function EditProductModal({
                     >
                       {String(stockOnHand)} still on hand. That stock stays on hand and stays in
                       your stock reports; it is not sold or written off by discontinuing. It can be
-                      adjusted or written off later through the normal stock adjustment steps. Type{' '}
-                      <strong>{DISCONTINUE_CONFIRM_PHRASE}</strong> to confirm.
+                      written off in Expiry review where applicable. Reactivate the product before
+                      adjusting its count. Type <strong>{DISCONTINUE_CONFIRM_PHRASE}</strong> to
+                      confirm.
                     </p>
                   )}
                   <label htmlFor="ep-reason" className="block text-xs font-medium text-fg-2">

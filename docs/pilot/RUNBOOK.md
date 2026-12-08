@@ -833,8 +833,33 @@ the same sitting, while the shop is quiet.** A sale made after the shelf was cou
 the counted batch even if the pack really came from the back store; counting the back store later
 then subtracts it a second time. Counting every place of the same product together avoids this.
 
-**Expired stock** you find on the shelf is counted too (so it is on the books), with a note that it
-cannot be sold; write it off from the stock adjustment.
+**Expired stock** you find during the opening count is counted too (so it is on the books), with a
+note that it cannot be sold. Use **Expiry review** to quarantine or write it off.
+
+**Correct stock after the opening count.** In **Products**, open the product’s menu or edit
+screen and choose **Adjust stock**. Enter the quantity you counted in the unit shown for each
+batch. For stock in a new batch, choose **Add found batch**, enter the pack’s batch number and
+expiry, and enter the quantity. Medicines need an expiry. A found batch takes the product’s
+last known non-zero batch cost, or zero if there is no recorded cost.
+
+Choose a reason and add a note if you select **Other**. Check the difference on each row and
+the total, then save. The audit shows who made and approved the change and what they counted.
+An adjustment that empties a batch or changes more than UGX 50,000 of stock at cost requires
+an owner or pharmacist-in-charge with stock adjustment permission to approve it. If they are not
+the person making the adjustment, they enter their own PIN. Ordinary adjustments can reduce expired or blocked stock. Reopen the form
+and check the quantities if stock changes while you are counting.
+
+**Review offline changes.** In **Products → Stock Review**, each affected batch appears once.
+If a till could not tell whether a shelf count included activity on another till, the combined
+ledger balance can temporarily differ from the shelf count or become negative. The till keeps the
+original sale and count records. If two tills found the same product, batch number and expiry
+offline, the row shows the combined ledger balance for both receipts. Check the observed count
+and activity on the row, count the physical batch again, and choose **Confirm shelf count**. The same approval rule applies to the correction.
+The audit records the confirmation even if the ledger quantity was already correct. A later
+offline change that the confirmation could not account for can open the batch for review again.
+
+The ledger stays at version 1. Older tills continue to apply the same stock movements and sales.
+The Stock Review screen and the extra count details in the audit require the updated app.
 
 ### 14.2a Count with staff phones (no scanners needed)
 

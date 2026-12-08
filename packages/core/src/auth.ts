@@ -162,10 +162,18 @@ export class AuthService {
   }
 
   /** Active users who hold `permission` outright (who may approve it for someone else). */
-  async listApprovers(permission: Permission, excludeUserId?: string): Promise<SignInUser[]> {
+  async listApprovers(
+    permission: Permission,
+    excludeUserId?: string,
+    roles?: readonly Role[],
+  ): Promise<SignInUser[]> {
     const table = await this.roleTable();
     return (await this.listUsers({ activeOnly: true })).filter(
-      (u) => u.hasPin && u.id !== excludeUserId && roleCan(table, u.role, permission),
+      (u) =>
+        u.hasPin &&
+        u.id !== excludeUserId &&
+        roleCan(table, u.role, permission) &&
+        (!roles || roles.includes(u.role)),
     );
   }
 
@@ -229,13 +237,18 @@ export class AuthService {
     pin: string,
     permission: Permission,
     actorUserId?: string,
+    roles?: readonly Role[],
   ): Promise<VerifyResult> {
     if (actorUserId && approverUserId === actorUserId) {
       return { ok: false, reason: 'cannot_approve' };
     }
     const table = await this.roleTable();
     const peek = await this.getUser(approverUserId);
-    if (peek && peek.active && !roleCan(table, peek.role, permission)) {
+    if (
+      peek &&
+      peek.active &&
+      (!roleCan(table, peek.role, permission) || (roles && !roles.includes(peek.role)))
+    ) {
       return { ok: false, reason: 'cannot_approve' };
     }
     return this.verifyPin(approverUserId, pin);

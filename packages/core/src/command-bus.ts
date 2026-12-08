@@ -23,6 +23,8 @@ import {
   guardDutyOp,
   guardPharmacistOnDuty,
   guardUserOp,
+  PermissionDeniedError,
+  type AuthorizationResult,
 } from './authorization.js';
 import {
   enforceLicence,
@@ -32,6 +34,17 @@ import {
   type LicenceReadout,
 } from './licence-gate.js';
 import { loadSettings } from './settings.js';
+import { roleCan } from './permissions.js';
+import {
+  planStockAdjustment,
+  STOCK_ADJUSTMENT_APPROVAL_ROLES,
+  STOCK_ADJUSTMENT_APPROVAL_UGX,
+  type StockAdjustment,
+  type StockAdjustmentOp,
+  type StockAdjustmentType,
+} from './stock-adjustment.js';
+import { readStockSeen, recordsStockActivity } from './stock-review.js';
+import { isStockReviewResolution } from './stock-review-metadata.js';
 import { START_OVER_SETUP_OPS, type StartOverSnapshot } from './start-over.js';
 import {
   guardOpeningSectionFinished,
@@ -246,6 +259,13 @@ export class CommandBus {
     within?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
   ): Promise<Op<T>> {
     if (cmd.type === 'ledger.started_over') throw new Error('Use the start-over recovery flow.');
+    if (
+      ('stockCount' in cmd.payload && cmd.payload.stockCount !== undefined) ||
+      ('stockSeen' in cmd.payload && cmd.payload.stockSeen !== undefined) ||
+      (cmd.type === 'alert.resolved' && isStockReviewResolution(cmd.payload))
+    ) {
+      throw new Error('Use Adjust stock to record a counted quantity.');
+    }
     const write = this.dispatchCommand(cmd, ctx, within);
     if (!mayChangeAccess(cmd.type)) return write;
     const op = await write;
@@ -309,6 +329,40 @@ export class CommandBus {
     await bus.seedStartOver(snapshot, audit);
   }
 
+  /** Applies the complete count, or leaves every batch untouched. */
+  async adjustStock(input: StockAdjustment, ctx: CommandContext): Promise<StockAdjustmentOp[]> {
+    return this.db.transaction().execute(async (trx) => {
+      if (await isReplayDue(trx)) {
+        throw new Error('Wait for the latest synced stock to be applied, then reopen the count.');
+      }
+      const { commands, valueUgx, emptiesBatch } = await planStockAdjustment(trx, input, ctx);
+      const first = commands[0];
+      if (!first) return [];
+      const auth = await authorizeOp(trx, first.type, first.payload, {
+        actorUserId: ctx.actorUserId,
+        approverUserId: ctx.approverUserId ?? null,
+        deviceId: this.deviceId,
+      });
+      const approvalRequired = emptiesBatch || valueUgx > STOCK_ADJUSTMENT_APPROVAL_UGX;
+      if (approvalRequired) requireStockAdjustmentApproval(auth);
+      const ops: StockAdjustmentOp[] = [];
+      for (const command of commands) {
+        const count = command.payload.stockCount;
+        if (
+          count &&
+          approvalRequired &&
+          !ctx.approverUserId &&
+          auth.actor &&
+          STOCK_ADJUSTMENT_APPROVAL_ROLES.includes(auth.actor.role)
+        ) {
+          count.approvedByActor = true;
+        }
+        ops.push(await this.dispatchCommand<StockAdjustmentType>(command, ctx, undefined, trx));
+      }
+      return ops;
+    });
+  }
+
   private async dispatchCommand<T extends LedgerOpType>(
     cmd: LedgerCommand<T>,
     ctx: CommandContext,
@@ -320,7 +374,6 @@ export class CommandBus {
         `CommandContext deviceId (${ctx.deviceId}) does not match CommandBus deviceId (${this.deviceId})`,
       );
     }
-
     let validatedPayload = validateOpPayload(cmd.type, cmd.payload);
 
     const write = async (trx: Transaction<LedgerDatabase>) => {
@@ -328,9 +381,12 @@ export class CommandBus {
         await this.seedClockFromDb(trx);
       }
 
+      const confirmsStockReview =
+        cmd.type === 'alert.resolved' && isStockReviewResolution(validatedPayload);
       // Licence first: a blocked licence refuses the op before anything else is looked at.
       if (this.licence !== 'unenforced') {
-        await enforceLicence(trx, this.licence, this.deviceId, cmd.type, ctx.nowMs ?? Date.now());
+        const licenceOp = confirmsStockReview ? 'stock.moved' : cmd.type;
+        await enforceLicence(trx, this.licence, this.deviceId, licenceOp, ctx.nowMs ?? Date.now());
         if (cmd.type === 'licence.installed') {
           await guardLicenceInstall(
             trx,
@@ -353,6 +409,27 @@ export class CommandBus {
           trx,
           validatedPayload as LedgerOpPayloadMap['stock.moved'],
         )) as typeof validatedPayload;
+        const movement = validatedPayload as LedgerOpPayloadMap['stock.moved'];
+        if (movement.movementType === 'adjust' && !movement.stockCount) {
+          const batch = await trx
+            .selectFrom('batches as b')
+            .leftJoin('stock_levels as s', 's.batch_id', 'b.id')
+            .select(['b.cost_per_base_unit', 's.qty_base'])
+            .where('b.id', '=', movement.batchId)
+            .where('b.product_id', '=', movement.productId)
+            .executeTakeFirst();
+          if (!batch) throw new Error('Choose an existing batch to adjust stock.');
+          const before = batch.qty_base ?? 0;
+          const after = before + movement.qtyBase;
+          if (after < 0) throw new Error('An adjustment cannot take stock below zero.');
+          if (
+            (before > 0 && after === 0) ||
+            BigInt(Math.abs(movement.qtyBase)) * BigInt(batch.cost_per_base_unit) >
+              STOCK_ADJUSTMENT_APPROVAL_UGX
+          ) {
+            requireStockAdjustmentApproval(auth);
+          }
+        }
       }
       if (
         cmd.type === 'user.created' ||
@@ -634,7 +711,10 @@ export class CommandBus {
         )) as typeof validatedPayload;
       }
 
-      await guardNotificationOp(trx, cmd.type, validatedPayload, this.deviceId);
+      // A shelf confirmation with no delta has no notification to close.
+      if (!confirmsStockReview) {
+        await guardNotificationOp(trx, cmd.type, validatedPayload, this.deviceId);
+      }
 
       if (cmd.type.startsWith('patient.') || cmd.type.startsWith('prescription.')) {
         validatedPayload = (await guardPatientOp(
@@ -696,6 +776,13 @@ export class CommandBus {
           .onConflict((oc) => oc.column('key').doUpdateSet({ value: String(nowMs) }))
           .execute();
         this.physicalHighMs = nowMs;
+      }
+      // Older version 1 readers keep the signed payload but ignore these review-only fields.
+      if (recordsStockActivity(cmd.type, validatedPayload)) {
+        const stockSeen = await readStockSeen(trx, this.deviceId);
+        if (Object.keys(stockSeen).length > 0 && !(await isReplayDue(trx))) {
+          validatedPayload = { ...validatedPayload, stockSeen };
+        }
       }
       const schemaVersion = OP_SCHEMA_VERSION;
 
@@ -1268,6 +1355,25 @@ async function lateOpsCommute(
 }
 
 /** `sync_local` key: projections must be replayed to show ops already stored (ADR-025 §3). */
+function requireStockAdjustmentApproval(auth: AuthorizationResult): void {
+  const approver = auth.approver ?? auth.actor;
+  if (
+    auth.bootstrap ||
+    (approver &&
+      STOCK_ADJUSTMENT_APPROVAL_ROLES.includes(approver.role) &&
+      roleCan(auth.table, approver.role, 'stock.adjust'))
+  ) {
+    return;
+  }
+  throw new PermissionDeniedError(
+    'approval_required',
+    'An owner or pharmacist-in-charge with stock adjustment access must approve a count change over UGX 50,000 at cost or one that empties a batch.',
+    'stock.adjust',
+    'stock.adjust',
+    STOCK_ADJUSTMENT_APPROVAL_ROLES,
+  );
+}
+
 export const REPLAY_DUE_KEY = 'replay_due';
 
 async function isReplayDue(trx: Transaction<LedgerDatabase>): Promise<boolean> {

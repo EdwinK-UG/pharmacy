@@ -4,6 +4,7 @@ import { isValidE164Uganda } from './phone.js';
 import { PERMISSIONS, ROLES } from './permissions.js';
 import { PRODUCT_KINDS } from './product-kind.js';
 import { parseSettingValue, ReturnExcessSchema } from './settings.js';
+import { StockCountSchema, StockSeenSchema } from './stock-review-metadata.js';
 
 const safeInt = z.number().int().safe();
 
@@ -178,6 +179,8 @@ export const BatchReceivedPayloadSchema = z.object({
   refId: z.string().nullable().optional(),
   /** True when `batchNo` was made up by the app (no number on the invoice or pack). */
   batchAuto: z.boolean().optional(),
+  stockCount: StockCountSchema.optional(),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const BatchStatusChangedPayloadSchema = z.object({
@@ -195,6 +198,8 @@ export const StockMovedPayloadSchema = z.object({
   refType: z.string().nullable().optional(),
   refId: z.string().nullable().optional(),
   reason: z.string().nullable().optional(),
+  stockCount: StockCountSchema.optional(),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const SaleLinePayloadSchema = z.object({
@@ -241,6 +246,7 @@ export const SaleCompletedPayloadSchema = z.object({
   complianceOverrides: z
     .array(z.object({ ruleId: z.string().min(1), reason: z.string().nullable().optional() }))
     .optional(),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const SaleRefundedPayloadSchema = z.object({
@@ -264,6 +270,7 @@ export const SaleRefundedPayloadSchema = z.object({
       }),
     )
     .min(1),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const SaleVoidedPayloadSchema = z.object({
@@ -282,6 +289,7 @@ export const SaleVoidedPayloadSchema = z.object({
       qtyBase: safeInt.positive(),
     }),
   ),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const ShiftOpenedPayloadSchema = z.object({
@@ -345,6 +353,7 @@ export const GrnPostedPayloadSchema = z.object({
   verifiedBy: z.string().min(1),
   postedAt: z.string().min(1),
   lines: z.array(GrnLinePayloadSchema).min(1),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const SupplierAliasLearnedPayloadSchema = z.object({
@@ -512,6 +521,7 @@ export const WholesaleInvoiceIssuedPayloadSchema = z.object({
   complianceOverrides: z
     .array(z.object({ ruleId: z.string().min(1), reason: z.string().nullable().optional() }))
     .optional(),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const WholesalePaymentReceivedPayloadSchema = z.object({
@@ -579,6 +589,7 @@ export const WholesaleReturnPostedPayloadSchema = z.object({
    */
   appliedToInvoiceUgx: safeInt.nonnegative().optional(),
   lines: z.array(WholesaleReturnLinePayloadSchema).min(1),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const WholesaleSignedOrderReceivedPayloadSchema = z.object({
@@ -669,6 +680,8 @@ export const AlertResolvedPayloadSchema = z.object({
   dedupeKey: z.string().min(1),
   resolvedAt: z.string().min(1),
   reason: z.string().nullable().optional(),
+  stockCount: StockCountSchema.optional(),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const AlertReadPayloadSchema = z.object({
@@ -977,6 +990,7 @@ export const OpeningStockCountedPayloadSchema = z.object({
     .optional(),
   /** ISO-8601 UTC, like every sale's `createdAt` (it is compared with them as text). */
   countedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 /** Takes one counted line back (a wrong entry) before its section is finished. */
@@ -986,6 +1000,7 @@ export const OpeningStockVoidedPayloadSchema = z.object({
   movementId: z.string().min(1),
   reason: z.string().trim().max(200).nullable().optional(),
   voidedAt: z.string().min(1),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 /** Closes a section: its lines can no longer be edited (use a stock adjustment from then on). */

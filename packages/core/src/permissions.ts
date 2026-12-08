@@ -1,4 +1,5 @@
 import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
+import { isStockReviewResolution } from './stock-review-metadata.js';
 
 /**
  * Roles and permissions (PLAN §2.1, §13). Pure data and functions: no database, no UI.
@@ -307,7 +308,10 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'product_barcode.upserted': () => [need('catalogue.edit', 'Edit the catalogue')],
     'supplier.upserted': () => [need('catalogue.edit', 'Edit suppliers')],
     'location.upserted': () => [need('catalogue.edit', 'Edit locations')],
-    'batch.received': () => [need('stock.receive', 'Receive stock')],
+    'batch.received': () =>
+      (payload as LedgerOpPayloadMap['batch.received']).stockCount
+        ? [need('stock.adjust', 'Record found stock')]
+        : [need('stock.receive', 'Receive stock')],
     'batch.status_changed': () => [need('stock.adjust', 'Change a batch status')],
     'stock.moved': () => {
       const p = payload as LedgerOpPayloadMap['stock.moved'];
@@ -377,7 +381,10 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'alert_rule.set': () => [need('alerts.configure', 'Set an alert rule')],
     'alert_rule.removed': () => [need('alerts.configure', 'Remove an alert rule')],
     'alert.raised': () => [need('alerts.use', 'Raise an alert')],
-    'alert.resolved': () => [need('alerts.use', 'Resolve an alert')],
+    'alert.resolved': () =>
+      isStockReviewResolution(payload)
+        ? [need('stock.adjust', 'Confirm the shelf count')]
+        : [need('alerts.use', 'Resolve an alert')],
     'alert.read': () => [],
     'alert.dismissed': () => [],
     // Answering the expiry banner is a stock decision, like quarantining a batch.
