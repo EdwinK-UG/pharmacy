@@ -133,6 +133,44 @@ test('Sell: a narrow desktop keeps both choices and supports keyboard selection'
   await expect(options).toHaveAttribute('aria-expanded', 'false');
 });
 
+test('Sell: dismissing scan options leaves the search in place', async ({ page }) => {
+  await openApp(page);
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __DAWA_TEST_SEED_POS__: () => Promise<void> }
+    ).__DAWA_TEST_SEED_POS__();
+  });
+  await waitForSearchReady(page);
+  const search = page.getByTestId('pos-search-input');
+  const results = page.getByTestId('pos-search-results');
+  const options = page.getByTestId('pos-scan-options');
+  await search.fill('pcm');
+  await expect(results).toContainText('Panadol');
+
+  await options.press('Enter');
+  const camera = page.getByRole('button', { name: 'This camera' });
+  await expect(camera).toBeVisible();
+  await camera.focus();
+  await camera.press('Escape');
+  await expect(options).toBeFocused();
+  await expect(options).toHaveAttribute('aria-expanded', 'false');
+  await expect(search).toHaveValue('pcm');
+  await expect(results).toContainText('Panadol');
+
+  await options.press('Enter');
+  await page.keyboard.press('Tab');
+  await expect(
+    page.getByRole('button', { name: 'Connect phone', exact: true }).last(),
+  ).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(camera).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(options).toHaveAttribute('aria-expanded', 'false');
+  await expect(options).not.toBeFocused();
+  await expect(search).toHaveValue('pcm');
+  await expect(results).toContainText('Panadol');
+});
+
 /** The field, Camera and Phone are on one line and `height` px tall (all three). */
 async function expectOneRow(
   page: import('@playwright/test').Page,

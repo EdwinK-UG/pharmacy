@@ -133,12 +133,15 @@ test('phone: a sale with a scanned barcode, sticky Pay, tender as a bottom sheet
   await pay.click();
   const dialog = page.getByRole('dialog', { name: 'Tender Payment' });
   await expect(dialog).toBeVisible();
-  const box = await dialog.boundingBox();
-  expect(box).not.toBeNull();
-  if (box) {
-    expect(Math.round(box.y + box.height)).toBe(vh);
-    expect(box.x).toBeLessThanOrEqual(1);
-  }
+  // The sheet becomes visible while it is still moving into place.
+  await expect(async () => {
+    const box = await dialog.boundingBox();
+    expect(box).not.toBeNull();
+    if (box) {
+      expect(Math.round(box.y + box.height)).toBe(vh);
+      expect(box.x).toBeLessThanOrEqual(1);
+    }
+  }).toPass({ timeout: 2_000 });
   await expectTouchTargets(page, '[role="dialog"]');
   // Tab stays inside the sheet, forwards and backwards
   for (let i = 0; i < 40; i++) await page.keyboard.press('Tab');

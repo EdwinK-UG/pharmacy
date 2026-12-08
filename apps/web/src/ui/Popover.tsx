@@ -17,7 +17,7 @@ export function PopoverButton({
   up,
   className,
   variant = 'ghost',
-  hasPopup = true,
+  disclosure = false,
   children,
 }: {
   icon: IconName;
@@ -30,7 +30,8 @@ export function PopoverButton({
   up?: boolean;
   className?: string;
   variant?: 'ghost' | 'secondary';
-  hasPopup?: boolean;
+  /** Use the disclosure pattern for inline controls with ordinary Tab order. */
+  disclosure?: boolean;
   children: ReactNode | ((close: (restoreFocus?: boolean) => void) => ReactNode);
 }) {
   const [open, setOpen] = useState(false);
@@ -44,6 +45,11 @@ export function PopoverButton({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (disclosure) {
+          // The disclosure handles Escape before it reaches page shortcuts.
+          e.preventDefault();
+          e.stopPropagation();
+        }
         setOpen(false);
         // Focus goes back to the button that opened it.
         trigger.current?.focus();
@@ -55,20 +61,30 @@ export function PopoverButton({
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [disclosure, open]);
   const close = (restoreFocus = false) => {
     if (restoreFocus) trigger.current?.focus();
     setOpen(false);
   };
   return (
-    <div ref={root} className="relative">
+    <div
+      ref={root}
+      className="relative"
+      onBlur={
+        disclosure && open
+          ? (event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+            }
+          : undefined
+      }
+    >
       <Button
         variant={variant}
         size="sm"
         aria-label={label}
         title={label}
         ref={trigger}
-        aria-haspopup={hasPopup || undefined}
+        aria-haspopup={disclosure ? undefined : true}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         data-testid={testId}

@@ -55,7 +55,7 @@ export function SellScanControl({
         label="Scan options"
         testId="pos-scan-options"
         variant="secondary"
-        hasPopup={false}
+        disclosure
         className="ds-sell-scan-toggle"
       >
         {(close) => (
