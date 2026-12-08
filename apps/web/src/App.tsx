@@ -57,6 +57,9 @@ const DevicesView = lazy(() =>
 const BackupView = lazy(() =>
   import('./backup/BackupView.js').then((m) => ({ default: m.BackupView })),
 );
+const DashboardView = lazy(() =>
+  import('./dashboard/DashboardView.js').then((m) => ({ default: m.DashboardView })),
+);
 const PatientsView = lazy(() =>
   import('./patients/PatientsView.js').then((m) => ({ default: m.PatientsView })),
 );
@@ -125,6 +128,7 @@ type DeskMode =
   | 'alerts'
   | 'users'
   | 'audit'
+  | 'dashboard'
   | 'reports'
   | 'licence'
   | 'backup'
@@ -1192,6 +1196,13 @@ function AppShell() {
     ...(auth.can('reports.view')
       ? [
           {
+            id: 'dashboard',
+            label: 'Dashboard',
+            testId: 'nav-dashboard',
+            area: 'reports' as const,
+            icon: 'chart' as const,
+          },
+          {
             id: 'reports',
             label: 'Reports',
             testId: 'nav-reports',
@@ -1465,7 +1476,26 @@ function AppShell() {
                   ) : desk === 'users' ? (
                     <UsersView />
                   ) : desk === 'audit' ? (
-                    <AuditView />
+                    auth.user && auth.can('audit.view') ? (
+                      <AuditView key={auth.user.id} />
+                    ) : (
+                      <p className="text-sm text-fg-2" data-testid="audit-denied">
+                        Your role cannot view the audit trail.
+                      </p>
+                    )
+                  ) : desk === 'dashboard' ? (
+                    auth.user && auth.can('reports.view') ? (
+                      <DashboardView
+                        key={auth.user.id}
+                        userId={auth.user.id}
+                        stockVersion={stockVersion}
+                        onOpen={setDesk}
+                      />
+                    ) : (
+                      <p className="text-sm text-fg-2">
+                        You are not allowed to open the dashboard.
+                      </p>
+                    )
                   ) : desk === 'reports' ? (
                     auth.can('reports.view') ? (
                       <ReportsView />
@@ -1477,7 +1507,13 @@ function AppShell() {
                   ) : desk === 'devices' ? (
                     <DevicesView />
                   ) : desk === 'backup' ? (
-                    <BackupView onChanged={onStockChanged} />
+                    auth.user && auth.can('backup.manage') ? (
+                      <BackupView key={auth.user.id} onChanged={onStockChanged} />
+                    ) : (
+                      <p className="text-sm text-fg-2" data-testid="backup-denied">
+                        Your role cannot open backups.
+                      </p>
+                    )
                   ) : desk === 'receiving' ? (
                     <ReceivingView
                       catalogVersion={catalogVersion}

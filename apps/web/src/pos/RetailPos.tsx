@@ -2122,14 +2122,14 @@ export function RetailPos({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
-                placeholder={phone ? 'Scan or type a name…' : 'Scan a barcode or type a name…'}
-                title="Point a USB scanner at a pack and it types here. You can also type 3*amox to add 3."
+                placeholder={phone ? 'Scan or type a name…' : 'USB scanner or product name…'}
+                title="Scan with a USB or Bluetooth barcode scanner in keyboard mode."
                 aria-describedby="pos-scan-hint"
                 autoComplete="off"
               />
             </div>
             <CameraScanButton
-              shortLabel="Camera"
+              shortLabel="This camera"
               iconOnlyOnPhone
               onDetected={(text) => {
                 setSafetyAlert(null);
@@ -2139,14 +2139,10 @@ export function RetailPos({
                 if (!phone) window.setTimeout(() => searchInputRef.current?.focus(), 0);
               }}
             />
-            <PhoneLinkButton
-              testId="pos-phone-link"
-              label="Scan with my phone"
-              shortLabel="Phone"
-            />
+            <PhoneLinkButton testId="pos-phone-link" shortLabel="Other phone" />
           </div>
           <p id="pos-scan-hint" className="sr-only">
-            Point a USB scanner at a pack and it types here, or use the camera. You can also type
+            Scan a pack with a USB or Bluetooth barcode scanner in keyboard mode. You can also type
             &ldquo;3*amox&rdquo; to add 3.
           </p>
 

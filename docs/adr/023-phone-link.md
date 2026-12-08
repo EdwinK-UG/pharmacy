@@ -20,9 +20,9 @@ ADR-019 already lets a phone count stock, but that is a one-shot, file-based flo
 
 ### Pairing
 
-On the PC a **Use my phone** button (Receive beside _Read invoice photo_, _Scan with camera_ and each
-line's photo button; Sell, Products and Opening count beside _Scan with camera_) opens a panel with
-a QR code for
+On the PC, **Other phone** beside **This camera** opens the barcode scan link on Sell, Products,
+Receive and Opening count. **Send invoice photo from phone** and **Send pack photo from phone**
+open the same scan link from their photo controls. The panel shows a QR code for
 
 ```
 https://app.dawatill.app/?link=<sessionId>#<key>
@@ -46,7 +46,12 @@ entitlement is needed and nothing is counted against the free reading allowance.
 12 sessions an hour.
 
 The PC also chooses a secret **PC token**; only its SHA-256 is sent. A session lives **12 hours** or
-until **Disconnect phone**.
+until **End phone scan link**. The computer stops receiving scans at once and asks the relay to close
+the link. If it cannot confirm closure, the panel lets the user retry until the link expires. The
+panel displays the last reported pairing count, which can include an offline phone. Setting up
+another device for pharmacy records uses **Devices & sync**.
+The phone keeps the relay's expiry for its current QR link and closes the scan controls at that
+deadline, including after a reload or when returning from the background.
 
 **Joining proves the phone has the key.** The session id is not a secret (it is in the address's query
 string, so it reaches the app's host logs, browser history and relay URLs). So a phone joins with a
@@ -142,11 +147,15 @@ handlers while mounted, and the latest one for a kind wins.
 - **Invoice pages** go through the existing _Read invoice photo_ flow, with the shop's and this
   device's cloud or offline choice. Page 1 starts the invoice; pages 2 and up are the existing
   _Next page_ and are processed one after another.
-- **Pack photos** go to the line whose **Use my phone** was opened (Receive), or to the pack photo of
-  Opening count. With no taker they wait (at most six) and are offered again when a screen asks.
+- **Pack photos** go to the line whose **Send pack photo from phone** was opened (Receive), or to
+  the pack photo of Opening count. With no taker they wait (at most six) and are offered again
+  when a screen asks.
 - **Barcodes** go to the focused scan target exactly as if a USB scanner had typed them: Receive
   scan-to-tick, Sell cart, Products and Opening count search. A barcode is **never kept for later**:
   a stale scan landing in a till is dangerous. With no screen to take it the PC says so.
+- The relay keeps pending items until the PC acknowledges them or they expire. On retry, it offers
+  the remaining queue. The PC acknowledges previously seen IDs without handing them to the till
+  again.
 - A toast says **Photo from phone received**.
 
 ## Threat model
@@ -157,7 +166,7 @@ handlers while mounted, and the latest one for a kind wins.
 | The relay alters or replays an item, or moves one to another session | AES-GCM with the session and direction authenticated; the sealed item id must match; used ids are ignored. |
 | Someone invents a session without a licence | Creation needs a valid licence and a device proof of a listed device, for this exact body, once. Tests cover each refusal, and that the public test key works only on staging. |
 | Someone who has only the session id (not the key) | Cannot join (no join secret), so cannot take a phone slot or send; cannot read anything (the phone side reads only its own acknowledgements and the PC's greeting). They can send unauthenticated requests that are refused cheaply (token checked before any body is read), and open sockets that are closed after 10 s and never displace the PC's. The session id is also taken out of the phone's visible address. |
-| A stranger who photographs the QR code | Has the key and can join as one of two phones until the PC disconnects. The same as someone who holds the phone. Mitigation: 12-hour life, **Disconnect phone**, a two-phone limit, the PC shows how many phones are connected. |
+| The scan QR code or link is shared | Keep the QR code private and use **End phone scan link** when finished. The link lasts up to 12 hours and the PC shows how many phones paired. |
 | A lost or stolen phone | Disconnect on the PC (the phone is refused at once); otherwise the link ends in 12 hours. The phone holds no pharmacy data. |
 | Denial of service on the relay | Size, rate and queue limits; per-licence creation limit; unauthenticated requests never write. |
 | Photos of invoices kept by Cloudflare | Deleted on acknowledgement or after 15 minutes; Durable Object storage only. |

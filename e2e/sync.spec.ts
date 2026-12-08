@@ -10,10 +10,18 @@ import { expect, test, type Browser, type BrowserContext, type Page } from '@pla
 import { pairingMac } from '../packages/sync/src/cloud/protocol.js';
 import { FakeSyncServer } from '../packages/sync/src/cloud/testkit.js';
 import { parseActivationRequestCode, type Licence } from '../packages/licensing/src/index.js';
-import { OWNER, openApp, openShiftOnPos, signInOwner } from './auth-helpers.js';
+import {
+  CASHIER,
+  OWNER,
+  openApp,
+  openShiftOnPos,
+  seedUsers,
+  signInOwner,
+  switchTo,
+} from './auth-helpers.js';
 import { addDeviceToLicence } from './licence-helpers.js';
 import { attachLanShell, lanBridgeBuilt } from './lan-hub-helpers.js';
-import { goTo } from './nav-helpers.js';
+import { goTo, hasNavItem } from './nav-helpers.js';
 
 const READER = 'https://reader.dawatill.app';
 const CORS = {
@@ -187,6 +195,7 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   await routeRelay(pcCtx, server, newest);
   const pc = await pcCtx.newPage();
   newest.licence = await openApp(pc, '/', { features: FEATURES });
+  await seedUsers(pc);
   await pc.evaluate(async () => {
     const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
     await win.__DAWA_TEST_SEED_POS__?.();
@@ -301,6 +310,50 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   await goTo(pc, 'nav-devices');
   await expect(pc.getByTestId('devices-view')).toContainText('2 of 3 seats');
   await shot(pc, '4-pc-devices-synced');
+
+  // An already signed-in member of staff gains access as soon as the new permissions sync.
+  await switchTo(phone, CASHIER.name, CASHIER.pin);
+  expect(await hasNavItem(phone, 'nav-dashboard')).toBe(false);
+  await goTo(pc, 'nav-users');
+  await pc.getByTestId('users-password').fill(OWNER.password);
+  await pc.getByTestId('users-unlock').click();
+  await pc.getByTestId('role-pick').selectOption('cashier');
+  await expect(pc.getByTestId('perm-reports.view')).toHaveValue('deny');
+  await pc.getByTestId('perm-reports.view').selectOption('allow');
+  await pc.getByTestId('perm-audit.view').selectOption('allow');
+  await pc.getByTestId('perm-backup.manage').selectOption('allow');
+  await pc.getByTestId('role-save').click();
+  await expect(pc.getByTestId('users-ok')).toHaveText('Role saved.');
+  await syncNow(pc);
+  await syncNow(phone);
+
+  await goTo(phone, 'nav-dashboard');
+  await expect(phone.getByTestId('session-user')).toHaveText(CASHIER.name);
+  const dashboard = phone.getByTestId('dashboard-view');
+  await expect(dashboard.getByRole('region', { name: 'Last backup' })).toBeVisible();
+  await dashboard.getByRole('button', { name: 'Audit log' }).click();
+  await expect(phone.getByTestId('audit-view')).toBeVisible();
+  await goTo(phone, 'nav-dashboard');
+  await dashboard.getByRole('button', { name: 'Backups' }).click();
+  await expect(phone.getByTestId('backup-view')).toBeVisible();
+
+  // Leave Backups open on the phone while the owner changes its access on the PC.
+  await goTo(pc, 'nav-users');
+  await pc.getByTestId('users-password').fill(OWNER.password);
+  await pc.getByTestId('users-unlock').click();
+  await pc.getByTestId('role-pick').selectOption('cashier');
+  await expect(pc.getByTestId('perm-backup.manage')).toHaveValue('allow');
+  await pc.getByTestId('perm-backup.manage').selectOption('deny');
+  await pc.getByTestId('role-save').click();
+  await expect(pc.getByTestId('users-ok')).toHaveText('Role saved.');
+  await syncNow(pc);
+  await expect(phone.getByTestId('backup-denied')).toBeVisible({ timeout: 45_000 });
+  await expect(phone.getByTestId('backup-view')).toHaveCount(0);
+  await expect(phone.getByTestId('session-user')).toHaveText(CASHIER.name);
+  await goTo(phone, 'nav-dashboard');
+  await expect(dashboard).toBeVisible();
+  await expect(dashboard.getByRole('region', { name: 'Last backup' })).toHaveCount(0);
+  expect(await hasNavItem(phone, 'nav-backup')).toBe(false);
 
   await pcCtx.close();
   await phoneCtx.close();

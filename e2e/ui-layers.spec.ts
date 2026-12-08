@@ -133,13 +133,13 @@ test('Scan with camera is obvious on Sell, opens a scanner, and offers a photo w
   // The scan field and the camera button are the first things on the Sell screen.
   await expect(page.getByTestId('pos-search-input')).toHaveAttribute(
     'placeholder',
-    /Scan a barcode or type a name/,
+    /USB scanner or product name/,
   );
   const camera = page.getByTestId('scan-camera-btn');
   await expect(camera).toBeVisible();
   // compact label on the button; the full name is what a screen reader hears
-  await expect(camera).toContainText('Camera');
-  await expect(camera).toHaveAttribute('aria-label', 'Scan with camera');
+  await expect(camera).toContainText('This camera');
+  await expect(camera).toHaveAttribute('aria-label', 'Scan with this device’s camera');
 
   // Headless Chromium has no camera: the dialog says so and offers a photo instead.
   await camera.click();

@@ -24,11 +24,13 @@ export type LinkState =
   | {
       status: 'active';
       url: string;
-      phones: number;
+      /** Last count reported by the relay. It measures pairing, independent of connectivity. */
+      phones: number | null;
       expiresAt: number;
       /** `ws` = pushed at once; `poll` = checked every few seconds (the socket could not open). */
       transport: 'ws' | 'poll' | 'connecting';
     }
+  | { status: 'ending' | 'end-pending'; expiresAt: number }
   | { status: 'ended'; reason: string }
   | { status: 'error'; message: string };
 
@@ -60,13 +62,20 @@ const STORE_KEY = 'dawa-phone-link-v1';
 const JPEG = (b: Uint8Array): boolean =>
   b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
 
-interface Saved {
+interface SessionCredentials {
   sessionId: string;
   token: string;
-  key: string;
   expiresAt: number;
+}
+
+interface Saved extends SessionCredentials {
+  key: string;
   /** Item ids already used, so a reload cannot make the relay's replay of one count again. */
   seen?: string[];
+}
+
+interface PendingEnd extends SessionCredentials {
+  kind: 'disconnect';
 }
 
 /**
@@ -79,11 +88,11 @@ export class PcLink {
   private state: LinkState = { status: 'idle' };
   private listeners = new Set<() => void>();
   private session: Saved | null = null;
+  private pendingEnd: PendingEnd | null = null;
   private socket: SocketLike | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private seen = new Set<string>();
   private emptyPolls = 0;
-  private lastSeq = 0;
   private failures = 0;
   private generation = 0;
   /** Items that failed to decrypt or were not valid, since this session began (for tests and the UI). */
@@ -108,7 +117,9 @@ export class PcLink {
   /** Opens a new session (replacing any current one) and starts listening. */
   async start(): Promise<void> {
     if (this.state.status === 'starting') return;
-    await this.stop(false);
+    if (this.pendingEnd && this.pendingEnd.expiresAt > this.d.now()) return;
+    this.stopReceiving();
+    this.forgetLink();
     this.set({ status: 'starting' });
     const identity = await this.d.identity().catch(() => null);
     if (!identity) {
@@ -171,21 +182,27 @@ export class PcLink {
 
   /** After a page reload: carry on with the session this tab already opened, if it is still good. */
   resume(): void {
-    if (this.session || this.state.status === 'starting') return;
+    if (this.session || this.pendingEnd || this.state.status === 'starting') return;
     try {
       const raw = this.d.storage?.getItem(STORE_KEY);
       if (!raw) return;
-      const s = JSON.parse(raw) as Saved;
+      const s = JSON.parse(raw) as Saved | PendingEnd;
       if (
         typeof s.sessionId !== 'string' ||
         typeof s.token !== 'string' ||
-        typeof s.key !== 'string'
+        !Number.isFinite(s.expiresAt)
       )
         return;
       if (this.d.now() >= s.expiresAt) {
         this.d.storage?.removeItem(STORE_KEY);
         return;
       }
+      if ('kind' in s && s.kind === 'disconnect') {
+        this.pendingEnd = s;
+        this.set({ status: 'end-pending', expiresAt: s.expiresAt });
+        return;
+      }
+      if (!('key' in s) || typeof s.key !== 'string') return;
       this.session = s;
       this.begin(fromB64u(s.key));
     } catch {
@@ -199,11 +216,12 @@ export class PcLink {
     this.save();
   }
 
-  private save(): void {
+  private save(link: Saved | PendingEnd | null = this.session): void {
     try {
-      if (this.session) this.d.storage?.setItem(STORE_KEY, JSON.stringify(this.session));
+      if (link) this.d.storage?.setItem(STORE_KEY, JSON.stringify(link));
     } catch {
-      // Without storage a reload ends the link: the phone is told to scan again.
+      // If the pending end cannot be saved, discard the old active record before a reload.
+      if (link && 'kind' in link) this.removeSavedLink();
     }
   }
 
@@ -212,13 +230,12 @@ export class PcLink {
     if (!s) return;
     this.generation += 1;
     this.seen = new Set(s.seen ?? []);
-    this.lastSeq = 0;
     this.failures = 0;
     this.rejected = 0;
     this.set({
       status: 'active',
       url: linkAddress(this.d.appBase, s.sessionId, key),
-      phones: 0,
+      phones: null,
       expiresAt: s.expiresAt,
       transport: 'connecting',
     });
@@ -230,17 +247,30 @@ export class PcLink {
   }
 
   private end(reason: string): void {
+    this.stopReceiving();
+    this.forgetLink();
+    this.set({ status: 'ended', reason });
+  }
+
+  private stopReceiving(): void {
     this.generation += 1;
     this.closeSocket();
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.session = null;
+  }
+
+  private forgetLink(): void {
+    this.pendingEnd = null;
+    this.removeSavedLink();
+  }
+
+  private removeSavedLink(): void {
     try {
       this.d.storage?.removeItem(STORE_KEY);
     } catch {
       // Nothing to remove.
     }
-    this.set({ status: 'ended', reason });
   }
 
   private closeSocket(): void {
@@ -277,7 +307,8 @@ export class PcLink {
     }
     this.socket = ws;
     ws.onopen = () => {
-      ws.send(JSON.stringify({ op: 'auth', token: this.session?.token, after: this.lastSeq }));
+      // The relay removes acknowledged items. Reopen from the remaining queue after a lost reply.
+      ws.send(JSON.stringify({ op: 'auth', token: this.session?.token, after: 0 }));
     };
     ws.onmessage = (e) => {
       if (gen !== this.generation) return;
@@ -290,13 +321,23 @@ export class PcLink {
       if (m['op'] === 'ready') {
         opened = true;
         this.failures = 0;
-        this.patch({ transport: 'ws', phones: Number(m['phones'] ?? 0) });
-      } else if (m['op'] === 'phones') {
-        this.patch({ phones: Number(m['phones'] ?? 0) });
+      }
+      if (m['op'] === 'ready' || m['op'] === 'phones') {
+        const phones = m['phones'];
+        this.patch({
+          ...(m['op'] === 'ready' ? { transport: 'ws' as const } : {}),
+          ...(typeof phones === 'number' && Number.isInteger(phones) && phones >= 0
+            ? { phones }
+            : {}),
+        });
       } else if (m['op'] === 'item') {
-        void this.take(m as unknown as LinkPcItem, (id) =>
-          ws.send(JSON.stringify({ op: 'ack', ids: [id] })),
-        );
+        void this.take(m as unknown as LinkPcItem)
+          .then((id) => {
+            if (id && this.socket === ws) ws.send(JSON.stringify({ op: 'ack', ids: [id] }));
+          })
+          .catch(() => {
+            // A closed socket leaves the item in the relay's queue for the next connection.
+          });
       } else if (m['op'] === 'gone') {
         this.end('The phone link was disconnected or has expired.');
       } else if (m['op'] === 'error') {
@@ -334,21 +375,30 @@ export class PcLink {
   private async poll(gen: number): Promise<void> {
     if (gen !== this.generation || !this.session) return;
     try {
-      const res = await this.d.fetch(`${this.url('items')}?after=${String(this.lastSeq)}`, {
+      // Fetch the pending queue so a failed acknowledgement is offered again on the next poll.
+      const res = await this.d.fetch(`${this.url('items')}?after=0`, {
         headers: { 'x-dawa-link-token': this.session.token },
         credentials: 'omit',
       });
+      if (gen !== this.generation) return;
       if (res.status === 410 || res.status === 404 || res.status === 401) {
         this.end('The phone link was disconnected or has expired.');
         return;
       }
       if (res.ok) {
         const body = (await res.json()) as { items: LinkPcItem[]; phones: number };
-        this.patch({ phones: body.phones });
+        if (gen !== this.generation) return;
+        if (Number.isInteger(body.phones) && body.phones >= 0) this.patch({ phones: body.phones });
         const ids: string[] = [];
-        for (const item of body.items) await this.take(item, (id) => ids.push(id));
-        if (ids.length > 0) await this.ackHttp(ids);
-        if (body.items.length > 0) {
+        for (const item of body.items) {
+          if (gen !== this.generation) return;
+          const id = await this.take(item);
+          if (id) ids.push(id);
+        }
+        if (gen !== this.generation) return;
+        const acknowledged = ids.length > 0 && (await this.ackHttp(ids));
+        if (gen !== this.generation) return;
+        if (acknowledged) {
           // More may be waiting: ask again at once, and stay quick for a while.
           this.emptyPolls = 0;
           this.timer = setTimeout(() => void this.poll(gen), 50);
@@ -359,7 +409,8 @@ export class PcLink {
     } catch {
       // Offline for a moment: try again below.
     }
-    this.timer = setTimeout(() => void this.poll(gen), this.pollDelay());
+    if (gen === this.generation)
+      this.timer = setTimeout(() => void this.poll(gen), this.pollDelay());
   }
 
   /**
@@ -377,31 +428,35 @@ export class PcLink {
     this.emptyPolls = 0;
   }
 
-  private async ackHttp(ids: string[]): Promise<void> {
-    if (!this.session) return;
+  private async ackHttp(ids: string[]): Promise<boolean> {
+    const session = this.session;
+    if (!session) return false;
+    const remaining = session.expiresAt - this.d.now();
+    if (remaining <= 0) return false;
     try {
-      await this.d.fetch(this.url('ack'), {
+      const response = await this.d.fetch(this.url('ack'), {
         method: 'POST',
-        headers: { 'x-dawa-link-token': this.session.token, 'content-type': 'application/json' },
+        headers: { 'x-dawa-link-token': session.token, 'content-type': 'application/json' },
         body: JSON.stringify({ ids }),
         credentials: 'omit',
+        signal: AbortSignal.timeout(Math.min(remaining, 10_000)),
       });
+      return response.ok;
     } catch {
       // The item stays on the relay and is offered again; it is ignored here as already seen.
+      return false;
     }
   }
 
   /** Opens one item, drops it if it is not genuine, hands a good one on, and asks to delete it. */
-  private async take(raw: LinkPcItem, ack: (id: string) => void): Promise<void> {
+  private async take(raw: LinkPcItem): Promise<string | undefined> {
     const s = this.session;
     if (!s) return;
-    this.lastSeq = Math.max(this.lastSeq, raw.seq);
-    if (this.seen.has(raw.id)) {
-      ack(raw.id);
-      return;
-    }
+    if (this.seen.has(raw.id)) return raw.id;
     try {
       const { header, payload } = await openItem(fromB64u(s.key), s.sessionId, fromB64u(raw.data));
+      if (this.session !== s) return;
+      if (this.seen.has(raw.id)) return raw.id;
       this.seen.add(raw.id);
       this.rememberSeen();
       // The relay-visible id must be the sealed id: an item cannot be replayed under another id.
@@ -425,39 +480,52 @@ export class PcLink {
         );
       }
     } catch {
-      this.rejected += 1;
+      if (this.session === s) this.rejected += 1;
     }
-    ack(raw.id);
+    if (this.session === s) return raw.id;
   }
 
-  /** Ends the link now: the relay deletes everything waiting and the phone is refused from then on. */
+  /** Stop receiving before asking the relay to close the link. Pending requests can be retried. */
   async disconnect(): Promise<void> {
-    await this.stop(true);
-    this.set({ status: 'idle' });
-  }
-
-  private async stop(tellRelay: boolean): Promise<void> {
-    const s = this.session;
-    this.generation += 1;
-    this.closeSocket();
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
-    this.session = null;
+    if (this.state.status === 'ending') return;
+    if (this.session) {
+      const { sessionId, token, expiresAt } = this.session;
+      this.pendingEnd = { sessionId, token, expiresAt, kind: 'disconnect' };
+      this.stopReceiving();
+      this.save(this.pendingEnd);
+    }
+    const pending = this.pendingEnd;
+    if (!pending) return;
+    const remaining = pending.expiresAt - this.d.now();
+    if (remaining <= 0) {
+      this.end('The phone scan link has expired.');
+      return;
+    }
+    this.set({ status: 'ending', expiresAt: pending.expiresAt });
+    let ended = false;
     try {
-      this.d.storage?.removeItem(STORE_KEY);
-    } catch {
-      // Nothing to remove.
-    }
-    if (s && tellRelay) {
-      try {
-        await this.d.fetch(`${this.d.baseUrl}${LINK_PATHS.prefix}${s.sessionId}/disconnect`, {
+      const res = await this.d.fetch(
+        `${this.d.baseUrl}${LINK_PATHS.prefix}${pending.sessionId}/disconnect`,
+        {
           method: 'POST',
-          headers: { 'x-dawa-link-token': s.token },
+          headers: { 'x-dawa-link-token': pending.token },
           credentials: 'omit',
-        });
-      } catch {
-        // The link still expires by itself; say so in the panel if this matters.
+          signal: AbortSignal.timeout(Math.min(remaining, 10_000)),
+        },
+      );
+      if (res.ok || res.status === 404 || res.status === 410) {
+        const body = (await res.json()) as { ok?: boolean; error?: { code?: string } };
+        ended =
+          (res.ok && body.ok === true) ||
+          (res.status === 404 && body.error?.code === 'not_found') ||
+          (res.status === 410 && body.error?.code === 'gone');
       }
+    } catch {
+      // This device already stopped receiving. The panel offers a retry before expiry.
     }
+    if (this.pendingEnd !== pending) return;
+    if (ended) this.end('The phone scan link has ended.');
+    else if (pending.expiresAt <= this.d.now()) this.end('The phone scan link has expired.');
+    else this.set({ status: 'end-pending', expiresAt: pending.expiresAt });
   }
 }

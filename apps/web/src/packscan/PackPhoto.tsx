@@ -29,7 +29,7 @@ export function PackPhotoButton({
   label?: string;
   /** The reading choice beside the button: the full control, only its status, or none. */
   reading?: 'full' | 'chip' | 'none';
-  /** Offers "Use my phone"; called when it is opened, so the screen knows what the photos are for. */
+  /** Offers to send a pack photo from a phone and prepares this screen to receive it. */
   onUsePhone?: () => void;
 }) {
   const camera = useRef<HTMLInputElement>(null);
@@ -61,7 +61,7 @@ export function PackPhotoButton({
       {onUsePhone && (
         <PhoneLinkButton
           size="sm"
-          label="Use my phone"
+          label="Send pack photo from phone"
           testId={`${testId}-phone`}
           onOpen={onUsePhone}
         />
