@@ -35,14 +35,22 @@ import {
   type WarningCode,
 } from '@dawa/print';
 import type { SearchHit } from '@dawa/search';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { batchNosEqual } from '@dawa/ingest';
 import { getAppLedger } from '../db/client.js';
 import { isWholesaleDraftId } from '../db/draft-ids.js';
 import { useClearApproverOnUserChange, usableCarriedApprover } from '../auth/approver.js';
 import { useAuth } from '../auth/context.js';
 import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js';
-import { actorId, requireUser } from '../auth/session.js';
+import { actorId, getCurrentUser, requireUser } from '../auth/session.js';
 import { runWithApproval } from '../auth/with-approval.js';
 import { buildReceiptDocument, doseUnitWord, receiptOptionsFor } from '../print/documents.js';
 import { showPoweredBy } from '../licence/store.js';
@@ -202,10 +210,7 @@ export function RetailPos({
   // The catalogue and its search index live at app level (`catalogue.ts`): started while the PIN
   // is typed, kept across desk switches, and refreshed only for what a sale touched.
   const catalogue = getPosCatalogue();
-  const { productsById, barcodeToProductId, discontinuedBarcodes } = useSyncExternalStore(
-    catalogue.subscribe,
-    catalogue.snapshot,
-  );
+  const { productsById } = useSyncExternalStore(catalogue.subscribe, catalogue.snapshot);
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [selectedHitIdx, setSelectedHitIdx] = useState(0);
@@ -240,6 +245,65 @@ export function RetailPos({
     stockless: boolean;
   } | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  const catalogueActionPending = useRef(false);
+  const cartChanging = useRef(false);
+  const cartGeneration = useRef(0);
+  const [rescanRequired, setRescanRequired] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const afterCatalogueRefresh = useCallback(
+    (action: () => void | Promise<void>) => {
+      if (catalogueActionPending.current || cartChanging.current) {
+        setRescanRequired(true);
+        return;
+      }
+      const user = getCurrentUser();
+      if (!user) return;
+      const generation = cartGeneration.current;
+      catalogueActionPending.current = true;
+      setSafetyAlert(null);
+      setStatusBanner('Updating the catalogue…');
+      void (async () => {
+        try {
+          do {
+            await catalogue.ensureCurrent(catalogVersion);
+          } while (!catalogue.isCurrent(catalogVersion));
+          if (!mounted.current) return;
+          setStatusBanner(null);
+          if (getCurrentUser() === user && cartGeneration.current === generation) {
+            await action();
+          } else {
+            setRescanRequired(true);
+          }
+        } catch {
+          if (mounted.current) {
+            setStatusBanner(null);
+            setSafetyAlert('Could not update the catalogue. Scan or search again.');
+          }
+        } finally {
+          catalogueActionPending.current = false;
+        }
+      })();
+    },
+    [catalogue, catalogVersion],
+  );
+
+  const canChangeCart = useCallback(() => {
+    if (catalogueActionPending.current) {
+      setStatusBanner(
+        'An item is waiting for the catalogue. Wait for it before paying, parking, or switching carts.',
+      );
+      return false;
+    }
+    return !cartChanging.current;
+  }, []);
+
   // Print jobs of the last sale (receipt and, with a label printer, its labels), kept live.
   const [lastSaleJobs, setLastSaleJobs] = useState<{
     receipt: PrintJobStatus;
@@ -420,7 +484,7 @@ export function RetailPos({
       });
       await catalogue.ensureCurrent(catalogVersion);
       restoreDraft(await viewRead.catch(() => null));
-    })();
+    })().catch(() => setSafetyAlert('Could not update the catalogue. Scan or search again.'));
   }, [catalogue, readPosView, applyPosView, restoreDraft, catalogVersion]);
 
   const persistActiveDraft = useCallback(async (lines: CartLine[]) => {
@@ -466,7 +530,7 @@ export function RetailPos({
 
   // The cart as it is right now, for async work that must not act on a copy taken earlier.
   const cartRef = useRef(cart);
-  useEffect(() => {
+  useLayoutEffect(() => {
     cartRef.current = cart;
   }, [cart]);
 
@@ -482,22 +546,29 @@ export function RetailPos({
       return;
     }
     let cancelled = false;
-    void catalogue.search(cleanQ, 8).then((res) => {
-      if (!cancelled) {
-        hitsQueryRef.current = cleanQ;
-        hitsRef.current = res;
-        selectedHitIdxRef.current = 0;
-        setHits(res);
-        setSelectedHitIdx(0);
-      }
-    });
+    const search = () => catalogue.search(cleanQ, 8);
+    const results = catalogue.isCurrent(catalogVersion)
+      ? search()
+      : catalogue.ensureCurrent(catalogVersion).then(search);
+    void results.then(
+      (res) => {
+        if (!cancelled) {
+          hitsQueryRef.current = cleanQ;
+          hitsRef.current = res;
+          selectedHitIdxRef.current = 0;
+          setHits(res);
+          setSelectedHitIdx(0);
+        }
+      },
+      () => undefined,
+    );
     return () => {
       cancelled = true;
     };
-  }, [query, productsById, catalogue]);
+  }, [query, productsById, catalogue, catalogVersion]);
 
   const addProductToCart = useCallback(
-    (
+    function addProduct(
       productId: string,
       qty = 1,
       overrideBatchId?: string,
@@ -508,10 +579,18 @@ export function RetailPos({
         /** A request that already carries a no-stock line keeps that approval when it shrinks. */
         keepNegativeApproval?: boolean;
       },
-    ) => {
+    ): void {
+      if (cartChanging.current) {
+        setRescanRequired(true);
+        return;
+      }
+      if (!catalogue.isCurrent(catalogVersion)) {
+        afterCatalogueRefresh(() => addProduct(productId, qty, overrideBatchId, options));
+        return;
+      }
       setSafetyAlert(null);
       setStatusBanner(null);
-      const prod = productsById.get(productId);
+      const prod = catalogue.snapshot().productsById.get(productId);
       if (!prod) {
         setSafetyAlert(`Product not found: ${productId}`);
         return;
@@ -529,13 +608,19 @@ export function RetailPos({
         };
 
       const replaceKeys = options?.replaceKeys ?? [];
-      const replaced = cart.filter((l) => replaceKeys.includes(lineGroupKey(l)));
-      const existingAllocations = cart
+      const currentCart = cartRef.current;
+      const generation = cartGeneration.current;
+      const replaced = currentCart.filter((l) => replaceKeys.includes(lineGroupKey(l)));
+      const existingAllocations = currentCart
         .filter((l) => l.productId === productId && !replaceKeys.includes(lineGroupKey(l)))
         .map((l) => ({ batchId: l.batchId, qtyBase: l.qty * l.unitBaseQty }));
       const todayIso = toKampalaIsoDate(Date.now());
 
       const applyLines = (newLines: CartLine[]) => {
+        if (cartChanging.current || generation !== cartGeneration.current) {
+          setRescanRequired(true);
+          return;
+        }
         updateCart((prev) => replaceGroups(prev, replaceKeys, newLines));
         if (replaceKeys.length === 0) {
           setQuery('');
@@ -602,11 +687,20 @@ export function RetailPos({
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
-    [cart, productsById, updateCart, askApproval],
+    [catalogue, catalogVersion, afterCatalogueRefresh, updateCart, askApproval],
   );
 
   const handleBarcodeOrGs1Scan = useCallback(
-    (raw: string) => {
+    function handleScan(raw: string): void {
+      if (cartChanging.current) {
+        setRescanRequired(true);
+        return;
+      }
+      if (!catalogue.isCurrent(catalogVersion)) {
+        afterCatalogueRefresh(() => handleScan(raw));
+        return;
+      }
+      const { barcodeToProductId, discontinuedBarcodes, productsById } = catalogue.snapshot();
       setSafetyAlert(null);
       setUnknownBatch(null);
       try {
@@ -700,7 +794,7 @@ export function RetailPos({
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
-    [barcodeToProductId, discontinuedBarcodes, productsById, addProductToCart],
+    [catalogue, catalogVersion, afterCatalogueRefresh, addProductToCart],
   );
 
   // Attach global HID barcode scanner listener
@@ -748,6 +842,7 @@ export function RetailPos({
 
   /** Every sale lands in a shift's Z-report (final review A, item 6): no shift, no payment. */
   const ensureShiftOpen = useCallback((): boolean => {
+    if (!canChangeCart()) return false;
     if (activeShiftId) return true;
     setTenderOpen(false);
     if (!viewReady) {
@@ -762,7 +857,7 @@ export function RetailPos({
     setSafetyAlert(NO_SHIFT_PAYMENT_MESSAGE);
     setShiftModalOpen(true);
     return false;
-  }, [activeShiftId, viewReady, viewError]);
+  }, [activeShiftId, canChangeCart, viewReady, viewError]);
 
   const completeSale = useCallback(
     async (explicitPayments?: TenderPaymentLine[]) => {
@@ -792,6 +887,8 @@ export function RetailPos({
         return;
       }
 
+      cartChanging.current = true;
+      cartGeneration.current += 1;
       setSubmittingSale(true);
       setSafetyAlert(null);
       setTenderError(null);
@@ -1024,6 +1121,7 @@ export function RetailPos({
             .catch(() => undefined);
         }
       } finally {
+        cartChanging.current = false;
         setSubmittingSale(false);
       }
     },
@@ -1055,49 +1153,62 @@ export function RetailPos({
   );
 
   const parkCurrentCart = useCallback(async () => {
-    if (cart.length === 0) return;
-    const { db, deviceId } = await getAppLedger();
-    const id = `park-${generateUlid()}`;
-    const seq = parkSeqRef.current++;
-    const label = `Customer #${String(seq)} (${String(cart.length)} items)`;
-    await db
-      .insertInto('parked_carts')
-      .values({
-        id,
-        label,
-        branch_id: 'br-main',
-        device_id: deviceId,
-        payload_json: JSON.stringify(cart),
-        updated_at: new Date().toISOString(),
-      })
-      .execute();
-    setCart([]);
-    await persistActiveDraft([]);
-    await loadPosView();
-    setStatusBanner(`Parked cart: ${label}`);
-    searchInputRef.current?.focus();
-  }, [cart, persistActiveDraft, loadPosView]);
+    if (!canChangeCart() || cart.length === 0) return;
+    cartChanging.current = true;
+    cartGeneration.current += 1;
+    try {
+      const { db, deviceId } = await getAppLedger();
+      const id = `park-${generateUlid()}`;
+      const seq = parkSeqRef.current++;
+      const label = `Customer #${String(seq)} (${String(cart.length)} items)`;
+      await db
+        .insertInto('parked_carts')
+        .values({
+          id,
+          label,
+          branch_id: 'br-main',
+          device_id: deviceId,
+          payload_json: JSON.stringify(cart),
+          updated_at: new Date().toISOString(),
+        })
+        .execute();
+      setCart([]);
+      await persistActiveDraft([]);
+      await loadPosView();
+      setStatusBanner(`Parked cart: ${label}`);
+      searchInputRef.current?.focus();
+    } finally {
+      cartChanging.current = false;
+    }
+  }, [canChangeCart, cart, persistActiveDraft, loadPosView]);
 
   const resumeParkedCart = useCallback(
     async (parked: ParkedCartRecord) => {
-      const { db } = await getAppLedger();
-      await db.deleteFrom('parked_carts').where('id', '=', parked.id).execute();
-      const re = reallocateCart(
-        parked.lines,
-        productsById,
-        toKampalaIsoDate(Date.now()),
-        () => `restored-${generateUlid()}`,
-      );
-      updateCart(() => re.cart);
-      if (re.changed) {
-        setStatusBanner(
-          'Stock or prices changed since this cart was parked: its batches were checked again.',
+      if (!canChangeCart()) return;
+      cartChanging.current = true;
+      cartGeneration.current += 1;
+      try {
+        const { db } = await getAppLedger();
+        await db.deleteFrom('parked_carts').where('id', '=', parked.id).execute();
+        const re = reallocateCart(
+          parked.lines,
+          productsById,
+          toKampalaIsoDate(Date.now()),
+          () => `restored-${generateUlid()}`,
         );
+        updateCart(() => re.cart);
+        if (re.changed) {
+          setStatusBanner(
+            'Stock or prices changed since this cart was parked: its batches were checked again.',
+          );
+        }
+        await loadPosView();
+        searchInputRef.current?.focus();
+      } finally {
+        cartChanging.current = false;
       }
-      await loadPosView();
-      searchInputRef.current?.focus();
     },
-    [updateCart, loadPosView, productsById],
+    [canChangeCart, updateCart, loadPosView, productsById],
   );
 
   const cycleLineUnit = useCallback(
@@ -1278,7 +1389,63 @@ export function RetailPos({
     ensureShiftOpen,
   ]);
 
-  const handleSearchKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const submitSearch = async (trimmed: string): Promise<void> => {
+    if (cartChanging.current) {
+      setRescanRequired(true);
+      return;
+    }
+    if (!catalogue.isCurrent(catalogVersion)) {
+      afterCatalogueRefresh(() => submitSearch(trimmed));
+      return;
+    }
+    const { barcodeToProductId, discontinuedBarcodes } = catalogue.snapshot();
+    // Direct barcode or any GS1 DataMatrix / GS1-128 payload
+    const looksLikeGs1 =
+      trimmed.includes('\u001d') ||
+      trimmed.startsWith(']d2') ||
+      trimmed.startsWith(']C1') ||
+      /^\(\d{2,4}\)/.test(trimmed) ||
+      /^01\d{14}/.test(trimmed);
+
+    if (barcodeToProductId.has(trimmed) || discontinuedBarcodes.has(trimmed) || looksLikeGs1) {
+      handleBarcodeOrGs1Scan(trimmed);
+      setQuery('');
+      return;
+    }
+
+    const { qty, query: cleanQ } = parseQtyPrefixedSearch(trimmed);
+    let activeHits = hitsRef.current;
+    let idx = selectedHitIdxRef.current;
+    // Avoid Enter-vs-worker race: if worker hasn't returned results for cleanQ yet, await it
+    if (hitsQueryRef.current !== cleanQ) {
+      const generation = cartGeneration.current;
+      const user = getCurrentUser();
+      try {
+        activeHits = await catalogue.search(cleanQ, 8);
+      } catch {
+        if (mounted.current && getCurrentUser() === user) {
+          setSafetyAlert('Could not update the catalogue. Scan or search again.');
+        }
+        return;
+      }
+      if (!mounted.current || getCurrentUser() !== user) return;
+      if (cartChanging.current || cartGeneration.current !== generation) {
+        setRescanRequired(true);
+        return;
+      }
+      hitsQueryRef.current = cleanQ;
+      hitsRef.current = activeHits;
+      selectedHitIdxRef.current = 0;
+      setHits(activeHits);
+      idx = 0;
+    }
+    const top = activeHits[idx] ?? activeHits[0];
+    if (top) {
+      addProductToCart(top.productId, qty);
+    }
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       selectedHitIdxRef.current = Math.min(
@@ -1295,36 +1462,7 @@ export function RetailPos({
       const trimmed = query.trim();
       if (!trimmed) return;
 
-      // Direct barcode or any GS1 DataMatrix / GS1-128 payload
-      const looksLikeGs1 =
-        trimmed.includes('\u001d') ||
-        trimmed.startsWith(']d2') ||
-        trimmed.startsWith(']C1') ||
-        /^\(\d{2,4}\)/.test(trimmed) ||
-        /^01\d{14}/.test(trimmed);
-
-      if (barcodeToProductId.has(trimmed) || discontinuedBarcodes.has(trimmed) || looksLikeGs1) {
-        handleBarcodeOrGs1Scan(trimmed);
-        setQuery('');
-        return;
-      }
-
-      const { qty, query: cleanQ } = parseQtyPrefixedSearch(trimmed);
-      let activeHits = hitsRef.current;
-      let idx = selectedHitIdxRef.current;
-      // Avoid Enter-vs-worker race: if worker hasn't returned results for cleanQ yet, await it
-      if (hitsQueryRef.current !== cleanQ) {
-        activeHits = await catalogue.search(cleanQ, 8);
-        hitsQueryRef.current = cleanQ;
-        hitsRef.current = activeHits;
-        selectedHitIdxRef.current = 0;
-        setHits(activeHits);
-        idx = 0;
-      }
-      const top = activeHits[idx] ?? activeHits[0];
-      if (top) {
-        addProductToCart(top.productId, qty);
-      }
+      void submitSearch(trimmed);
     }
   };
 
@@ -1341,6 +1479,10 @@ export function RetailPos({
    * product AND a unit (see `RxMatchStep`). Each match is recorded on the prescription.
    */
   const addRxItems = async (matches: ConfirmedMatch[], prescriptionId: string) => {
+    if (!catalogue.isCurrent(catalogVersion)) {
+      afterCatalogueRefresh(() => addRxItems(matches, prescriptionId));
+      return;
+    }
     for (const m of matches) {
       addProductToCart(m.productId, m.qty, undefined, { targetUnitLevel: m.unitLevel });
       rxProductIds.current.add(m.productId);
@@ -1875,6 +2017,19 @@ export function RetailPos({
       )}
 
       {/* Alerts */}
+      {rescanRequired && (
+        <Banner
+          tone="low"
+          role="alert"
+          data-testid="pos-rescan-reminder"
+          className="!py-3 !text-sm"
+        >
+          An additional item was not added. Scan or select it again, then dismiss this reminder.
+          <Button size="sm" variant="ghost" onClick={() => setRescanRequired(false)}>
+            Dismiss rescan reminder
+          </Button>
+        </Banner>
+      )}
       {safetyAlert && (
         <Banner
           tone="expired"
@@ -1967,9 +2122,7 @@ export function RetailPos({
                 icon="scan"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  void handleSearchKeyDown(e);
-                }}
+                onKeyDown={handleSearchKeyDown}
                 placeholder={phone ? 'Scan or type a name…' : 'USB scanner or product name…'}
                 title="Scan with a USB or Bluetooth barcode scanner in keyboard mode."
                 aria-describedby="pos-scan-hint"

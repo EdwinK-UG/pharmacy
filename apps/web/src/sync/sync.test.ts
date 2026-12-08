@@ -2,11 +2,12 @@
  * Sync on the web side (ADR-025 §6): the join link, the status words, and the service running real
  * rounds between two in-memory ledgers over the in-memory relay. Made-up data only.
  */
-import { CommandBus, type CommandContext } from '@dawa/core';
+import { CommandBus, quickAddProduct, type CommandContext } from '@dawa/core';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import { MemoryRelay, type HeadFinding } from '@dawa/sync';
 import { describe, expect, it } from 'vitest';
+import { PosCatalogueStore } from '../pos/catalogue.js';
 import { countJoinChanges, joinRoundComplete } from './join-progress.js';
 import {
   describeSyncStatus,
@@ -244,6 +245,190 @@ describe('SyncService', () => {
       await phone.db.destroy();
     }
   });
+
+  it.each(['warm', 'rebuilding'] as const)(
+    'refreshes the %s Sell catalogue while a pull is committed and upload fails',
+    async (state) => {
+      const relay = new MemoryRelay();
+      const sourceId = 'dev-web-source';
+      const tillId = 'dev-web-sell';
+      const source = await ledger(sourceId);
+      const till = await ledger(tillId);
+      const now = Date.UTC(2026, 11, 4, 8);
+      const context = (deviceId: string, nowMs: number): CommandContext => ({
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: 'usr-owner',
+        nowMs,
+      });
+      const outbound = Promise.withResolvers<undefined>();
+      const enteredPush = Promise.withResolvers<undefined>();
+      const waitingBuild = Promise.withResolvers<undefined>();
+      const enteredBuild = Promise.withResolvers<undefined>();
+      let holdPush = false;
+      let holdBuild = false;
+      const view = relay.view(tillId);
+      const remote = new SyncService({
+        ...source,
+        deviceId: sourceId,
+        relay: relay.view(sourceId),
+        manual: true,
+      });
+      const local = new SyncService({
+        ...till,
+        deviceId: tillId,
+        manual: true,
+        relay: {
+          ...view,
+          push: async (...args) => {
+            if (holdPush) {
+              enteredPush.resolve(undefined);
+              await outbound.promise;
+            }
+            return view.push(...args);
+          },
+        },
+      });
+      const catalogue = new PosCatalogueStore({
+        getDb: () => Promise.resolve(till.db),
+        createSearch: () => ({
+          async build() {
+            if (!holdBuild) return;
+            holdBuild = false;
+            enteredBuild.resolve(undefined);
+            await waitingBuild.promise;
+          },
+          updateStock: () => Promise.resolve(),
+          search: () => Promise.resolve([]),
+          dispose: () => undefined,
+        }),
+      });
+      const price = () =>
+        catalogue.snapshot().productsById.get('test-syrup')?.units[0]?.sellPriceUgx;
+      let notifications = 0;
+      const off = onRemoteChanges(() => {
+        catalogue.markStale();
+        notifications += 1;
+      });
+      try {
+        await quickAddProduct(
+          source.bus,
+          {
+            productId: 'test-syrup',
+            brandName: 'Fictitious Syrup',
+            regClass: 'OTC',
+            units: [
+              {
+                level: 'bottle',
+                name: 'Bottle',
+                baseQty: 1,
+                sellPriceUgx: 2500,
+                splittable: false,
+              },
+            ],
+          },
+          context(sourceId, now),
+        );
+        await source.bus.dispatch(
+          {
+            type: 'supplier.upserted',
+            payload: { supplierId: 'test-supplier', fields: { name: 'Fictitious Supplier' } },
+          },
+          context(sourceId, now + 1),
+        );
+        await remote.run();
+        await local.run();
+        await catalogue.ensureCurrent(0);
+        expect(price()).toBe(2500);
+        notifications = 0;
+        let previousLoad: Promise<unknown> | undefined;
+        if (state === 'rebuilding') {
+          holdBuild = true;
+          previousLoad = catalogue.reloadAll();
+          await enteredBuild.promise;
+        }
+        await source.bus.dispatch(
+          {
+            type: 'grn.posted',
+            payload: {
+              grnId: 'test-grn',
+              grnNo: 'GRN-TEST-000001',
+              invoiceNo: 'TEST-01',
+              supplierId: 'test-supplier',
+              invoiceDate: '2026-12-04',
+              verifiedBy: 'usr-owner',
+              postedAt: new Date(now + 2).toISOString(),
+              subtotalUgx: 3000,
+              taxUgx: 0,
+              discountUgx: 0,
+              totalUgx: 3000,
+              payableId: 'test-ap',
+              lines: [
+                {
+                  lineId: 'test-line',
+                  movementId: 'test-movement',
+                  batchId: 'test-batch',
+                  productId: 'test-syrup',
+                  description: 'Fictitious Syrup',
+                  invoicedQty: 1,
+                  receivedQty: 1,
+                  freeQty: 0,
+                  unitLevel: 'bottle',
+                  unitBaseQty: 1,
+                  qtyBaseReceived: 1,
+                  unitCostUgx: 3000,
+                  costPerBaseUnitUgx: 3000,
+                  lineTotalUgx: 3000,
+                  batchNo: 'TEST-BATCH',
+                  expiryDate: '2030-01-01',
+                  verified: true,
+                  newSellPriceUgx: 3800,
+                },
+              ],
+            },
+          },
+          context(sourceId, now + 2),
+        );
+        await remote.run();
+        await till.bus.dispatch(
+          {
+            type: 'product.upserted',
+            payload: {
+              productId: 'unrelated-test',
+              fields: { brandName: 'Fictitious local item' },
+            },
+          },
+          context(tillId, now + 3),
+        );
+        holdPush = true;
+        const round = local.run();
+        await enteredPush.promise;
+        expect(notifications).toBe(1);
+        expect(catalogue.isCurrent(0)).toBe(false);
+        expect(price()).toBe(2500);
+        waitingBuild.resolve(undefined);
+        await previousLoad;
+        await catalogue.ensureCurrent(0);
+        expect(price()).toBe(3800);
+        outbound.reject(new TypeError('Failed to fetch'));
+        await round;
+        holdPush = false;
+        await local.run();
+        expect(notifications).toBe(1);
+        expect(catalogue.isCurrent(0)).toBe(true);
+        expect(price()).toBe(3800);
+      } finally {
+        waitingBuild.resolve(undefined);
+        outbound.resolve(undefined);
+        off();
+        remote.stop();
+        local.stop();
+        await source.db.destroy();
+        await till.db.destroy();
+      }
+    },
+  );
 });
 
 describe('storage safety words', () => {
@@ -423,34 +608,42 @@ describe('deferred replay at idle moments', () => {
         pcCtx(T + 120_000),
       );
       await phoneSync.run();
-      const pcReport = await pcSync.engine.syncOnce();
-      expect(pcReport).toMatchObject({ replayDue: true, blocked: null });
-      await pcSync.run();
-      expect(getSyncStatus().replayPending).toBe(true);
-      expect(await pcSync.replayIfIdle()).toBe(false); // a cart is open
-      idle = true;
-      // The overlay shows how far the replay is: the service publishes each step it reports.
-      const seen: Array<{ done: number; total: number } | null> = [];
-      const replay = pc.bus.replayIfDue.bind(pc.bus);
-      pc.bus.replayIfDue = (onProgress) =>
-        replay((done, total) => {
-          onProgress?.(done, total);
-          seen.push(getSyncStatus().replayProgress);
-        });
-      expect(await pcSync.replayIfIdle()).toBe(true);
-      expect(seen.length).toBeGreaterThanOrEqual(2);
-      expect(seen[0]).toMatchObject({ done: 0 });
-      const last = seen.at(-1);
-      expect(last?.done).toBe(last?.total);
-      expect(getSyncStatus().replayProgress).toBeNull();
-      const p = await pc.db
-        .selectFrom('products')
-        .select('lifecycle')
-        .where('id', '=', 'p1')
-        .executeTakeFirst();
-      expect(p?.lifecycle).toBe('removed');
-      expect(getSyncStatus()).toMatchObject({ replayPending: false, replaying: false });
-      pcSync.stop();
+      const applied: boolean[] = [];
+      const off = onRemoteChanges(() => applied.push(true));
+      try {
+        const pcReport = await pcSync.engine.syncOnce();
+        expect(applied).toHaveLength(0);
+        expect(pcReport).toMatchObject({ replayDue: true, blocked: null });
+        await pcSync.run();
+        expect(getSyncStatus().replayPending).toBe(true);
+        expect(await pcSync.replayIfIdle()).toBe(false); // a cart is open
+        idle = true;
+        // The overlay shows how far the replay is: the service publishes each step it reports.
+        const seen: Array<{ done: number; total: number } | null> = [];
+        const replay = pc.bus.replayIfDue.bind(pc.bus);
+        pc.bus.replayIfDue = (onProgress) =>
+          replay((done, total) => {
+            onProgress?.(done, total);
+            seen.push(getSyncStatus().replayProgress);
+          });
+        expect(await pcSync.replayIfIdle()).toBe(true);
+        expect(applied).toHaveLength(1);
+        expect(seen.length).toBeGreaterThanOrEqual(2);
+        expect(seen[0]).toMatchObject({ done: 0 });
+        const last = seen.at(-1);
+        expect(last?.done).toBe(last?.total);
+        expect(getSyncStatus().replayProgress).toBeNull();
+        const p = await pc.db
+          .selectFrom('products')
+          .select('lifecycle')
+          .where('id', '=', 'p1')
+          .executeTakeFirst();
+        expect(p?.lifecycle).toBe('removed');
+        expect(getSyncStatus()).toMatchObject({ replayPending: false, replaying: false });
+        pcSync.stop();
+      } finally {
+        off();
+      }
     } finally {
       await pc.db.destroy();
       await phone.db.destroy();

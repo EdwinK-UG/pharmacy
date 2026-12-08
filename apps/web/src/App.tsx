@@ -1522,6 +1522,7 @@ function AppShell() {
                       catalogVersion={catalogVersion}
                       onNewProduct={openQuickAdd}
                       onGrnPosted={() => {
+                        getPosCatalogue().markStale();
                         setCatalogVersion((v) => v + 1);
                       }}
                     />

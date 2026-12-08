@@ -244,20 +244,20 @@ export interface SoldLine {
 
 export class PosCatalogueStore {
   private current: PosCatalogue = EMPTY;
-  private loaded: Promise<PosCatalogue> | null = null;
+  private loading: Promise<PosCatalogue> | null = null;
   /** Bumps on every change; `useSyncExternalStore` reads `snapshot()` which changes with it. */
   private readonly listeners = new Set<() => void>();
   /** The last catalogue version (AppShell's counter) a full load was made for. */
   private fullFor = -1;
-  /** Stock moved somewhere other than this screen (wholesale desk, returns): reload on next use. */
-  private stale = false;
+  private revision = 0;
+  private loadedRevision = 0;
   private search_: SearchPort | null = null;
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly deps: {
       getDb: () => Promise<Db>;
-      createSearch: () => SearchPort;
+      createSearch: (onFailure: () => void) => SearchPort;
       today?: () => string;
     },
   ) {}
@@ -267,8 +267,18 @@ export class PosCatalogueStore {
   }
 
   private port(): SearchPort {
-    this.search_ ??= this.deps.createSearch();
+    if (!this.search_) {
+      const port = this.deps.createSearch(() => this.discardSearch(port));
+      this.search_ = port;
+    }
     return this.search_;
+  }
+
+  private discardSearch(port: SearchPort): void {
+    if (this.search_ !== port) return;
+    this.search_ = null;
+    this.markStale();
+    port.dispose();
   }
 
   private set(next: PosCatalogue): void {
@@ -294,37 +304,39 @@ export class PosCatalogueStore {
   }
 
   private async loadAll(version: number): Promise<PosCatalogue> {
-    // Cleared BEFORE reading: a change that lands while this load runs marks it stale again.
-    this.stale = false;
+    // A change that lands during the read must also reach the next snapshot.
+    const revision = this.revision;
     const db = await this.deps.getDb();
     perfMark('catalogue-load-start');
     // The saved search index (if any) is restored and built in the search worker WHILE the database
     // is read below; `build` then keeps it only if the documents read are identical (PERF1). Worth
     // it only when the worker can really run beside the main thread (measured: it saves 50 to
     // 100 ms on 4+ threads and costs about as much on one busy core).
-    if ((navigator.hardwareConcurrency ?? 1) >= 4) this.port().restore?.();
+    const port = this.port();
+    if ((navigator.hardwareConcurrency ?? 1) >= 4) port.restore?.();
     const { catalogue, searchable } = await loadWholeCatalogue(db, this.today());
     perfMark('catalogue-read');
-    await this.port().build(searchable);
+    try {
+      await port.build(searchable);
+    } catch (error) {
+      this.discardSearch(port);
+      throw error;
+    }
     perfMark('index-built');
     this.fullFor = version;
+    this.loadedRevision = revision;
     this.set(catalogue);
     return catalogue;
   }
 
   /**
-   * Starts the first load (idempotent) and returns the shared promise: whoever asks later gets
-   * the same load, finished or not. A failed load is forgotten so the next call tries again.
+   * Starts the first load or joins an ongoing one. A failed load is forgotten so the next call
+   * can retry.
    */
   ensureLoaded(version = 0): Promise<PosCatalogue> {
-    if (!this.loaded) {
-      const p = this.enqueue(() => this.loadAll(version));
-      this.loaded = p;
-      p.catch(() => {
-        if (this.loaded === p) this.loaded = null;
-      });
-    }
-    return this.loaded;
+    return (
+      this.loading ?? (this.fullFor < 0 ? this.reloadAll(version) : Promise.resolve(this.current))
+    );
   }
 
   /**
@@ -333,10 +345,14 @@ export class PosCatalogueStore {
    * added, a price changed). Mounting the screen again with the same version does nothing.
    */
   async ensureCurrent(version: number): Promise<PosCatalogue> {
-    await this.ensureLoaded(version).catch(() => undefined);
-    if (version > this.fullFor || this.stale)
-      return this.reloadAll(Math.max(version, this.fullFor));
+    while (!this.isCurrent(version)) {
+      await (this.loading ?? this.reloadAll(Math.max(version, this.fullFor)));
+    }
     return this.current;
+  }
+
+  isCurrent(version: number): boolean {
+    return this.loading === null && version <= this.fullFor && !this.isStale;
   }
 
   /**
@@ -345,17 +361,21 @@ export class PosCatalogueStore {
    * for stock, it reads everything again. Cheap to call; reads nothing now.
    */
   markStale(): void {
-    this.stale = true;
+    this.revision += 1;
   }
 
   get isStale(): boolean {
-    return this.stale;
+    return this.revision !== this.loadedRevision;
   }
 
   /** Reads everything again (after a catalogue edit, a void or a refund). */
   reloadAll(version = Math.max(this.fullFor, 0)): Promise<PosCatalogue> {
     const p = this.enqueue(() => this.loadAll(version));
-    this.loaded = p;
+    this.loading = p;
+    const finished = () => {
+      if (this.loading === p) this.loading = null;
+    };
+    void p.then(finished, finished);
     return p;
   }
 
@@ -388,9 +408,11 @@ export class PosCatalogueStore {
     map: ReadonlyMap<string, PosProductRecord>,
     ids: readonly string[],
   ): Promise<void> {
-    return this.port()
-      .updateStock(ids.map((id) => ({ id, inStock: (map.get(id)?.totalSellableBase ?? 0) > 0 })))
-      .catch(() => undefined);
+    return (
+      this.search_
+        ?.updateStock(ids.map((id) => ({ id, inStock: (map.get(id)?.totalSellableBase ?? 0) > 0 })))
+        .catch(() => undefined) ?? Promise.resolve()
+    );
   }
 
   /**
@@ -425,17 +447,33 @@ export class PosCatalogueStore {
   dispose(): void {
     this.search_?.dispose();
     this.search_ = null;
-    this.loaded = null;
+    this.loading = null;
     this.fullFor = -1;
+    this.loadedRevision = this.revision;
     this.current = EMPTY;
   }
 }
 
 /** The search index in a dedicated Web Worker (PLAN §4.1, ADR-003), created on first use. */
-export function createWorkerSearchPort(): SearchPort {
+export function createWorkerSearchPort(onFailure: () => void = () => undefined): SearchPort {
   const worker = new Worker(new URL('./pos-search.worker.ts', import.meta.url), { type: 'module' });
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   let nextId = 1;
+  let closed: Error | undefined;
+  const close = (error: Error) => {
+    if (closed) return;
+    closed = error;
+    worker.terminate();
+    for (const entry of pending.values()) entry.reject(error);
+    pending.clear();
+  };
+  const fail = () => {
+    if (closed) return;
+    close(new Error('The search worker could not load or stopped responding.'));
+    onFailure();
+  };
+  worker.addEventListener('error', fail);
+  worker.addEventListener('messageerror', fail);
   worker.addEventListener('message', (ev: MessageEvent<PosSearchWorkerResponse>) => {
     const msg = ev.data;
     const entry = pending.get(msg.id);
@@ -445,10 +483,15 @@ export function createWorkerSearchPort(): SearchPort {
     else entry.reject(new Error(msg.error));
   });
   const call = <T>(req: PosSearchWorkerPayload): Promise<T> => {
+    if (closed) return Promise.reject(closed);
     const id = nextId++;
     return new Promise<T>((resolve, reject) => {
       pending.set(id, { resolve: (v) => resolve(v as T), reject });
-      worker.postMessage({ ...req, id });
+      try {
+        worker.postMessage({ ...req, id });
+      } catch {
+        fail();
+      }
     });
   };
   return {
@@ -456,9 +499,6 @@ export function createWorkerSearchPort(): SearchPort {
     build: async (products) => void (await call({ kind: 'build', products })),
     updateStock: async (updates) => void (await call({ kind: 'updateStock', updates })),
     search: (query, limit) => call<SearchHit[]>({ kind: 'search', query, limit }),
-    dispose: () => {
-      worker.terminate();
-      pending.clear();
-    },
+    dispose: () => close(new Error('The search worker was closed.')),
   };
 }
