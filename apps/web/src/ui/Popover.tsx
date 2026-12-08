@@ -16,6 +16,8 @@ export function PopoverButton({
   align = 'right',
   up,
   className,
+  variant = 'ghost',
+  hasPopup = true,
   children,
 }: {
   icon: IconName;
@@ -27,7 +29,9 @@ export function PopoverButton({
   /** Open upwards (bottom bars). */
   up?: boolean;
   className?: string;
-  children: ReactNode | ((close: () => void) => ReactNode);
+  variant?: 'ghost' | 'secondary';
+  hasPopup?: boolean;
+  children: ReactNode | ((close: (restoreFocus?: boolean) => void) => ReactNode);
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -52,16 +56,19 @@ export function PopoverButton({
       document.removeEventListener('keydown', onKey);
     };
   }, [open]);
-  const close = () => setOpen(false);
+  const close = (restoreFocus = false) => {
+    if (restoreFocus) trigger.current?.focus();
+    setOpen(false);
+  };
   return (
     <div ref={root} className="relative">
       <Button
-        variant="ghost"
+        variant={variant}
         size="sm"
         aria-label={label}
         title={label}
         ref={trigger}
-        aria-haspopup="true"
+        aria-haspopup={hasPopup || undefined}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         data-testid={testId}

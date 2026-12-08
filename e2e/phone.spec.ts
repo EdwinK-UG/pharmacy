@@ -95,8 +95,13 @@ test('phone: a sale with a scanned barcode, sticky Pay, tender as a bottom sheet
   await shot(page, `${testInfo.project.name}-sell-empty`);
 
   // scan with the camera: the line lands in the cart
-  await page.getByTestId('scan-camera-btn').click();
+  await expect(page.getByTestId('pos-scan-options')).toHaveCount(0);
+  await expect(page.getByTestId('pos-phone-link')).toHaveCount(0);
+  const scanner = page.getByRole('button', { name: 'Scan with camera', exact: true });
+  await expect(scanner).toHaveText('Scan with camera');
+  await scanner.click();
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500', { timeout: 15_000 });
+  await expect(scanner).toBeFocused();
 
   // search and cart are stacked: the cart sits below the search field
   const search = await page.getByTestId('pos-search-input').boundingBox();

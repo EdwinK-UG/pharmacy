@@ -3,44 +3,34 @@ import { openApp, openShiftOnPos, waitForSearchReady } from './auth-helpers.js';
 import { goTo } from './nav-helpers.js';
 import { installFakeCamera } from './fake-camera.js';
 
-/**
- * The scan row: the field, Camera and Phone on ONE line, all 44px tall, outline buttons of the same
- * weight (filled teal is for the main action), with the field keeping the focus after a scan.
- */
 const PANADOL_CODE = '6161100123456';
 
-test('Sell (1280): the field, Camera and Phone share one row; no filled button; no visible label', async ({
-  page,
-}) => {
+test('Sell (1280): search and the split scan control share one row', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openApp(page);
   const field = page.getByTestId('pos-search-input');
-  const camera = page.getByTestId('scan-camera-btn');
+  const options = page.getByTestId('pos-scan-options');
   const phone = page.getByTestId('pos-phone-link');
-  const [f, c, p] = await Promise.all([
+  const [f, p, o] = await Promise.all([
     field.boundingBox(),
-    camera.boundingBox(),
     phone.boundingBox(),
+    options.boundingBox(),
   ]);
-  expect(f && c && p).toBeTruthy();
-  if (f && c && p) {
-    for (const b of [f, c, p]) expect(Math.round(b.height)).toBe(44);
+  expect(f && p && o).toBeTruthy();
+  if (f && p && o) {
+    for (const b of [f, p, o]) expect(Math.round(b.height)).toBe(44);
     const mid = (b: { y: number; height: number }) => b.y + b.height / 2;
-    expect(Math.abs(mid(f) - mid(c))).toBeLessThanOrEqual(1);
     expect(Math.abs(mid(f) - mid(p))).toBeLessThanOrEqual(1);
-    // left to right: field, Camera, Phone
-    expect(c.x).toBeGreaterThan(f.x + f.width - 1);
-    expect(p.x).toBeGreaterThan(c.x + c.width - 1);
+    expect(Math.abs(mid(f) - mid(o))).toBeLessThanOrEqual(1);
+    expect(p.x).toBeGreaterThan(f.x + f.width - 1);
+    expect(Math.abs(o.x - (p.x + p.width))).toBeLessThanOrEqual(1);
   }
-  // the same weight, and neither is the filled primary button
-  expect(await camera.getAttribute('data-variant')).toBe('secondary');
+  expect(await options.getAttribute('data-variant')).toBe('secondary');
   expect(await phone.getAttribute('data-variant')).toBe('secondary');
-  // words on both buttons at this width; the full names stay as aria-label and title
-  await expect(camera).toContainText('This camera');
-  await expect(phone).toContainText('Other phone');
-  await expect(camera).toHaveAttribute('aria-label', 'Scan with this device’s camera');
-  await expect(phone).toHaveAttribute('aria-label', 'Scan with another phone');
-  await expect(camera).toHaveAttribute('title', 'Scan with this device’s camera');
+  await expect(phone).toHaveAccessibleName('Connect phone');
+  await expect(options).toHaveAccessibleName('Scan options');
+  await expect(options).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('scan-camera-btn')).toHaveCount(0);
   // no visible "Scan or search" label: the field is named for screen readers
   await expect(page.getByRole('textbox', { name: 'Scan or search' })).toBeVisible();
   const label = await page.locator('label[for="pos-search"]').boundingBox();
@@ -50,9 +40,9 @@ test('Sell (1280): the field, Camera and Phone share one row; no filled button; 
     .locator('section', { has: page.getByTestId('pos-search-input') })
     .first()
     .boundingBox();
-  if (card && f && p) {
+  if (card && f && o) {
     const left = f.x - card.x;
-    const right = card.x + card.width - (p.x + p.width);
+    const right = card.x + card.width - (o.x + o.width);
     const top = f.y - card.y;
     const bottom = card.y + card.height - (f.y + f.height);
     for (const v of [right, top, bottom]) expect(Math.abs(v - left)).toBeLessThanOrEqual(3);
@@ -70,6 +60,7 @@ test('Sell (1280): a camera scan adds the line and the field keeps the focus', a
   });
   await waitForSearchReady(page);
   await openShiftOnPos(page);
+  await page.getByTestId('pos-scan-options').click();
   await page.getByTestId('scan-camera-btn').click();
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500', { timeout: 15_000 });
   await expect(page.getByRole('dialog', { name: 'Scan with camera' })).toHaveCount(0);
@@ -88,9 +79,9 @@ test('Sell: a keyboard-mode barcode scanner adds a line with the search field un
   await waitForSearchReady(page);
   await openShiftOnPos(page);
 
-  const camera = page.getByTestId('scan-camera-btn');
-  await camera.focus();
-  await expect(camera).toBeFocused();
+  const options = page.getByTestId('pos-scan-options');
+  await options.focus();
+  await expect(options).toBeFocused();
   const enterWasCancelled = await page.evaluate((code) => {
     // Deliver the burst in one browser task so runner scheduling cannot mimic a slow scanner.
     const focused = document.activeElement;
@@ -105,28 +96,41 @@ test('Sell: a keyboard-mode barcode scanner adds a line with the search field un
   expect(enterWasCancelled).toBe(true);
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
   await expect(page.getByRole('dialog', { name: 'Scan with camera' })).toHaveCount(0);
+  await expect(options).toHaveAttribute('aria-expanded', 'false');
 });
 
-test('Sell: a 1100px window keeps both scan choices named on one line', async ({ page }) => {
-  await page.setViewportSize({ width: 1100, height: 800 });
+test('Sell: a narrow desktop keeps both choices and supports keyboard selection', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.route('**/v1/link/create', (route) => route.abort());
   await openApp(page);
-  const camera = page.getByTestId('scan-camera-btn');
+  const options = page.getByTestId('pos-scan-options');
   const phone = page.getByTestId('pos-phone-link');
-  await expect(camera).toBeVisible();
-  await expect(camera).toHaveText('This camera');
-  await expect(phone).toHaveText('Other phone');
-  await expect(camera).toHaveAttribute('aria-label', 'Scan with this device’s camera');
-  await expect(phone).toHaveAttribute('aria-label', 'Scan with another phone');
-  const [f, c, p] = await Promise.all([
-    page.getByTestId('pos-search-input').boundingBox(),
-    camera.boundingBox(),
-    phone.boundingBox(),
-  ]);
-  if (f && c && p) {
-    expect(Math.round(c.height)).toBe(44);
-    expect(Math.abs(f.y + f.height / 2 - (c.y + c.height / 2))).toBeLessThanOrEqual(1);
-    expect(Math.abs(p.y - c.y)).toBeLessThanOrEqual(1);
-  }
+  await expect(phone).toHaveText('Connect phone');
+  await phone.click();
+  const phoneDialog = page.getByRole('dialog', { name: 'Connect phone' });
+  await expect(phoneDialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(phone).toBeFocused();
+
+  await page.keyboard.press('Tab');
+  await expect(options).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(options).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('Tab');
+  const phoneChoice = page.getByRole('button', { name: 'Connect phone', exact: true }).last();
+  await expect(phoneChoice).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(phoneDialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(options).toBeFocused();
+
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: 'This camera' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(options).toBeFocused();
+  await expect(options).toHaveAttribute('aria-expanded', 'false');
 });
 
 /** The field, Camera and Phone are on one line and `height` px tall (all three). */

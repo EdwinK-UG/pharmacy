@@ -379,8 +379,8 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   await goTo(page, 'nav-retail-pos');
   await phoneCtx.setOffline(true);
   const scanButton = page.getByTestId('pos-phone-link');
-  await expect(scanButton).toHaveAccessibleName('Scan with another phone');
-  await expect(scanButton).toHaveText('Other phone');
+  await expect(scanButton).toHaveAccessibleName('Connect phone');
+  await expect(scanButton).toHaveText('Connect phone');
   await phoneCtx.setOffline(false);
   await phone.getByTestId('link-btn-scan').click();
   await phone.getByTestId('link-manual-code').fill('6161100999991');
