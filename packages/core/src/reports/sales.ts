@@ -99,7 +99,8 @@ export function salesFacts(fromIso: string, toExclusiveIso: string, channel: Sal
         JOIN sales_documents sd ON sd.id = cl.document_id
         JOIN sale_lines ol ON ol.id = cl.original_line_id
         JOIN sales os ON os.id = ol.sale_id
-        WHERE sd.created_at >= ${fromIso} AND sd.created_at < ${toExclusiveIso}`;
+        WHERE sd.kind = 'credit_note'
+          AND sd.created_at >= ${fromIso} AND sd.created_at < ${toExclusiveIso}`;
   return sql`
     SELECT ${sql.raw(SQL_KAMPALA_DAY('s.created_at'))} AS day,
            sl.product_id AS product_id,
@@ -116,6 +117,47 @@ export function salesFacts(fromIso: string, toExclusiveIso: string, channel: Sal
       AND s.created_at >= ${fromIso} AND s.created_at < ${toExclusiveIso}${channelSale}
     UNION ALL
     ${creditCols}`;
+}
+
+export interface DailySalesSummary {
+  salesCount: number;
+  revenueUgx: number;
+  staff: { id: string; name: string; salesCount: number; revenueUgx: number }[];
+}
+
+/** A one-day snapshot for the dashboard, using the same facts as the sales report. */
+export async function dailySalesSummary(
+  db: Kysely<LedgerDatabase>,
+  params: { day: string; actorUserId: string; includeStaff: boolean },
+): Promise<DailySalesSummary> {
+  await requireReportAccess(db, params.actorUserId);
+  const { fromIso, toExclusiveIso } = rangeBounds({ fromDay: params.day, toDay: params.day });
+  const group = params.includeStaff ? sql`GROUP BY f.cashier_id` : sql``;
+  const staff = params.includeStaff
+    ? sql`f.cashier_id AS id, u.display_name AS name,`
+    : sql`NULL AS id, NULL AS name,`;
+  const join = params.includeStaff ? sql`LEFT JOIN users u ON u.id = f.cashier_id` : sql``;
+  const { rows } = await sql<{
+    id: string | null;
+    name: string | null;
+    salesCount: number;
+    revenueUgx: number;
+  }>`
+    WITH f AS (${salesFacts(fromIso, toExclusiveIso, 'all')})
+    SELECT ${staff} COUNT(DISTINCT f.sale_id) AS salesCount,
+           COALESCE(SUM(f.revenue), 0) AS revenueUgx
+    FROM f ${join}
+    ${group}
+    ORDER BY salesCount DESC, name, id`.execute(db);
+
+  // A sale has just one cashier, so the per-cashier counts add up to the day total.
+  return {
+    salesCount: rows.reduce((sum, row) => sum + row.salesCount, 0),
+    revenueUgx: rows.reduce((sum, row) => sum + row.revenueUgx, 0),
+    staff: rows.flatMap((row) =>
+      row.id === null ? [] : [{ ...row, id: row.id, name: row.name ?? 'Unknown staff member' }],
+    ),
+  };
 }
 
 function toRow(
