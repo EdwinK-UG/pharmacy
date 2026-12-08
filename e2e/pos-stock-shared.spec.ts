@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, openShiftOnPos } from './auth-helpers.js';
+import { openApp, openShiftOnPos, signInOwner, waitForSearchReady } from './auth-helpers.js';
 
 /**
  * Final review B (item 3 regression): the POS catalogue lives for the whole session, so stock taken
@@ -247,7 +247,7 @@ test('a pending scan keeps checkout and parking on the same cart and leaves a re
     const win = window as Window & { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
     await win.__DAWA_TEST_SEED_POS__?.();
   });
-  await openShiftOnPos(page);
+  await expect(page.getByTestId('shift-zreport-btn')).toContainText('Shift Open');
   const search = page.getByTestId('pos-search-input');
   await search.fill('pcm');
   await expect(page.getByTestId('pos-search-results')).toContainText('Panadol');
@@ -303,6 +303,12 @@ test('a pending scan keeps checkout and parking on the same cart and leaves a re
 });
 
 test('Sell can retry after the search worker script fails to load', async ({ page }) => {
+  await openApp(page);
+  await page.evaluate(async () => {
+    const win = window as Window & { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
+    await win.__DAWA_TEST_SEED_POS__?.();
+  });
+  await waitForSearchReady(page);
   await page.addInitScript(() => {
     const controls = window as Window & { interruptPosWorker?: boolean; posWorkers?: number };
     controls.interruptPosWorker = true;
@@ -319,11 +325,8 @@ test('Sell can retry after the search worker script fails to load', async ({ pag
       },
     });
   });
-  await openApp(page);
-  await page.evaluate(async () => {
-    const win = window as Window & { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
-    await win.__DAWA_TEST_SEED_POS__?.();
-  });
+  await page.reload();
+  await signInOwner(page);
   await expect(page.getByTestId('pos-safety-alert')).toContainText('Scan or search again');
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');
   const failedAttempts = await page.evaluate(() => {
