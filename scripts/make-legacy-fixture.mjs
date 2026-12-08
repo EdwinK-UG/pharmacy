@@ -140,16 +140,21 @@ const PACK_HINTS = [
 const SHELVES = ['A1', 'A2', 'B1', 'B3', 'C2', 'FRIDGE-1', '', '', ''];
 
 const SUPPLIERS = [
-  ['Savannah Pharma Distributors Ltd', 'Plot 10 Industrial Rd, Kampala', '0700100001', 'Grace N.'],
-  ['Nile Valley Medical Supplies', 'Plot 24 River Ave, Jinja', '0700100002', 'Peter K.'],
-  ['Highland Healthcare Wholesale', 'Plot 5 Hill St, Mbarara', '0700100003', 'Sarah M.'],
-  ['Victoria Crest Imports', 'Plot 88 Lake View, Entebbe', '0700100004', 'David O.'],
-  ['East Horizon Diagnostics', 'Plot 14 Market Ln, Mbale', '0700100005', 'Esther A.'],
-  ['Equatorial Meds Supply Co', 'Plot 33 Central Way, Gulu', '0700100006', 'Samuel B.'],
-  ['Rwenzori Surgical & Sundries', 'Plot 7 Peak Rd, Fort Portal', '0700100007', 'Ruth T.'],
-  ['Crestline Generics Uganda', 'Plot 19 West St, Kampala', '0700100008', 'John W.'],
-  ['Sunrise Wellness Distributors', 'Plot 41 East Rd, Mukono', '0700100009', 'Mary L.'],
-  ['Kigezi Health Logistics', 'Plot 2 South Ave, Kabale', '0700100010', 'Paul R.'],
+  [
+    'Savannah Pharma Distributors Ltd',
+    'Plot 10 Industrial Rd, Kampala',
+    'SYN-PHONE-001',
+    'Grace N.',
+  ],
+  ['Nile Valley Medical Supplies', 'Plot 24 River Ave, Jinja', 'SYN-PHONE-002', 'Peter K.'],
+  ['Highland Healthcare Wholesale', 'Plot 5 Hill St, Mbarara', 'SYN-PHONE-003', 'Sarah M.'],
+  ['Victoria Crest Imports', 'Plot 88 Lake View, Entebbe', 'SYN-PHONE-004', 'David O.'],
+  ['East Horizon Diagnostics', 'Plot 14 Market Ln, Mbale', 'SYN-PHONE-005', 'Esther A.'],
+  ['Equatorial Meds Supply Co', 'Plot 33 Central Way, Gulu', 'SYN-PHONE-006', 'Samuel B.'],
+  ['Rwenzori Surgical & Sundries', 'Plot 7 Peak Rd, Fort Portal', 'SYN-PHONE-007', 'Ruth T.'],
+  ['Crestline Generics Uganda', 'Plot 19 West St, Kampala', 'SYN-PHONE-008', 'John W.'],
+  ['Sunrise Wellness Distributors', 'Plot 41 East Rd, Mukono', 'SYN-PHONE-009', 'Mary L.'],
+  ['Kigezi Health Logistics', 'Plot 2 South Ave, Kabale', 'SYN-PHONE-010', 'Paul R.'],
 ];
 
 const QUIRKY_EXPIRIES = [
@@ -371,7 +376,7 @@ CREATE TABLE \`customer\` (
   \`phone\` varchar(30) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=latin1;
 
-INSERT INTO \`customer\` (\`id\`, \`name\`, \`phone\`) VALUES (1,'Synthetic Walk-in One','0700999001');
+INSERT INTO \`customer\` (\`id\`, \`name\`, \`phone\`) VALUES (1,'Synthetic Walk-in One','SYN-PHONE-999');
 
 CREATE TABLE \`types\` (
   \`id\` int(11) NOT NULL,
@@ -669,6 +674,21 @@ function buildLayoutAExcelBytes(dataset) {
       qtyStocked: 20,
       stockDate: '01/03/26',
       expiryCell: { t: 'n', v: 46700, z: 'dd/mm/yyyy' },
+    },
+    // Row 8: month-only mm/yyyy Excel date cell (serial 46539 = 2027-06-01 -> must become 2027-06-30)
+    {
+      sno: dataset.products[6].sno,
+      brand: dataset.products[6].tradeName,
+      generic: dataset.products[6].genericName,
+      form: dataset.products[6].type,
+      retail: Number(dataset.products[6].sellPrice) || 3200,
+      wsell: dataset.products[6].wsell,
+      batch: 'MON-ONLY-1',
+      cost: 1100,
+      qtyAvail: 9,
+      qtyStocked: 10,
+      stockDate: '01/11/26',
+      expiryCell: { t: 'n', v: 46539, z: 'mm/yyyy' },
     },
   ];
 

@@ -23,7 +23,7 @@ CREATE TABLE `customer` (
   `phone` varchar(30) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=latin1;
 
-INSERT INTO `customer` (`id`, `name`, `phone`) VALUES (1,'Synthetic Walk-in One','0700999001');
+INSERT INTO `customer` (`id`, `name`, `phone`) VALUES (1,'Synthetic Walk-in One','SYN-PHONE-999');
 
 CREATE TABLE `types` (
   `id` int(11) NOT NULL,
@@ -42,16 +42,16 @@ CREATE TABLE `supplier` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 INSERT INTO `supplier` (`id`, `name`, `address`, `phone`, `contact_person`, `notes`) VALUES
-(1,'Savannah Pharma Distributors Ltd','Plot 10 Industrial Rd, Kampala','0700100001','Grace N.','Synthetic note ignored'),
-(2,'Nile Valley Medical Supplies','Plot 24 River Ave, Jinja','0700100002','Peter K.','Synthetic note ignored'),
-(3,'Highland Healthcare Wholesale','Plot 5 Hill St, Mbarara','0700100003','Sarah M.','Synthetic note ignored'),
-(4,'Victoria Crest Imports','Plot 88 Lake View, Entebbe','0700100004','David O.','Synthetic note ignored'),
-(5,'East Horizon Diagnostics','Plot 14 Market Ln, Mbale','0700100005','Esther A.','Synthetic note ignored'),
-(6,'Equatorial Meds Supply Co','Plot 33 Central Way, Gulu','0700100006','Samuel B.','Synthetic note ignored'),
-(7,'Rwenzori Surgical & Sundries','Plot 7 Peak Rd, Fort Portal','0700100007','Ruth T.','Synthetic note ignored'),
-(8,'Crestline Generics Uganda','Plot 19 West St, Kampala','0700100008','John W.','Synthetic note ignored'),
-(9,'Sunrise Wellness Distributors','Plot 41 East Rd, Mukono','0700100009','Mary L.','Synthetic note ignored'),
-(10,'Kigezi Health Logistics','Plot 2 South Ave, Kabale','0700100010','Paul R.','Synthetic note ignored');
+(1,'Savannah Pharma Distributors Ltd','Plot 10 Industrial Rd, Kampala','SYN-PHONE-001','Grace N.','Synthetic note ignored'),
+(2,'Nile Valley Medical Supplies','Plot 24 River Ave, Jinja','SYN-PHONE-002','Peter K.','Synthetic note ignored'),
+(3,'Highland Healthcare Wholesale','Plot 5 Hill St, Mbarara','SYN-PHONE-003','Sarah M.','Synthetic note ignored'),
+(4,'Victoria Crest Imports','Plot 88 Lake View, Entebbe','SYN-PHONE-004','David O.','Synthetic note ignored'),
+(5,'East Horizon Diagnostics','Plot 14 Market Ln, Mbale','SYN-PHONE-005','Esther A.','Synthetic note ignored'),
+(6,'Equatorial Meds Supply Co','Plot 33 Central Way, Gulu','SYN-PHONE-006','Samuel B.','Synthetic note ignored'),
+(7,'Rwenzori Surgical & Sundries','Plot 7 Peak Rd, Fort Portal','SYN-PHONE-007','Ruth T.','Synthetic note ignored'),
+(8,'Crestline Generics Uganda','Plot 19 West St, Kampala','SYN-PHONE-008','John W.','Synthetic note ignored'),
+(9,'Sunrise Wellness Distributors','Plot 41 East Rd, Mukono','SYN-PHONE-009','Mary L.','Synthetic note ignored'),
+(10,'Kigezi Health Logistics','Plot 2 South Ave, Kabale','SYN-PHONE-010','Paul R.','Synthetic note ignored');
 
 CREATE TABLE `medicine_list` (
   `sno` int(11) NOT NULL,

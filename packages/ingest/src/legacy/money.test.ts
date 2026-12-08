@@ -3,6 +3,7 @@ import {
   MAX_UNIT_PRICE_UGX,
   parseCostUgx,
   parseMoneyUgx,
+  parseQuantity,
   parseQuantityInt,
   parseSellPriceUgx,
   parseWholesalePriceUgx,
@@ -58,7 +59,6 @@ describe('money & quantity normalisers', () => {
   });
 
   it('computes quantity-weighted average cost and rounds with Math.round', () => {
-    // 25 * 316.6666 + 15 * 400 = 7916.665 + 6000 = 13916.665 / 40 = 347.916625 -> 348
     const merged = weightedAverageCostUgx([
       { quantity: 25, exactCost: 316.6666 },
       { quantity: 15, exactCost: 400 },
@@ -67,12 +67,17 @@ describe('money & quantity normalisers', () => {
     expect(merged.totalExact).toBeCloseTo(13916.665, 3);
   });
 
-  it('preserves negative quantities so negative stock is detected instead of clamped', () => {
+  it('preserves negative quantities and flags fractional quantities without rounding 0.5 up to 1', () => {
     expect(parseQuantityInt('-12')).toBe(-12);
     expect(parseQuantityInt(-4)).toBe(-4);
     expect(parseQuantityInt('0')).toBe(0);
     expect(parseQuantityInt('1,250')).toBe(1250);
     expect(parseQuantityInt('#VALUE!')).toBeNull();
     expect(parseQuantityInt('')).toBeNull();
+
+    expect(parseQuantity('0.5')).toEqual({ value: 0, exact: 0.5, fractional: true });
+    expect(parseQuantity('0.4')).toEqual({ value: 0, exact: 0.4, fractional: true });
+    expect(parseQuantity('2.5')).toEqual({ value: 2, exact: 2.5, fractional: true });
+    expect(parseQuantity('10')).toEqual({ value: 10, exact: 10, fractional: false });
   });
 });

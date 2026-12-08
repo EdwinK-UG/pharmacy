@@ -128,24 +128,54 @@ export function parseCostUgx(raw: unknown): {
   };
 }
 
+export interface ParsedQuantity {
+  /** Whole integer value (`Math.floor` for positive fractional values, `Math.trunc` for negative), or null. */
+  value: number | null;
+  /** Exact parsed numeric value before truncation, or null. */
+  exact: number | null;
+  /** True when the parsed number was not an integer (e.g. `0.5`, `2.5`). */
+  fractional: boolean;
+}
+
+/**
+ * Parses a signed quantity and explicitly reports whether it was fractional, so callers never
+ * silently turn `0.5` into `1` or silently drop `0.4` into zero-stock.
+ */
+export function parseQuantity(raw: unknown): ParsedQuantity {
+  if (raw === null || raw === undefined) return { value: null, exact: null, fractional: false };
+  let num: number;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return { value: null, exact: null, fractional: false };
+    num = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || isExcelErrorText(trimmed)) {
+      return { value: null, exact: null, fractional: false };
+    }
+    const cleaned = trimmed.replace(/[,\s]/g, '');
+    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(cleaned)) {
+      return { value: null, exact: null, fractional: false };
+    }
+    num = Number(cleaned);
+    if (!Number.isFinite(num)) return { value: null, exact: null, fractional: false };
+  } else {
+    return { value: null, exact: null, fractional: false };
+  }
+
+  const fractional = !Number.isInteger(num);
+  return {
+    value: fractional ? Math.trunc(num) : num,
+    exact: num,
+    fractional,
+  };
+}
+
 /**
  * Parses a signed whole integer quantity (preserves negative values so negative stock is detected).
- * Returns null if blank or non-numeric.
+ * Returns null if blank or non-numeric. For fractional-aware callers, prefer `parseQuantity`.
  */
 export function parseQuantityInt(raw: unknown): number | null {
-  if (raw === null || raw === undefined) return null;
-  if (typeof raw === 'number') {
-    if (!Number.isFinite(raw)) return null;
-    return Math.round(raw);
-  }
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (trimmed.length === 0 || isExcelErrorText(trimmed)) return null;
-  const cleaned = trimmed.replace(/[,\s]/g, '');
-  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(cleaned)) return null;
-  const num = Number(cleaned);
-  if (!Number.isFinite(num)) return null;
-  return Math.round(num);
+  return parseQuantity(raw).value;
 }
 
 /**

@@ -59,8 +59,11 @@ tmp/
 *.sql.gz
 *.xlsx
 *.xls
+*.csv
 !apps/site/migrations/*.sql
 !data/reference/nda/*.xlsx
-!packages/ingest/test-fixtures/legacy/*.sql
-!packages/ingest/test-fixtures/legacy/*.xlsx
+!data/reference/nda/*.csv
+!fixtures/synthetic-invoices/*.csv
+!packages/ingest/test-fixtures/legacy/synthetic-*.sql
+!packages/ingest/test-fixtures/legacy/synthetic-*.xlsx
 

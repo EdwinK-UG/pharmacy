@@ -84,8 +84,12 @@ export interface LegacyLot {
   expiryRaw: string | null;
   expiryRepaired: boolean;
   expiryRepairNote?: string | null;
-  /** Positive whole integer quantity on hand in selling/base units. */
+  /** Whole integer quantity on hand in selling/base units (`Math.floor` when fractional). */
   quantity: number;
+  /** Exact parsed numeric quantity before flooring when fractional (e.g. `0.5`, `2.5`). */
+  exactQuantity?: number | null;
+  /** True when the source cell had a fractional quantity that requires owner review. */
+  fractionalQuantity?: boolean;
   /** Whole UGX integer cost per base unit (`Math.round`, 0 when missing/invalid). */
   costPerBaseUnitUgx: number;
   /** Exact unrounded `quantity * exactUnitCost` for pre-rounding valuation reporting. */
@@ -126,8 +130,14 @@ export interface MoveInSourceMeta {
   kind: MoveInSourceKind;
   fileName: string;
   fileSha256: string;
-  /** ISO-8601 UTC timestamp representing when the export was taken from the old system. */
-  asOf: string;
+  /**
+   * ISO-8601 UTC timestamp representing when the export was taken from the old system,
+   * or null when the file had no timestamp and the caller did not supply one (the wizard
+   * must then ask the owner to confirm the "as of" time rather than guessing "now").
+   */
+  asOf: string | null;
+  /** Optional hint (e.g. latest `sales_list` timestamp in UTC) when `asOf` is null. */
+  asOfHint?: string | null;
   generatedAt?: string | null;
   serverVersion?: string | null;
 }

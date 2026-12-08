@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeLegacyExpiry, parseStockDate } from './expiry.js';
+import { localDateTimeToUtcIso, normalizeLegacyExpiry, parseStockDate } from './expiry.js';
 
 describe('normalizeLegacyExpiry', () => {
-  it('parses clean ISO and slash dates as exact calendar dates', () => {
+  it('parses clean ISO and slash dates as exact calendar dates (including ±hh:mm offsets)', () => {
     expect(normalizeLegacyExpiry('2027-06-30')).toEqual({
       isoDate: '2027-06-30',
       repaired: false,
@@ -13,6 +13,11 @@ describe('normalizeLegacyExpiry', () => {
     expect(normalizeLegacyExpiry('2027-3-15').isoDate).toBe('2027-03-15');
     expect(normalizeLegacyExpiry('2027/12/25').isoDate).toBe('2027-12-25');
     expect(normalizeLegacyExpiry('2027-06-30 00:00:00').isoDate).toBe('2027-06-30');
+    expect(normalizeLegacyExpiry('2027-06-15T00:00:00+03:00')).toEqual({
+      isoDate: '2027-06-15',
+      repaired: false,
+      note: null,
+    });
   });
 
   it('expands month-only formats to the LAST day of the month (including leap years)', () => {
@@ -30,7 +35,6 @@ describe('normalizeLegacyExpiry', () => {
   });
 
   it('uses Uganda dd/mm/yyyy default and NEVER reads dd/mm as mm/dd', () => {
-    // 03/04/2027 MUST be 3 April 2027, NOT March 4
     expect(normalizeLegacyExpiry('03/04/2027')).toEqual({
       isoDate: '2027-04-03',
       repaired: false,
@@ -40,10 +44,16 @@ describe('normalizeLegacyExpiry', () => {
     expect(normalizeLegacyExpiry('03/04/27').isoDate).toBe('2027-04-03');
   });
 
-  it('converts valid Excel date serials to exact dates (does NOT move to month end)', () => {
+  it('converts valid Excel date serials to exact dates, and monthOnly serials to month-end', () => {
     // Excel serial 46560 = 2027-06-22
     expect(normalizeLegacyExpiry(46560)).toEqual({
       isoDate: '2027-06-22',
+      repaired: false,
+      note: null,
+    });
+    // Excel serial 46539 = 2027-06-01 with monthOnly (mm/yyyy) -> 2027-06-30
+    expect(normalizeLegacyExpiry(46539, { monthOnly: true })).toEqual({
+      isoDate: '2027-06-30',
       repaired: false,
       note: null,
     });
@@ -78,7 +88,7 @@ describe('normalizeLegacyExpiry', () => {
       '0000-00-00',
       '2027-13-01',
       '2027-02-30',
-      '2027-02-29', // not a leap year
+      '2027-02-29',
       '1999-12-31',
       '2101-01-01',
       '#VALUE!',
@@ -88,9 +98,9 @@ describe('normalizeLegacyExpiry', () => {
       '12:30:00',
       '08:15',
       0,
-      0.5, // Excel time-only
-      -693626, // negative serial from real file
-      100, // 1900-04-09 -> before 2000
+      0.5,
+      -693626,
+      100,
       Number.NaN,
       Number.POSITIVE_INFINITY,
     ];
@@ -101,12 +111,19 @@ describe('normalizeLegacyExpiry', () => {
   });
 });
 
-describe('parseStockDate', () => {
+describe('parseStockDate & localDateTimeToUtcIso', () => {
   it('parses dd/mm/yy text dates with 20yy century', () => {
     expect(parseStockDate('02/12/26')).toBe('2026-12-02');
     expect(parseStockDate('15/06/26')).toBe('2026-06-15');
     expect(parseStockDate('31/01/2026')).toBe('2026-01-31');
     expect(parseStockDate('2026-12-02')).toBe('2026-12-02');
     expect(parseStockDate('#VALUE!')).toBeNull();
+  });
+
+  it('converts local Africa/Kampala (UTC+3) timestamps to UTC accurately', () => {
+    expect(localDateTimeToUtcIso(2026, 12, 1, 18, 30, 0, 'Africa/Kampala')).toBe(
+      '2026-12-01T15:30:00.000Z',
+    );
+    expect(localDateTimeToUtcIso(2026, 12, 1, 18, 30, 0, 'UTC')).toBe('2026-12-01T18:30:00.000Z');
   });
 });

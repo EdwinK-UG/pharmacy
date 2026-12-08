@@ -1,4 +1,5 @@
 import type { ParseWarning } from './bundle.js';
+import { DEFAULT_LEGACY_TIME_ZONE, localDateTimeToUtcIso } from './expiry.js';
 
 /**
  * Streaming MySQL dump tokenizer (section 3.4).
@@ -8,9 +9,10 @@ import type { ParseWarning } from './bundle.js';
  *   multi-byte / escaped tokens split across any chunk boundary (down to 1-byte chunks).
  * - Skips unwanted tables' `INSERT` bodies while streaming with zero row allocations.
  * - Decodes `latin1` tables as Windows-1252 (`TextDecoder('windows-1252')`) so `é` and `’`
- *   come out right, and `utf8`/`utf8mb4` tables as UTF-8.
- * - Recovers from malformed statements by recording a `ParseWarning` with byte offset and
- *   continuing with the next statement.
+ *   come out right (while detecting valid UTF-8 bytes stored inside latin1 PHP dumps), and
+ *   `utf8`/`utf8mb4` tables as UTF-8.
+ * - Recovers from malformed tuples at the tuple boundary by recording a `ParseWarning` with
+ *   byte offset and continuing with the next tuple / statement.
  */
 
 export type SqlDumpSource =
@@ -41,26 +43,47 @@ export interface ReadDumpOptions {
   tables: ReadonlySet<string>;
   /** Chunk size when slicing a Uint8Array or Blob (default 64 KB). */
   chunkSize?: number;
+  /** IANA time zone for converting local dump timestamps to UTC (default `Africa/Kampala`). */
+  timeZone?: string;
   onProgress?: (bytesRead: number, totalBytes: number | null) => void;
   onWarning?: (warning: ParseWarning) => void;
   onSchema?: (schema: TableSchema) => void;
   onHeader?: (header: SqlDumpHeader) => void;
+  /** Invoked at EOF with metadata parsed from the trailing 4 KB (e.g. mysqldump `-- Dump completed on`). */
+  onFooter?: (footer: SqlDumpHeader) => void;
   /** Optional callback invoked with every raw chunk (e.g. for incremental hashing). */
   onChunk?: (chunk: Uint8Array) => void;
 }
 
 const DEFAULT_CHUNK_SIZE = 64 * 1024;
 const HEADER_CAPTURE_BYTES = 16 * 1024;
+const TAIL_CAPTURE_BYTES = 4 * 1024;
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
+const utf8StrictDecoder = new TextDecoder('utf-8', { fatal: true });
 const win1252Decoder = new TextDecoder('windows-1252', { fatal: false });
 
+function hasNonAscii(bytes: Uint8Array): boolean {
+  for (let i = 0; i < bytes.byteLength; i++) {
+    if ((bytes[i] ?? 0) >= 0x80) return true;
+  }
+  return false;
+}
+
 function decodeBytes(bytes: Uint8Array, charset: 'latin1' | 'utf8'): string {
-  return charset === 'latin1' ? win1252Decoder.decode(bytes) : utf8Decoder.decode(bytes);
+  if (charset === 'utf8') return utf8Decoder.decode(bytes);
+  if (!hasNonAscii(bytes)) return utf8Decoder.decode(bytes);
+  // Old PHP apps often store UTF-8 bytes inside DEFAULT CHARSET=latin1 columns;
+  // if the bytes form valid UTF-8, decode as UTF-8 to avoid `Ã©` mojibake, else Windows-1252.
+  try {
+    return utf8StrictDecoder.decode(bytes);
+  } catch {
+    return win1252Decoder.decode(bytes);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Header parsing (phpMyAdmin / mysqldump comments)
+// Header / footer parsing (phpMyAdmin / mysqldump comments)
 // ---------------------------------------------------------------------------------------------
 
 const MONTH_MAP: Record<string, number> = {
@@ -80,13 +103,13 @@ const MONTH_MAP: Record<string, number> = {
 
 /**
  * Parses phpMyAdmin / mysqldump generation timestamps into ISO-8601 UTC.
- * Examples:
- * - `"Oct 15, 2026 at 04:30 PM"`
- * - `"Dec 02, 2026 at 18:15"`
- * - `"2026-12-02 18:15:30"`
- * - `"2026-12-02T18:15:30Z"`
+ * Wall-clock timestamps without an explicit UTC offset are interpreted in `timeZone`
+ * (default `Africa/Kampala`, UTC+3).
  */
-export function parseDumpGenerationTime(raw: string): string | null {
+export function parseDumpGenerationTime(
+  raw: string,
+  timeZone: string = DEFAULT_LEGACY_TIME_ZONE,
+): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
@@ -106,23 +129,32 @@ export function parseDumpGenerationTime(raw: string): string | null {
     if (mon && year >= 1990 && year <= 2100 && day >= 1 && day <= 31) {
       if (ampm === 'PM' && hour < 12) hour += 12;
       if (ampm === 'AM' && hour === 12) hour = 0;
-      const ms = Date.UTC(year, mon - 1, day, hour, minute, second);
-      if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+      return localDateTimeToUtcIso(year, mon, day, hour, minute, second, timeZone);
     }
   }
 
-  // ISO-like: "2026-12-02 18:15:30" or "2026-12-02T18:15:30Z"
-  const iso = /^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?(?:Z)?$/.exec(trimmed);
-  if (iso) {
-    const ms = Date.UTC(
-      Number(iso[1]),
-      Number(iso[2]) - 1,
-      Number(iso[3]),
-      Number(iso[4]),
-      Number(iso[5]),
-      iso[6] ? Number(iso[6]) : 0,
+  // ISO with explicit Z or ±hh:mm offset -> honour offset directly
+  const isoWithTz =
+    /^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.exec(
+      trimmed,
     );
-    if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+  if (isoWithTz) {
+    const parsed = Date.parse(trimmed.replace(' ', 'T'));
+    if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
+  }
+
+  // Wall-clock ISO-like: "2026-12-02 18:15:30" (mysqldump `-- Dump completed on`) -> local timeZone
+  const isoLocal = /^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
+  if (isoLocal) {
+    return localDateTimeToUtcIso(
+      Number(isoLocal[1]),
+      Number(isoLocal[2]),
+      Number(isoLocal[3]),
+      Number(isoLocal[4]),
+      Number(isoLocal[5]),
+      isoLocal[6] ? Number(isoLocal[6]) : 0,
+      timeZone,
+    );
   }
 
   const parsed = Date.parse(trimmed);
@@ -132,13 +164,18 @@ export function parseDumpGenerationTime(raw: string): string | null {
   return null;
 }
 
-export function extractDumpHeaderFromText(headerText: string): SqlDumpHeader {
+export function extractDumpHeaderFromText(
+  headerText: string,
+  timeZone: string = DEFAULT_LEGACY_TIME_ZONE,
+): SqlDumpHeader {
   const genMatch = /^--\s*Generation Time:\s*(.+)$/im.exec(headerText);
   const dumpMatch = /^--\s*Dump completed on\s+(.+)$/im.exec(headerText);
   const verMatch = /^--\s*Server version:\s*(.+)$/im.exec(headerText);
 
   const generationTimeRaw = (genMatch?.[1] ?? dumpMatch?.[1])?.trim() ?? null;
-  const generationTimeIso = generationTimeRaw ? parseDumpGenerationTime(generationTimeRaw) : null;
+  const generationTimeIso = generationTimeRaw
+    ? parseDumpGenerationTime(generationTimeRaw, timeZone)
+    : null;
   const serverVersion = verMatch?.[1]?.trim() ?? null;
 
   return { generationTimeRaw, generationTimeIso, serverVersion };
@@ -204,27 +241,34 @@ class ByteStream {
   private eof = false;
   private bytesReadTotal = 0;
   private readonly totalBytes: number | null;
+  private readonly timeZone: string;
   private readonly onProgress?: (bytesRead: number, totalBytes: number | null) => void;
   private readonly onChunk?: (chunk: Uint8Array) => void;
   private headerBytes: Uint8Array[] = [];
   private headerLen = 0;
   private headerEmitted = false;
   private readonly onHeader?: (header: SqlDumpHeader) => void;
+  private tailBuf: Uint8Array = new Uint8Array(0);
+  private readonly onFooter?: (footer: SqlDumpHeader) => void;
 
   constructor(
     source: SqlDumpSource,
     opts: {
       chunkSize: number;
+      timeZone: string;
       onProgress?: (bytesRead: number, totalBytes: number | null) => void;
       onChunk?: (chunk: Uint8Array) => void;
       onHeader?: (header: SqlDumpHeader) => void;
+      onFooter?: (footer: SqlDumpHeader) => void;
     },
   ) {
     this.iter = iterateSourceChunks(source, opts.chunkSize)[Symbol.asyncIterator]();
     this.totalBytes = getTotalBytes(source);
+    this.timeZone = opts.timeZone;
     this.onProgress = opts.onProgress;
     this.onChunk = opts.onChunk;
     this.onHeader = opts.onHeader;
+    this.onFooter = opts.onFooter;
   }
 
   /** Current absolute byte offset in the stream. */
@@ -239,6 +283,10 @@ class ByteStream {
       if (next.done) {
         this.eof = true;
         this.maybeEmitHeader(true);
+        if (this.onFooter && this.tailBuf.byteLength > 0) {
+          this.onFooter(extractDumpHeaderFromText(utf8Decoder.decode(this.tailBuf), this.timeZone));
+        }
+        this.tailBuf = new Uint8Array(0);
         break;
       }
       const chunk = next.value;
@@ -253,6 +301,20 @@ class ByteStream {
         this.headerLen += take;
         if (this.headerLen >= HEADER_CAPTURE_BYTES) {
           this.maybeEmitHeader(false);
+        }
+      }
+
+      if (this.onFooter) {
+        if (chunk.byteLength >= TAIL_CAPTURE_BYTES) {
+          this.tailBuf = chunk.slice(chunk.byteLength - TAIL_CAPTURE_BYTES);
+        } else {
+          const keepPrev = Math.min(this.tailBuf.byteLength, TAIL_CAPTURE_BYTES - chunk.byteLength);
+          const nextTail = new Uint8Array(keepPrev + chunk.byteLength);
+          if (keepPrev > 0) {
+            nextTail.set(this.tailBuf.subarray(this.tailBuf.byteLength - keepPrev), 0);
+          }
+          nextTail.set(chunk, keepPrev);
+          this.tailBuf = nextTail;
         }
       }
 
@@ -286,7 +348,7 @@ class ByteStream {
       off += part.byteLength;
     }
     this.headerBytes = [];
-    this.onHeader(extractDumpHeaderFromText(utf8Decoder.decode(combined)));
+    this.onHeader(extractDumpHeaderFromText(utf8Decoder.decode(combined), this.timeZone));
   }
 
   async peek(ahead = 0): Promise<number> {
@@ -743,6 +805,85 @@ async function parseCreateTable(s: ByteStream, scratch: ByteBuf): Promise<TableS
 
 type ValueParseResult = { ok: true; value: string | null } | { ok: false; message: string };
 
+function pushEscapedByte(scratch: ByteBuf, esc: number): void {
+  switch (esc) {
+    case 110: // n
+      scratch.push(CH_LF);
+      break;
+    case 114: // r
+      scratch.push(CH_CR);
+      break;
+    case 116: // t
+      scratch.push(CH_TAB);
+      break;
+    case 48: // 0
+      scratch.push(0);
+      break;
+    case 98: // b
+      scratch.push(8);
+      break;
+    case 90: // Z (Ctrl-Z)
+      scratch.push(26);
+      break;
+    case CH_SQUOTE:
+    case CH_DQUOTE:
+    case CH_BSLASH:
+      scratch.push(esc);
+      break;
+    default:
+      scratch.push(esc);
+      break;
+  }
+}
+
+async function readDoubleQuoted(
+  s: ByteStream,
+  scratch: ByteBuf,
+  charset: 'latin1' | 'utf8',
+): Promise<string | null> {
+  scratch.reset();
+  while (true) {
+    const c = await s.next();
+    if (c === -1) return null;
+    if (c === CH_BSLASH) {
+      const esc = await s.next();
+      if (esc === -1) return null;
+      pushEscapedByte(scratch, esc);
+      continue;
+    }
+    if (c === CH_DQUOTE) {
+      if ((await s.peek(0)) === CH_DQUOTE) {
+        s.advance(1);
+        scratch.push(CH_DQUOTE);
+        continue;
+      }
+      return decodeBytes(scratch.slice(), charset);
+    }
+    scratch.push(c);
+  }
+}
+
+/** Skips to the end of a malformed tuple (`)` at depth 0, or `;`/EOF) so subsequent tuples survive. */
+async function skipToTupleEnd(s: ByteStream): Promise<void> {
+  let depth = 1;
+  while (depth > 0) {
+    const b = await s.peek(0);
+    if (b === -1 || b === CH_SEMI) return;
+    s.advance(1);
+    if (b === CH_SQUOTE) {
+      await skipSingleQuoted(s);
+    } else if (b === CH_DQUOTE) {
+      await skipDoubleQuoted(s);
+    } else if (b === CH_BACKTICK) {
+      await skipBacktick(s);
+    } else if (b === CH_LPAREN) {
+      depth += 1;
+    } else if (b === CH_RPAREN) {
+      depth -= 1;
+    }
+  }
+}
+
 async function readSqlValue(
   s: ByteStream,
   scratch: ByteBuf,
@@ -752,37 +893,37 @@ async function readSqlValue(
   const b = await s.peek(0);
   if (b === -1) return { ok: false, message: 'Unexpected end of file inside VALUES tuple' };
 
-  // Single-quoted string
+  // Single-quoted string (with MySQL adjacent-string concatenation: `'a' 'b'` -> `'ab'`)
   if (b === CH_SQUOTE) {
     s.advance(1);
-    const val = await readSingleQuoted(s, scratch, charset);
+    let val = await readSingleQuoted(s, scratch, charset);
     if (val === null) return { ok: false, message: 'Unterminated string literal' };
+    while (true) {
+      await skipWsAndComments(s);
+      if ((await s.peek(0)) !== CH_SQUOTE) break;
+      s.advance(1);
+      const more = await readSingleQuoted(s, scratch, charset);
+      if (more === null) return { ok: false, message: 'Unterminated adjacent string literal' };
+      val += more;
+    }
     return { ok: true, value: val };
   }
 
-  // Double-quoted string (ANSI mode / rare dumps)
+  // Double-quoted string (ANSI mode / rare dumps; reuses escape table & adjacent concatenation)
   if (b === CH_DQUOTE) {
     s.advance(1);
-    scratch.reset();
+    let val = await readDoubleQuoted(s, scratch, charset);
+    if (val === null) return { ok: false, message: 'Unterminated double-quoted string' };
     while (true) {
-      const c = await s.next();
-      if (c === -1) return { ok: false, message: 'Unterminated double-quoted string' };
-      if (c === CH_BSLASH) {
-        const esc = await s.next();
-        if (esc === -1) return { ok: false, message: 'Unterminated escape' };
-        scratch.push(esc);
-        continue;
-      }
-      if (c === CH_DQUOTE) {
-        if ((await s.peek(0)) === CH_DQUOTE) {
-          s.advance(1);
-          scratch.push(CH_DQUOTE);
-          continue;
-        }
-        return { ok: true, value: decodeBytes(scratch.slice(), charset) };
-      }
-      scratch.push(c);
+      await skipWsAndComments(s);
+      if ((await s.peek(0)) !== CH_DQUOTE) break;
+      s.advance(1);
+      const more = await readDoubleQuoted(s, scratch, charset);
+      if (more === null)
+        return { ok: false, message: 'Unterminated adjacent double-quoted string' };
+      val += more;
     }
+    return { ok: true, value: val };
   }
 
   // Charset introducer (`_binary '...'`, `_utf8mb4 '...'`, `_latin1 '...'`)
@@ -839,9 +980,52 @@ async function readSqlValue(
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Reads the dump header comments (`-- Generation Time`, `-- Server version`) from the first 16 KB.
+ * Reads the dump header (`-- Generation Time`, `-- Server version`) from the first 16 KB
+ * and, if no timestamp is found there, also inspects the trailing 4 KB for mysqldump's
+ * `-- Dump completed on ...` footer.
  */
-export async function readDumpHeader(source: SqlDumpSource): Promise<SqlDumpHeader> {
+export async function readDumpHeader(
+  source: SqlDumpSource,
+  timeZone: string = DEFAULT_LEGACY_TIME_ZONE,
+): Promise<SqlDumpHeader> {
+  // Fast O(1) head + tail inspection for Uint8Array and Blob (no full-file scan)
+  if (source instanceof Uint8Array) {
+    const head = extractDumpHeaderFromText(
+      utf8Decoder.decode(source.subarray(0, Math.min(source.byteLength, HEADER_CAPTURE_BYTES))),
+      timeZone,
+    );
+    if (head.generationTimeIso || source.byteLength <= HEADER_CAPTURE_BYTES) {
+      return head;
+    }
+    const tailStart = Math.max(0, source.byteLength - TAIL_CAPTURE_BYTES);
+    const tail = extractDumpHeaderFromText(
+      utf8Decoder.decode(source.subarray(tailStart)),
+      timeZone,
+    );
+    return {
+      generationTimeRaw: head.generationTimeRaw ?? tail.generationTimeRaw,
+      generationTimeIso: head.generationTimeIso ?? tail.generationTimeIso,
+      serverVersion: head.serverVersion ?? tail.serverVersion,
+    };
+  }
+
+  if (typeof Blob !== 'undefined' && source instanceof Blob) {
+    const headAb = await source.slice(0, Math.min(source.size, HEADER_CAPTURE_BYTES)).arrayBuffer();
+    const head = extractDumpHeaderFromText(utf8Decoder.decode(new Uint8Array(headAb)), timeZone);
+    if (head.generationTimeIso || source.size <= HEADER_CAPTURE_BYTES) {
+      return head;
+    }
+    const tailStart = Math.max(0, source.size - TAIL_CAPTURE_BYTES);
+    const tailAb = await source.slice(tailStart, source.size).arrayBuffer();
+    const tail = extractDumpHeaderFromText(utf8Decoder.decode(new Uint8Array(tailAb)), timeZone);
+    return {
+      generationTimeRaw: head.generationTimeRaw ?? tail.generationTimeRaw,
+      generationTimeIso: head.generationTimeIso ?? tail.generationTimeIso,
+      serverVersion: head.serverVersion ?? tail.serverVersion,
+    };
+  }
+
+  // Fallback for one-pass streams: read head 16 KB
   const chunks: Uint8Array[] = [];
   let len = 0;
   for await (const chunk of iterateSourceChunks(source, HEADER_CAPTURE_BYTES)) {
@@ -856,7 +1040,7 @@ export async function readDumpHeader(source: SqlDumpSource): Promise<SqlDumpHead
     combined.set(part, off);
     off += part.byteLength;
   }
-  return extractDumpHeaderFromText(utf8Decoder.decode(combined));
+  return extractDumpHeaderFromText(utf8Decoder.decode(combined), timeZone);
 }
 
 /**
@@ -872,9 +1056,11 @@ export async function* readDumpTables(
 
   const stream = new ByteStream(source, {
     chunkSize: options.chunkSize ?? DEFAULT_CHUNK_SIZE,
+    timeZone: options.timeZone ?? DEFAULT_LEGACY_TIME_ZONE,
     onProgress: options.onProgress,
     onChunk: options.onChunk,
     onHeader: options.onHeader,
+    onFooter: options.onFooter,
   });
 
   const schemas = new Map<string, TableSchema>();
@@ -1001,17 +1187,32 @@ export async function* readDumpTables(
       }
 
       // Stream tuples: (v1, v2, ...), (v1, v2, ...);
+      const lowerColumns = columns.map((c) => c.toLowerCase());
+      let droppedRows = 0;
       while (true) {
         await skipWsAndComments(stream);
         const tupleOffset = stream.offset;
         const open = await stream.peek(0);
         if (open !== CH_LPAREN) {
+          droppedRows += 1;
           options.onWarning?.({
             code: 'malformed_tuple',
-            message: `Expected '(' starting row tuple in ${tableName}`,
+            message: `Expected '(' starting row tuple in ${tableName} (${String(droppedRows)} row(s) skipped so far)`,
             offset: tupleOffset,
             table: tableName,
           });
+          // Skip to next top-level ',' or ';' so subsequent tuples can still be read
+          while (true) {
+            const c = await stream.peek(0);
+            if (c === -1 || c === CH_SEMI || c === CH_COMMA) break;
+            stream.advance(1);
+            if (c === CH_SQUOTE) await skipSingleQuoted(stream);
+            else if (c === CH_DQUOTE) await skipDoubleQuoted(stream);
+          }
+          if ((await stream.peek(0)) === CH_COMMA) {
+            stream.advance(1);
+            continue;
+          }
           await skipUntilSemicolon(stream);
           break;
         }
@@ -1022,9 +1223,10 @@ export async function* readDumpTables(
         while (true) {
           const parsed = await readSqlValue(stream, scratch, charset);
           if (!parsed.ok) {
+            droppedRows += 1;
             options.onWarning?.({
               code: 'malformed_value',
-              message: `${parsed.message} in ${tableName}`,
+              message: `${parsed.message} in ${tableName} (${String(droppedRows)} row(s) skipped)`,
               offset: stream.offset,
               table: tableName,
             });
@@ -1042,9 +1244,10 @@ export async function* readDumpTables(
             stream.advance(1);
             break;
           }
+          droppedRows += 1;
           options.onWarning?.({
             code: 'malformed_tuple_end',
-            message: `Expected ',' or ')' inside VALUES tuple in ${tableName}`,
+            message: `Expected ',' or ')' inside VALUES tuple in ${tableName} (${String(droppedRows)} row(s) skipped)`,
             offset: stream.offset,
             table: tableName,
           });
@@ -1053,21 +1256,29 @@ export async function* readDumpTables(
         }
 
         if (tupleFailed) {
+          await skipToTupleEnd(stream);
+          await skipWsAndComments(stream);
+          const nextAfterBad = await stream.peek(0);
+          if (nextAfterBad === CH_COMMA) {
+            stream.advance(1);
+            continue;
+          }
           await skipUntilSemicolon(stream);
           break;
         }
 
-        if (values.length !== columns.length) {
+        if (values.length !== lowerColumns.length) {
+          droppedRows += 1;
           options.onWarning?.({
             code: 'column_count_mismatch',
-            message: `Row in ${tableName} has ${String(values.length)} values, expected ${String(columns.length)}`,
+            message: `Row in ${tableName} has ${String(values.length)} values, expected ${String(lowerColumns.length)} (${String(droppedRows)} row(s) skipped)`,
             offset: tupleOffset,
             table: tableName,
           });
         } else {
           const row: Record<string, string | null> = {};
-          for (let i = 0; i < columns.length; i++) {
-            const col = columns[i];
+          for (let i = 0; i < lowerColumns.length; i++) {
+            const col = lowerColumns[i];
             if (col !== undefined) {
               row[col] = values[i] ?? null;
             }

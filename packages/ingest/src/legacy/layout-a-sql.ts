@@ -8,17 +8,18 @@ import type {
   MoveInBundle,
   ParseWarning,
 } from './bundle.js';
-import { sha256BytesHex } from './bundle.js';
 import { cleanDisplayText, cleanGenericName, normalizeNameKey } from './clean.js';
-import { normalizeLegacyExpiry } from './expiry.js';
+import { DEFAULT_LEGACY_TIME_ZONE, localDateTimeToUtcMs, normalizeLegacyExpiry } from './expiry.js';
 import {
   parseCostUgx,
   parseMoneyUgx,
-  parseQuantityInt,
+  parseQuantity,
   parseSellPriceUgx,
   parseWholesalePriceUgx,
 } from './money.js';
+import { IncrementalSha256 } from './sha256.js';
 import {
+  readDumpHeader,
   readDumpTables,
   type SqlDumpHeader,
   type SqlDumpSource,
@@ -29,9 +30,10 @@ import {
  * Legacy Layout A MySQL dump adapter (section 3).
  *
  * Recognises Layout A by its `CREATE TABLE` fingerprint (`medicine_list`, `inventory`, `supplier`
- * and their columns — never by database name). Streams only the needed tables, ignores staff,
- * retail customers, and all other tables without buffering them, and computes per-product
- * 12-month sales activity on the fly without retaining `sales_list` rows.
+ * and their columns — never by database name). Streams only the needed tables in constant memory
+ * (incremental SHA-256, no `arrayBuffer()` buffering), ignores staff, retail customers, and all
+ * other tables, and computes per-product 12-month sales activity on the fly without retaining
+ * `sales_list` rows.
  */
 
 export const UNRECOGNISED_DUMP_MESSAGE =
@@ -83,22 +85,44 @@ export function subtract12MonthsUtc(isoUtc: string): number {
   );
 }
 
-function parseSqlTimestampMs(raw: string | null | undefined): number | null {
+/**
+ * Parses a MySQL wall-clock `datetime` string into UTC epoch ms using `timeZone`
+ * (default `Africa/Kampala`, UTC+3). Explicit `Z` or `±hh:mm` offsets are honoured directly.
+ */
+function parseSqlTimestampMs(
+  raw: string | null | undefined,
+  timeZone: string = DEFAULT_LEGACY_TIME_ZONE,
+): number | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.startsWith('0000-00-00')) return null;
-  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?)?/.exec(trimmed);
-  if (m) {
-    const ms = Date.UTC(
-      Number(m[1]),
-      Number(m[2]) - 1,
-      Number(m[3]),
-      m[4] ? Number(m[4]) : 0,
-      m[5] ? Number(m[5]) : 0,
-      m[6] ? Number(m[6]) : 0,
+
+  // Explicit timezone offset present
+  const withTz =
+    /^(\d{4})-(\d{1,2})-(\d{1,2})[T\s](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.exec(
+      trimmed,
     );
-    return Number.isNaN(ms) ? null : ms;
+  if (withTz) {
+    const parsed = Date.parse(trimmed.replace(' ', 'T'));
+    return Number.isNaN(parsed) ? null : parsed;
   }
+
+  // Wall-clock local datetime (standard MySQL `DATETIME` without timezone)
+  const local = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(
+    trimmed,
+  );
+  if (local) {
+    return localDateTimeToUtcMs(
+      Number(local[1]),
+      Number(local[2]),
+      Number(local[3]),
+      local[4] ? Number(local[4]) : 0,
+      local[5] ? Number(local[5]) : 0,
+      local[6] ? Number(local[6]) : 0,
+      timeZone,
+    );
+  }
+
   const parsed = Date.parse(trimmed);
   return Number.isNaN(parsed) ? null : parsed;
 }
@@ -107,10 +131,13 @@ export interface ReadLayoutASqlOptions {
   fileName: string;
   /**
    * "As of" ISO-8601 UTC timestamp. If omitted, uses the dump's `-- Generation Time` header
-   * or falls back to `nowIso` / current time.
+   * or trailing `-- Dump completed on` footer. If neither is present, `source.asOf` is returned
+   * as `null` (never silently guessed as "now") along with `asOfHint` from the latest sale.
    */
   asOf?: string;
-  /** Pre-computed file SHA-256 hex digest (if omitted and source is Uint8Array/Blob, computed automatically). */
+  /** IANA time zone of the old system's clock (default `Africa/Kampala`, UTC+3). */
+  timeZone?: string;
+  /** Pre-computed file SHA-256 hex digest (if omitted, computed incrementally while streaming). */
   fileSha256?: string;
   chunkSize?: number;
   onProgress?: (bytesRead: number, totalBytes: number | null) => void;
@@ -124,6 +151,7 @@ export async function readLayoutASqlDump(
   source: SqlDumpSource,
   options: ReadLayoutASqlOptions,
 ): Promise<MoveInBundle> {
+  const timeZone = options.timeZone ?? DEFAULT_LEGACY_TIME_ZONE;
   const schemas = new Map<string, TableSchema>();
   const warnings: ParseWarning[] = [];
   let header: SqlDumpHeader = {
@@ -132,17 +160,27 @@ export async function readLayoutASqlDump(
     serverVersion: null,
   };
 
-  // Compute file SHA-256 if not supplied
-  let fileSha256 = options.fileSha256 ?? '';
-  if (!fileSha256) {
-    if (source instanceof Uint8Array) {
-      fileSha256 = await sha256BytesHex(source);
-    } else if (typeof Blob !== 'undefined' && source instanceof Blob) {
-      fileSha256 = await sha256BytesHex(new Uint8Array(await source.arrayBuffer()));
+  // For seekable sources (Uint8Array / Blob), inspect head 16 KB + tail 4 KB in O(1) BEFORE
+  // streaming so footer-only mysqldump timestamps (`-- Dump completed on ...`) are known before
+  // `sales_list` rows arrive — with zero full-file buffering.
+  let resolvedAsOf: string | null = options.asOf ?? null;
+  if (
+    !resolvedAsOf &&
+    (source instanceof Uint8Array || (typeof Blob !== 'undefined' && source instanceof Blob))
+  ) {
+    header = await readDumpHeader(source, timeZone);
+    if (header.generationTimeIso) {
+      resolvedAsOf = header.generationTimeIso;
     }
   }
 
-  // Raw staging while streaming (sales_list and wsa_credit_details are aggregated on the fly!)
+  let asOfMs = resolvedAsOf ? Date.parse(resolvedAsOf) : Number.NaN;
+  let windowStartMs =
+    Number.isFinite(asOfMs) && resolvedAsOf ? subtract12MonthsUtc(resolvedAsOf) : Number.NaN;
+
+  // True constant-memory streaming SHA-256 (never buffers the whole file)
+  const hasher = options.fileSha256 ? null : new IncrementalSha256();
+
   const rawProductsBySno = new Map<string, LegacyProduct>();
   const rawInventoryRows: Array<{
     sno: string;
@@ -153,41 +191,49 @@ export async function readLayoutASqlDump(
   }> = [];
   const suppliers: LegacySupplier[] = [];
 
-  // Sales activity per sno — we keep only (lastSoldMs, qty12m) or defer 12m window check
-  // until we know `asOf` (if `asOf` wasn't passed, we get it from header on the very first chunk!).
-  let resolvedAsOf = options.asOf ?? '';
-  let asOfMs = resolvedAsOf ? Date.parse(resolvedAsOf) : Number.NaN;
-  let windowStartMs = Number.isFinite(asOfMs) ? subtract12MonthsUtc(resolvedAsOf) : Number.NaN;
-
+  // Sales activity per sno — computed on the fly; if `asOf` is not known yet (e.g. a one-pass
+  // stream with no header timestamp), track latest sale overall as `asOfHint` and also keep
+  // compact (monthBucket -> qty) per sno so we can still evaluate the 12-month window if a
+  // footer timestamp arrives at EOF.
   const salesBySno = new Map<string, { lastSoldMs: number | null; qtySold12m: number }>();
+  const deferredSalesBySno = new Map<string, Array<{ dtMs: number; qty: number }>>();
+  let latestSaleMsOverall: number | null = null;
+
   const creditByCustomer = new Map<string, { name: string; totalUgx: number; count: number }>();
-
-  const ensureAsOfResolved = () => {
-    if (!Number.isFinite(asOfMs)) {
-      resolvedAsOf = header.generationTimeIso ?? new Date().toISOString();
-      asOfMs = Date.parse(resolvedAsOf);
-      windowStartMs = subtract12MonthsUtc(resolvedAsOf);
-    }
-  };
-
-  // Collect chunks for SHA-256 only if source was a stream/iterable without precomputed hash
-  const hashChunks: Uint8Array[] | null = !fileSha256 ? [] : null;
+  const deferredCredits: Array<{ name: string; dtMs: number; amountUgx: number }> = [];
 
   for await (const ev of readDumpTables(source, {
     tables: LAYOUT_A_TABLES,
     chunkSize: options.chunkSize,
+    timeZone,
     onProgress: options.onProgress,
     onWarning: (w) => warnings.push(w),
     onSchema: (s) => schemas.set(s.name, s),
     onHeader: (h) => {
-      header = h;
-      if (!options.asOf && h.generationTimeIso && !Number.isFinite(asOfMs)) {
+      header = {
+        generationTimeRaw: header.generationTimeRaw ?? h.generationTimeRaw,
+        generationTimeIso: header.generationTimeIso ?? h.generationTimeIso,
+        serverVersion: header.serverVersion ?? h.serverVersion,
+      };
+      if (!resolvedAsOf && h.generationTimeIso) {
         resolvedAsOf = h.generationTimeIso;
         asOfMs = Date.parse(resolvedAsOf);
         windowStartMs = subtract12MonthsUtc(resolvedAsOf);
       }
     },
-    onChunk: hashChunks ? (c) => hashChunks.push(new Uint8Array(c)) : undefined,
+    onFooter: (f) => {
+      header = {
+        generationTimeRaw: header.generationTimeRaw ?? f.generationTimeRaw,
+        generationTimeIso: header.generationTimeIso ?? f.generationTimeIso,
+        serverVersion: header.serverVersion ?? f.serverVersion,
+      };
+      if (!resolvedAsOf && f.generationTimeIso) {
+        resolvedAsOf = f.generationTimeIso;
+        asOfMs = Date.parse(resolvedAsOf);
+        windowStartMs = subtract12MonthsUtc(resolvedAsOf);
+      }
+    },
+    onChunk: hasher ? (c) => hasher.update(c) : undefined,
   })) {
     const row = ev.row;
     if (ev.table === 'medicine_list') {
@@ -243,63 +289,122 @@ export async function readLayoutASqlDump(
         tin: cleanDisplayText(row.tin) || null,
       });
     } else if (ev.table === 'sales_list') {
-      ensureAsOfResolved();
       const sno = cleanDisplayText(row.sno);
       if (!sno) continue;
-      const qty = parseQuantityInt(row.quantity);
-      const dtMs = parseSqlTimestampMs(row.datetime);
+      const parsedQty = parseQuantity(row.quantity);
+      const qty = parsedQty.exact;
+      const dtMs = parseSqlTimestampMs(row.datetime, timeZone);
       if (dtMs === null) continue;
 
-      let agg = salesBySno.get(sno);
-      if (!agg) {
-        agg = { lastSoldMs: null, qtySold12m: 0 };
-        salesBySno.set(sno, agg);
+      if (latestSaleMsOverall === null || dtMs > latestSaleMsOverall) {
+        latestSaleMsOverall = dtMs;
       }
-      if (dtMs <= asOfMs && (agg.lastSoldMs === null || dtMs > agg.lastSoldMs)) {
-        agg.lastSoldMs = dtMs;
-      }
-      if (qty !== null && qty > 0 && dtMs >= windowStartMs && dtMs <= asOfMs) {
-        agg.qtySold12m += qty;
+
+      if (Number.isFinite(asOfMs)) {
+        let agg = salesBySno.get(sno);
+        if (!agg) {
+          agg = { lastSoldMs: null, qtySold12m: 0 };
+          salesBySno.set(sno, agg);
+        }
+        if (dtMs <= asOfMs && (agg.lastSoldMs === null || dtMs > agg.lastSoldMs)) {
+          agg.lastSoldMs = dtMs;
+        }
+        if (qty !== null && qty > 0 && dtMs >= windowStartMs && dtMs <= asOfMs) {
+          agg.qtySold12m += Math.trunc(qty);
+        }
+      } else {
+        const list = deferredSalesBySno.get(sno);
+        const q = qty !== null && qty > 0 ? Math.trunc(qty) : 0;
+        if (list) list.push({ dtMs, qty: q });
+        else deferredSalesBySno.set(sno, [{ dtMs, qty: q }]);
       }
     } else if (ev.table === 'wsa_credit_details') {
-      ensureAsOfResolved();
-      // Aggregate last 12 months credit sales per wholesale business customer for the Done report ONLY.
+      // Aggregate last 12 months credit sales per wholesale business customer for Done report ONLY.
+      // Skip rows with no valid date; do not fall back to `balance` (which is a running balance).
       const customerRaw =
         row.customer ?? row.customer_name ?? row.client ?? row.name ?? row.company ?? null;
       const customerName = cleanDisplayText(customerRaw);
       if (!customerName) continue;
-      const dtMs = parseSqlTimestampMs(row.datetime ?? row.date ?? row.created_at);
-      if (dtMs !== null && (dtMs < windowStartMs || dtMs > asOfMs)) continue;
-      const amtRaw = row.amount ?? row.total ?? row.credit_amount ?? row.balance ?? null;
+      const dtMs = parseSqlTimestampMs(row.datetime ?? row.date ?? row.created_at, timeZone);
+      if (dtMs === null) continue;
+      const amtRaw = row.amount ?? row.total ?? row.credit_amount ?? null;
       const amt = parseMoneyUgx(amtRaw);
       if (amt.value === null || amt.value <= 0) continue;
 
-      const key = normalizeNameKey(customerName);
-      const existing = creditByCustomer.get(key);
-      if (existing) {
-        existing.totalUgx += amt.value;
-        existing.count += 1;
+      if (Number.isFinite(asOfMs)) {
+        if (dtMs < windowStartMs || dtMs > asOfMs) continue;
+        const key = normalizeNameKey(customerName);
+        const existing = creditByCustomer.get(key);
+        if (existing) {
+          existing.totalUgx += amt.value;
+          existing.count += 1;
+        } else {
+          creditByCustomer.set(key, { name: customerName, totalUgx: amt.value, count: 1 });
+        }
       } else {
-        creditByCustomer.set(key, { name: customerName, totalUgx: amt.value, count: 1 });
+        deferredCredits.push({ name: customerName, dtMs, amountUgx: amt.value });
       }
     }
   }
-
-  ensureAsOfResolved();
 
   if (!isLayoutASchema(schemas)) {
     throw new Error(UNRECOGNISED_DUMP_MESSAGE);
   }
 
-  if (!fileSha256 && hashChunks) {
-    const total = hashChunks.reduce((s, c) => s + c.byteLength, 0);
-    const merged = new Uint8Array(total);
-    let off = 0;
-    for (const c of hashChunks) {
-      merged.set(c, off);
-      off += c.byteLength;
+  // Finalize any deferred sales/credits if `asOf` arrived via footer or fall back to latestSaleMsOverall
+  // solely for the 12-month activity window (while keeping `source.asOf` null when timestamp was absent).
+  const effectiveWindowEndMs = Number.isFinite(asOfMs) ? asOfMs : latestSaleMsOverall;
+  const effectiveWindowStartMs =
+    effectiveWindowEndMs !== null
+      ? subtract12MonthsUtc(new Date(effectiveWindowEndMs).toISOString())
+      : null;
+
+  if (
+    deferredSalesBySno.size > 0 &&
+    effectiveWindowEndMs !== null &&
+    effectiveWindowStartMs !== null
+  ) {
+    for (const [sno, entries] of deferredSalesBySno) {
+      let lastSoldMs: number | null = null;
+      let qtySold12m = 0;
+      for (const e of entries) {
+        if (e.dtMs <= effectiveWindowEndMs && (lastSoldMs === null || e.dtMs > lastSoldMs)) {
+          lastSoldMs = e.dtMs;
+        }
+        if (e.qty > 0 && e.dtMs >= effectiveWindowStartMs && e.dtMs <= effectiveWindowEndMs) {
+          qtySold12m += e.qty;
+        }
+      }
+      salesBySno.set(sno, { lastSoldMs, qtySold12m });
     }
-    fileSha256 = await sha256BytesHex(merged);
+  }
+
+  if (
+    deferredCredits.length > 0 &&
+    effectiveWindowEndMs !== null &&
+    effectiveWindowStartMs !== null
+  ) {
+    for (const c of deferredCredits) {
+      if (c.dtMs < effectiveWindowStartMs || c.dtMs > effectiveWindowEndMs) continue;
+      const key = normalizeNameKey(c.name);
+      const existing = creditByCustomer.get(key);
+      if (existing) {
+        existing.totalUgx += c.amountUgx;
+        existing.count += 1;
+      } else {
+        creditByCustomer.set(key, { name: c.name, totalUgx: c.amountUgx, count: 1 });
+      }
+    }
+  }
+
+  const fileSha256 = options.fileSha256 ?? hasher?.digestHex() ?? '';
+
+  if (rawProductsBySno.size === 0) {
+    warnings.push({
+      code: 'empty_medicine_list',
+      message: 'The medicine_list table had no readable product rows.',
+      table: 'medicine_list',
+    });
   }
 
   // Attach aggregated sales stats to products
@@ -313,30 +418,31 @@ export async function readLayoutASqlDump(
     products.push(prod);
   }
 
-  // Convert inventory rows into active lots (> 0), negative stock records (< 0), and zero count
+  // Convert inventory rows into active lots (> 0, including fractional > 0), negative stock (< 0), and zero count
   const lots: LegacyLot[] = [];
   const negativeStock: LegacyNegativeStockRecord[] = [];
   let zeroStockRowCount = 0;
 
   for (const inv of rawInventoryRows) {
-    const qty = parseQuantityInt(inv.qtyRaw);
-    if (qty === null || qty === 0) {
+    const parsedQty = parseQuantity(inv.qtyRaw);
+    if (parsedQty.exact === null || parsedQty.exact === 0) {
       zeroStockRowCount += 1;
       continue;
     }
     const prod = inv.sno && inv.sno !== '0' ? (rawProductsBySno.get(inv.sno) ?? null) : null;
 
-    if (qty < 0) {
+    if (parsedQty.exact < 0) {
       negativeStock.push({
         legacyProductKey: prod?.legacyKey ?? null,
         productName: prod?.brandName ?? `(Unlinked sno ${inv.sno || '0'})`,
         batchNo: cleanDisplayText(inv.batch) || null,
-        quantity: qty,
+        quantity: parsedQty.value ?? Math.trunc(parsedQty.exact),
       });
       continue;
     }
 
-    // qty > 0 -> active lot
+    // exact > 0 -> active lot (preserve fractional quantities for owner review!)
+    const qtyWhole = Math.floor(parsedQty.exact);
     const cost = parseCostUgx(inv.costRaw);
     const expiry = normalizeLegacyExpiry(inv.expiryRaw);
     const flags: LegacyLotFlag[] = [];
@@ -351,9 +457,11 @@ export async function readLayoutASqlDump(
       expiryRaw: inv.expiryRaw,
       expiryRepaired: expiry.repaired,
       expiryRepairNote: expiry.note,
-      quantity: qty,
+      quantity: qtyWhole,
+      exactQuantity: parsedQty.fractional ? parsedQty.exact : null,
+      fractionalQuantity: parsedQty.fractional,
       costPerBaseUnitUgx: cost.costUgx,
-      costRawTotalExact: qty * cost.exactCost,
+      costRawTotalExact: parsedQty.exact * cost.exactCost,
       shelf: prod?.shelf ?? null,
       supplierName: null,
       flags,
@@ -374,6 +482,10 @@ export async function readLayoutASqlDump(
       fileName: options.fileName,
       fileSha256,
       asOf: resolvedAsOf,
+      asOfHint:
+        resolvedAsOf === null && latestSaleMsOverall !== null
+          ? new Date(latestSaleMsOverall).toISOString()
+          : null,
       generatedAt: header.generationTimeIso,
       serverVersion: header.serverVersion,
     },

@@ -12,19 +12,15 @@ import type {
 import { sha256BytesHex } from './bundle.js';
 import { cleanDisplayText, cleanGenericName, normalizeNameKey } from './clean.js';
 import { normalizeLegacyExpiry, parseStockDate } from './expiry.js';
-import {
-  parseCostUgx,
-  parseQuantityInt,
-  parseSellPriceUgx,
-  parseWholesalePriceUgx,
-} from './money.js';
+import { parseCostUgx, parseQuantity, parseSellPriceUgx, parseWholesalePriceUgx } from './money.js';
 
 /**
  * Spreadsheet & Layout A Excel inventory export adapters + template generator (section 4).
  *
  * - Reuses the existing `xlsx` library (0.18.5) and `parseCsvText`.
- * - Reads raw Excel cells safely (`cellDates: false`, `raw: true`) so `#VALUE!`, `#N/A`,
- *   time-only values, and negative date serials like `-693626` NEVER crash the reader.
+ * - Reads raw Excel cells safely (`cellDates: false`, `cellNF: true`, `raw: true`) so `#VALUE!`,
+ *   `#N/A`, time-only values, and negative date serials like `-693626` NEVER crash the reader,
+ *   and month-only date formats (`mm/yyyy`, `mmm-yy`, `yyyy-mm`) expand to the last day of the month.
  * - Automatically detects Layout A Excel exports (`Sno`, `Brand Name`, `Quantity Available`,
  *   `Expiry Date`, plus `Formulatiopn` or `Formulation`) and skips column mapping.
  * - Uses the EXACT same `legacyKey = "layout-a|product|" + sno` as the SQL route so importing
@@ -36,6 +32,8 @@ export type RawCell = string | number | boolean | null;
 export interface RawSheetData {
   name: string;
   rows: RawCell[][];
+  /** Parallel cell number-format strings (`cell.z`) for Excel sheets, used to spot `mm/yyyy` dates. */
+  formats?: (string | null)[][];
 }
 
 export interface MoveInColumnMap {
@@ -71,9 +69,27 @@ export interface ParsedSpreadsheetPreview {
 // ---------------------------------------------------------------------------------------------
 
 /**
+ * True when an Excel number-format string represents a month+year date WITHOUT a day component
+ * (e.g. `mm/yyyy`, `mmm-yy`, `yyyy-mm`, `m/yy`).
+ */
+export function isMonthOnlyExcelFormat(fmt: string | null | undefined): boolean {
+  if (!fmt) return false;
+  // Strip quoted literal text, escaped chars, and bracketed locale/colour tags like `[$-409]`
+  const stripped = fmt
+    .replace(/"[^"]*"/g, '')
+    .replace(/\\./g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .toLowerCase();
+  const hasYear = /y/.test(stripped);
+  const hasMonth = /m/.test(stripped);
+  const hasDay = /d/.test(stripped);
+  return hasYear && hasMonth && !hasDay;
+}
+
+/**
  * Safely reads all worksheets of an `.xlsx` / `.xls` buffer into raw cell values
- * (preserving Excel error text like `#VALUE!` and raw numeric date serials without crashing
- * on negative serials like `-693626`).
+ * (preserving Excel error text like `#VALUE!`, raw numeric date serials without crashing on
+ * negative serials like `-693626`, and cell number formats `cell.z`).
  */
 export function readXlsxSheetsRaw(data: ArrayBuffer | Uint8Array): RawSheetData[] {
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
@@ -91,23 +107,27 @@ export function readXlsxSheetsRaw(data: ArrayBuffer | Uint8Array): RawSheetData[
     if (!sheet) continue;
     const ref = sheet['!ref'];
     if (!ref) {
-      sheets.push({ name, rows: [] });
+      sheets.push({ name, rows: [], formats: [] });
       continue;
     }
     const range = XLSX.utils.decode_range(ref);
     const rows: RawCell[][] = [];
+    const formats: (string | null)[][] = [];
     for (let r = range.s.r; r <= range.e.r; r++) {
       const row: RawCell[] = [];
+      const fmtRow: (string | null)[] = [];
       let hasAny = false;
       for (let c = range.s.c; c <= range.e.c; c++) {
         const addr = XLSX.utils.encode_cell({ r, c });
         const cell = sheet[addr] as XLSX.CellObject | undefined;
         if (!cell) {
           row.push(null);
+          fmtRow.push(null);
           continue;
         }
+        const z = typeof cell.z === 'string' ? cell.z : null;
+        fmtRow.push(z);
         if (cell.t === 'e') {
-          // Excel error cell (#VALUE!, #N/A, #REF!, #DIV/0!, etc.)
           const errText = cell.w ?? (typeof cell.v === 'string' ? cell.v : '#VALUE!');
           row.push(errText);
           hasAny = true;
@@ -128,9 +148,12 @@ export function readXlsxSheetsRaw(data: ArrayBuffer | Uint8Array): RawSheetData[
           row.push(null);
         }
       }
-      if (hasAny) rows.push(row);
+      if (hasAny) {
+        rows.push(row);
+        formats.push(fmtRow);
+      }
     }
-    sheets.push({ name, rows });
+    sheets.push({ name, rows, formats });
   }
   return sheets;
 }
@@ -356,7 +379,8 @@ function parseSuppliersSheet(sheets: readonly RawSheetData[]): LegacySupplier[] 
 
 export interface ReadSpreadsheetOptions {
   fileName: string;
-  asOf?: string;
+  /** "As of" ISO-8601 UTC timestamp (or omitted -> `null`, prompting owner confirmation). */
+  asOf?: string | null;
   fileSha256?: string;
   /** User-edited column mapping (ignored for auto-detected Layout A Excel files). */
   columnMap?: MoveInColumnMap;
@@ -373,7 +397,7 @@ export async function readMoveInSpreadsheet(
         : new Uint8Array(input.data)
       : new TextEncoder().encode(input.text);
   const fileSha256 = options.fileSha256 ?? (await sha256BytesHex(bytes));
-  const asOf = options.asOf ?? new Date().toISOString();
+  const asOf = options.asOf ?? null;
 
   const sheets = input.kind === 'xlsx' ? readXlsxSheetsRaw(bytes) : readCsvSheetsRaw(input.text);
   const mainSheet = sheets[0] ?? { name: 'Sheet1', rows: [] };
@@ -381,19 +405,24 @@ export async function readMoveInSpreadsheet(
   const suppliers = parseSuppliersSheet(sheets);
 
   if (detected.isLayoutAExcel) {
-    return buildLayoutAExcelBundle(mainSheet.rows, detected.headerRowIndex, suppliers, {
-      fileName: options.fileName,
-      fileSha256,
-      asOf,
-    });
+    return buildLayoutAExcelBundle(
+      mainSheet.rows,
+      mainSheet.formats,
+      detected.headerRowIndex,
+      suppliers,
+      { fileName: options.fileName, fileSha256, asOf },
+    );
   }
 
   const colMap = options.columnMap ?? detected.mapping;
-  return buildGenericSpreadsheetBundle(mainSheet.rows, detected.headerRowIndex, colMap, suppliers, {
-    fileName: options.fileName,
-    fileSha256,
-    asOf,
-  });
+  return buildGenericSpreadsheetBundle(
+    mainSheet.rows,
+    mainSheet.formats,
+    detected.headerRowIndex,
+    colMap,
+    suppliers,
+    { fileName: options.fileName, fileSha256, asOf },
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -402,9 +431,10 @@ export async function readMoveInSpreadsheet(
 
 function buildLayoutAExcelBundle(
   rows: readonly (readonly RawCell[])[],
+  formats: readonly (readonly (string | null)[])[] | undefined,
   headerRowIndex: number,
   suppliers: LegacySupplier[],
-  meta: { fileName: string; fileSha256: string; asOf: string },
+  meta: { fileName: string; fileSha256: string; asOf: string | null },
 ): MoveInBundle {
   const header = rows[headerRowIndex] ?? [];
   const colByNorm = new Map<string, number>();
@@ -441,6 +471,7 @@ function buildLayoutAExcelBundle(
 
   for (let r = headerRowIndex + 1; r < rows.length; r++) {
     const row = rows[r] ?? [];
+    const fmtRow = formats?.[r];
     const sno = cleanDisplayText(cellToString(row[idxSno]));
     const brandName = cleanDisplayText(cellToString(row[idxBrand]));
     if (!sno && !brandName) continue;
@@ -486,7 +517,6 @@ function buildLayoutAExcelBundle(
       } else {
         existing.seenSellPrices.add(sellParsed.priceUgx);
         existing.seenWholesalePrices.add(wsPrice);
-        // When rows of the same Sno disagree on price, use the row with the newest Stock Date.
         const isNewer =
           stockDateIso !== null &&
           (existing.newestStockDate === null || stockDateIso > existing.newestStockDate);
@@ -509,29 +539,33 @@ function buildLayoutAExcelBundle(
       }
     }
 
-    // Stock quantity
-    const qtyAvail = parseQuantityInt(idxQtyAvail >= 0 ? row[idxQtyAvail] : null);
-    if (qtyAvail === null || qtyAvail === 0) {
+    // Stock quantity (fractional-aware)
+    const parsedQty = parseQuantity(idxQtyAvail >= 0 ? row[idxQtyAvail] : null);
+    if (parsedQty.exact === null || parsedQty.exact === 0) {
       zeroStockRowCount += 1;
       continue;
     }
 
     const batchNo = idxBatch >= 0 ? cleanDisplayText(cellToString(row[idxBatch])) || null : null;
 
-    if (qtyAvail < 0) {
+    if (parsedQty.exact < 0) {
       negativeStock.push({
         legacyProductKey,
         productName: brandName || `(Unlinked sno ${sno || '0'})`,
         batchNo,
-        quantity: qtyAvail,
+        quantity: parsedQty.value ?? Math.trunc(parsedQty.exact),
       });
       continue;
     }
 
-    // qtyAvail > 0 -> active lot
+    // exact > 0 -> active lot
+    const qtyWhole = Math.floor(parsedQty.exact);
     const cost = parseCostUgx(idxCost >= 0 ? row[idxCost] : null);
     const expiryRawCell = idxExpiry >= 0 ? row[idxExpiry] : null;
-    const expiry = normalizeLegacyExpiry(expiryRawCell);
+    const expiryFmt = idxExpiry >= 0 ? fmtRow?.[idxExpiry] : null;
+    const expiry = normalizeLegacyExpiry(expiryRawCell, {
+      monthOnly: isMonthOnlyExcelFormat(expiryFmt),
+    });
     const flags: LegacyLotFlag[] = [];
 
     if (expiry.repaired) flags.push('expiry_repaired');
@@ -552,8 +586,8 @@ function buildLayoutAExcelBundle(
       }
     }
 
-    const qtyStocked = parseQuantityInt(idxQtyStocked >= 0 ? row[idxQtyStocked] : null);
-    if (qtyStocked !== null && qtyStocked < qtyAvail) {
+    const parsedStocked = parseQuantity(idxQtyStocked >= 0 ? row[idxQtyStocked] : null);
+    if (parsedStocked.exact !== null && parsedStocked.exact < parsedQty.exact) {
       flags.push('qty_stocked_less_than_available');
     }
 
@@ -566,9 +600,11 @@ function buildLayoutAExcelBundle(
         expiryRawCell !== null && expiryRawCell !== undefined ? String(expiryRawCell) : null,
       expiryRepaired: expiry.repaired,
       expiryRepairNote: expiry.note,
-      quantity: qtyAvail,
+      quantity: qtyWhole,
+      exactQuantity: parsedQty.fractional ? parsedQty.exact : null,
+      fractionalQuantity: parsedQty.fractional,
       costPerBaseUnitUgx: cost.costUgx,
-      costRawTotalExact: qtyAvail * cost.exactCost,
+      costRawTotalExact: parsedQty.exact * cost.exactCost,
       shelf: null,
       supplierName: null,
       flags,
@@ -608,12 +644,17 @@ function buildLayoutAExcelBundle(
 
 function buildGenericSpreadsheetBundle(
   rows: readonly (readonly RawCell[])[],
+  formats: readonly (readonly (string | null)[])[] | undefined,
   headerRowIndex: number,
   map: MoveInColumnMap,
   sheetSuppliers: LegacySupplier[],
-  meta: { fileName: string; fileSha256: string; asOf: string },
+  meta: { fileName: string; fileSha256: string; asOf: string | null },
 ): MoveInBundle {
-  const productsByKey = new Map<string, LegacyProduct>();
+  // Key by (normName, normStrength, sellPriceUgx) so rows with the same name & SAME price merge
+  // (filling in missing barcode/shelf/generic/category), while rows with DIFFERENT prices stay
+  // distinct LegacyProducts so `cleanMoveInBundle` raises `same_name_different_price` / "Name (2)".
+  const productsByNamePrice = new Map<string, LegacyProduct>();
+  const baseKeySeenPrices = new Map<string, Set<string>>();
   const lots: LegacyLot[] = [];
   const negativeStock: LegacyNegativeStockRecord[] = [];
   const warnings: ParseWarning[] = [];
@@ -628,18 +669,29 @@ function buildGenericSpreadsheetBundle(
 
   for (let r = headerRowIndex + 1; r < rows.length; r++) {
     const row = rows[r] ?? [];
+    const fmtRow = formats?.[r];
     const brandName = cleanDisplayText(cellToString(getCell(row, map.productName)));
     if (!brandName) continue;
 
     const strength = cleanDisplayText(cellToString(getCell(row, map.strength))) || null;
     const normName = normalizeNameKey(brandName);
     const normStrength = strength ? normalizeNameKey(strength) : '';
-    const legacyKey = normStrength
+    const baseKey = normStrength
       ? `spreadsheet|product|${normName}|${normStrength}`
       : `spreadsheet|product|${normName}`;
 
     const sellCell = getCell(row, map.sellPrice);
     const sellParsed = parseSellPriceUgx(sellCell);
+    const priceTag = sellParsed.priceUgx === null ? 'null' : String(sellParsed.priceUgx);
+    const seenPrices = baseKeySeenPrices.get(baseKey);
+    if (seenPrices) seenPrices.add(priceTag);
+    else baseKeySeenPrices.set(baseKey, new Set([priceTag]));
+
+    // First price variant keeps the canonical `baseKey` for stable deterministic IDs;
+    // any conflicting price variant gets a distinct `baseKey|price|<p>` key.
+    const mapKey = `${baseKey}|${priceTag}`;
+    const existingProd = productsByNamePrice.get(mapKey);
+
     const wsPrice = parseWholesalePriceUgx(getCell(row, map.wholesalePrice));
     const rawCat = cleanDisplayText(cellToString(getCell(row, map.formOrType)));
     const rawKind = cleanDisplayText(cellToString(getCell(row, map.kind))) || null;
@@ -664,8 +716,11 @@ function buildGenericSpreadsheetBundle(
       }
     }
 
-    if (!productsByKey.has(legacyKey)) {
-      productsByKey.set(legacyKey, {
+    let legacyKey: string;
+    if (!existingProd) {
+      const isAdditionalPriceVariant = (baseKeySeenPrices.get(baseKey)?.size ?? 1) > 1;
+      legacyKey = isAdditionalPriceVariant ? `${baseKey}|price|${priceTag}` : baseKey;
+      productsByNamePrice.set(mapKey, {
         legacyKey,
         sno: null,
         brandName,
@@ -686,31 +741,46 @@ function buildGenericSpreadsheetBundle(
         hasSalesHistory: false,
         flags: [],
       });
+    } else {
+      legacyKey = existingProd.legacyKey;
+      // Preserve metadata from subsequent rows of the same product+price instead of dropping it
+      if (!existingProd.barcode && barcode) existingProd.barcode = barcode;
+      if (!existingProd.genericName && genericName) existingProd.genericName = genericName;
+      if (!existingProd.rawCategory && rawCat) existingProd.rawCategory = rawCat;
+      if (!existingProd.rawKind && rawKind) existingProd.rawKind = rawKind;
+      if (!existingProd.shelf && shelf) existingProd.shelf = shelf;
+      if (existingProd.wholesalePriceUgx === null && wsPrice !== null) {
+        existingProd.wholesalePriceUgx = wsPrice;
+      }
     }
 
     const qtyCell = getCell(row, map.quantity);
-    const qty = parseQuantityInt(qtyCell);
-    if (qty === null) continue; // Product row with no stock
-    if (qty === 0) {
+    const parsedQty = parseQuantity(qtyCell);
+    if (parsedQty.exact === null) continue; // Product row with no stock
+    if (parsedQty.exact === 0) {
       zeroStockRowCount += 1;
       continue;
     }
 
     const batchNo = cleanDisplayText(cellToString(getCell(row, map.batchNo))) || null;
 
-    if (qty < 0) {
+    if (parsedQty.exact < 0) {
       negativeStock.push({
         legacyProductKey: legacyKey,
         productName: brandName,
         batchNo,
-        quantity: qty,
+        quantity: parsedQty.value ?? Math.trunc(parsedQty.exact),
       });
       continue;
     }
 
+    const qtyWhole = Math.floor(parsedQty.exact);
     const cost = parseCostUgx(getCell(row, map.costPrice));
     const expiryCell = getCell(row, map.expiryDate);
-    const expiry = normalizeLegacyExpiry(expiryCell);
+    const expiryFmt = map.expiryDate !== null ? fmtRow?.[map.expiryDate] : null;
+    const expiry = normalizeLegacyExpiry(expiryCell, {
+      monthOnly: isMonthOnlyExcelFormat(expiryFmt),
+    });
     const flags: LegacyLotFlag[] = [];
     if (expiry.repaired) flags.push('expiry_repaired');
     if (expiry.isoDate === null) {
@@ -738,9 +808,11 @@ function buildGenericSpreadsheetBundle(
       expiryRaw: expiryCell !== null && expiryCell !== undefined ? String(expiryCell) : null,
       expiryRepaired: expiry.repaired,
       expiryRepairNote: expiry.note,
-      quantity: qty,
+      quantity: qtyWhole,
+      exactQuantity: parsedQty.fractional ? parsedQty.exact : null,
+      fractionalQuantity: parsedQty.fractional,
       costPerBaseUnitUgx: cost.costUgx,
-      costRawTotalExact: qty * cost.exactCost,
+      costRawTotalExact: parsedQty.exact * cost.exactCost,
       shelf,
       supplierName,
       flags,
@@ -754,7 +826,7 @@ function buildGenericSpreadsheetBundle(
       fileSha256: meta.fileSha256,
       asOf: meta.asOf,
     },
-    products: [...productsByKey.values()],
+    products: [...productsByNamePrice.values()],
     lots,
     suppliers: [...suppliersByKey.values()],
     warnings,
@@ -836,7 +908,7 @@ export function generateMoveInTemplateXlsx(): Uint8Array {
     [...MOVE_IN_SUPPLIERS_HEADERS],
     [
       'Savannah Pharma Distributors',
-      '0700000001',
+      'SYN-PHONE-001',
       'orders@savannah-pharma.example',
       'Plot 12 Industrial Area, Kampala',
       '1000000001',

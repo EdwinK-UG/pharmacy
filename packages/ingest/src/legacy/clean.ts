@@ -79,7 +79,6 @@ export function cleanGenericName(
   const genKey = normalizeNameKey(cleaned);
   if (!genKey) return null;
   if (genKey === brandKey) return null;
-  // Guard short strings so unrelated 3-letter words don't falsely collide.
   if (brandKey.length >= 4 && genKey.length >= 4 && editDistanceBounded(brandKey, genKey, 2) <= 2) {
     return null;
   }
@@ -102,9 +101,7 @@ export function hasPackPattern(name: string): boolean {
 // ---------------------------------------------------------------------------------------------
 
 export interface CategoryMappingEntry {
-  /** Trimmed raw category label (display). */
   rawCategory: string;
-  /** Lowercase trimmed key. */
   key: string;
   productCount: number;
   kind: ProductKind | null;
@@ -162,7 +159,6 @@ export function defaultCategoryMapping(
     return { kind: null, dosageForm: null, needsChoice: true };
   }
 
-  // Exact Layout A table (section 5.1)
   switch (lower) {
     case 'tablets':
     case 'tablet':
@@ -210,7 +206,6 @@ export function defaultCategoryMapping(
     case 'specials':
       return { kind: null, dosageForm: null, needsChoice: true };
     default: {
-      // Standard dosage forms from spreadsheet template (e.g. Inhaler, Gel, Sachet, Solution, Suppository, Patch)
       const mappedForm = mapDosageForm(trimmed);
       if (mappedForm) {
         return { kind: 'medicine', dosageForm: mappedForm, needsChoice: false };
@@ -221,13 +216,14 @@ export function defaultCategoryMapping(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Existing DawaTill catalogue context (for matching without touching DB in ingest)
+// Existing DawaTill catalogue context
 // ---------------------------------------------------------------------------------------------
 
 export interface ExistingProductRef {
   id: string;
   brandName: string;
   strength?: string | null;
+  sellPriceUgx?: number | null;
   barcodes?: readonly string[];
   /** Current total stock on hand in base units (0 if none). */
   stockOnHandBase?: number;
@@ -251,17 +247,18 @@ export interface ExistingCatalogueContext {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Review model (cleaned bundle ready for UI review & core planner)
+// Review model
 // ---------------------------------------------------------------------------------------------
 
 export type ProductBlockingIssue =
   | 'no_selling_price'
   | 'category_not_chosen'
-  | 'same_name_different_price';
+  | 'same_name_different_price'
+  | 'ambiguous_existing_match';
 
 export type ProductSoftNote = LegacyProductFlag | 'merged_duplicates' | 'already_in_dawatill';
 
-export type LotBlockingIssue = 'unlinked_stock' | 'no_expiry_medicine';
+export type LotBlockingIssue = 'unlinked_stock' | 'no_expiry_medicine' | 'fractional_quantity';
 
 export type LotSoftNote = LegacyLotFlag | 'already_has_stock';
 
@@ -273,7 +270,6 @@ export interface CleanedProduct {
   mergedLegacyKeys: string[];
   sno: string | null;
   brandName: string;
-  /** Suggested disambiguated name when `same_name_different_price` applies (e.g. `"Name (2)"`). */
   suggestedName: string | null;
   genericName: string | null;
   matchedGenericId: string | null;
@@ -296,7 +292,6 @@ export interface CleanedProduct {
   alreadyInDawaTill: boolean;
   existingProductId: string | null;
   matchedBy: 'barcode' | 'name' | null;
-  /** Default selection state per section 4.3 & 5.1. */
   defaultSelected: boolean;
   inactiveGroup: InactiveGroupReason;
   blockingIssues: ProductBlockingIssue[];
@@ -304,6 +299,7 @@ export interface CleanedProduct {
 }
 
 export interface CleanedLot {
+  /** Content-based deterministic key (`productId|batchKey|expiryDate`, disambiguated only on collision). */
   lotKey: string;
   productId: string | null;
   legacyProductKey: string | null;
@@ -316,6 +312,8 @@ export interface CleanedLot {
   expiryRepaired: boolean;
   expiryRepairNote: string | null;
   quantity: number;
+  exactQuantity: number | null;
+  fractionalQuantity: boolean;
   costPerBaseUnitUgx: number;
   costRawTotalExact: number;
   shelf: string | null;
@@ -354,6 +352,7 @@ export interface MoveInReviewSummary {
   totalLots: number;
   selectedLots: number;
   unlinkedLots: number;
+  /** Count of SELECTED lots that have blocking issues (unselected orphans are reported in `unlinkedLots`). */
   lotsNeedingAttention: number;
   negativeStockRows: number;
   negativeStockProducts: number;
@@ -382,38 +381,38 @@ export interface CleanedMoveIn {
 // Main cleaning pipeline
 // ---------------------------------------------------------------------------------------------
 
-/**
- * Turns a raw `MoveInBundle` into a deterministic, review-ready `CleanedMoveIn`:
- * 1. Deduplicates products with the same normalised name + sell price (merging their lots).
- * 2. Flags products with the same normalised name + different sell price (`Name (2)`).
- * 3. Resolves category -> (kind, dosageForm) via defaults + optional overrides.
- * 4. Matches existing DawaTill generics, products (barcode first, then name+strength), and suppliers.
- * 5. Merges lots sharing (product, batchNo, expiryDate) with quantity-weighted rounded cost.
- * 6. Computes blocking issues, soft notes, default selection, and exact/rounded stock totals.
- */
 export async function cleanMoveInBundle(
   bundle: MoveInBundle,
   options: CleanMoveInOptions = {},
 ): Promise<CleanedMoveIn> {
   const existing = options.existing ?? {};
   const categoryOverrides = options.categoryOverrides ?? {};
-  const asOfDate = bundle.source.asOf.slice(0, 10);
+  const asOfDate = bundle.source.asOf ? bundle.source.asOf.slice(0, 10) : null;
 
-  // Build existing lookup indexes
+  // Build existing lookup indexes (arrays so ambiguous matches are never silently collapsed)
+  const existingProductById = new Map<string, ExistingProductRef>();
   const existingProductByBarcode = new Map<string, ExistingProductRef>();
-  const existingProductByNameStrength = new Map<string, ExistingProductRef>();
-  const existingProductByName = new Map<string, ExistingProductRef>();
+  const existingProductsByNameStrength = new Map<string, ExistingProductRef[]>();
+  const existingProductsByName = new Map<string, ExistingProductRef[]>();
+
   for (const p of existing.products ?? []) {
+    existingProductById.set(p.id, p);
     for (const bc of p.barcodes ?? []) {
       const code = bc.trim();
       if (code) existingProductByBarcode.set(code, p);
     }
     const nk = normalizeNameKey(p.brandName);
     if (nk) {
-      if (!existingProductByName.has(nk)) existingProductByName.set(nk, p);
-      if (p.strength) {
-        const sk = `${nk}|${normalizeNameKey(p.strength)}`;
-        if (!existingProductByNameStrength.has(sk)) existingProductByNameStrength.set(sk, p);
+      const nameList = existingProductsByName.get(nk);
+      if (nameList) nameList.push(p);
+      else existingProductsByName.set(nk, [p]);
+
+      const sk = normalizeNameKey(p.strength);
+      if (sk) {
+        const key = `${nk}|${sk}`;
+        const strList = existingProductsByNameStrength.get(key);
+        if (strList) strList.push(p);
+        else existingProductsByNameStrength.set(key, [p]);
       }
     }
   }
@@ -460,7 +459,6 @@ export async function cleanMoveInBundle(
   let mergedDuplicateGroups = 0;
 
   for (const group of byNameGroup.values()) {
-    // Sub-group by sellPriceUgx (null treated as 'null')
     const byPrice = new Map<string, LegacyProduct[]>();
     for (const p of group) {
       const pk = p.sellPriceUgx === null ? 'null' : String(p.sellPriceUgx);
@@ -507,7 +505,7 @@ export async function cleanMoveInBundle(
   }
 
   // Step 2: Re-point lots to primary merged product keys and merge lots sharing
-  // (productKey, normalizedBatchNo, expiryDate).
+  // (productKey, normalizedBatchNo, expiryDate). Preserve fractional lots too!
   interface LotMergeBucket {
     legacyProductKey: string | null;
     orphanSno: string | null;
@@ -518,6 +516,8 @@ export async function cleanMoveInBundle(
     expiryRepairNote: string | null;
     shelf: string | null;
     supplierName: string | null;
+    fractionalQuantity: boolean;
+    exactQtySum: number;
     flags: Set<LegacyLotFlag>;
     parts: Array<{ quantity: number; exactCost: number }>;
   }
@@ -526,21 +526,29 @@ export async function cleanMoveInBundle(
   const lotBucketByKey = new Map<string, LotMergeBucket>();
 
   for (const lot of bundle.lots) {
-    if (lot.quantity <= 0) continue;
+    const isFractional = Boolean(lot.fractionalQuantity);
+    const exactQty = isFractional ? (lot.exactQuantity ?? lot.quantity) : lot.quantity;
+    if (exactQty <= 0) continue;
+
     const remappedProductKey = lot.legacyProductKey
       ? (legacyKeyToPrimaryKey.get(lot.legacyProductKey) ?? lot.legacyProductKey)
       : null;
 
     const batchKey = (lot.batchNo ?? '').trim().toLowerCase();
     const expiryKey = lot.expiryDate ?? '';
-    const exactUnitCost = lot.quantity > 0 ? lot.costRawTotalExact / lot.quantity : 0;
+    const exactUnitCost = exactQty > 0 ? lot.costRawTotalExact / exactQty : 0;
 
-    // Only merge lots that belong to a product (orphan lots stay distinct so owner can link each).
     if (remappedProductKey !== null) {
       const mergeKey = `${remappedProductKey}|${batchKey}|${expiryKey}`;
       const existingBucket = lotBucketByKey.get(mergeKey);
       if (existingBucket) {
-        existingBucket.parts.push({ quantity: lot.quantity, exactCost: exactUnitCost });
+        existingBucket.parts.push({ quantity: exactQty, exactCost: exactUnitCost });
+        existingBucket.exactQtySum += exactQty;
+        existingBucket.fractionalQuantity = existingBucket.fractionalQuantity || isFractional;
+        existingBucket.expiryRepaired = existingBucket.expiryRepaired || lot.expiryRepaired;
+        if (!existingBucket.expiryRepairNote && lot.expiryRepairNote) {
+          existingBucket.expiryRepairNote = lot.expiryRepairNote;
+        }
         for (const f of lot.flags) existingBucket.flags.add(f);
         if (!existingBucket.shelf && lot.shelf) existingBucket.shelf = lot.shelf;
         if (!existingBucket.supplierName && lot.supplierName) {
@@ -558,8 +566,10 @@ export async function cleanMoveInBundle(
         expiryRepairNote: lot.expiryRepairNote ?? null,
         shelf: lot.shelf,
         supplierName: lot.supplierName,
+        fractionalQuantity: isFractional,
+        exactQtySum: exactQty,
         flags: new Set(lot.flags),
-        parts: [{ quantity: lot.quantity, exactCost: exactUnitCost }],
+        parts: [{ quantity: exactQty, exactCost: exactUnitCost }],
       };
       lotBucketByKey.set(mergeKey, bucket);
       mergedLotBuckets.push(bucket);
@@ -574,8 +584,10 @@ export async function cleanMoveInBundle(
         expiryRepairNote: lot.expiryRepairNote ?? null,
         shelf: lot.shelf,
         supplierName: lot.supplierName,
+        fractionalQuantity: isFractional,
+        exactQtySum: exactQty,
         flags: new Set(lot.flags),
-        parts: [{ quantity: lot.quantity, exactCost: exactUnitCost }],
+        parts: [{ quantity: exactQty, exactCost: exactUnitCost }],
       });
     }
   }
@@ -585,10 +597,9 @@ export async function cleanMoveInBundle(
   const lotCountByProductKey = new Map<string, number>();
   for (const bucket of mergedLotBuckets) {
     if (!bucket.legacyProductKey) continue;
-    const qty = bucket.parts.reduce((s, x) => s + x.quantity, 0);
     stockQtyByProductKey.set(
       bucket.legacyProductKey,
-      (stockQtyByProductKey.get(bucket.legacyProductKey) ?? 0) + qty,
+      (stockQtyByProductKey.get(bucket.legacyProductKey) ?? 0) + bucket.exactQtySum,
     );
     lotCountByProductKey.set(
       bucket.legacyProductKey,
@@ -610,7 +621,6 @@ export async function cleanMoveInBundle(
 
   const cleanedProducts: CleanedProduct[] = [];
   const cleanedProductByKey = new Map<string, CleanedProduct>();
-  const existingStockByProductId = new Map<string, number>();
 
   for (const wp of workingProducts) {
     const p = wp.primary;
@@ -640,32 +650,51 @@ export async function cleanMoveInBundle(
       });
     }
 
-    // Match existing DawaTill product: barcode first, then normalised name (+ strength)
+    // Match existing DawaTill product:
+    // 1) Barcode exact match
+    // 2) If legacy row has strength -> match ONLY `name|strength` (NEVER fall back to name-only!)
+    // 3) If legacy row has NO strength -> auto-match ONLY when exactly 1 existing product shares
+    //    the name AND has no conflicting strength; if multiple or strength-bearing, flag ambiguous.
     let matchedExisting: ExistingProductRef | undefined;
     let matchedBy: 'barcode' | 'name' | null = null;
+    let ambiguousExisting = false;
+
     if (p.barcode) {
       matchedExisting = existingProductByBarcode.get(p.barcode.trim());
       if (matchedExisting) matchedBy = 'barcode';
     }
     if (!matchedExisting) {
       const nk = normalizeNameKey(p.brandName);
-      if (p.strength) {
-        matchedExisting = existingProductByNameStrength.get(
-          `${nk}|${normalizeNameKey(p.strength)}`,
-        );
+      const sk = normalizeNameKey(p.strength);
+      if (sk) {
+        const strMatches = existingProductsByNameStrength.get(`${nk}|${sk}`) ?? [];
+        if (strMatches.length === 1) {
+          matchedExisting = strMatches[0];
+          matchedBy = 'name';
+        } else if (strMatches.length > 1) {
+          ambiguousExisting = true;
+        }
+        // If 0 matches on name+strength, treat as a new product — do NOT match a different strength!
+      } else {
+        const nameMatches = existingProductsByName.get(nk) ?? [];
+        if (nameMatches.length === 1) {
+          const only = nameMatches[0];
+          if (only && !normalizeNameKey(only.strength)) {
+            matchedExisting = only;
+            matchedBy = 'name';
+          } else if (only) {
+            // Existing product has a strength, legacy row has none -> ambiguous, don't auto-merge
+            ambiguousExisting = true;
+          }
+        } else if (nameMatches.length > 1) {
+          ambiguousExisting = true;
+        }
       }
-      if (!matchedExisting) {
-        matchedExisting = existingProductByName.get(nk);
-      }
-      if (matchedExisting) matchedBy = 'name';
     }
 
     const productId = matchedExisting ? matchedExisting.id : await moveInProductId(p.legacyKey);
-    if (matchedExisting && (matchedExisting.stockOnHandBase ?? 0) > 0) {
-      existingStockByProductId.set(productId, matchedExisting.stockOnHandBase ?? 0);
-    }
 
-    // Match or prepare generic (medicines or unknown kind with generic text)
+    // Match or prepare generic
     const cleanedGen = cleanGenericName(p.brandName, p.genericName);
     let matchedGenericId: string | null = null;
     let newGenericId: string | null = null;
@@ -679,19 +708,20 @@ export async function cleanMoveInBundle(
       }
     }
 
-    const totalStockQty = stockQtyByProductKey.get(p.legacyKey) ?? 0;
+    const totalStockQty = Math.floor(stockQtyByProductKey.get(p.legacyKey) ?? 0);
+    const hasPositiveStock = (stockQtyByProductKey.get(p.legacyKey) ?? 0) > 0;
     const lotCount = lotCountByProductKey.get(p.legacyKey) ?? 0;
 
     // Product selection rule (sections 4.3 & 5.1)
     let defaultSelected = true;
     let inactiveGroup: InactiveGroupReason = null;
     if (bundle.source.kind === 'sql-layout-a' && p.hasSalesHistory) {
-      if (totalStockQty <= 0 && wp.qtySold12m <= 0) {
+      if (!hasPositiveStock && wp.qtySold12m <= 0) {
         defaultSelected = false;
         inactiveGroup = 'not_sold_12m_no_stock';
       }
     } else if (bundle.source.kind === 'xlsx-layout-a') {
-      if (totalStockQty <= 0) {
+      if (!hasPositiveStock) {
         defaultSelected = false;
         inactiveGroup = 'out_of_stock';
       }
@@ -706,6 +736,9 @@ export async function cleanMoveInBundle(
     }
     if (wp.sameNameDiffPrice) {
       blockingIssues.push('same_name_different_price');
+    }
+    if (ambiguousExisting) {
+      blockingIssues.push('ambiguous_existing_match');
     }
 
     const softNotes = new Set<ProductSoftNote>(p.flags);
@@ -764,16 +797,69 @@ export async function cleanMoveInBundle(
     cleanedProductByKey.set(p.legacyKey, cleaned);
   }
 
-  // Step 4: Build cleaned lots
+  // Step 3b (MUST #2 invariant): Ensure EVERY CleanedProduct has a unique `productId`.
+  // If multiple price variants claimed the same existing product ID, allow at most ONE winner
+  // (only if `existingRef.sellPriceUgx` uniquely matches one variant's price); give all other
+  // colliding variants their own deterministic `prd_mv_` ID.
+  const byProductId = new Map<string, CleanedProduct[]>();
+  for (const cp of cleanedProducts) {
+    const list = byProductId.get(cp.productId);
+    if (list) list.push(cp);
+    else byProductId.set(cp.productId, [cp]);
+  }
+
+  const usedIds = new Set<string>(byProductId.keys());
+  for (const [sharedId, group] of byProductId) {
+    if (group.length <= 1) continue;
+    const existingRef = existingProductById.get(sharedId);
+    let winner: CleanedProduct | null = null;
+    if (existingRef?.sellPriceUgx != null) {
+      const priceMatches = group.filter((cp) => cp.sellPriceUgx === existingRef.sellPriceUgx);
+      if (priceMatches.length === 1) {
+        winner = priceMatches[0] ?? null;
+      }
+    }
+
+    let variantSeq = 0;
+    for (const cp of group) {
+      if (cp === winner) continue;
+      variantSeq += 1;
+      let candidateId = await moveInProductId(cp.legacyKey);
+      if (candidateId === sharedId || usedIds.has(candidateId)) {
+        candidateId = await moveInProductId(
+          `${cp.legacyKey}|price|${String(cp.sellPriceUgx ?? 'null')}|${String(variantSeq)}`,
+        );
+      }
+      usedIds.add(candidateId);
+      cp.productId = candidateId;
+      cp.alreadyInDawaTill = false;
+      cp.existingProductId = null;
+      cp.matchedBy = null;
+      cp.softNotes = cp.softNotes.filter((n) => n !== 'already_in_dawatill');
+    }
+  }
+
+  // Build final existing-stock map from the deduplicated productIds
+  const existingStockByProductId = new Map<string, number>();
+  for (const cp of cleanedProducts) {
+    if (cp.existingProductId) {
+      const ref = existingProductById.get(cp.existingProductId);
+      if (ref && (ref.stockOnHandBase ?? 0) > 0) {
+        existingStockByProductId.set(cp.productId, ref.stockOnHandBase ?? 0);
+      }
+    }
+  }
+
+  // Step 4: Build cleaned lots with content-based `lotKey`
   const cleanedLots: CleanedLot[] = [];
-  let lotIdx = 0;
+  const seenLotContentKeys = new Map<string, number>();
+
   for (const bucket of mergedLotBuckets) {
-    lotIdx += 1;
     const prod = bucket.legacyProductKey
       ? (cleanedProductByKey.get(bucket.legacyProductKey) ?? null)
       : null;
 
-    const totalQty = bucket.parts.reduce((s, x) => s + x.quantity, 0);
+    const totalWholeQty = Math.floor(bucket.exactQtySum);
     const weighted = weightedAverageCostUgx(bucket.parts);
     const alreadyHasStock = prod ? (existingStockByProductId.get(prod.productId) ?? 0) > 0 : false;
 
@@ -785,22 +871,30 @@ export async function cleanMoveInBundle(
     } else if (!bucket.expiryDate && prod.kind === 'medicine') {
       blockingIssues.push('no_expiry_medicine');
     }
+    if (bucket.fractionalQuantity) {
+      blockingIssues.push('fractional_quantity');
+    }
 
     if (bucket.expiryRepaired) {
       softNotes.add('expiry_repaired');
     }
-    if (bucket.expiryDate && bucket.expiryDate < asOfDate) {
+    if (asOfDate && bucket.expiryDate && bucket.expiryDate < asOfDate) {
       softNotes.add('expired_already');
     }
     if (alreadyHasStock) {
       softNotes.add('already_has_stock');
     }
 
-    // Default selection: orphan lots and products that already have stock in DawaTill are unticked.
     const defaultSelected = prod !== null && !alreadyHasStock && prod.defaultSelected;
 
+    // Content-based deterministic key (no global position index)
+    const baseLotKey = `${prod?.productId ?? `orphan:${bucket.orphanSno ?? '0'}`}|${(bucket.batchNo ?? '').toLowerCase()}|${bucket.expiryDate ?? ''}`;
+    const occ = seenLotContentKeys.get(baseLotKey) ?? 0;
+    seenLotContentKeys.set(baseLotKey, occ + 1);
+    const lotKey = occ === 0 ? baseLotKey : `${baseLotKey}|${String(occ)}`;
+
     cleanedLots.push({
-      lotKey: `${prod?.productId ?? 'orphan'}|${(bucket.batchNo ?? '').toLowerCase()}|${bucket.expiryDate ?? ''}|${String(lotIdx)}`,
+      lotKey,
       productId: prod?.productId ?? null,
       legacyProductKey: bucket.legacyProductKey,
       productName: prod?.brandName ?? `(Unlinked sno ${bucket.orphanSno ?? '0'})`,
@@ -811,7 +905,9 @@ export async function cleanMoveInBundle(
       expiryRaw: bucket.expiryRaw,
       expiryRepaired: bucket.expiryRepaired,
       expiryRepairNote: bucket.expiryRepairNote,
-      quantity: totalQty,
+      quantity: totalWholeQty,
+      exactQuantity: bucket.fractionalQuantity ? bucket.exactQtySum : null,
+      fractionalQuantity: bucket.fractionalQuantity,
       costPerBaseUnitUgx: weighted.costUgx,
       costRawTotalExact: weighted.totalExact,
       shelf: bucket.shelf ?? prod?.shelf ?? null,
@@ -850,7 +946,7 @@ export async function cleanMoveInBundle(
     });
   }
 
-  // Step 6: Summary counts & valuation
+  // Step 6: Summary counts & valuation (consistent: needs-attention counts only SELECTED rows)
   const categories: CategoryMappingEntry[] = [...categoryStats.entries()]
     .map(([key, v]) => ({
       rawCategory: v.rawCategory,
@@ -882,8 +978,8 @@ export async function cleanMoveInBundle(
       selectedLots += 1;
       totalStockValueExactUgx += l.costRawTotalExact;
       totalStockValueRoundedUgx += l.quantity * l.costPerBaseUnitUgx;
+      if (l.blockingIssues.length > 0) lotsNeedingAttention += 1;
     }
-    if (l.blockingIssues.length > 0) lotsNeedingAttention += 1;
   }
 
   const negProductKeys = new Set(

@@ -85,7 +85,15 @@ export function excelSerialToDateParts(serial: number): {
   };
 }
 
-export function normalizeLegacyExpiry(raw: unknown): LegacyExpiryResult {
+export interface NormalizeExpiryOptions {
+  /** True when the Excel cell's number format displays only month & year (e.g. `mm/yyyy`). */
+  monthOnly?: boolean;
+}
+
+export function normalizeLegacyExpiry(
+  raw: unknown,
+  options?: NormalizeExpiryOptions,
+): LegacyExpiryResult {
   if (raw === null || raw === undefined) {
     return { isoDate: null, repaired: false, note: null, reason: 'blank' };
   }
@@ -105,7 +113,9 @@ export function normalizeLegacyExpiry(raw: unknown): LegacyExpiryResult {
     if (!parts) {
       return { isoDate: null, repaired: false, note: null, reason: 'out_of_range' };
     }
-    const iso = formatValidDate(parts.year, parts.month, parts.day);
+    const iso = options?.monthOnly
+      ? formatMonthEnd(parts.year, parts.month)
+      : formatValidDate(parts.year, parts.month, parts.day);
     if (!iso) {
       return { isoDate: null, repaired: false, note: null, reason: 'out_of_range' };
     }
@@ -117,7 +127,9 @@ export function normalizeLegacyExpiry(raw: unknown): LegacyExpiryResult {
     if (Number.isNaN(raw.getTime())) {
       return { isoDate: null, repaired: false, note: null, reason: 'invalid_date' };
     }
-    const iso = formatValidDate(raw.getUTCFullYear(), raw.getUTCMonth() + 1, raw.getUTCDate());
+    const iso = options?.monthOnly
+      ? formatMonthEnd(raw.getUTCFullYear(), raw.getUTCMonth() + 1)
+      : formatValidDate(raw.getUTCFullYear(), raw.getUTCMonth() + 1, raw.getUTCDate());
     if (!iso) {
       return { isoDate: null, repaired: false, note: null, reason: 'out_of_range' };
     }
@@ -144,9 +156,11 @@ export function normalizeLegacyExpiry(raw: unknown): LegacyExpiryResult {
     return { isoDate: null, repaired: false, note: null, reason: 'year_only' };
   }
 
-  // 1. Clean YYYY-MM-DD / YYYY-M-D / YYYY/MM/DD (with optional clean ISO time suffix).
+  // 1. Clean YYYY-MM-DD / YYYY-M-D / YYYY/MM/DD (with optional clean ISO time + Z or ±hh:mm offset).
   const ymdClean =
-    /^(\d{4})([-/])(\d{1,2})\2(\d{1,2})(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z?)?$/.exec(trimmed);
+    /^(\d{4})([-/])(\d{1,2})\2(\d{1,2})(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(
+      trimmed,
+    );
   if (ymdClean) {
     const year = Number(ymdClean[1]);
     const month = Number(ymdClean[3]);
@@ -312,4 +326,89 @@ export function parseStockDate(raw: unknown): string | null {
     return formatValidDate(year, month, day);
   }
   return null;
+}
+
+/** Default IANA time zone for Uganda pharmacies when converting local legacy timestamps to UTC. */
+export const DEFAULT_LEGACY_TIME_ZONE = 'Africa/Kampala';
+
+const tzFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getTzFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = tzFormatterCache.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    tzFormatterCache.set(timeZone, fmt);
+  }
+  return fmt;
+}
+
+/**
+ * Converts a wall-clock local date/time in an IANA time zone (default `Africa/Kampala`, UTC+3)
+ * into a UTC epoch timestamp in milliseconds.
+ *
+ * Example: `2026-12-01 18:30:00` in `Africa/Kampala` -> `2026-12-01T15:30:00.000Z`.
+ */
+export function localDateTimeToUtcMs(
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0,
+  second = 0,
+  timeZone: string = DEFAULT_LEGACY_TIME_ZONE,
+): number | null {
+  const guessUtc = Date.UTC(year, month - 1, day, hour, minute, second);
+  if (Number.isNaN(guessUtc)) return null;
+
+  if (timeZone === 'UTC' || timeZone === 'Etc/UTC') {
+    return guessUtc;
+  }
+
+  const fmt = getTzFormatter(timeZone);
+  const offsetAt = (ms: number): number => {
+    const parts = fmt.formatToParts(new Date(ms));
+    let y = 0;
+    let mo = 0;
+    let d = 0;
+    let h = 0;
+    let mi = 0;
+    let s = 0;
+    for (const p of parts) {
+      if (p.type === 'year') y = Number(p.value);
+      else if (p.type === 'month') mo = Number(p.value);
+      else if (p.type === 'day') d = Number(p.value);
+      else if (p.type === 'hour') h = Number(p.value) % 24;
+      else if (p.type === 'minute') mi = Number(p.value);
+      else if (p.type === 'second') s = Number(p.value);
+    }
+    return Date.UTC(y, mo - 1, d, h, mi, s) - ms;
+  };
+
+  // Two-pass offset resolution handles DST transitions cleanly.
+  const off1 = offsetAt(guessUtc);
+  const adjusted = guessUtc - off1;
+  const off2 = offsetAt(adjusted);
+  return guessUtc - off2;
+}
+
+export function localDateTimeToUtcIso(
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0,
+  second = 0,
+  timeZone: string = DEFAULT_LEGACY_TIME_ZONE,
+): string | null {
+  const ms = localDateTimeToUtcMs(year, month, day, hour, minute, second, timeZone);
+  return ms === null ? null : new Date(ms).toISOString();
 }

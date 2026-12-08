@@ -50,13 +50,17 @@ export {
 } from './clean.js';
 export {
   daysInMonthUtc,
+  DEFAULT_LEGACY_TIME_ZONE,
   excelSerialToDateParts,
+  localDateTimeToUtcIso,
+  localDateTimeToUtcMs,
   MAX_EXPIRY_YEAR,
   MIN_EXPIRY_YEAR,
   normalizeLegacyExpiry,
   parseStockDate,
   type ExpiryNullReason,
   type LegacyExpiryResult,
+  type NormalizeExpiryOptions,
 } from './expiry.js';
 export {
   isLayoutASchema,
@@ -70,18 +74,22 @@ export {
   MAX_UNIT_PRICE_UGX,
   parseCostUgx,
   parseMoneyUgx,
+  parseQuantity,
   parseQuantityInt,
   parseSellPriceUgx,
   parseWholesalePriceUgx,
   weightedAverageCostUgx,
   type ParsedMoney,
+  type ParsedQuantity,
 } from './money.js';
+export { IncrementalSha256 } from './sha256.js';
 export {
   detectHeaderRow,
   generateMoveInTemplateXlsx,
   inferMoveInColumnMapping,
   inspectMoveInSpreadsheet,
   isLayoutAExcelHeaders,
+  isMonthOnlyExcelFormat,
   MOVE_IN_SUPPLIERS_HEADERS,
   MOVE_IN_TEMPLATE_HEADERS,
   readCsvSheetsRaw,
