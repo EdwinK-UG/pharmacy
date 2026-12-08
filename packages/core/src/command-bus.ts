@@ -1314,12 +1314,8 @@ async function lateOpsCommute(
 
 /** `sync_local` key: projections must be replayed to show ops already stored (ADR-025 §3). */
 function requireStockAdjustmentApproval(auth: AuthorizationResult): void {
-  if (
-    auth.bootstrap ||
-    [auth.actor, auth.approver].some(
-      (user) => user && STOCK_ADJUSTMENT_APPROVAL_ROLES.includes(user.role),
-    )
-  ) {
+  const approver = auth.approver ?? auth.actor;
+  if (auth.bootstrap || (approver && STOCK_ADJUSTMENT_APPROVAL_ROLES.includes(approver.role))) {
     return;
   }
   throw new PermissionDeniedError(

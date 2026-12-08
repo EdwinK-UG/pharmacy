@@ -130,6 +130,9 @@ describe('counted stock adjustments', () => {
     await expect(adjust(input, clerk, cashier)).rejects.toMatchObject({
       code: 'approval_required',
     });
+    await expect(adjust(input, owner, cashier)).rejects.toMatchObject({
+      code: 'approval_required',
+    });
     const moves = await adjust(input, clerk, manager);
     expect(moves).toMatchObject([
       { payload: { qtyBase: -3 }, approverUserId: manager, schemaVersion: 1 },

@@ -55,7 +55,7 @@ it('asks for a fresh count of the review batch, including when the ledger is neg
       onSave={() => undefined}
     />,
   );
-  expect(html).toContain('On hand -2');
+  expect(html).toContain('Ledger balance -2');
   expect(html).toMatch(/<input[^>]*aria-label="Counted quantity for batch B-01"[^>]*value=""/);
   expect(html).not.toContain('Add found batch');
   expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Confirm shelf count/);

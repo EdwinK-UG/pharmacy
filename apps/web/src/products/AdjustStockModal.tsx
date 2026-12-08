@@ -159,7 +159,7 @@ export function StockAdjustmentForm({
           <label htmlFor={`stock-count-${b.id}`}>
             <strong>Batch {b.number}</strong>
             <span className="block text-xs text-fg-3">
-              {expiryText(b.expiry)} · On hand {b.qty}
+              {expiryText(b.expiry)} · {review ? 'Ledger balance' : 'On hand'} {b.qty}
               {b.downOnly ? ' · Reduce only' : ''}
             </span>
           </label>
