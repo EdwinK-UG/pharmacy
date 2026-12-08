@@ -272,16 +272,15 @@ export function RetailPos({
           do {
             await catalogue.ensureCurrent(catalogVersion);
           } while (!catalogue.isCurrent(catalogVersion));
-          if (
-            mounted.current &&
-            getCurrentUser() === user &&
-            cartGeneration.current === generation
-          ) {
-            setStatusBanner(null);
+          if (!mounted.current) return;
+          setStatusBanner(null);
+          if (getCurrentUser() === user && cartGeneration.current === generation) {
             await action();
+          } else {
+            setRescanRequired(true);
           }
         } catch {
-          if (mounted.current && getCurrentUser() === user) {
+          if (mounted.current) {
             setStatusBanner(null);
             setSafetyAlert('Could not update the catalogue. Scan or search again.');
           }
