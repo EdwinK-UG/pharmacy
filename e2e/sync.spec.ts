@@ -337,6 +337,24 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   await dashboard.getByRole('button', { name: 'Backups' }).click();
   await expect(phone.getByTestId('backup-view')).toBeVisible();
 
+  // Leave Backups open on the phone while the owner changes its access on the PC.
+  await goTo(pc, 'nav-users');
+  await pc.getByTestId('users-password').fill(OWNER.password);
+  await pc.getByTestId('users-unlock').click();
+  await pc.getByTestId('role-pick').selectOption('cashier');
+  await expect(pc.getByTestId('perm-backup.manage')).toHaveValue('allow');
+  await pc.getByTestId('perm-backup.manage').selectOption('deny');
+  await pc.getByTestId('role-save').click();
+  await expect(pc.getByTestId('users-ok')).toHaveText('Role saved.');
+  await syncNow(pc);
+  await expect(phone.getByTestId('backup-denied')).toBeVisible({ timeout: 45_000 });
+  await expect(phone.getByTestId('backup-view')).toHaveCount(0);
+  await expect(phone.getByTestId('session-user')).toHaveText(CASHIER.name);
+  await goTo(phone, 'nav-dashboard');
+  await expect(dashboard).toBeVisible();
+  await expect(dashboard.getByRole('region', { name: 'Last backup' })).toHaveCount(0);
+  expect(await hasNavItem(phone, 'nav-backup')).toBe(false);
+
   await pcCtx.close();
   await phoneCtx.close();
 });

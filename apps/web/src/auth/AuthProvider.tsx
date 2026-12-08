@@ -3,7 +3,6 @@ import {
   AuthService,
   buildUserCreatedPayload,
   loadSettings,
-  roleCan,
   resolveRolePermissions,
   type CommandBus,
   type CommandContext,
@@ -33,6 +32,7 @@ import { isIdleTooLong } from './inactivity.js';
 import { LoginScreen } from './LoginScreen.js';
 import { RestoreCredentialsScreen } from '../backup/RestoreCredentialsScreen.js';
 import { getCurrentUser, sessionContext, setCurrentUser } from './session.js';
+import { canPresentPermission } from './presentation-access.js';
 import { hashCosts, LocalStorageAttemptStore } from './storage.js';
 
 type Phase = 'loading' | 'first_run' | 'awaiting_data' | 'restore_credentials' | 'ready' | 'error';
@@ -193,7 +193,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     let current = true;
     void refreshPermissions(permissionBus, accessVersion, () => current).catch(() => {
-      // Permission checks in the ledger still apply. A later change can retry the view refresh.
+      // Keep private views closed until a later refresh validates the current permissions.
     });
     return () => {
       current = false;
@@ -257,9 +257,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [user, autoLockMinutes, lock]);
 
+  const accessCurrent = permissionBus !== null && permissions.version === accessVersion;
   const can = useCallback(
-    (permission: Permission): boolean => (user ? roleCan(roleTable, user.role, permission) : false),
-    [user, roleTable],
+    (permission: Permission): boolean =>
+      canPresentPermission(roleTable, user?.role, permission, accessCurrent),
+    [accessCurrent, user, roleTable],
   );
 
   const requestApproval = useCallback(

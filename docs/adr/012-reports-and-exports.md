@@ -70,8 +70,9 @@ this device's cloud connection and its last successful round. The backup card is
 `backup.manage` and shows the latest backup recorded in the ledger. Permissions and backup metadata
 are checked in the same local transaction when the dashboard opens and after permission changes
 or a projection replay commit. The signed-in session refreshes its navigation permissions after
-the same committed changes, so a new grant can take effect while the person is signed in. Card
-choices are stored on this device for each signed-in user. The screen loads when opened,
+the same committed changes, so a new grant can take effect while the person is signed in. Backups,
+Audit, Dashboard and Reports stay closed while the latest permissions are being checked.
+Card choices are stored on this device for each signed-in user. The screen loads when opened,
 independently of Sell and report export.
 
 ### 5. One document model, three renderings

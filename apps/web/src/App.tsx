@@ -1476,7 +1476,13 @@ function AppShell() {
                   ) : desk === 'users' ? (
                     <UsersView />
                   ) : desk === 'audit' ? (
-                    <AuditView />
+                    auth.user && auth.can('audit.view') ? (
+                      <AuditView key={auth.user.id} />
+                    ) : (
+                      <p className="text-sm text-fg-2" data-testid="audit-denied">
+                        Your role cannot view the audit trail.
+                      </p>
+                    )
                   ) : desk === 'dashboard' ? (
                     auth.user && auth.can('reports.view') ? (
                       <DashboardView
@@ -1501,7 +1507,13 @@ function AppShell() {
                   ) : desk === 'devices' ? (
                     <DevicesView />
                   ) : desk === 'backup' ? (
-                    <BackupView onChanged={onStockChanged} />
+                    auth.user && auth.can('backup.manage') ? (
+                      <BackupView key={auth.user.id} onChanged={onStockChanged} />
+                    ) : (
+                      <p className="text-sm text-fg-2" data-testid="backup-denied">
+                        Your role cannot open backups.
+                      </p>
+                    )
                   ) : desk === 'receiving' ? (
                     <ReceivingView
                       catalogVersion={catalogVersion}
