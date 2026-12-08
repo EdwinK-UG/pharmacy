@@ -315,6 +315,8 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   await switchTo(phone, CASHIER.name, CASHIER.pin);
   expect(await hasNavItem(phone, 'nav-dashboard')).toBe(false);
   await goTo(pc, 'nav-users');
+  await pc.getByTestId('users-password').fill(OWNER.password);
+  await pc.getByTestId('users-unlock').click();
   await pc.getByTestId('role-pick').selectOption('cashier');
   await expect(pc.getByTestId('perm-reports.view')).toHaveValue('deny');
   await pc.getByTestId('perm-reports.view').selectOption('allow');
