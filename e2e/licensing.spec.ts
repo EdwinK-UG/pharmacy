@@ -1,5 +1,7 @@
 import { goTo } from './nav-helpers.js';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 import { generateKeyPair, issueLicence } from '../packages/licensing/src/index.js';
 import { CASHIER, openApp, OWNER, seedUsers, signInOwner, switchTo } from './auth-helpers.js';
@@ -200,6 +202,54 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(page.getByTestId('licence-banner-maintenance_lapsed')).toContainText(
       'Selling is not affected',
     );
+    await seedPos(page);
+    await sellOnePanadol(page);
+    await expect(page.getByTestId('pos-status-banner')).toContainText('completed');
+  });
+
+  test('an activated till installs the vendor CLI details update and can still sell', async ({
+    page,
+  }, testInfo) => {
+    const licence = await openApp(page, '/', {
+      tenant: {
+        legalName: 'EXAMPLE PHARMACY LIMITED',
+        tradingName: 'Example Pharmacy',
+        premisesLicenceNo: 'TEST/PRE/0001',
+        address: '1 Example Road',
+        tin: null,
+      },
+    });
+    const original = testInfo.outputPath('original.licence.json');
+    const updated = testInfo.outputPath('updated.licence.json');
+    mkdirSync(testInfo.outputDir, { recursive: true });
+    writeFileSync(original, JSON.stringify(licence));
+    execFileSync(process.execPath, [
+      fileURLToPath(new URL('../packages/licensing/dist/cli.js', import.meta.url)),
+      'update-details',
+      '--key',
+      fileURLToPath(new URL('./.keys/secret.hex', import.meta.url)),
+      '--licence',
+      original,
+      '--premises-licence-no',
+      'TEST/PRE/0002',
+      '--address',
+      '2 Example Road',
+      '--tin',
+      '0000000000',
+      '--out',
+      updated,
+    ]);
+
+    await goTo(page, 'nav-licence');
+    await page.getByTestId('licence-input').fill(readFileSync(updated, 'utf8'));
+    await page.getByTestId('licence-install').click();
+    const panel = page.getByTestId('licence-panel');
+    await expect(panel.getByText('TEST/PRE/0002', { exact: true })).toBeVisible();
+    await expect(panel.getByText('2 Example Road', { exact: true })).toBeVisible();
+    await expect(panel.getByText('0000000000', { exact: true })).toBeVisible();
+    await expect(panel.getByTestId('licence-id')).toHaveText(licence.licenceId);
+    await expect(panel).toContainText('Accepted');
+
     await seedPos(page);
     await sellOnePanadol(page);
     await expect(page.getByTestId('pos-status-banner')).toContainText('completed');
