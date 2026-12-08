@@ -34,6 +34,8 @@ function fakeRelay() {
     created: null as { body: string; proof: string } | null,
     items: [] as LinkPcItem[],
     acked: [] as string[],
+    ackAttempts: 0,
+    failedAcks: 0,
     disconnected: false,
     disconnectFailure: null as 'offline' | 'server' | null,
     disconnects: 0,
@@ -60,6 +62,8 @@ function fakeRelay() {
         });
       }
       if (url.endsWith('/ack')) {
+        r.ackAttempts += 1;
+        if (r.ackAttempts <= r.failedAcks) throw new TypeError('Reply interrupted');
         const ids = (JSON.parse(String(init?.body)) as { ids: string[] }).ids;
         r.acked.push(...ids);
         r.items = r.items.filter((i) => !ids.includes(i.id));
@@ -214,6 +218,19 @@ describe('receiving from the phone (polling)', () => {
     expect(new Uint8Array(await photo.file.arrayBuffer())).toEqual(jpeg);
     expect(relay.acked.sort()).toEqual([a, b].sort());
     expect(link.getState()).toMatchObject({ status: 'active', phones: 1, transport: 'poll' });
+    await link.disconnect();
+  });
+
+  it('retries an interrupted HTTP acknowledgement without delivering the barcode twice', async () => {
+    const { relay, link, got } = setup();
+    relay.failedAcks = 1;
+    await link.start();
+    const { sessionId, key } = session(link);
+    const id = await relay.push(sessionId, key, { kind: 'barcode', text: '6001234567890' });
+    await until(() => relay.acked.includes(id));
+    expect(relay.ackAttempts).toBe(2);
+    expect(got).toEqual([{ kind: 'barcode', text: '6001234567890' }]);
+    expect(relay.items).toHaveLength(0);
     await link.disconnect();
   });
 

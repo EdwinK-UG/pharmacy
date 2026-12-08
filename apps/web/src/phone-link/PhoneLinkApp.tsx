@@ -49,6 +49,7 @@ interface Page {
 /** While an item awaits the PC's acknowledgement, and otherwise (the page open, nothing sent). */
 const STATUS_POLL_MS = 4000;
 const STATUS_IDLE_POLL_MS = 30_000;
+const DEADLINE_KEY = 'dawa-link-phone-expiry';
 
 export function PhoneLinkApp() {
   const addr = useMemo(() => {
@@ -73,6 +74,7 @@ export function PhoneLinkApp() {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const clientRef = useRef<PhoneClient | null>(null);
+  const expiresAtRef = useRef<number | null>(null);
   const pokeRef = useRef<(() => void) | null>(null);
   const sentRef = useRef<Sent[]>([]);
   sentRef.current = sent;
@@ -81,6 +83,7 @@ export function PhoneLinkApp() {
   useServiceWorker(false);
 
   const stop = useCallback((status: 'ended' | 'full' | 'invalid') => {
+    clientRef.current = null;
     setConn({ s: status });
     setMode('home');
     setSent((items) =>
@@ -95,7 +98,47 @@ export function PhoneLinkApp() {
     if (!addr) return;
     let alive = true;
     let timer = 0;
+    let expiryTimer = 0;
     let onVisible: (() => void) | null = null;
+    const checkDeadline = () => {
+      window.clearTimeout(expiryTimer);
+      if (expiresAtRef.current === null) return true;
+      const remaining = expiresAtRef.current - Date.now();
+      if (remaining <= 0) {
+        window.clearTimeout(timer);
+        stop('ended');
+        return false;
+      }
+      expiryTimer = window.setTimeout(checkDeadline, remaining);
+      return true;
+    };
+    const rememberDeadline = (deadline: number) => {
+      const expiresAt = Math.min(expiresAtRef.current ?? deadline, deadline);
+      if (expiresAtRef.current === expiresAt) return checkDeadline();
+      expiresAtRef.current = expiresAt;
+      try {
+        window.sessionStorage.setItem(
+          DEADLINE_KEY,
+          JSON.stringify({ sessionId: addr.sessionId, expiresAt }),
+        );
+      } catch {
+        // The current page still keeps the deadline if session storage is unavailable.
+      }
+      return checkDeadline();
+    };
+    try {
+      const saved = JSON.parse(window.sessionStorage.getItem(DEADLINE_KEY) ?? 'null') as {
+        sessionId: string;
+        expiresAt: number;
+      } | null;
+      if (saved?.sessionId === addr.sessionId && Number.isFinite(saved.expiresAt)) {
+        expiresAtRef.current = saved.expiresAt;
+      }
+    } catch {
+      // A missing or damaged record will be refreshed when the relay can be reached.
+    }
+    if (!checkDeadline()) return;
+    window.addEventListener('focus', checkDeadline);
     void (async () => {
       let storage: Storage | null = null;
       try {
@@ -104,6 +147,7 @@ export function PhoneLinkApp() {
         storage = null;
       }
       const token = await phoneTokenFor(storage, addr.sessionId, newLinkToken);
+      if (!alive || !checkDeadline()) return;
       const client = new PhoneClient({
         baseUrl: relayBaseUrl(),
         sessionId: addr.sessionId,
@@ -112,6 +156,7 @@ export function PhoneLinkApp() {
       });
       clientRef.current = client;
       let joined = false;
+      let polling = false;
       const reportUnavailable = () => {
         setConn((prev) => {
           if (prev.s === 'ended') return prev;
@@ -121,14 +166,16 @@ export function PhoneLinkApp() {
       };
       const poll = async () => {
         timer = 0;
-        if (!alive) return;
+        if (!alive || clientRef.current !== client || polling || !checkDeadline()) return;
+        polling = true;
         try {
           if (!joined) {
-            await client.join();
+            const expiresAt = await client.join();
+            if (!alive || clientRef.current !== client || !rememberDeadline(expiresAt)) return;
             joined = true;
           }
           const st = await client.status();
-          if (!alive) return;
+          if (!alive || clientRef.current !== client || !rememberDeadline(st.expiresAt)) return;
           setConn((prev) =>
             prev.s === 'ended' ? prev : { s: 'paired', pharmacy: st.pharmacy, retrying: false },
           );
@@ -139,20 +186,22 @@ export function PhoneLinkApp() {
             ),
           );
         } catch (err) {
-          if (!alive) return;
+          if (!alive || clientRef.current !== client || !checkDeadline()) return;
           if (err instanceof LinkRequestError) {
             if (err.ended) return stop('ended');
             if (err.code === 'full') return stop('full');
             if (err.code === 'unauthorized') return stop('invalid');
           }
           reportUnavailable();
+        } finally {
+          polling = false;
         }
         schedule();
       };
       // Every check is a request on the shared free plan: quick only while something is waiting to
       // be acknowledged, slow otherwise, and none while this page is hidden.
       const schedule = (delay?: number) => {
-        if (!alive) return;
+        if (!alive || clientRef.current !== client) return;
         window.clearTimeout(timer);
         timer = 0;
         if (document.hidden) return;
@@ -164,7 +213,7 @@ export function PhoneLinkApp() {
       };
       pokeRef.current = () => schedule(1500);
       onVisible = () => {
-        if (!document.hidden && timer === 0) void poll();
+        if (!document.hidden && checkDeadline() && timer === 0) void poll();
       };
       document.addEventListener('visibilitychange', onVisible);
       void poll();
@@ -172,6 +221,8 @@ export function PhoneLinkApp() {
     return () => {
       alive = false;
       window.clearTimeout(timer);
+      window.clearTimeout(expiryTimer);
+      window.removeEventListener('focus', checkDeadline);
       if (onVisible) document.removeEventListener('visibilitychange', onVisible);
       pokeRef.current = null;
     };
@@ -200,8 +251,16 @@ export function PhoneLinkApp() {
       const id = header.id ?? newItemId();
       track(id, label);
       for (let attempt = 0; attempt < 4; attempt++) {
+        if (clientRef.current !== client || (expiresAtRef.current ?? 0) <= Date.now()) {
+          mark(id, 'failed');
+          return false;
+        }
         try {
           await client.send({ ...header, id }, photo);
+          if (clientRef.current !== client || (expiresAtRef.current ?? 0) <= Date.now()) {
+            mark(id, 'failed');
+            return false;
+          }
           setConn((prev) => (prev.s === 'paired' ? { ...prev, retrying: false } : prev));
           mark(id, 'sent');
           pokeRef.current?.();

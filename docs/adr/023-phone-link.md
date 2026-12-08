@@ -50,6 +50,8 @@ until **End phone scan link**. The computer stops receiving scans at once and as
 the link. If it cannot confirm closure, the panel lets the user retry until the link expires. The
 panel displays the last reported pairing count, which can include an offline phone. Setting up
 another device for pharmacy records uses **Devices & sync**.
+The phone keeps the relay's expiry for its current QR link and closes the scan controls at that
+deadline, including after a reload or when returning from the background.
 
 **Joining proves the phone has the key.** The session id is not a secret (it is in the address's query
 string, so it reaches the app's host logs, browser history and relay URLs). So a phone joins with a
@@ -151,6 +153,9 @@ handlers while mounted, and the latest one for a kind wins.
 - **Barcodes** go to the focused scan target exactly as if a USB scanner had typed them: Receive
   scan-to-tick, Sell cart, Products and Opening count search. A barcode is **never kept for later**:
   a stale scan landing in a till is dangerous. With no screen to take it the PC says so.
+- The relay keeps pending items until the PC acknowledges them or they expire. On retry, it offers
+  the remaining queue. The PC acknowledges previously seen IDs without handing them to the till
+  again.
 - A toast says **Photo from phone received**.
 
 ## Threat model

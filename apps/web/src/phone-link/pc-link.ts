@@ -93,7 +93,6 @@ export class PcLink {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private seen = new Set<string>();
   private emptyPolls = 0;
-  private lastSeq = 0;
   private failures = 0;
   private generation = 0;
   /** Items that failed to decrypt or were not valid, since this session began (for tests and the UI). */
@@ -231,7 +230,6 @@ export class PcLink {
     if (!s) return;
     this.generation += 1;
     this.seen = new Set(s.seen ?? []);
-    this.lastSeq = 0;
     this.failures = 0;
     this.rejected = 0;
     this.set({
@@ -309,7 +307,8 @@ export class PcLink {
     }
     this.socket = ws;
     ws.onopen = () => {
-      ws.send(JSON.stringify({ op: 'auth', token: this.session?.token, after: this.lastSeq }));
+      // The relay removes acknowledged items. Reopen from the remaining queue after a lost reply.
+      ws.send(JSON.stringify({ op: 'auth', token: this.session?.token, after: 0 }));
     };
     ws.onmessage = (e) => {
       if (gen !== this.generation) return;
@@ -332,9 +331,13 @@ export class PcLink {
             : {}),
         });
       } else if (m['op'] === 'item') {
-        void this.take(m as unknown as LinkPcItem, (id) =>
-          ws.send(JSON.stringify({ op: 'ack', ids: [id] })),
-        );
+        void this.take(m as unknown as LinkPcItem)
+          .then((id) => {
+            if (id && this.socket === ws) ws.send(JSON.stringify({ op: 'ack', ids: [id] }));
+          })
+          .catch(() => {
+            // A closed socket leaves the item in the relay's queue for the next connection.
+          });
       } else if (m['op'] === 'gone') {
         this.end('The phone link was disconnected or has expired.');
       } else if (m['op'] === 'error') {
@@ -372,7 +375,8 @@ export class PcLink {
   private async poll(gen: number): Promise<void> {
     if (gen !== this.generation || !this.session) return;
     try {
-      const res = await this.d.fetch(`${this.url('items')}?after=${String(this.lastSeq)}`, {
+      // Fetch the pending queue so a failed acknowledgement is offered again on the next poll.
+      const res = await this.d.fetch(`${this.url('items')}?after=0`, {
         headers: { 'x-dawa-link-token': this.session.token },
         credentials: 'omit',
       });
@@ -386,11 +390,15 @@ export class PcLink {
         if (gen !== this.generation) return;
         if (Number.isInteger(body.phones) && body.phones >= 0) this.patch({ phones: body.phones });
         const ids: string[] = [];
-        for (const item of body.items) await this.take(item, (id) => ids.push(id));
+        for (const item of body.items) {
+          if (gen !== this.generation) return;
+          const id = await this.take(item);
+          if (id) ids.push(id);
+        }
         if (gen !== this.generation) return;
-        if (ids.length > 0) await this.ackHttp(ids);
+        const acknowledged = ids.length > 0 && (await this.ackHttp(ids));
         if (gen !== this.generation) return;
-        if (body.items.length > 0) {
+        if (acknowledged) {
           // More may be waiting: ask again at once, and stay quick for a while.
           this.emptyPolls = 0;
           this.timer = setTimeout(() => void this.poll(gen), 50);
@@ -420,32 +428,35 @@ export class PcLink {
     this.emptyPolls = 0;
   }
 
-  private async ackHttp(ids: string[]): Promise<void> {
-    if (!this.session) return;
+  private async ackHttp(ids: string[]): Promise<boolean> {
+    const session = this.session;
+    if (!session) return false;
+    const remaining = session.expiresAt - this.d.now();
+    if (remaining <= 0) return false;
     try {
-      await this.d.fetch(this.url('ack'), {
+      const response = await this.d.fetch(this.url('ack'), {
         method: 'POST',
-        headers: { 'x-dawa-link-token': this.session.token, 'content-type': 'application/json' },
+        headers: { 'x-dawa-link-token': session.token, 'content-type': 'application/json' },
         body: JSON.stringify({ ids }),
         credentials: 'omit',
+        signal: AbortSignal.timeout(Math.min(remaining, 10_000)),
       });
+      return response.ok;
     } catch {
       // The item stays on the relay and is offered again; it is ignored here as already seen.
+      return false;
     }
   }
 
   /** Opens one item, drops it if it is not genuine, hands a good one on, and asks to delete it. */
-  private async take(raw: LinkPcItem, ack: (id: string) => void): Promise<void> {
+  private async take(raw: LinkPcItem): Promise<string | undefined> {
     const s = this.session;
     if (!s) return;
-    this.lastSeq = Math.max(this.lastSeq, raw.seq);
-    if (this.seen.has(raw.id)) {
-      ack(raw.id);
-      return;
-    }
+    if (this.seen.has(raw.id)) return raw.id;
     try {
       const { header, payload } = await openItem(fromB64u(s.key), s.sessionId, fromB64u(raw.data));
       if (this.session !== s) return;
+      if (this.seen.has(raw.id)) return raw.id;
       this.seen.add(raw.id);
       this.rememberSeen();
       // The relay-visible id must be the sealed id: an item cannot be replayed under another id.
@@ -471,7 +482,7 @@ export class PcLink {
     } catch {
       if (this.session === s) this.rejected += 1;
     }
-    if (this.session === s) ack(raw.id);
+    if (this.session === s) return raw.id;
   }
 
   /** Stop receiving before asking the relay to close the link. Pending requests can be retried. */

@@ -72,13 +72,19 @@ export class PhoneClient {
   }
 
   /** Joins by proving it has the key (the QR code): the session id alone is not enough. */
-  async join(): Promise<void> {
+  async join(): Promise<number> {
     const secret = await deriveJoinSecret(this.o.key, this.o.sessionId);
-    await this.call('join', { method: 'POST', headers: { [LINK_JOIN_HEADER]: secret } });
+    const response = await this.call('join', {
+      method: 'POST',
+      headers: { [LINK_JOIN_HEADER]: secret },
+    });
+    const { expiresAt } = (await response.json()) as { expiresAt: number };
+    if (!Number.isFinite(expiresAt)) throw new Error('Missing scan link expiry');
+    return expiresAt;
   }
 
   /** The PC's greeting (the pharmacy name) and which of this phone's items the PC has taken. */
-  async status(): Promise<{ pharmacy: string | null; acked: string[] }> {
+  async status(): Promise<{ pharmacy: string | null; acked: string[]; expiresAt: number }> {
     const status = (await (await this.call('status', { method: 'GET' })).json()) as LinkPhoneStatus;
     let pharmacy: string | null = null;
     if (status.hello) {
@@ -88,7 +94,8 @@ export class PhoneClient {
         // A greeting that does not open with this key is ignored: the link is not from this PC.
       }
     }
-    return { pharmacy, acked: status.acked };
+    if (!Number.isFinite(status.expiresAt)) throw new Error('Missing scan link expiry');
+    return { pharmacy, acked: status.acked, expiresAt: status.expiresAt };
   }
 
   /** Encrypts on this phone and sends. The same `id` can be retried safely. */
