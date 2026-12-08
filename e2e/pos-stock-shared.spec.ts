@@ -107,3 +107,108 @@ test('returning to the till right after a wholesale invoice never offers a secon
     await expect(page.getByTestId('shift-zreport-btn')).toContainText('Shift Open');
   }
 });
+
+test('the first scan after a receiving price change waits for the updated Sell catalogue', async ({
+  page,
+}) => {
+  // Hold a search-index rebuild after the ledger change, so this always exercises the overlap.
+  await page.addInitScript(() => {
+    const controls = window as Window & {
+      holdPosBuild?: boolean;
+      releasePosBuild?: () => void;
+    };
+    Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, {
+      apply(post, worker: Worker, args: [{ kind?: string }, ...unknown[]]) {
+        if (controls.holdPosBuild && args[0]?.kind === 'build') {
+          controls.releasePosBuild = () => {
+            controls.holdPosBuild = false;
+            Reflect.apply(post, worker, args);
+          };
+          return;
+        }
+        return Reflect.apply(post, worker, args);
+      },
+    });
+  });
+  await openApp(page);
+  const barcode = '2000000000008';
+  const product = 'Test Syrup';
+  const supplier = 'Test Receiving Supplier';
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('quick-add-product-btn').click();
+  await page.getByTestId('qa-brand').fill(product);
+  await page.getByTestId('qa-generic').selectOption('gen-paracetamol');
+  await page.getByTestId('qa-strength').fill('125');
+  await page.getByTestId('qa-form').selectOption('syrup');
+  await page.getByTestId('qa-price').fill('2500');
+  await page.getByTestId('qa-barcode').fill(barcode);
+  await page.getByTestId('qa-submit').click();
+  const item = page.getByTestId('catalogue-item').filter({ hasText: product });
+  await expect(item).toContainText('UGX 2,500');
+
+  async function receive(invoice: string, qty: string, cost: string, changePrice = false) {
+    await page.getByTestId('nav-receiving').click();
+    await page.getByTestId('grn-invoice-no').fill(invoice);
+    await page.getByTestId('grn-add-line-btn').click();
+    await page.getByTestId('grn-line-product-0').selectOption({
+      label: `${product} 125mg (Paracetamol)`,
+    });
+    await page.getByTestId('grn-line-batch-0').fill(invoice);
+    await page.getByTestId('grn-line-expiry-0').fill('08/2035');
+    await page.getByTitle('Invoiced qty', { exact: true }).fill(qty);
+    await page.locator('[data-cell="cost"] input').fill(cost);
+    if (changePrice) await page.getByRole('checkbox', { name: 'Update sell price' }).check();
+    await page.getByTestId('grn-line-verify-0').check();
+    await page.getByTestId('grn-post-btn').click();
+    await expect(page.getByTestId('grn-status-banner')).toContainText('Posted GRN-');
+  }
+
+  await page.getByTestId('nav-receiving').click();
+  await page.getByTestId('grn-new-supplier-toggle').click();
+  await page.getByTestId('grn-new-supplier-name').fill(supplier);
+  await page.getByTestId('grn-new-supplier-save').click();
+  await expect(page.getByTestId('grn-status-banner')).toContainText(supplier);
+  await receive('TEST-RECEIPT-1', '8', '1000');
+
+  await page.getByTestId('nav-retail-pos').click();
+  const search = page.getByTestId('pos-search-input');
+  const results = page.getByTestId('pos-search-results');
+  await search.fill(product);
+  await expect(results).toContainText('8 base in stock');
+  await expect(results).toContainText('UGX 2,500');
+
+  await receive('TEST-RECEIPT-2', '4', '3000', true);
+  await page.getByTestId('nav-products').click();
+  await expect(item).toContainText('12 on hand');
+  await expect(item).toContainText('UGX 3,800');
+
+  await page.evaluate(() => {
+    (window as Window & { holdPosBuild?: boolean }).holdPosBuild = true;
+  });
+  await page.getByTestId('nav-retail-pos').click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => !!(window as Window & { releasePosBuild?: () => void }).releasePosBuild),
+    )
+    .toBe(true);
+
+  // A keyboard-mode scanner sends the barcode followed by Enter, even outside the search field.
+  await page.evaluate((code) => {
+    for (const key of [...code, 'Enter']) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    }
+  }, barcode);
+  const cart = page.getByTestId('cart-total');
+  await expect(cart).toHaveText('UGX 0');
+  await page.evaluate(() => {
+    (window as Window & { releasePosBuild?: () => void }).releasePosBuild?.();
+  });
+  await expect(cart).toHaveText('UGX 3,800');
+
+  await page.getByRole('button', { name: 'Decrease quantity' }).click();
+  await search.fill(product);
+  await expect(results).toContainText('12 base in stock');
+  await expect(results).toContainText('UGX 3,800');
+  await search.press('Enter');
+  await expect(cart).toHaveText('UGX 3,800');
+});

@@ -41,7 +41,7 @@ import { isWholesaleDraftId } from '../db/draft-ids.js';
 import { useClearApproverOnUserChange, usableCarriedApprover } from '../auth/approver.js';
 import { useAuth } from '../auth/context.js';
 import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js';
-import { actorId, requireUser } from '../auth/session.js';
+import { actorId, getCurrentUser, requireUser } from '../auth/session.js';
 import { runWithApproval } from '../auth/with-approval.js';
 import { buildReceiptDocument, doseUnitWord, receiptOptionsFor } from '../print/documents.js';
 import { showPoweredBy } from '../licence/store.js';
@@ -201,10 +201,7 @@ export function RetailPos({
   // The catalogue and its search index live at app level (`catalogue.ts`): started while the PIN
   // is typed, kept across desk switches, and refreshed only for what a sale touched.
   const catalogue = getPosCatalogue();
-  const { productsById, barcodeToProductId, discontinuedBarcodes } = useSyncExternalStore(
-    catalogue.subscribe,
-    catalogue.snapshot,
-  );
+  const { productsById } = useSyncExternalStore(catalogue.subscribe, catalogue.snapshot);
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [selectedHitIdx, setSelectedHitIdx] = useState(0);
@@ -239,6 +236,47 @@ export function RetailPos({
     stockless: boolean;
   } | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  const catalogueActionPending = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const afterCatalogueRefresh = useCallback(
+    (action: () => void) => {
+      if (catalogueActionPending.current) {
+        setSafetyAlert(
+          'Catalogue is updating. Scan or select any additional items again when ready.',
+        );
+        return;
+      }
+      const user = getCurrentUser();
+      if (!user) return;
+      catalogueActionPending.current = true;
+      setStatusBanner('Updating the catalogue…');
+      void catalogue.ensureCurrent(catalogVersion).then(
+        () => {
+          catalogueActionPending.current = false;
+          if (mounted.current && getCurrentUser() === user) {
+            setStatusBanner(null);
+            action();
+          }
+        },
+        () => {
+          catalogueActionPending.current = false;
+          if (mounted.current && getCurrentUser() === user) {
+            setStatusBanner(null);
+            setSafetyAlert('Could not update the catalogue. Scan or search again.');
+          }
+        },
+      );
+    },
+    [catalogue, catalogVersion],
+  );
+
   // Print jobs of the last sale (receipt and, with a label printer, its labels), kept live.
   const [lastSaleJobs, setLastSaleJobs] = useState<{
     receipt: PrintJobStatus;
@@ -419,7 +457,7 @@ export function RetailPos({
       });
       await catalogue.ensureCurrent(catalogVersion);
       restoreDraft(await viewRead.catch(() => null));
-    })();
+    })().catch(() => setSafetyAlert('Could not update the catalogue. Scan or search again.'));
   }, [catalogue, readPosView, applyPosView, restoreDraft, catalogVersion]);
 
   const persistActiveDraft = useCallback(async (lines: CartLine[]) => {
@@ -481,22 +519,29 @@ export function RetailPos({
       return;
     }
     let cancelled = false;
-    void catalogue.search(cleanQ, 8).then((res) => {
-      if (!cancelled) {
-        hitsQueryRef.current = cleanQ;
-        hitsRef.current = res;
-        selectedHitIdxRef.current = 0;
-        setHits(res);
-        setSelectedHitIdx(0);
-      }
-    });
+    const search = () => catalogue.search(cleanQ, 8);
+    const results = catalogue.isCurrent(catalogVersion)
+      ? search()
+      : catalogue.ensureCurrent(catalogVersion).then(search);
+    void results.then(
+      (res) => {
+        if (!cancelled) {
+          hitsQueryRef.current = cleanQ;
+          hitsRef.current = res;
+          selectedHitIdxRef.current = 0;
+          setHits(res);
+          setSelectedHitIdx(0);
+        }
+      },
+      () => undefined,
+    );
     return () => {
       cancelled = true;
     };
-  }, [query, productsById, catalogue]);
+  }, [query, productsById, catalogue, catalogVersion]);
 
   const addProductToCart = useCallback(
-    (
+    function addProduct(
       productId: string,
       qty = 1,
       overrideBatchId?: string,
@@ -507,10 +552,14 @@ export function RetailPos({
         /** A request that already carries a no-stock line keeps that approval when it shrinks. */
         keepNegativeApproval?: boolean;
       },
-    ) => {
+    ): void {
+      if (!catalogue.isCurrent(catalogVersion)) {
+        afterCatalogueRefresh(() => addProduct(productId, qty, overrideBatchId, options));
+        return;
+      }
       setSafetyAlert(null);
       setStatusBanner(null);
-      const prod = productsById.get(productId);
+      const prod = catalogue.snapshot().productsById.get(productId);
       if (!prod) {
         setSafetyAlert(`Product not found: ${productId}`);
         return;
@@ -601,11 +650,16 @@ export function RetailPos({
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
-    [cart, productsById, updateCart, askApproval],
+    [cart, catalogue, catalogVersion, afterCatalogueRefresh, updateCart, askApproval],
   );
 
   const handleBarcodeOrGs1Scan = useCallback(
-    (raw: string) => {
+    function handleScan(raw: string): void {
+      if (!catalogue.isCurrent(catalogVersion)) {
+        afterCatalogueRefresh(() => handleScan(raw));
+        return;
+      }
+      const { barcodeToProductId, discontinuedBarcodes, productsById } = catalogue.snapshot();
       setSafetyAlert(null);
       setUnknownBatch(null);
       try {
@@ -699,7 +753,7 @@ export function RetailPos({
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
-    [barcodeToProductId, discontinuedBarcodes, productsById, addProductToCart],
+    [catalogue, catalogVersion, afterCatalogueRefresh, addProductToCart],
   );
 
   // Attach global HID barcode scanner listener
@@ -1277,7 +1331,45 @@ export function RetailPos({
     ensureShiftOpen,
   ]);
 
-  const handleSearchKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const submitSearch = async (trimmed: string): Promise<void> => {
+    if (!catalogue.isCurrent(catalogVersion)) {
+      afterCatalogueRefresh(() => void submitSearch(trimmed));
+      return;
+    }
+    const { barcodeToProductId, discontinuedBarcodes } = catalogue.snapshot();
+    // Direct barcode or any GS1 DataMatrix / GS1-128 payload
+    const looksLikeGs1 =
+      trimmed.includes('\u001d') ||
+      trimmed.startsWith(']d2') ||
+      trimmed.startsWith(']C1') ||
+      /^\(\d{2,4}\)/.test(trimmed) ||
+      /^01\d{14}/.test(trimmed);
+
+    if (barcodeToProductId.has(trimmed) || discontinuedBarcodes.has(trimmed) || looksLikeGs1) {
+      handleBarcodeOrGs1Scan(trimmed);
+      setQuery('');
+      return;
+    }
+
+    const { qty, query: cleanQ } = parseQtyPrefixedSearch(trimmed);
+    let activeHits = hitsRef.current;
+    let idx = selectedHitIdxRef.current;
+    // Avoid Enter-vs-worker race: if worker hasn't returned results for cleanQ yet, await it
+    if (hitsQueryRef.current !== cleanQ) {
+      activeHits = await catalogue.search(cleanQ, 8);
+      hitsQueryRef.current = cleanQ;
+      hitsRef.current = activeHits;
+      selectedHitIdxRef.current = 0;
+      setHits(activeHits);
+      idx = 0;
+    }
+    const top = activeHits[idx] ?? activeHits[0];
+    if (top) {
+      addProductToCart(top.productId, qty);
+    }
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       selectedHitIdxRef.current = Math.min(
@@ -1294,36 +1386,7 @@ export function RetailPos({
       const trimmed = query.trim();
       if (!trimmed) return;
 
-      // Direct barcode or any GS1 DataMatrix / GS1-128 payload
-      const looksLikeGs1 =
-        trimmed.includes('\u001d') ||
-        trimmed.startsWith(']d2') ||
-        trimmed.startsWith(']C1') ||
-        /^\(\d{2,4}\)/.test(trimmed) ||
-        /^01\d{14}/.test(trimmed);
-
-      if (barcodeToProductId.has(trimmed) || discontinuedBarcodes.has(trimmed) || looksLikeGs1) {
-        handleBarcodeOrGs1Scan(trimmed);
-        setQuery('');
-        return;
-      }
-
-      const { qty, query: cleanQ } = parseQtyPrefixedSearch(trimmed);
-      let activeHits = hitsRef.current;
-      let idx = selectedHitIdxRef.current;
-      // Avoid Enter-vs-worker race: if worker hasn't returned results for cleanQ yet, await it
-      if (hitsQueryRef.current !== cleanQ) {
-        activeHits = await catalogue.search(cleanQ, 8);
-        hitsQueryRef.current = cleanQ;
-        hitsRef.current = activeHits;
-        selectedHitIdxRef.current = 0;
-        setHits(activeHits);
-        idx = 0;
-      }
-      const top = activeHits[idx] ?? activeHits[0];
-      if (top) {
-        addProductToCart(top.productId, qty);
-      }
+      void submitSearch(trimmed);
     }
   };
 
@@ -1340,6 +1403,10 @@ export function RetailPos({
    * product AND a unit (see `RxMatchStep`). Each match is recorded on the prescription.
    */
   const addRxItems = async (matches: ConfirmedMatch[], prescriptionId: string) => {
+    if (!catalogue.isCurrent(catalogVersion)) {
+      afterCatalogueRefresh(() => void addRxItems(matches, prescriptionId));
+      return;
+    }
     for (const m of matches) {
       addProductToCart(m.productId, m.qty, undefined, { targetUnitLevel: m.unitLevel });
       rxProductIds.current.add(m.productId);
@@ -1966,9 +2033,7 @@ export function RetailPos({
                 icon="scan"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  void handleSearchKeyDown(e);
-                }}
+                onKeyDown={handleSearchKeyDown}
                 placeholder={phone ? 'Scan or type a name…' : 'Scan a barcode or type a name…'}
                 title="Point a USB scanner at a pack and it types here. You can also type 3*amox to add 3."
                 aria-describedby="pos-scan-hint"

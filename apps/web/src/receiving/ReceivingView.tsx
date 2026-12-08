@@ -1388,6 +1388,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         ctx,
       );
 
+      onGrnPosted?.();
+
       // Learn supplier description aliases for every matched line (PLAN §5.3 step 4)
       for (const l of draft.lines) {
         if (!l.matchedProductId || !l.description.trim()) continue;
@@ -1430,7 +1432,6 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setPhotoLayoutDraft(null);
       setPhotoOverride(null);
       await loadReferenceData();
-      onGrnPosted?.();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
