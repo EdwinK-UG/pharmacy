@@ -540,3 +540,10 @@ export * from './rx-checklist.js';
 export * from './patient-maintenance.js';
 
 export { STOCK_ADJUSTMENT_REASONS, type StockAdjustment } from './stock-adjustment.js';
+export {
+  buildStartOverSnapshot,
+  hasStartOverSyncHistory,
+  type StartOverMode,
+  type StartOverSnapshot,
+} from './start-over.js';
+export { listStockReviews, type StockReview } from './stock-review.js';

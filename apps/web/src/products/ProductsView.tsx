@@ -1,4 +1,4 @@
-import { formatUgx, isValidEan13, SEED_GENERICS, ugx } from '@dawa/core';
+import { formatUgx, isValidEan13, SEED_GENERICS, ugx, type StockReview } from '@dawa/core';
 import type { PrintJobStatus } from '@dawa/print';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPrintQueue, printScanBook } from '../print/queue.js';
@@ -8,6 +8,7 @@ import { phoneHub } from '../phone-link/hub.js';
 import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
 import { EditProductModal } from '../components/EditProductModal.js';
 import { AdjustStockModal } from './AdjustStockModal.js';
+import { StockReviewPanel } from './StockReviewPanel.js';
 import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { OverflowMenu, type MenuEntry } from '../ui/Popover.js';
@@ -43,6 +44,7 @@ function todayDdMmYyyy(): string {
  */
 export function ProductsView({
   catalogVersion,
+  stockVersion = 0,
   onAdd,
   onCountOpeningStock,
   onCatalogChanged,
@@ -53,6 +55,7 @@ export function ProductsView({
   footer,
 }: {
   catalogVersion: number;
+  stockVersion?: number;
   onAdd: () => void;
   /** Opens the opening stock count. Omitted for users who may not count stock. */
   onCountOpeningStock?: () => void;
@@ -92,6 +95,7 @@ export function ProductsView({
   const [showDiscontinued, setShowDiscontinued] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [adjusting, setAdjusting] = useState<string | null>(null);
+  const [reviewing, setReviewing] = useState<StockReview | null>(null);
   const [justMade, setJustMade] = useState<string[]>([]);
   const [job, setJob] = useState<PrintJobStatus | null>(null);
   const queueRef = useRef<ReturnType<typeof createPrintQueue> | null>(null);
@@ -118,7 +122,7 @@ export function ProductsView({
       alive = false;
       window.clearTimeout(id);
     };
-  }, [query, catalogVersion, version, showDiscontinued]);
+  }, [query, catalogVersion, stockVersion, version, showDiscontinued]);
 
   useEffect(() => {
     let alive = true;
@@ -282,6 +286,11 @@ export function ProductsView({
           <OverflowMenu entries={pageMenu} label="Barcodes and printing" testId="products-more" />
         </div>
       </div>
+
+      <StockReviewPanel
+        version={catalogVersion + stockVersion + version}
+        {...(canAdjust ? { onReview: setReviewing } : {})}
+      />
 
       {confirmAll && (
         <Banner
@@ -508,11 +517,15 @@ export function ProductsView({
           }}
         />
       )}
-      {adjusting && canAdjust && (
+      {(reviewing || adjusting) && canAdjust && (
         <AdjustStockModal
-          key={adjusting}
-          productId={adjusting}
-          onClose={() => setAdjusting(null)}
+          key={reviewing?.batchId ?? adjusting}
+          productId={reviewing?.productId ?? adjusting ?? ''}
+          {...(reviewing ? { review: reviewing } : {})}
+          onClose={() => {
+            setAdjusting(null);
+            setReviewing(null);
+          }}
           onChanged={() => {
             setVersion((v) => v + 1);
             onCatalogChanged?.();

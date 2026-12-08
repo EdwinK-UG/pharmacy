@@ -59,6 +59,13 @@ describe('demo reset', () => {
     expect(ls.size).toBe(0);
   });
 
+  it('preserves the service worker cache metadata and deletes the pharmacy databases', async () => {
+    const { env, idb } = fakeEnv();
+    idb.add('workbox-expiration');
+    await expect(wipeBrowserData(env)).resolves.toEqual([]);
+    expect(idb).toEqual(new Set(['workbox-expiration']));
+  });
+
   it('retries a file that is still locked by the old page, then succeeds', async () => {
     const { env, files } = fakeEnv({ lockedUntilAttempt: 4 });
     const stuck = await wipeBrowserData(env);

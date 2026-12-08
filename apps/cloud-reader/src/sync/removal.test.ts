@@ -136,6 +136,33 @@ function clientVia(
   return rig.client(deviceId, KEY, opts.licence ?? syncLicence(), { fetch }, opts.init ?? {});
 }
 
+describe('starting a new ledger after removing the other devices', () => {
+  it('accepts a different sequence 1 from the surviving device after the wipe and new key', async () => {
+    const rig = syncRig();
+    const oldKey = newSyncKey();
+    const owner = await rig.client('dev-1', oldKey);
+    const phone = await rig.client('dev-2', oldKey);
+    const oldOwnerOps = await chain('dev-1', 1, 3);
+    const phoneOps = await chain('dev-2', 1, 2);
+    await owner.push(oldOwnerOps);
+    await phone.push(phoneOps);
+    await owner.postRemoval(
+      signedBy(device.secretKeyHex, { lastSeq: 2, lastHash: phoneOps[1]!.hash }),
+    );
+
+    await owner.wipe({ forgetKey: true });
+    const fresh = await rig.client('dev-1', newSyncKey());
+    const newOwnerOps = await chain('dev-1', 1, 1, undefined, 'ten-reset-fixture');
+    expect(newOwnerOps[0]!.hash).not.toBe(oldOwnerOps[0]!.hash);
+    await expect(fresh.pushOnce(newOwnerOps)).resolves.toEqual({ acceptedSeq: 1 });
+    expect((await fresh.heads()).devices).toEqual({ 'dev-1': 1 });
+
+    await expect(
+      phone.pushOnce(await chain('dev-2', 3, 1, phoneOps[1]!.hash)),
+    ).rejects.toMatchObject({ status: 423, code: 'device_removed' });
+  });
+});
+
 describe('the owner removes a device in the app (ADR-026)', () => {
   it('blocks the device at once; the other tills get the notice and keep syncing', async () => {
     const rig = syncRig();

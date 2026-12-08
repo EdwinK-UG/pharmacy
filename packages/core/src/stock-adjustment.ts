@@ -3,7 +3,10 @@ import type { Kysely } from 'kysely';
 import { z } from 'zod';
 import type { CommandContext } from './command-bus.js';
 import { toKampalaIsoDate } from './fefo.js';
-import type { LedgerOpPayloadMap } from './ops.js';
+import type { LedgerOpPayloadMap, Op } from './ops.js';
+import type { Role } from './permissions.js';
+import { listStockReviews } from './stock-review.js';
+import { STOCK_REVIEW_PREFIX, type StockCount } from './stock-review-metadata.js';
 import { NO_EXPIRY_DATE } from './product-kind.js';
 import { generateUlid } from './ulid.js';
 
@@ -15,26 +18,36 @@ export const STOCK_ADJUSTMENT_REASONS = {
   other: 'Other',
 } as const;
 
+export const STOCK_ADJUSTMENT_APPROVAL_UGX = 50_000n;
+
+// The pharmacist-in-charge is the existing manager role for stock approval.
+export const STOCK_ADJUSTMENT_APPROVAL_ROLES: readonly Role[] = ['owner', 'pharmacist'];
+
 export interface StockAdjustment {
   productId: string;
   reason: keyof typeof STOCK_ADJUSTMENT_REASONS;
   note?: string;
+  review?: { batchId: string; token: string };
   batches: readonly { batchId: string; expectedQtyBase: number; countedQtyBase: number }[];
   found: readonly { batchNo: string; expiryDate: string | null; countedQtyBase: number }[];
 }
 
-type Movement = LedgerOpPayloadMap['stock.moved'];
+export type StockAdjustmentType = 'stock.moved' | 'batch.received' | 'alert.resolved';
+type AdjustmentCommand = {
+  [T in StockAdjustmentType]: { type: T; payload: LedgerOpPayloadMap[T] };
+}[StockAdjustmentType];
+export type StockAdjustmentOp = Op<StockAdjustmentType>;
 
 export async function planStockAdjustment(
   db: Kysely<LedgerDatabase>,
   input: StockAdjustment,
   ctx: CommandContext,
-): Promise<{ moves: Movement[]; valueUgx: bigint; emptiesBatch: boolean }> {
-  const reason = Object.hasOwn(STOCK_ADJUSTMENT_REASONS, input.reason)
-    ? STOCK_ADJUSTMENT_REASONS[input.reason]
-    : null;
+): Promise<{ commands: AdjustmentCommand[]; valueUgx: bigint; emptiesBatch: boolean }> {
+  if (!Object.hasOwn(STOCK_ADJUSTMENT_REASONS, input.reason)) {
+    throw new Error('Choose a reason for adjusting stock.');
+  }
+  const reason = STOCK_ADJUSTMENT_REASONS[input.reason];
   const note = input.note?.trim() || null;
-  if (!reason) throw new Error('Choose a reason for adjusting stock.');
   if (input.reason === 'other' && !note) throw new Error('Enter a note for Other.');
   if (note && note.length > 300) throw new Error('Keep the note to 300 characters.');
 
@@ -43,8 +56,23 @@ export async function planStockAdjustment(
     .select(['brand_name', 'kind', 'lifecycle'])
     .where('id', '=', input.productId)
     .executeTakeFirst();
-  if (product?.lifecycle !== 'active') throw new Error('Adjust stock on an active product.');
+  if (!product || (!input.review && product.lifecycle !== 'active')) {
+    throw new Error('Adjust stock on an active product.');
+  }
   const productName = product.brand_name;
+  if (input.review) {
+    const [row] = await listStockReviews(db, input.review.batchId);
+    if (
+      !row ||
+      row.productId !== input.productId ||
+      row.token !== input.review.token ||
+      input.batches.length !== 1 ||
+      input.batches[0]?.batchId !== row.batchId ||
+      input.found.length !== 0
+    ) {
+      throw new Error('Stock review has changed. Reopen it and check the shelf count again.');
+    }
+  }
 
   const batches = await db
     .selectFrom('batches as b')
@@ -69,7 +97,7 @@ export async function planStockAdjustment(
   const foundCost = batches.find((b) => b.cost_per_base_unit > 0)?.cost_per_base_unit ?? 0;
   const now = ctx.nowMs ?? Date.now();
   const today = ctx.asOfDateIso ?? toKampalaIsoDate(now);
-  const moves: Movement[] = [];
+  const commands: AdjustmentCommand[] = [];
   let valueUgx = 0n;
   let emptiesBatch = false;
 
@@ -79,25 +107,64 @@ export async function planStockAdjustment(
     before: number,
     after: number,
     cost: number,
-    found?: { expiryDate: string; costPerBaseUnit: number },
+    foundExpiry?: string,
   ) {
     const qtyBase = after - before;
-    if (!qtyBase) return;
+    if (!Number.isSafeInteger(qtyBase)) throw new Error('The change in quantity is too large.');
+    if (qtyBase === 0 && !input.review) return;
     valueUgx += BigInt(Math.abs(qtyBase)) * BigInt(cost);
     emptiesBatch ||= before > 0 && after === 0;
-    moves.push({
-      movementId: `mov-${generateUlid(now)}`,
+    const stockCount: StockCount = {
       batchId,
-      productId: input.productId,
-      qtyBase,
-      movementType: 'adjust',
+      productName,
+      batchNo,
+      beforeQtyBase: before,
+      afterQtyBase: after,
       reason,
-      adjustment: {
-        productName,
-        batchNo,
-        beforeQtyBase: before,
-        note,
-        ...(found ? { found } : {}),
+      note,
+      review: input.review !== undefined,
+    };
+    const receivedAt = new Date(now).toISOString();
+    if (qtyBase === 0) {
+      // A zero-delta confirmation is a resolution, so legacy tills see no stock movement.
+      commands.push({
+        type: 'alert.resolved',
+        payload: { dedupeKey: STOCK_REVIEW_PREFIX + batchId, resolvedAt: receivedAt, stockCount },
+      });
+      return;
+    }
+
+    const movementId = `mov-${generateUlid(now)}`;
+    if (foundExpiry) {
+      // A version 1 receipt establishes the batch and its stock on every till.
+      commands.push({
+        type: 'batch.received',
+        payload: {
+          movementId,
+          batchId,
+          productId: input.productId,
+          batchNo,
+          expiryDate: foundExpiry,
+          costPerBaseUnit: cost,
+          receivedAt,
+          qtyBase,
+          refType: 'stock_adjustment',
+          stockCount,
+        },
+      });
+      return;
+    }
+    commands.push({
+      type: 'stock.moved',
+      payload: {
+        movementId,
+        batchId,
+        productId: input.productId,
+        qtyBase,
+        movementType: 'adjust',
+        refType: 'stock_adjustment',
+        reason,
+        stockCount,
       },
     });
   }
@@ -109,9 +176,13 @@ export async function planStockAdjustment(
     seen.add(line.batchId);
     if (!Number.isSafeInteger(line.countedQtyBase) || line.countedQtyBase < 0)
       throw new Error('The counted quantity must be a whole number of zero or more.');
-    if (current !== line.expectedQtyBase || current < 0)
+    if (current !== line.expectedQtyBase)
       throw new Error('Stock has changed. Reopen Adjust stock and check the quantities again.');
+    if (!input.review && (current < 0 || (await listStockReviews(db, batch.id)).length > 0)) {
+      throw new Error('Check this batch in Stock Review before adjusting it.');
+    }
     if (
+      !input.review &&
       line.countedQtyBase > current &&
       (batch.status !== 'available' || batch.expiry_date < today)
     ) {
@@ -136,11 +207,8 @@ export async function planStockAdjustment(
     const key = JSON.stringify([batchNo.toLowerCase(), expiry]);
     if (numbers.has(key)) throw new Error('That batch already exists. Adjust its existing row.');
     numbers.add(key);
-    add(`batch-${generateUlid(now)}`, batchNo, 0, line.countedQtyBase, foundCost, {
-      expiryDate: expiry,
-      costPerBaseUnit: foundCost,
-    });
+    add(`batch-${generateUlid(now)}`, batchNo, 0, line.countedQtyBase, foundCost, expiry);
   }
 
-  return { moves, valueUgx, emptiesBatch };
+  return { commands, valueUgx, emptiesBatch };
 }

@@ -4,6 +4,7 @@ import { isValidE164Uganda } from './phone.js';
 import { PERMISSIONS, ROLES } from './permissions.js';
 import { PRODUCT_KINDS } from './product-kind.js';
 import { parseSettingValue, ReturnExcessSchema } from './settings.js';
+import { StockCountSchema } from './stock-review-metadata.js';
 
 const safeInt = z.number().int().safe();
 
@@ -178,6 +179,7 @@ export const BatchReceivedPayloadSchema = z.object({
   refId: z.string().nullable().optional(),
   /** True when `batchNo` was made up by the app (no number on the invoice or pack). */
   batchAuto: z.boolean().optional(),
+  stockCount: StockCountSchema.optional(),
 });
 
 export const BatchStatusChangedPayloadSchema = z.object({
@@ -195,20 +197,7 @@ export const StockMovedPayloadSchema = z.object({
   refType: z.string().nullable().optional(),
   refId: z.string().nullable().optional(),
   reason: z.string().nullable().optional(),
-  adjustment: z
-    .object({
-      productName: z.string(),
-      batchNo: z.string().min(1),
-      beforeQtyBase: safeInt.nonnegative(),
-      note: z.string().max(300).nullable(),
-      found: z
-        .object({
-          expiryDate: z.iso.date(),
-          costPerBaseUnit: safeInt.nonnegative(),
-        })
-        .optional(),
-    })
-    .optional(),
+  stockCount: StockCountSchema.optional(),
 });
 
 export const SaleLinePayloadSchema = z.object({
@@ -683,6 +672,7 @@ export const AlertResolvedPayloadSchema = z.object({
   dedupeKey: z.string().min(1),
   resolvedAt: z.string().min(1),
   reason: z.string().nullable().optional(),
+  stockCount: StockCountSchema.optional(),
 });
 
 export const AlertReadPayloadSchema = z.object({
@@ -1223,6 +1213,15 @@ export const PrescriptionItemsMatchedPayloadSchema = z.object({
 export const OP_PAYLOAD_SCHEMAS = {
   'backup.completed': BackupCompletedPayloadSchema,
   'ledger.restored': LedgerRestoredPayloadSchema,
+  'ledger.started_over': z.object({
+    resetId: z.string().min(1),
+    ownerName: z.string().min(1).max(60),
+    at: z.string().min(1),
+    backupChecksum: z.union([
+      z.string().regex(/^(sha256:)?[a-f0-9]{64}$/),
+      z.literal('none (test)'),
+    ]),
+  }),
   'licence.installed': LicenceInstalledPayloadSchema,
   'eula.accepted': EulaAcceptedPayloadSchema,
   'generic.upserted': GenericUpsertedPayloadSchema,

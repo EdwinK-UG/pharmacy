@@ -7,6 +7,7 @@ import { hostProblem } from './demo/host-guard.js';
 import { runPendingDemoReset } from './demo/reset.js';
 import { perfMark } from './perf-marks.js';
 import { isTauriRuntime } from './pwa.js';
+import { startOverPending } from './start-over/journal.js';
 import { initAppearance } from './ui/appearance.js';
 import { isPhoneCountMode, swapToCountManifest } from './phone-count/mode.js';
 import { isPhoneLinkMode, swapToLinkManifest } from './phone-link/mode.js';
@@ -104,6 +105,25 @@ if (blocked) {
   // Opened from the hub PC's QR code (ADR-027): keep where the hub is, out of the address bar.
   consumeLanLink(window.location, window.history);
   const start = async () => {
+    if (startOverPending()) {
+      const { runPendingStartOver, ResetDeclined } = await import('./start-over/start-over.js');
+      try {
+        await runPendingStartOver();
+        window.location.reload();
+      } catch (err) {
+        const { StartOverStuck } = await import('./start-over/StartOverView.js');
+        createRoot(rootEl).render(
+          <StartOverStuck
+            message={err instanceof Error ? err.message : String(err)}
+            declined={err instanceof ResetDeclined && !startOverPending()}
+          />,
+        );
+      }
+      return;
+    }
+    void import('./start-over/start-over.js')
+      .then(({ cleanStartOverOnStartup }) => cleanStartOverOnStartup())
+      .catch((err: unknown) => console.warn('[dawa] start-over snapshot cleanup:', err));
     if (incompleteJoin) {
       const { IncompleteJoinLink } = await import('./sync/JoinLinkScreens.js');
       createRoot(rootEl).render(

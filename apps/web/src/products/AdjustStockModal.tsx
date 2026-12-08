@@ -3,6 +3,7 @@ import {
   STOCK_ADJUSTMENT_REASONS,
   toKampalaIsoDate,
   type StockAdjustment,
+  type StockReview,
 } from '@dawa/core';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../auth/context.js';
@@ -32,14 +33,16 @@ interface FoundLine {
   qty: string;
 }
 
-async function loadCountInfo(productId: string): Promise<CountInfo> {
+async function loadCountInfo(productId: string, reviewBatchId?: string): Promise<CountInfo> {
   const { db } = await getAppLedger();
   const product = await db
     .selectFrom('products')
-    .select(['brand_name', 'kind'])
+    .select(['brand_name', 'kind', 'lifecycle'])
     .where('id', '=', productId)
-    .where('lifecycle', '=', 'active')
     .executeTakeFirstOrThrow();
+  if (!reviewBatchId && product.lifecycle !== 'active') {
+    throw new Error('Adjust stock on an active product.');
+  }
   const unit = await db
     .selectFrom('product_units')
     .select('name')
@@ -47,15 +50,18 @@ async function loadCountInfo(productId: string): Promise<CountInfo> {
     .where('base_qty', '=', 1)
     .orderBy('level')
     .executeTakeFirst();
-  const batches = await db
+  const batchQuery = db
     .selectFrom('batches as b')
     .innerJoin('stock_levels as s', 's.batch_id', 'b.id')
     .select(['b.id', 'b.batch_no', 'b.expiry_date', 'b.status', 's.qty_base'])
     .where('b.product_id', '=', productId)
-    .where('s.qty_base', '>=', 0)
     .orderBy('b.expiry_date')
-    .orderBy('b.batch_no')
-    .execute();
+    .orderBy('b.batch_no');
+  const batches = await (
+    reviewBatchId
+      ? batchQuery.where('b.id', '=', reviewBatchId)
+      : batchQuery.where('s.qty_base', '>=', 0)
+  ).execute();
   const today = toKampalaIsoDate(Date.now());
   return {
     productId,
@@ -67,7 +73,7 @@ async function loadCountInfo(productId: string): Promise<CountInfo> {
       number: b.batch_no,
       expiry: b.expiry_date,
       qty: b.qty_base,
-      downOnly: b.status !== 'available' || b.expiry_date < today,
+      downOnly: !reviewBatchId && (b.status !== 'available' || b.expiry_date < today),
     })),
   };
 }
@@ -86,12 +92,16 @@ export function StockAdjustmentForm({
   info,
   busy,
   onSave,
+  review,
 }: {
   info: CountInfo;
   busy: boolean;
   onSave: (input: StockAdjustment) => void;
+  review?: StockReview;
 }) {
-  const [counts, setCounts] = useState(() => info.batches.map((b) => String(b.qty)));
+  const [counts, setCounts] = useState(() =>
+    info.batches.map((b) => (review ? '' : String(b.qty))),
+  );
   const [found, setFound] = useState<FoundLine[]>([]);
   const [nextId, setNextId] = useState(0);
   const [reason, setReason] = useState<StockAdjustment['reason'] | ''>('');
@@ -110,7 +120,7 @@ export function StockAdjustmentForm({
   const total =
     differences.reduce((sum, n) => sum + n, 0) +
     foundRows.reduce((sum, b) => sum + b.countedQtyBase, 0);
-  const hasChange = differences.some((n) => n !== 0) || found.length > 0;
+  const hasChange = Boolean(review) || differences.some((n) => n !== 0) || found.length > 0;
   const canSave =
     Boolean(reason) &&
     (reason !== 'other' || Boolean(note.trim())) &&
@@ -128,8 +138,9 @@ export function StockAdjustmentForm({
       productId: info.productId,
       reason,
       note,
-      batches: batches.filter((b) => b.expectedQtyBase !== b.countedQtyBase),
+      batches: review ? batches : batches.filter((b) => b.expectedQtyBase !== b.countedQtyBase),
       found: foundRows,
+      ...(review ? { review: { batchId: review.batchId, token: review.token } } : {}),
     });
   }
   function editFound(id: number, update: Partial<Omit<FoundLine, 'id'>>) {
@@ -221,17 +232,19 @@ export function StockAdjustmentForm({
           </div>
         </fieldset>
       ))}
-      <Button
-        type="button"
-        size="sm"
-        disabled={busy}
-        onClick={() => {
-          setFound((rows) => [...rows, { id: nextId, qty: '', expiryDate: '', batchNo: '' }]);
-          setNextId(nextId + 1);
-        }}
-      >
-        Add found batch
-      </Button>
+      {!review && (
+        <Button
+          type="button"
+          size="sm"
+          disabled={busy}
+          onClick={() => {
+            setFound((rows) => [...rows, { id: nextId, qty: '', expiryDate: '', batchNo: '' }]);
+            setNextId(nextId + 1);
+          }}
+        >
+          Add found batch
+        </Button>
+      )}
       <label className="block text-sm">
         Reason (required)
         <select
@@ -264,7 +277,7 @@ export function StockAdjustmentForm({
           Total change: {stockDifference(total)} {info.unit}
         </output>
         <Button type="submit" variant="primary" disabled={busy || !canSave}>
-          Save adjustment
+          {review ? 'Confirm shelf count' : 'Save adjustment'}
         </Button>
       </div>
     </form>
@@ -275,8 +288,10 @@ export function AdjustStockModal({
   productId,
   onClose,
   onChanged,
+  review,
 }: {
   productId: string;
+  review?: StockReview;
   onClose: () => void;
   onChanged: () => void;
 }) {
@@ -284,9 +299,10 @@ export function AdjustStockModal({
   const [info, setInfo] = useState<CountInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const reviewBatchId = review?.batchId;
   useEffect(() => {
     let alive = true;
-    void loadCountInfo(productId).then(
+    void loadCountInfo(productId, reviewBatchId).then(
       (value) => {
         if (alive) setInfo(value);
       },
@@ -297,7 +313,7 @@ export function AdjustStockModal({
     return () => {
       alive = false;
     };
-  }, [productId]);
+  }, [productId, reviewBatchId]);
 
   async function save(input: StockAdjustment) {
     setBusy(true);
@@ -318,11 +334,15 @@ export function AdjustStockModal({
     }
   }
 
+  const title = review ? 'Stock Review' : 'Adjust stock';
   return (
-    <Modal label="Adjust stock">
+    <Modal label={title}>
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="font-bold">Adjust stock{info ? `: ${info.name}` : ''}</h3>
+          <h3 className="font-bold">
+            {title}
+            {info ? `: ${info.name}` : ''}
+          </h3>
           <Button size="sm" variant="ghost" onClick={onClose} disabled={busy}>
             Close
           </Button>
@@ -332,8 +352,18 @@ export function AdjustStockModal({
             {error}
           </p>
         )}
+        {review && (
+          <p className="text-sm text-fg-2">
+            Last observed count: {review.observedQtyBase}. Count this batch again before confirming.
+          </p>
+        )}
         {info && (
-          <StockAdjustmentForm info={info} busy={busy} onSave={(input) => void save(input)} />
+          <StockAdjustmentForm
+            info={info}
+            busy={busy}
+            onSave={(input) => void save(input)}
+            {...(review ? { review } : {})}
+          />
         )}
       </div>
     </Modal>

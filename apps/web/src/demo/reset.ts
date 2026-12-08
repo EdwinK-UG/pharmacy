@@ -25,7 +25,7 @@ export interface ResetEnv {
   sleep: (ms: number) => Promise<void>;
 }
 
-function browserEnv(): ResetEnv {
+function browserEnv(strict = false): ResetEnv {
   return {
     localStorage: window.localStorage,
     sessionStorage: window.sessionStorage,
@@ -36,18 +36,25 @@ function browserEnv(): ResetEnv {
           removeEntry: (name: string, opts?: { recursive?: boolean }) => Promise<void>;
         };
         return root;
-      } catch {
+      } catch (err) {
+        if (strict && typeof navigator.storage?.getDirectory === 'function') throw err;
         return null;
       }
     },
     idbNames: async () => {
-      const dbs = (await indexedDB.databases?.()) ?? [];
+      const dbs =
+        (await indexedDB.databases?.()) ??
+        (strict ? [{ name: 'dawa-pos-search' }, { name: 'dawatill-phone-count' }] : []);
       return dbs.map((d) => d.name).filter((n): n is string => typeof n === 'string');
     },
     idbDelete: (name) =>
-      new Promise((resolve) => {
+      new Promise((resolve, reject) => {
         const req = indexedDB.deleteDatabase(name);
-        req.onsuccess = req.onerror = req.onblocked = () => resolve();
+        req.onsuccess = () => resolve();
+        req.onerror = req.onblocked = () => {
+          if (strict) reject(new Error(`Could not close ${name}. Close other DawaTill windows.`));
+          else resolve();
+        };
       }),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   };
@@ -68,13 +75,17 @@ export function resetIsPending(env: Pick<ResetEnv, 'localStorage'> = browserEnv(
  * shuts down, so each entry is retried a few times. Returns the names it could not remove; when
  * there are any, NOTHING else is cleared (all or nothing).
  */
-export async function wipeBrowserData(env: ResetEnv = browserEnv()): Promise<string[]> {
+export async function wipeBrowserData(
+  env: ResetEnv = browserEnv(),
+  options?: { keepFile: string; clearLocalStorage: () => void },
+): Promise<string[]> {
   const stuck: string[] = [];
   const root = await env.opfsRoot();
   if (root) {
     const names: string[] = [];
     for await (const [name] of root.entries()) names.push(name);
     for (const name of names) {
+      if (name === options?.keepFile) continue;
       let removed = false;
       for (let attempt = 0; attempt < 12 && !removed; attempt++) {
         try {
@@ -91,10 +102,19 @@ export async function wipeBrowserData(env: ResetEnv = browserEnv()): Promise<str
   // leave local storage and IndexedDB alone too. Clearing them under a running tab would half-reset
   // the demo; the note stays, so the next clean start finishes the job.
   if (stuck.length > 0) return stuck;
-  for (const name of await env.idbNames()) await env.idbDelete(name);
+  for (const name of await env.idbNames()) {
+    // Workbox keeps app-asset cache timestamps open in the active service worker. This database
+    // holds no pharmacy data and is needed by the cached app that the reset leaves in place.
+    if (name !== 'workbox-expiration') await env.idbDelete(name);
+  }
   env.sessionStorage.clear();
-  env.localStorage.clear();
+  if (options) options.clearLocalStorage();
+  else env.localStorage.clear();
   return stuck;
+}
+
+export function wipeBrowserForStartOver(keepFile: string, clearLocalStorage: () => void) {
+  return wipeBrowserData(browserEnv(true), { keepFile, clearLocalStorage });
 }
 
 /** First thing at start-up (before the database opens): carry out a reset that was asked for. */

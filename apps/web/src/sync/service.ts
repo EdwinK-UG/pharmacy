@@ -33,6 +33,7 @@ import {
   verifyRemovalNotice,
   type Licence,
   type RemovalNotice,
+  type DeviceRemovalReason,
   type RemovalReason,
 } from '@dawa/licensing';
 import { describeHeadFindings, heldBeyondRemoval } from './heads.js';
@@ -165,7 +166,7 @@ export interface LiveRelay extends OpRelay {
   /** A newer device asks to remove an older one: removed after 24 hours unless cancelled. */
   requestRemoval?(
     target: { deviceId: string; pubKey: string },
-    reason: Exclude<RemovalReason, 'retired'>,
+    reason: DeviceRemovalReason,
   ): Promise<
     ({ state: 'requested' } & RemovalRequestInfo) | { state: 'removed'; notice: RemovalNotice }
   >;
@@ -603,7 +604,17 @@ export class SyncService {
         // its own key that verifies here: a relay cannot stop a till selling on its own word.
         const own = this.verifiedOwnNotice(refusal.notice);
         if (own) {
-          this.markRemoved(own.by === this.deps.deviceId ? 'retired' : 'removed');
+          if (own.reason === 'pharmacy_started_over') {
+            const row = await this.deps.db
+              .selectFrom('ops')
+              .select((eb) => eb.fn.countAll<number>().as('n'))
+              .where('device_id', '=', this.deps.deviceId)
+              .where('seq', '>', own.lastSeq)
+              .executeTakeFirst();
+            this.markRemoved('pharmacy_started_over', own.at, Number(row?.n ?? 0));
+          } else {
+            this.markRemoved(own.by === this.deps.deviceId ? 'retired' : 'removed');
+          }
           publish({
             state: 'idle',
             offline: false,
@@ -824,7 +835,7 @@ export class SyncService {
   }
 
   /** Keeps the "removed" mark on this device's key (a retirement stays a retirement). */
-  private markRemoved(how: RemovedMark['how']): void {
+  private markRemoved(how: RemovedMark['how'], at?: string, unsent?: number): void {
     const licenceId = this.deps.licenceId;
     const pubKey = this.ownKey();
     if (!licenceId || !pubKey || readRemovedMark(licenceId, this.deps.deviceId, pubKey)) return;
@@ -833,7 +844,8 @@ export class SyncService {
       deviceId: this.deps.deviceId,
       pubKey,
       how,
-      at: new Date((this.deps.now ?? Date.now)()).toISOString(),
+      at: at ?? new Date((this.deps.now ?? Date.now)()).toISOString(),
+      ...(unsent === undefined ? {} : { unsent }),
     });
   }
 
@@ -910,7 +922,7 @@ export class SyncService {
    */
   async removeDevice(
     target: { deviceId: string; pubKey: string },
-    reason: Exclude<RemovalReason, 'retired'>,
+    reason: DeviceRemovalReason,
   ): Promise<RemovalNotice> {
     if (this.stopped || !this.deps.relay.removeDevice) {
       throw new Error('Sync is not running on this device, so it cannot remove another one.');
@@ -1270,7 +1282,7 @@ export class SyncService {
   /** A newer device asks to remove an older one: removed after 24 hours unless cancelled. */
   async requestRemoval(
     target: { deviceId: string; pubKey: string },
-    reason: Exclude<RemovalReason, 'retired'>,
+    reason: DeviceRemovalReason,
   ): Promise<
     ({ state: 'requested' } & RemovalRequestInfo) | { state: 'removed'; notice: RemovalNotice }
   > {

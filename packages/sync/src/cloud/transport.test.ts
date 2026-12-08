@@ -13,6 +13,7 @@ import {
   createDeviceProof,
   generateDeviceKeyPair,
   signRemovalNotice,
+  signPharmacyHistoryReset,
   type LicenceDevice,
 } from '@dawa/licensing';
 import { describe, expect, it, vi } from 'vitest';
@@ -76,6 +77,7 @@ async function client(
     licence?: CloudInit['licence'];
     formerDevices?: CloudInit['formerDevices'];
     removedBounds?: CloudInit['removedBounds'];
+    historyReset?: CloudInit['historyReset'];
     transport?: CloudSyncTransport;
     hasHistoryBound?: CloudInit['hasHistoryBound'];
     readHistoryErases?: CloudInit['readHistoryErases'];
@@ -113,6 +115,7 @@ async function client(
     licence: over.licence ?? LICENCE,
     ...(over.formerDevices ? { formerDevices: over.formerDevices } : {}),
     ...(over.removedBounds ? { removedBounds: over.removedBounds } : {}),
+    historyReset: over.historyReset,
     ...(over.hasHistoryBound ? { hasHistoryBound: over.hasHistoryBound } : {}),
     ...(over.readHistoryErases ? { readHistoryErases: over.readHistoryErases } : {}),
     ...(over.isScrubbed ? { isScrubbed: over.isScrubbed } : {}),
@@ -1610,6 +1613,37 @@ describe('cloud transport against an in-memory server', () => {
         });
         expect(page.historyIssue).toBeUndefined();
         expect(page.checkpoint).toBeUndefined();
+      });
+
+      it('finishes catch-up with a signed reset and rejects retired history from before the reset', async () => {
+        const server = new FakeSyncServer();
+        const active = await chain('till-D', 1, 2);
+        await (await client(server, 'till-D')).t.pushOnce(active);
+        const reset = signPharmacyHistoryReset(
+          {
+            id: crypto.randomUUID(),
+            by: 'till-A',
+            licenceId: TEST_TENANT,
+            at: '2026-12-05T08:00:00.000Z',
+            oldKid: 'f'.repeat(16),
+          },
+          devA.secretKeyHex,
+        );
+        const reader = await readerRelay(server, {
+          licence: {
+            ...withoutB,
+            devices: [...withoutB.devices, listed('till-D', devD.publicKeyHex)],
+          },
+          removedBounds: [removedB('f'.repeat(64))],
+          historyReset: reset,
+        });
+        const page = await reader.pull(null, 30);
+        expect(page).toMatchObject({ ops: active, cursor: c(1), more: false });
+        expect(page.historyIssue).toBeUndefined();
+        await (await client(server, 'till-B')).t.pushOnce(await history('till-B', 1));
+        await expect(reader.pull(page.cursor, 30)).rejects.toMatchObject({
+          reason: { code: 'unknown_device' },
+        });
       });
 
       it('holds a stock receipt until its removed-device product can be delivered first', async () => {

@@ -45,6 +45,7 @@ export class PermissionDeniedError extends Error {
     message: string,
     readonly permission: Permission | null = null,
     readonly approvalPermission: Permission | null = null,
+    readonly approvalRoles?: readonly Role[],
   ) {
     super(message);
     this.name = 'PermissionDeniedError';

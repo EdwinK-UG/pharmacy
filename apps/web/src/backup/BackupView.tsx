@@ -1,4 +1,5 @@
 import { OwedErasuresBanner } from '../patients/OwedErasuresBanner.js';
+import { StartOverSection } from '../start-over/StartOverView.js';
 import { useCallback, useEffect, useState } from 'react';
 import type { AppSettings } from '@dawa/core';
 import { useAuth } from '../auth/context.js';
@@ -70,12 +71,15 @@ export function BackupView({ onChanged }: { onChanged: () => void }) {
 
   if (!auth.can('backup.manage')) {
     return (
-      <section className={card} data-testid="backup-denied">
-        <h2 className="text-lg font-semibold">Backups</h2>
-        <p className="text-sm text-slate-700">
-          Only the owner can make or restore backups. Ask the owner to sign in.
-        </p>
-      </section>
+      <div className="space-y-6">
+        <section className={card} data-testid="backup-denied">
+          <h2 className="text-lg font-semibold">Backups</h2>
+          <p className="text-sm text-slate-700">
+            Only the owner can make or restore backups. Ask the owner to sign in.
+          </p>
+        </section>
+        <StartOverSection />
+      </div>
     );
   }
 
@@ -89,6 +93,7 @@ export function BackupView({ onChanged }: { onChanged: () => void }) {
   return (
     <div className="space-y-6" data-testid="backup-view">
       <OwedErasuresBanner />
+      <StartOverSection />
       <section className={card}>
         <h2 className="text-lg font-semibold">Backups</h2>
         <p

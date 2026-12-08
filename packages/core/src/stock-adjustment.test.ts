@@ -15,6 +15,7 @@ let h: TestHarness;
 const owner = 'owner-fixture';
 const clerk = 'clerk-fixture';
 const cashier = 'cashier-fixture';
+const manager = 'manager-fixture';
 const productId = 'product-fixture';
 
 beforeEach(async () => {
@@ -41,6 +42,7 @@ beforeEach(async () => {
     [owner, 'owner'],
     [clerk, 'stock_clerk'],
     [cashier, 'cashier'],
+    [manager, 'pharmacist'],
   ] as const satisfies ReadonlyArray<readonly [string, Role]>) {
     const payload = await buildUserCreatedPayload(
       {
@@ -48,7 +50,7 @@ beforeEach(async () => {
         displayName: id,
         role,
         pin: '1248',
-        password: role === 'owner' ? 'fixture-only-password' : null,
+        password: role === 'owner' || role === 'pharmacist' ? 'fixture-only-password' : null,
         createdAt: new Date(TEST_NOW).toISOString(),
       },
       { pin: fast, password: fast },
@@ -120,35 +122,40 @@ describe('counted stock adjustments', () => {
     const input = { batches: [line(7), line(13, 'batch-b')] };
     await expect(adjust(input)).rejects.toMatchObject({
       code: 'approval_required',
-      approvalPermission: 'stock.writeoff',
+      approvalPermission: 'stock.adjust',
+      approvalRoles: ['owner', 'pharmacist'],
     });
     expect(await qty()).toBe(10);
     expect(await qty('batch-b')).toBe(10);
     await expect(adjust(input, clerk, cashier)).rejects.toMatchObject({
       code: 'approval_required',
     });
-    const moves = await adjust(input, clerk, owner);
-    expect(moves.map((op) => [op.payload.qtyBase, op.approverUserId])).toEqual([
-      [-3, owner],
-      [3, owner],
+    const moves = await adjust(input, clerk, manager);
+    expect(moves).toMatchObject([
+      { payload: { qtyBase: -3 }, approverUserId: manager, schemaVersion: 1 },
+      { payload: { qtyBase: 3 }, approverUserId: manager, schemaVersion: 1 },
     ]);
     expect(await qty()).toBe(7);
     expect(await qty('batch-b')).toBe(13);
   });
 
-  it('requires approval to empty a batch even below the configured limit', async () => {
+  it('allows exactly UGX 50,000 but requires approval to empty a batch at that cost', async () => {
+    await adjust({ batches: [line(5)] });
+    await expect(adjust({ batches: [line(0, 'batch-a', 5)] })).rejects.toMatchObject({
+      code: 'approval_required',
+    });
     await h.bus.dispatch(
       {
-        type: 'setting.changed',
-        payload: { key: 'stock.adjustmentApprovalUgx', value: 200_000 },
+        type: 'role.permissions_set',
+        payload: { role: 'stock_clerk', allow: ['stock.adjust', 'stock.writeoff'], request: [] },
       },
       h.ctx({ actorUserId: owner }),
     );
-    await expect(adjust({ batches: [line(0)] })).rejects.toMatchObject({
+    await expect(adjust({ batches: [line(0, 'batch-a', 5)] })).rejects.toMatchObject({
       code: 'approval_required',
     });
-    const moves = await adjust({ batches: [line(0)] }, owner);
-    expect(moves).toHaveLength(1);
+    const moves = await adjust({ batches: [line(0, 'batch-a', 5)] }, owner);
+    expect(moves).toMatchObject([{ payload: { stockCount: { approvedByActor: true } } }]);
     expect(await qty()).toBe(0);
   });
 
@@ -158,7 +165,7 @@ describe('counted stock adjustments', () => {
       /Expiry is required/,
     );
     const moves = await adjust({ batches: [], found: [found], reason: 'found' });
-    expect(moves).toHaveLength(1);
+    expect(moves).toMatchObject([{ type: 'batch.received', schemaVersion: 1 }]);
     const batch = await h.db
       .selectFrom('batches')
       .selectAll()

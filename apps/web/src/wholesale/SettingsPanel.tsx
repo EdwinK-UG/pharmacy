@@ -222,29 +222,6 @@ export function SettingsPanel({
           Record who overrode a <em>warn</em> rule, and why (off by default)
         </label>
       </section>
-      <section>
-        <label className="block text-sm">
-          <span className="block font-semibold">Stock adjustment approval above (UGX)</span>
-          <input
-            key={settings.stock.adjustmentApprovalUgx}
-            type="number"
-            min={0}
-            step={1}
-            className={sel}
-            defaultValue={settings.stock.adjustmentApprovalUgx}
-            onBlur={(e) => {
-              const value = e.currentTarget.valueAsNumber;
-              if (
-                Number.isSafeInteger(value) &&
-                value >= 0 &&
-                value !== settings.stock.adjustmentApprovalUgx
-              )
-                change('stock.adjustmentApprovalUgx', value);
-              else e.currentTarget.value = String(settings.stock.adjustmentApprovalUgx);
-            }}
-          />
-        </label>
-      </section>
       <section className="text-xs text-slate-500">
         Stock pool:{' '}
         {settings.stock.separateWholesalePool

@@ -841,10 +841,21 @@ last known non-zero batch cost, or zero if there is no recorded cost.
 
 Choose a reason and add a note if you select **Other**. Check the difference on each row and
 the total, then save. The audit shows who made and approved the change and what they counted.
-A change that empties a batch, or whose total difference at cost exceeds UGX 50,000 by default,
-requires write-off approval. Staff without that permission ask an approver to enter their PIN.
-The owner can change the limit under **Wholesale → Settings**. Expired stock can only be reduced here.
-If another till changes the count while this form is open, reopen it and check the quantities.
+An adjustment that empties a batch or changes more than UGX 50,000 of stock at cost requires
+the owner or pharmacist-in-charge to approve it. If they are not the person making the adjustment,
+they enter their own PIN. Ordinary adjustments can reduce expired or blocked stock. Reopen the form
+and check the quantities if stock changes while you are counting.
+
+**Review offline changes.** In **Products → Stock Review**, each affected batch appears once.
+If a till could not tell whether a shelf count included activity on another till, the combined
+ledger balance can temporarily differ from the shelf count or become negative. The till keeps the
+original sale and count records. Check the observed count and activity on the row, count the batch
+again, and choose **Confirm shelf count**. The same approval rule applies to the correction.
+The audit records the confirmation even if the ledger quantity was already correct. A later
+offline change that the confirmation could not account for can open the batch for review again.
+
+The ledger stays at version 1. Older tills continue to apply the same stock movements and sales.
+The Stock Review screen and the extra count details in the audit require the updated app.
 
 ### 14.2a Count with staff phones (no scanners needed)
 
@@ -1384,3 +1395,31 @@ backup), not in the middle of a real trading day.
    only with the passphrase or recovery key.
 10. **Close (30 s).** Say what is next: collecting 40 invoices and 60 pack photos with consent
     (§10), and the speed measurements (§11).
+
+### Start over on a standalone till
+
+As the owner, open **Backups → Data → Start over…**. Choose whether to keep setup or erase
+everything. Save a backup file in the dialog and keep it somewhere safe. In a browser, select the
+downloaded file to confirm it. Patient records and prescriptions may have to be kept by law.
+
+Type the pharmacy name exactly, enter your PIN, and select **Erase and start over**. Keep setup
+to retain the product catalogue, suppliers, users, settings, price lists and wholesale customers
+with zero balances. Stock, sales, shifts and other transactions are cleared. Both choices keep the
+licence and backup keys. Wait for the app to restart. If the process is interrupted, reopen
+DawaTill to continue. This action is available only on a till that does not sync.
+
+### Start over on a shared pharmacy
+
+On the first registered device still in use, sign in as owner and go to
+**Backups → Data → Start over…**. Bring the other devices online and let them sync
+first. Save the backup file, choose what to keep, and confirm with the pharmacy
+name and owner PIN. Keep the owner device online until it finishes. If it shows
+a recovery message, check its connection or close the other DawaTill windows,
+then press **Try again** on that device. Keep the backup file and the recovery
+note until the screen clears.
+
+Removed devices keep their own records. If a device has unsent changes, save
+its backup before selecting **Set up as a new device**. Scan the owner device's
+new code and check that the expected catalogue is present. Use the normal
+removal queue to free the old seats. Google Drive backup must be connected again
+from the owner device after the reset.

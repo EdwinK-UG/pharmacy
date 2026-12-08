@@ -14,6 +14,9 @@ import {
   type LicenceRemovedDevice,
   type RemovalAsk,
   type RemovalNotice,
+  type PharmacyReset,
+  type PharmacyHistoryReset,
+  verifiedHistoryReset,
   type RemovalRequest,
 } from '@dawa/licensing';
 import {
@@ -232,6 +235,7 @@ export interface CloudInit {
    * same signed revision, so all refuse the same ops.
    */
   removedBounds?: readonly LicenceRemovedDevice[];
+  historyReset?: PharmacyHistoryReset | undefined;
   /** The local ledger already holds this device's signed bound. */
   hasHistoryBound?: (device: string, seq: number, hash: string) => Promise<boolean>;
   /** Trusted erase records already committed to this till's ledger. */
@@ -369,6 +373,7 @@ interface Ready {
   bounds: Map<string, { lastSeq: number; lastHash: string }>;
   /** The bounds that stay when notices are replaced: the licence's, then `savedNotices`'. */
   licenceBounds: ReadonlyMap<string, { lastSeq: number; lastHash: string }>;
+  historyResetAt?: number;
   /** The notices that stay when notices are replaced (`savedNotices`). */
   fixedNotices: ReadonlyMap<string, RemovalNotice>;
   /**
@@ -556,9 +561,17 @@ export class CloudSyncTransport implements SyncTransport {
       throw new Error('This device is not listed in the licence');
     }
     const keys = await deriveSyncKeys(input.syncKey, input.licence.licenceId);
+    const reset = verifiedHistoryReset(input.historyReset, input.licence, keys.kid, this.now());
+    const cleared = (input.removedBounds ?? []).filter(
+      (bound) => reset && Date.parse(bound.removedAt) <= Date.parse(reset.at),
+    );
+    const gone = new Set(cleared.map((bound) => `${bound.deviceId}|${bound.pubKey}`));
+    const bounds = (input.removedBounds ?? []).filter(
+      (bound) => !gone.has(`${bound.deviceId}|${bound.pubKey}`),
+    );
     const deviceKey = deviceKeysFrom(
-      input.formerDevices ?? [],
-      input.removedBounds ?? [],
+      (input.formerDevices ?? []).filter((d) => !gone.has(`${d.deviceId}|${d.pubKey}`)),
+      bounds,
       input.licence.devices,
     );
     this.ready = {
@@ -569,7 +582,7 @@ export class CloudSyncTransport implements SyncTransport {
       signer: input.signer,
       deviceKey,
       historyBounds: new Map(
-        (input.removedBounds ?? [])
+        bounds
           .filter(
             (r) =>
               deviceKey(r.deviceId) === r.pubKey &&
@@ -582,9 +595,10 @@ export class CloudSyncTransport implements SyncTransport {
       ...(input.hasHistoryBound ? { hasHistoryBound: input.hasHistoryBound } : {}),
       ...(input.readHistoryErases ? { readHistoryErases: input.readHistoryErases } : {}),
       historyTag: await sha256Hex(
-        canonicalJson([input.licenceJson, input.licence.devices, input.removedBounds ?? []]),
+        canonicalJson([input.licenceJson, input.licence.devices, bounds, reset?.id ?? null]),
       ),
       bounds: new Map(),
+      ...(reset ? { historyResetAt: Date.parse(reset.at) } : {}),
       licenceBounds: new Map(
         (input.removedBounds ?? [])
           // A device the current licence lists with that key again was added back: unbounded.
@@ -693,7 +707,12 @@ export class CloudSyncTransport implements SyncTransport {
       }
       this.r.notices.set(key, notice);
       if (!this.r.bounds.has(key)) {
-        this.r.bounds.set(key, { lastSeq: notice.lastSeq, lastHash: notice.lastHash });
+        const bound =
+          notice.reason === 'pharmacy_started_over' ||
+          (this.r.historyResetAt !== undefined && Date.parse(notice.at) <= this.r.historyResetAt)
+            ? { lastSeq: 0, lastHash: '' }
+            : { lastSeq: notice.lastSeq, lastHash: notice.lastHash };
+        this.r.bounds.set(key, bound);
       }
       fresh.push(notice);
     }
@@ -2415,6 +2434,22 @@ export class CloudSyncTransport implements SyncTransport {
     this.ackedVerified = false;
     this.outbox = [];
     return res;
+  }
+
+  /** Commits the signed reset once, even when a retry only has the previous key. */
+  async resetPharmacy(reset: PharmacyReset): Promise<{ epoch: string }> {
+    const body = new TextEncoder().encode(JSON.stringify(reset));
+    const result = (await (await this.send('POST', SYNC_PATHS.reset, body)).json()) as {
+      epoch?: unknown;
+    } | null;
+    if (typeof result?.epoch !== 'string' || !/^[0-9a-f]{16}$/.test(result.epoch)) {
+      throw new SyncHttpError(
+        502,
+        'server',
+        'The relay did not confirm the pharmacy reset. Try again.',
+      );
+    }
+    return { epoch: result.epoch };
   }
 
   // ---------------------------------------------------------------- head beacons

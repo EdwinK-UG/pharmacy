@@ -60,7 +60,6 @@ export const SETTING_SCHEMAS = {
   'security.autoLockMinutes': z.number().int().min(1).max(240),
   'compliance.preset': z.enum(['off', 'compliance']),
   'stock.separateWholesalePool': z.boolean(),
-  'stock.adjustmentApprovalUgx': z.number().int().nonnegative().safe(),
   /**
    * Receive and the opening count may make up a batch number (`NB-<supplier>-<yyyymmdd>-<n>`) when
    * the invoice and the pack have none. On by default; the batch is flagged as automatic, and a
@@ -133,7 +132,6 @@ export interface AppSettings {
   };
   stock: {
     separateWholesalePool: boolean;
-    adjustmentApprovalUgx: number;
   };
   receiving: {
     /** Allow an automatic batch id when there is no batch number anywhere. Default on. */
@@ -171,7 +169,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     pharmacistOnDutyScope: DEFAULT_PHARMACIST_DUTY_SCOPE,
   },
   security: { autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES },
-  stock: { separateWholesalePool: false, adjustmentApprovalUgx: 50_000 },
+  stock: { separateWholesalePool: false },
   receiving: { autoBatchId: true },
   reading: { mode: 'cloud' },
   backup: {
@@ -260,9 +258,6 @@ export function applySettingValue(
       return;
     case 'stock.separateWholesalePool':
       settings.stock.separateWholesalePool = value as boolean;
-      return;
-    case 'stock.adjustmentApprovalUgx':
-      settings.stock.adjustmentApprovalUgx = value as number;
       return;
     case 'receiving.autoBatchId':
       settings.receiving.autoBatchId = value as boolean;
