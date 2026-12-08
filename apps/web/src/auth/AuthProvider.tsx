@@ -3,15 +3,23 @@ import {
   AuthService,
   buildUserCreatedPayload,
   loadSettings,
-  roleCan,
   resolveRolePermissions,
+  type CommandBus,
   type CommandContext,
   type RolePermissionTable,
   type SignInUser,
   type VerifyResult,
 } from '@dawa/core';
 import type { Permission } from '@dawa/core';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { markAuthSettled } from '../background/startup.js';
 import { getAppLedger } from '../db/client.js';
 import { LedgerOpenError } from '../db/LedgerOpenError.js';
@@ -24,6 +32,7 @@ import { isIdleTooLong } from './inactivity.js';
 import { LoginScreen } from './LoginScreen.js';
 import { RestoreCredentialsScreen } from '../backup/RestoreCredentialsScreen.js';
 import { getCurrentUser, sessionContext, setCurrentUser } from './session.js';
+import { canPresentPermission } from './presentation-access.js';
 import { hashCosts, LocalStorageAttemptStore } from './storage.js';
 
 type Phase = 'loading' | 'first_run' | 'awaiting_data' | 'restore_credentials' | 'ready' | 'error';
@@ -33,6 +42,16 @@ interface PendingApproval {
   resolve: (o: ApprovalOutcome | null) => void;
 }
 
+interface PermissionSnapshot {
+  bus: CommandBus | null;
+  version: number;
+  roleTable: RolePermissionTable;
+}
+
+const noAccessSubscription = () => () => {};
+const initialAccessVersion = () => 0;
+const stillMounted = () => true;
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>('loading');
   const [error, setError] = useState<string | null>(null);
@@ -40,8 +59,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SignInUser | null>(null);
   const [lockedUser, setLockedUser] = useState<SignInUser | null>(null);
   const [everSignedIn, setEverSignedIn] = useState(false);
-  const [roleTable, setRoleTable] = useState<RolePermissionTable>(() =>
-    resolveRolePermissions(undefined),
+  const [permissions, setPermissions] = useState<PermissionSnapshot>(() => ({
+    bus: null,
+    version: 0,
+    roleTable: resolveRolePermissions(undefined),
+  }));
+  const { bus: permissionBus, roleTable } = permissions;
+  const accessVersion = useSyncExternalStore(
+    permissionBus?.subscribeAccessChanges ?? noAccessSubscription,
+    permissionBus?.getAccessVersion ?? initialAccessVersion,
+    initialAccessVersion,
   );
   const [autoLockMinutes, setAutoLockMinutes] = useState(5);
   const [dutyMode, setDutyMode] = useState<AuthContextValue['dutyMode']>('off');
@@ -66,7 +93,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const { db, bus, deviceId } = await getAppLedger();
       const svc = new AuthService(db, new AttemptLimiter(new LocalStorageAttemptStore()));
       setService(svc);
-      setRoleTable(await svc.roleTable());
+      const version = bus.getAccessVersion();
+      setPermissions({ bus, version, roleTable: await svc.roleTable() });
       const st = await loadSettings(db);
       setAutoLockMinutes(st.security.autoLockMinutes);
       setDutyMode(st.compliance.pharmacistOnDuty);
@@ -126,22 +154,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (phase !== 'loading') markAuthSettled();
   }, [phase]);
 
-  const refresh = useCallback(async () => {
-    if (!service) return;
-    const { db } = await getAppLedger();
-    setRoleTable(await service.roleTable());
-    const st = await loadSettings(db);
-    setAutoLockMinutes(st.security.autoLockMinutes);
-    setDutyMode(st.compliance.pharmacistOnDuty);
-    setDutyScope(st.compliance.pharmacistOnDutyScope);
-    const me = userRef.current;
-    if (me) {
-      const fresh = await service.getUser(me.id);
-      // A user who was switched off, or who vanished, is signed out at once.
-      apply(fresh && fresh.active ? fresh : null);
-    }
-  }, [service, apply]);
-
   // An approval dialog left open must not survive a lock or a switch: it was opened for one person.
   const dropPendingApproval = useCallback(() => {
     setPending((prev) => {
@@ -149,6 +161,54 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return null;
     });
   }, []);
+
+  const refreshPermissions = useCallback(
+    async (bus: CommandBus, version: number, isCurrent = stillMounted) => {
+      if (!service) return;
+      const me = userRef.current;
+      const [table, fresh] = await Promise.all([
+        service.roleTable(),
+        me ? service.getUser(me.id) : null,
+      ]);
+      if (
+        !isCurrent() ||
+        userRef.current !== me ||
+        getCurrentUser() !== me ||
+        bus.getAccessVersion() !== version
+      )
+        return;
+      setPermissions({ bus, version, roleTable: table });
+      if (!me) return;
+      if (!fresh?.active) {
+        dropPendingApproval();
+        setLockedUser(null);
+      }
+      apply(fresh?.active ? fresh : null);
+    },
+    [service, apply, dropPendingApproval],
+  );
+
+  useEffect(() => {
+    if (phase !== 'ready' || !user || !permissionBus || permissions.version === accessVersion)
+      return;
+    let current = true;
+    void refreshPermissions(permissionBus, accessVersion, () => current).catch(() => {
+      // Keep private views closed until a later refresh validates the current permissions.
+    });
+    return () => {
+      current = false;
+    };
+  }, [accessVersion, permissionBus, permissions.version, phase, refreshPermissions, user]);
+
+  const refresh = useCallback(async () => {
+    if (!permissionBus) return;
+    const permissionsRead = refreshPermissions(permissionBus, permissionBus.getAccessVersion());
+    const settingsRead = getAppLedger().then(({ db }) => loadSettings(db));
+    const [, st] = await Promise.all([permissionsRead, settingsRead]);
+    setAutoLockMinutes(st.security.autoLockMinutes);
+    setDutyMode(st.compliance.pharmacistOnDuty);
+    setDutyScope(st.compliance.pharmacistOnDutyScope);
+  }, [permissionBus, refreshPermissions]);
 
   const lock = useCallback(() => {
     const me = userRef.current;
@@ -197,9 +257,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [user, autoLockMinutes, lock]);
 
+  const accessCurrent = permissionBus !== null && permissions.version === accessVersion;
   const can = useCallback(
-    (permission: Permission): boolean => (user ? roleCan(roleTable, user.role, permission) : false),
-    [user, roleTable],
+    (permission: Permission): boolean =>
+      canPresentPermission(roleTable, user?.role, permission, accessCurrent),
+    [accessCurrent, user, roleTable],
   );
 
   const requestApproval = useCallback(
