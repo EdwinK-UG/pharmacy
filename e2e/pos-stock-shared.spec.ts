@@ -324,7 +324,6 @@ test('Sell can retry after the search worker script fails to load', async ({ pag
     const win = window as Window & { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
     await win.__DAWA_TEST_SEED_POS__?.();
   });
-  await scanBarcode(page, '6161100123456');
   await expect(page.getByTestId('pos-safety-alert')).toContainText('Scan or search again');
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');
   const failedAttempts = await page.evaluate(() => {

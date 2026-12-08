@@ -266,6 +266,7 @@ export function RetailPos({
       if (!user) return;
       const generation = cartGeneration.current;
       catalogueActionPending.current = true;
+      setSafetyAlert(null);
       setStatusBanner('Updating the catalogue…');
       void (async () => {
         try {
