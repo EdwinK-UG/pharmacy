@@ -53,3 +53,14 @@ tmp/
 # Local Worker state (wrangler dev, and the real-Worker sync E2E)
 .wrangler/
 .wrangler-e2e/
+
+# Legacy system dumps and spreadsheets (NEVER commit real pharmacy data)
+*.sql
+*.sql.gz
+*.xlsx
+*.xls
+!apps/site/migrations/*.sql
+!data/reference/nda/*.xlsx
+!packages/ingest/test-fixtures/legacy/*.sql
+!packages/ingest/test-fixtures/legacy/*.xlsx
+

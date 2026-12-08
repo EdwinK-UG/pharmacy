@@ -1,0 +1,112 @@
+import { describe, expect, it } from 'vitest';
+import { normalizeLegacyExpiry, parseStockDate } from './expiry.js';
+
+describe('normalizeLegacyExpiry', () => {
+  it('parses clean ISO and slash dates as exact calendar dates', () => {
+    expect(normalizeLegacyExpiry('2027-06-30')).toEqual({
+      isoDate: '2027-06-30',
+      repaired: false,
+      note: null,
+    });
+    expect(normalizeLegacyExpiry('2027-3-5').isoDate).toBe('2027-03-05');
+    expect(normalizeLegacyExpiry('2027-03-5').isoDate).toBe('2027-03-05');
+    expect(normalizeLegacyExpiry('2027-3-15').isoDate).toBe('2027-03-15');
+    expect(normalizeLegacyExpiry('2027/12/25').isoDate).toBe('2027-12-25');
+    expect(normalizeLegacyExpiry('2027-06-30 00:00:00').isoDate).toBe('2027-06-30');
+  });
+
+  it('expands month-only formats to the LAST day of the month (including leap years)', () => {
+    expect(normalizeLegacyExpiry('2027-03')).toEqual({
+      isoDate: '2027-03-31',
+      repaired: false,
+      note: null,
+    });
+    expect(normalizeLegacyExpiry('2027-4').isoDate).toBe('2027-04-30');
+    expect(normalizeLegacyExpiry('03/2027').isoDate).toBe('2027-03-31');
+    expect(normalizeLegacyExpiry('02/2028').isoDate).toBe('2028-02-29');
+    expect(normalizeLegacyExpiry('2028-2').isoDate).toBe('2028-02-29');
+    expect(normalizeLegacyExpiry('2027-2').isoDate).toBe('2027-02-28');
+    expect(normalizeLegacyExpiry('04/27').isoDate).toBe('2027-04-30');
+  });
+
+  it('uses Uganda dd/mm/yyyy default and NEVER reads dd/mm as mm/dd', () => {
+    // 03/04/2027 MUST be 3 April 2027, NOT March 4
+    expect(normalizeLegacyExpiry('03/04/2027')).toEqual({
+      isoDate: '2027-04-03',
+      repaired: false,
+      note: null,
+    });
+    expect(normalizeLegacyExpiry('31/03/2027').isoDate).toBe('2027-03-31');
+    expect(normalizeLegacyExpiry('03/04/27').isoDate).toBe('2027-04-03');
+  });
+
+  it('converts valid Excel date serials to exact dates (does NOT move to month end)', () => {
+    // Excel serial 46560 = 2027-06-22
+    expect(normalizeLegacyExpiry(46560)).toEqual({
+      isoDate: '2027-06-22',
+      repaired: false,
+      note: null,
+    });
+    // Excel serial 46812 = 2028-02-29 (leap day)
+    expect(normalizeLegacyExpiry(46812).isoDate).toBe('2028-02-29');
+  });
+
+  it('repairs obvious legacy junk and marks repaired=true with a plain note', () => {
+    for (const [raw, expected] of [
+      ['2027-05--15', '2027-05-15'],
+      ['2027--07-20', '2027-07-20'],
+      ['2027=11-10', '2027-11-10'],
+      ['2027-10-12exp', '2027-10-12'],
+      ['2027-06-15a', '2027-06-15'],
+    ] as const) {
+      const res = normalizeLegacyExpiry(raw);
+      expect(res.isoDate, raw).toBe(expected);
+      expect(res.repaired, raw).toBe(true);
+      expect(res.note, raw).toContain(raw);
+      expect(res.note, raw).toContain(expected);
+    }
+  });
+
+  it('returns null for blank, year-only, impossible dates, out-of-range years, Excel errors, time-only, and negative serials', () => {
+    const invalids: unknown[] = [
+      '',
+      '   ',
+      null,
+      undefined,
+      '2027',
+      '0000',
+      '0000-00-00',
+      '2027-13-01',
+      '2027-02-30',
+      '2027-02-29', // not a leap year
+      '1999-12-31',
+      '2101-01-01',
+      '#VALUE!',
+      '#N/A',
+      '#REF!',
+      '#DIV/0!',
+      '12:30:00',
+      '08:15',
+      0,
+      0.5, // Excel time-only
+      -693626, // negative serial from real file
+      100, // 1900-04-09 -> before 2000
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ];
+    for (const raw of invalids) {
+      const res = normalizeLegacyExpiry(raw);
+      expect(res.isoDate, String(raw)).toBeNull();
+    }
+  });
+});
+
+describe('parseStockDate', () => {
+  it('parses dd/mm/yy text dates with 20yy century', () => {
+    expect(parseStockDate('02/12/26')).toBe('2026-12-02');
+    expect(parseStockDate('15/06/26')).toBe('2026-06-15');
+    expect(parseStockDate('31/01/2026')).toBe('2026-01-31');
+    expect(parseStockDate('2026-12-02')).toBe('2026-12-02');
+    expect(parseStockDate('#VALUE!')).toBeNull();
+  });
+});

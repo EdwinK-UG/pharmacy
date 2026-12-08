@@ -120,3 +120,4 @@ export {
   type OrientationStats,
 } from './orientation.js';
 export { rotateQuarterTurns } from './image.js';
+export * from './legacy/index.js';
