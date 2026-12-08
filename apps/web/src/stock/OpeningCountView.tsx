@@ -737,7 +737,8 @@ export function OpeningCountView({
                       autoComplete="off"
                       data-testid="oc-search"
                       aria-label="Find the item"
-                      placeholder="Scan a barcode, or type a brand or generic name"
+                      placeholder="USB scanner or product name"
+                      title="Click here to scan with a USB or Bluetooth barcode scanner in keyboard mode."
                       value={query}
                       onChange={(e) => {
                         if (cameraPackRef.current && e.target.value !== cameraPackRef.current.code)
@@ -767,7 +768,7 @@ export function OpeningCountView({
                   </div>
                   <CameraScanButton
                     iconOnlyOnPhone
-                    shortLabel="Camera"
+                    shortLabel="This camera"
                     onDetected={(text) => {
                       const code = barcodeFromScan(text);
                       const fields = packFieldsFromScan(text);
@@ -775,11 +776,7 @@ export function OpeningCountView({
                       setQuery(code);
                     }}
                   />
-                  <PhoneLinkButton
-                    testId="oc-phone-link"
-                    label="Scan with my phone"
-                    shortLabel="Phone"
-                  />
+                  <PhoneLinkButton testId="oc-phone-link" shortLabel="Other phone" />
                 </div>
                 <div className="mt-2">
                   <PackPhotoButton

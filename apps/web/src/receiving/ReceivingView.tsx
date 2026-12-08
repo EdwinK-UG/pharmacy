@@ -780,7 +780,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     scanToTick: handleScanToTick,
     readPack: photo.read,
   };
-  // The line a pack photo from the phone is for: set by "Use my phone" on that line.
+  // The line a pack photo from the phone is for: set by the phone photo button on that line.
   const phonePackRow = useRef<string | null>(null);
   const phoneInvoiceChain = useRef<Promise<void>>(Promise.resolve());
   useEffect(
@@ -1544,7 +1544,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           >
             Read invoice photo
           </button>
-          <PhoneLinkButton size="sm" testId="grn-phone-link" label="Use my phone" />
+          <PhoneLinkButton
+            size="sm"
+            testId="grn-phone-link"
+            label="Send invoice photo from phone"
+          />
           <ReadingToggle testId="grn-reading" />
           {(photoSession || cloudSession) && (
             <>
@@ -1809,14 +1813,19 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1.5">
+          <label
+            htmlFor="grn-scan-tick"
+            className="block text-xs font-medium text-slate-600 mb-1.5"
+          >
             Scan-to-Tick (GS1 / Barcode)
           </label>
           <div className="ds-scanrow flex items-stretch gap-2" data-dense="">
             <input
+              id="grn-scan-tick"
               type="text"
               data-testid="grn-scan-tick"
-              placeholder="Scan a box barcode"
+              placeholder="Scan a box with a USB scanner"
+              title="Click here to scan with a USB or Bluetooth barcode scanner in keyboard mode."
               value={scanTickInput}
               onChange={(e) =>
                 setScanTickInput(
@@ -1836,15 +1845,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             <CameraScanButton
               testId="grn-scan-camera"
               iconOnlyOnPhone
-              label="Scan with camera"
-              shortLabel="Camera"
+              shortLabel="This camera"
               onDetected={(text) => handleScanToTick(text)}
             />
-            <PhoneLinkButton
-              testId="grn-scan-phone"
-              label="Scan with my phone"
-              shortLabel="Phone"
-            />
+            <PhoneLinkButton testId="grn-scan-phone" shortLabel="Other phone" />
           </div>
         </div>
       </div>

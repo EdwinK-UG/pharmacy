@@ -198,7 +198,7 @@ export function CameraScanner({
 /** The "Scan with camera" button: opens the scanner and hands back the decoded text. */
 export function CameraScanButton({
   onDetected,
-  label = 'Scan with camera',
+  label = 'Scan with this device’s camera',
   shortLabel,
   size = 'md',
   variant = 'secondary',
@@ -226,6 +226,7 @@ export function CameraScanButton({
         data-testid={testId}
         aria-label={label}
         title={label}
+        aria-haspopup="dialog"
         {...(className ? { className } : {})}
         onClick={() => setOpen(true)}
       >
