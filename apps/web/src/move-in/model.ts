@@ -1,0 +1,858 @@
+import type {
+  MoveInFailure,
+  MoveInLotInput,
+  MoveInPlanInput,
+  MoveInProductInput,
+  MoveInSupplierInput,
+  ProductKind,
+} from '@dawa/core';
+import {
+  cleanDisplayText,
+  MAX_UNIT_PRICE_UGX,
+  normalizeLegacyExpiry,
+  normalizeNameKey,
+  type CategoryOverride,
+  type CleanedLot,
+  type CleanedMoveIn,
+  type CleanedProduct,
+  type LotBlockingIssue,
+  type MoveInColumnMap,
+  type ProductBlockingIssue,
+} from '@dawa/ingest';
+
+export const BACKUP_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour
+
+const COLUMN_MAP_STORAGE_KEY = 'dawa.moveIn.columnMaps.v1';
+const PROGRESS_NOTE_STORAGE_KEY = 'dawa.moveIn.progress.v1';
+const MAX_SAVED_COLUMN_MAPS = 20;
+
+// ---------------------------------------------------------------------------------------------
+// Access & backup gates (Section 2)
+// ---------------------------------------------------------------------------------------------
+
+export function hasRecentFileBackup(
+  lastFileBackupAt: string | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!lastFileBackupAt) return false;
+  const parsed = Date.parse(lastFileBackupAt);
+  if (!Number.isFinite(parsed)) return false;
+  const age = nowMs - parsed;
+  return age >= -60_000 && age <= BACKUP_MAX_AGE_MS;
+}
+
+export interface MoveInGateInput {
+  isOwner: boolean;
+  canManageSettings: boolean;
+  isTestBuild: boolean;
+  lastFileBackupAt: string | null | undefined;
+  backedUpNow: boolean;
+  nowMs?: number;
+}
+
+export function canProceedPastBackupGate(input: MoveInGateInput): boolean {
+  if (!input.isOwner || !input.canManageSettings) return false;
+  if (input.isTestBuild) return true;
+  return input.backedUpNow || hasRecentFileBackup(input.lastFileBackupAt, input.nowMs);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Local column-mapping memory (header signature -> column indices only; zero file data)
+// ---------------------------------------------------------------------------------------------
+
+export function headerSignature(headers: readonly string[]): string {
+  return headers.map((h) => h.trim().toLowerCase().replace(/\s+/g, ' ')).join('|');
+}
+
+interface StoredColumnMapEntry {
+  sig: string;
+  map: MoveInColumnMap;
+  savedAt: string;
+}
+
+export function loadSavedColumnMapping(
+  headers: readonly string[],
+  storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined'
+    ? window.localStorage
+    : null,
+): MoveInColumnMap | null {
+  if (!storage || headers.length === 0) return null;
+  try {
+    const raw = storage.getItem(COLUMN_MAP_STORAGE_KEY);
+    if (!raw) return null;
+    const entries = JSON.parse(raw) as StoredColumnMapEntry[];
+    if (!Array.isArray(entries)) return null;
+    const sig = headerSignature(headers);
+    const hit = entries.find((e) => e && e.sig === sig);
+    return hit ? hit.map : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveColumnMapping(
+  headers: readonly string[],
+  map: MoveInColumnMap,
+  storage: Pick<Storage, 'getItem' | 'setItem'> | null = typeof window !== 'undefined'
+    ? window.localStorage
+    : null,
+): void {
+  if (!storage || headers.length === 0) return;
+  try {
+    const sig = headerSignature(headers);
+    let entries: StoredColumnMapEntry[] = [];
+    const raw = storage.getItem(COLUMN_MAP_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as StoredColumnMapEntry[];
+      if (Array.isArray(parsed)) entries = parsed.filter((e) => e && e.sig !== sig);
+    }
+    entries.unshift({ sig, map, savedAt: new Date().toISOString() });
+    if (entries.length > MAX_SAVED_COLUMN_MAPS) entries = entries.slice(0, MAX_SAVED_COLUMN_MAPS);
+    storage.setItem(COLUMN_MAP_STORAGE_KEY, JSON.stringify(entries));
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Crash-safe progress note (hash + counts only, never file content)
+// ---------------------------------------------------------------------------------------------
+
+export interface MoveInProgressNote {
+  fileSha256: string;
+  fileName: string;
+  completedCommands: number;
+  totalCommands: number;
+  updatedAt: string;
+}
+
+export function loadMoveInProgressNote(
+  storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined'
+    ? window.localStorage
+    : null,
+): MoveInProgressNote | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(PROGRESS_NOTE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as MoveInProgressNote;
+    if (!parsed || typeof parsed.fileSha256 !== 'string') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveMoveInProgressNote(
+  note: MoveInProgressNote,
+  storage: Pick<Storage, 'setItem'> | null = typeof window !== 'undefined'
+    ? window.localStorage
+    : null,
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(PROGRESS_NOTE_STORAGE_KEY, JSON.stringify(note));
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+export function clearMoveInProgressNote(
+  storage: Pick<Storage, 'removeItem'> | null = typeof window !== 'undefined'
+    ? window.localStorage
+    : null,
+): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(PROGRESS_NOTE_STORAGE_KEY);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review state & inline edits
+// ---------------------------------------------------------------------------------------------
+
+export interface ProductRowEdit {
+  brandName?: string;
+  sellPriceUgx?: number | null;
+  barcode?: string | null;
+  updatePriceFromFile?: boolean;
+  acknowledgedDuplicate?: boolean;
+}
+
+export interface LotRowEdit {
+  productId?: string | null;
+  expiryDate?: string | null;
+  quantity?: number | null;
+  overrideAlreadyHasStock?: boolean;
+}
+
+export interface MoveInReviewState {
+  selectedProducts: Record<string, boolean>;
+  selectedLots: Record<string, boolean>;
+  selectedSuppliers: Record<string, boolean>;
+  includeInactive: boolean;
+  categoryOverrides: Record<string, CategoryOverride>;
+  productEdits: Record<string, ProductRowEdit>;
+  lotEdits: Record<string, LotRowEdit>;
+  guardRefusals: Record<string, string>;
+  wholesalePriceListMode: 'new' | 'existing';
+  selectedWholesalePriceListId: string | null;
+}
+
+export function createInitialReviewState(
+  cleaned: CleanedMoveIn,
+  existingWholesalePriceListId: string | null = null,
+): MoveInReviewState {
+  const selectedProducts: Record<string, boolean> = {};
+  for (const p of cleaned.products) {
+    selectedProducts[p.productId] = p.defaultSelected;
+  }
+  const selectedLots: Record<string, boolean> = {};
+  for (const l of cleaned.lots) {
+    selectedLots[l.lotKey] = l.defaultSelected;
+  }
+  const selectedSuppliers: Record<string, boolean> = {};
+  for (const s of cleaned.suppliers) {
+    selectedSuppliers[s.supplierId] = s.defaultSelected;
+  }
+  return {
+    selectedProducts,
+    selectedLots,
+    selectedSuppliers,
+    includeInactive: false,
+    categoryOverrides: {},
+    productEdits: {},
+    lotEdits: {},
+    guardRefusals: {},
+    wholesalePriceListMode: existingWholesalePriceListId ? 'existing' : 'new',
+    selectedWholesalePriceListId: existingWholesalePriceListId,
+  };
+}
+
+/**
+ * Preserves user ticks and inline edits when `cleanMoveInBundle` is re-run after changing category
+ * overrides.
+ */
+export function mergeReviewStateAfterReclean(
+  prev: MoveInReviewState,
+  cleaned: CleanedMoveIn,
+): MoveInReviewState {
+  const selectedProducts: Record<string, boolean> = {};
+  for (const p of cleaned.products) {
+    selectedProducts[p.productId] = prev.selectedProducts[p.productId] ?? p.defaultSelected;
+  }
+  const selectedLots: Record<string, boolean> = {};
+  for (const l of cleaned.lots) {
+    selectedLots[l.lotKey] = prev.selectedLots[l.lotKey] ?? l.defaultSelected;
+  }
+  const selectedSuppliers: Record<string, boolean> = {};
+  for (const s of cleaned.suppliers) {
+    selectedSuppliers[s.supplierId] = prev.selectedSuppliers[s.supplierId] ?? s.defaultSelected;
+  }
+  return {
+    ...prev,
+    selectedProducts,
+    selectedLots,
+    selectedSuppliers,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Live issue evaluation & Needs-attention grouping
+// ---------------------------------------------------------------------------------------------
+
+export type NeedsAttentionGroupKey =
+  | 'no_selling_price'
+  | 'unlinked_stock'
+  | 'no_expiry_medicine'
+  | 'category_not_chosen'
+  | 'same_name_different_price'
+  | 'ambiguous_existing_match'
+  | 'barcode_conflict'
+  | 'fractional_quantity'
+  | 'guard_refused';
+
+export interface NeedsAttentionGroup {
+  key: NeedsAttentionGroupKey;
+  label: string;
+  target: 'product' | 'lot' | 'mixed';
+  productIds: string[];
+  lotKeys: string[];
+  count: number;
+}
+
+export const NEEDS_ATTENTION_LABELS: Record<NeedsAttentionGroupKey, string> = {
+  no_selling_price: 'No selling price',
+  unlinked_stock: 'Stock not linked to a product',
+  no_expiry_medicine: 'No expiry (medicine)',
+  category_not_chosen: 'Category not chosen',
+  same_name_different_price: 'Same name, different price',
+  ambiguous_existing_match: 'Matches existing product — check',
+  barcode_conflict: 'Duplicate barcode',
+  fractional_quantity: 'Quantity is not a whole number',
+  guard_refused: 'Refused during check run',
+};
+
+export function effectiveProductBrandName(p: CleanedProduct, state: MoveInReviewState): string {
+  const edit = state.productEdits[p.productId];
+  if (edit?.brandName !== undefined) {
+    const cleaned = cleanDisplayText(edit.brandName);
+    if (cleaned) return cleaned;
+  }
+  if (
+    p.blockingIssues.includes('same_name_different_price') &&
+    p.suggestedName &&
+    edit?.acknowledgedDuplicate
+  ) {
+    return p.suggestedName;
+  }
+  return p.brandName;
+}
+
+export function effectiveProductSellPrice(
+  p: CleanedProduct,
+  state: MoveInReviewState,
+): number | null {
+  const edit = state.productEdits[p.productId];
+  if (edit && edit.sellPriceUgx !== undefined) return edit.sellPriceUgx;
+  return p.sellPriceUgx;
+}
+
+export function effectiveProductBarcode(
+  p: CleanedProduct,
+  state: MoveInReviewState,
+): string | null {
+  const edit = state.productEdits[p.productId];
+  if (edit && edit.barcode !== undefined) {
+    const trimmed = edit.barcode ? edit.barcode.trim() : '';
+    return trimmed || null;
+  }
+  return p.barcode;
+}
+
+export function effectiveProductKind(
+  p: CleanedProduct,
+  state: MoveInReviewState,
+): ProductKind | null {
+  const catKey = cleanDisplayText(p.rawCategory).toLowerCase();
+  const override = state.categoryOverrides[catKey];
+  if (override) return override.kind;
+  return p.kind;
+}
+
+export function effectiveLotProductId(l: CleanedLot, state: MoveInReviewState): string | null {
+  const edit = state.lotEdits[l.lotKey];
+  if (edit && edit.productId !== undefined) return edit.productId;
+  return l.productId;
+}
+
+export function effectiveLotExpiry(l: CleanedLot, state: MoveInReviewState): string | null {
+  const edit = state.lotEdits[l.lotKey];
+  if (edit && edit.expiryDate !== undefined) return edit.expiryDate;
+  return l.expiryDate;
+}
+
+export function effectiveLotQuantity(l: CleanedLot, state: MoveInReviewState): number | null {
+  const edit = state.lotEdits[l.lotKey];
+  if (edit && edit.quantity !== undefined) return edit.quantity;
+  return l.fractionalQuantity ? null : l.quantity;
+}
+
+function isValidIsoExpiry(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false;
+  const res = normalizeLegacyExpiry(trimmed);
+  return res.isoDate === trimmed;
+}
+
+export interface EvaluatedReview {
+  productIssues: Map<string, NeedsAttentionGroupKey[]>;
+  lotIssues: Map<string, NeedsAttentionGroupKey[]>;
+  groups: NeedsAttentionGroup[];
+  /** Products that are ticked and will be created or updated. */
+  productsToBring: number;
+  /** Products that are ticked, already in DawaTill, and unchanged (no price update). */
+  productsAlreadyInDawaTillUnchanged: number;
+  /** Products that are unticked. */
+  productsLeftOut: number;
+  /** Products in the inactive group that are currently unticked. */
+  inactiveProductsLeftOut: number;
+  /** Ticked products with >= 1 unresolved blocking issue. */
+  productsNeedingAttention: number;
+  /** Ticked lots whose target product is active (ticked or already in DawaTill). */
+  lotsToBring: number;
+  /** Ticked lots with >= 1 unresolved blocking issue. */
+  lotsNeedingAttention: number;
+  /** Ticked suppliers that are new (not already in DawaTill). */
+  suppliersToBring: number;
+  /** Total cost value (whole UGX) of `lotsToBring`. */
+  totalStockValueUgx: number;
+  /** Total cost value (before rounding) of `lotsToBring`. */
+  totalStockValueExactUgx: number;
+  /** True ONLY while a ticked product or ticked lot still has a blocking issue. */
+  isBlocked: boolean;
+}
+
+export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState): EvaluatedReview {
+  const productById = new Map<string, CleanedProduct>();
+  for (const p of cleaned.products) productById.set(p.productId, p);
+
+  // Build effective barcode counts across ticked products to detect live conflicts.
+  const barcodeCounts = new Map<string, number>();
+  for (const p of cleaned.products) {
+    if (!state.selectedProducts[p.productId]) continue;
+    const bc = effectiveProductBarcode(p, state);
+    if (!bc) continue;
+    const key = bc.toLowerCase();
+    barcodeCounts.set(key, (barcodeCounts.get(key) ?? 0) + 1);
+  }
+
+  // Build effective normalised name -> distinct prices across ticked products.
+  const namePrices = new Map<string, Set<number>>();
+  for (const p of cleaned.products) {
+    if (!state.selectedProducts[p.productId]) continue;
+    const key = `${normalizeNameKey(effectiveProductBrandName(p, state))}|${normalizeNameKey(p.strength ?? '')}`;
+    const price = effectiveProductSellPrice(p, state);
+    if (price !== null && price > 0) {
+      let set = namePrices.get(key);
+      if (!set) {
+        set = new Set();
+        namePrices.set(key, set);
+      }
+      set.add(price);
+    }
+  }
+
+  const productIssues = new Map<string, NeedsAttentionGroupKey[]>();
+  const lotIssues = new Map<string, NeedsAttentionGroupKey[]>();
+  const groupBuckets = new Map<
+    NeedsAttentionGroupKey,
+    { productIds: string[]; lotKeys: string[] }
+  >();
+
+  const addProductIssue = (pid: string, issue: NeedsAttentionGroupKey) => {
+    let list = productIssues.get(pid);
+    if (!list) {
+      list = [];
+      productIssues.set(pid, list);
+    }
+    if (!list.includes(issue)) list.push(issue);
+    let bucket = groupBuckets.get(issue);
+    if (!bucket) {
+      bucket = { productIds: [], lotKeys: [] };
+      groupBuckets.set(issue, bucket);
+    }
+    if (!bucket.productIds.includes(pid)) bucket.productIds.push(pid);
+  };
+
+  const addLotIssue = (lotKey: string, issue: NeedsAttentionGroupKey) => {
+    let list = lotIssues.get(lotKey);
+    if (!list) {
+      list = [];
+      lotIssues.set(lotKey, list);
+    }
+    if (!list.includes(issue)) list.push(issue);
+    let bucket = groupBuckets.get(issue);
+    if (!bucket) {
+      bucket = { productIds: [], lotKeys: [] };
+      groupBuckets.set(issue, bucket);
+    }
+    if (!bucket.lotKeys.includes(lotKey)) bucket.lotKeys.push(lotKey);
+  };
+
+  let productsToBring = 0;
+  let productsAlreadyInDawaTillUnchanged = 0;
+  let productsLeftOut = 0;
+  let inactiveProductsLeftOut = 0;
+  let productsNeedingAttention = 0;
+
+  for (const p of cleaned.products) {
+    const selected = Boolean(state.selectedProducts[p.productId]);
+    if (!selected) {
+      productsLeftOut++;
+      if (p.inactiveGroup !== null) inactiveProductsLeftOut++;
+      continue;
+    }
+
+    const edit = state.productEdits[p.productId];
+    const price = effectiveProductSellPrice(p, state);
+    const kind = effectiveProductKind(p, state);
+    const bc = effectiveProductBarcode(p, state);
+    const nameKey = `${normalizeNameKey(effectiveProductBrandName(p, state))}|${normalizeNameKey(p.strength ?? '')}`;
+
+    // Existing product with no price update does not need a sell price or category choice unless modified.
+    const willWriteProduct = !p.alreadyInDawaTill || Boolean(edit?.updatePriceFromFile);
+    if (willWriteProduct) {
+      productsToBring++;
+    } else {
+      productsAlreadyInDawaTillUnchanged++;
+    }
+
+    if (willWriteProduct) {
+      if (price === null || !Number.isInteger(price) || price <= 0 || price > MAX_UNIT_PRICE_UGX) {
+        addProductIssue(p.productId, 'no_selling_price');
+      }
+      if (!p.alreadyInDawaTill && kind === null) {
+        addProductIssue(p.productId, 'category_not_chosen');
+      }
+    }
+
+    if (
+      p.blockingIssues.includes('same_name_different_price') &&
+      !edit?.acknowledgedDuplicate &&
+      (namePrices.get(nameKey)?.size ?? 0) > 1
+    ) {
+      addProductIssue(p.productId, 'same_name_different_price');
+    }
+
+    if (p.blockingIssues.includes('ambiguous_existing_match') && !edit?.acknowledgedDuplicate) {
+      addProductIssue(p.productId, 'ambiguous_existing_match');
+    }
+
+    if (bc !== null) {
+      const bcCount = barcodeCounts.get(bc.toLowerCase()) ?? 0;
+      const unchangedConflictingOriginal =
+        p.blockingIssues.includes('barcode_conflict') && edit?.barcode === undefined;
+      if (bcCount > 1 || unchangedConflictingOriginal) {
+        addProductIssue(p.productId, 'barcode_conflict');
+      }
+    }
+
+    if (state.guardRefusals[p.productId]) {
+      addProductIssue(p.productId, 'guard_refused');
+    }
+
+    if ((productIssues.get(p.productId)?.length ?? 0) > 0) {
+      productsNeedingAttention++;
+    }
+  }
+
+  let lotsToBring = 0;
+  let lotsNeedingAttention = 0;
+  let totalStockValueUgx = 0;
+  let totalStockValueExactUgx = 0;
+
+  for (const l of cleaned.lots) {
+    const selected = Boolean(state.selectedLots[l.lotKey]);
+    if (!selected) continue;
+
+    const pid = effectiveLotProductId(l, state);
+    if (!pid) {
+      addLotIssue(l.lotKey, 'unlinked_stock');
+      lotsNeedingAttention++;
+      continue;
+    }
+
+    const prod = productById.get(pid);
+    // If the lot's product was unticked (and does not already exist in DawaTill), skip the lot
+    // so review counts match what will be written.
+    if (prod && !state.selectedProducts[prod.productId] && !prod.alreadyInDawaTill) {
+      continue;
+    }
+
+    const edit = state.lotEdits[l.lotKey];
+    if (l.alreadyHasStock && !edit?.overrideAlreadyHasStock) {
+      continue;
+    }
+
+    const qty = effectiveLotQuantity(l, state);
+    if (qty === null || !Number.isInteger(qty) || qty <= 0) {
+      addLotIssue(l.lotKey, 'fractional_quantity');
+    }
+
+    const prodKind = prod ? effectiveProductKind(prod, state) : l.productKind;
+    const expiry = effectiveLotExpiry(l, state);
+    if ((prodKind === 'medicine' || prodKind === null) && !isValidIsoExpiry(expiry)) {
+      addLotIssue(l.lotKey, 'no_expiry_medicine');
+    }
+
+    if (state.guardRefusals[l.lotKey]) {
+      addLotIssue(l.lotKey, 'guard_refused');
+    }
+
+    lotsToBring++;
+    const safeQty = qty !== null && qty > 0 ? qty : l.quantity;
+    totalStockValueUgx += safeQty * l.costPerBaseUnitUgx;
+    totalStockValueExactUgx += l.costRawTotalExact;
+
+    if ((lotIssues.get(l.lotKey)?.length ?? 0) > 0) {
+      lotsNeedingAttention++;
+    }
+  }
+
+  let suppliersToBring = 0;
+  for (const s of cleaned.suppliers) {
+    if (state.selectedSuppliers[s.supplierId] && !s.alreadyInDawaTill) {
+      suppliersToBring++;
+    }
+  }
+
+  const groupOrder: NeedsAttentionGroupKey[] = [
+    'guard_refused',
+    'category_not_chosen',
+    'no_selling_price',
+    'no_expiry_medicine',
+    'unlinked_stock',
+    'same_name_different_price',
+    'ambiguous_existing_match',
+    'barcode_conflict',
+    'fractional_quantity',
+  ];
+
+  const groups: NeedsAttentionGroup[] = [];
+  for (const key of groupOrder) {
+    const b = groupBuckets.get(key);
+    if (!b) continue;
+    const count = b.productIds.length + b.lotKeys.length;
+    if (count === 0) continue;
+    const target: 'product' | 'lot' | 'mixed' =
+      b.productIds.length > 0 && b.lotKeys.length > 0
+        ? 'mixed'
+        : b.productIds.length > 0
+          ? 'product'
+          : 'lot';
+    groups.push({
+      key,
+      label: NEEDS_ATTENTION_LABELS[key],
+      target,
+      productIds: b.productIds,
+      lotKeys: b.lotKeys,
+      count,
+    });
+  }
+
+  return {
+    productIssues,
+    lotIssues,
+    groups,
+    productsToBring,
+    productsAlreadyInDawaTillUnchanged,
+    productsLeftOut,
+    inactiveProductsLeftOut,
+    productsNeedingAttention,
+    lotsToBring,
+    lotsNeedingAttention,
+    suppliersToBring,
+    totalStockValueUgx,
+    totalStockValueExactUgx: Math.round(totalStockValueExactUgx),
+    isBlocked: productsNeedingAttention > 0 || lotsNeedingAttention > 0,
+  };
+}
+
+/** Unticks every product and/or lot in the given Needs-attention group. */
+export function untickNeedsAttentionGroup(
+  cleaned: CleanedMoveIn,
+  state: MoveInReviewState,
+  groupKey: NeedsAttentionGroupKey,
+): MoveInReviewState {
+  const evaluated = evaluateReview(cleaned, state);
+  const group = evaluated.groups.find((g) => g.key === groupKey);
+  if (!group) return state;
+
+  const selectedProducts = { ...state.selectedProducts };
+  const selectedLots = { ...state.selectedLots };
+  for (const pid of group.productIds) selectedProducts[pid] = false;
+  for (const lk of group.lotKeys) selectedLots[lk] = false;
+
+  return {
+    ...state,
+    selectedProducts,
+    selectedLots,
+  };
+}
+
+/** Toggles all inactive products ("Bring these too" switch, Section 5.1). */
+export function setIncludeInactiveProducts(
+  cleaned: CleanedMoveIn,
+  state: MoveInReviewState,
+  include: boolean,
+): MoveInReviewState {
+  const selectedProducts = { ...state.selectedProducts };
+  for (const p of cleaned.products) {
+    if (p.inactiveGroup !== null) {
+      selectedProducts[p.productId] = include;
+    }
+  }
+  return {
+    ...state,
+    includeInactive: include,
+    selectedProducts,
+  };
+}
+
+/** Records guard refusals from a dry run onto the review state so they appear in Needs attention. */
+export function applyGuardRefusals(
+  state: MoveInReviewState,
+  failures: readonly MoveInFailure[],
+): MoveInReviewState {
+  const guardRefusals: Record<string, string> = {};
+  for (const f of failures) {
+    guardRefusals[f.refKey] = f.message;
+  }
+  return {
+    ...state,
+    guardRefusals,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Convert reviewed state -> MoveInPlanInput (counts MUST match evaluateReview 1-to-1)
+// ---------------------------------------------------------------------------------------------
+
+export function buildMoveInPlanInput(
+  cleaned: CleanedMoveIn,
+  state: MoveInReviewState,
+  asOfIso: string,
+): MoveInPlanInput {
+  const productById = new Map<string, CleanedProduct>();
+  for (const p of cleaned.products) productById.set(p.productId, p);
+
+  const products: MoveInProductInput[] = [];
+  for (const p of cleaned.products) {
+    if (!state.selectedProducts[p.productId]) continue;
+    const edit = state.productEdits[p.productId];
+    const price = effectiveProductSellPrice(p, state);
+    const kind = effectiveProductKind(p, state) ?? 'other';
+    const catKey = cleanDisplayText(p.rawCategory).toLowerCase();
+    const override = state.categoryOverrides[catKey];
+    const dosageForm = override ? (override.dosageForm ?? null) : p.dosageForm;
+
+    products.push({
+      productId: p.productId,
+      brandName: effectiveProductBrandName(p, state),
+      genericName: p.genericName,
+      matchedGenericId: p.matchedGenericId,
+      newGenericId: p.newGenericId,
+      strength: p.strength,
+      kind,
+      dosageForm,
+      sellingUnit: p.sellingUnit,
+      sellPriceUgx: price ?? 0,
+      wholesalePriceUgx: p.wholesalePriceUgx,
+      barcode: effectiveProductBarcode(p, state),
+      shelf: p.shelf,
+      alreadyInDawaTill: p.alreadyInDawaTill,
+      existingProductId: p.existingProductId,
+      updatePriceFromFile: Boolean(edit?.updatePriceFromFile),
+    });
+  }
+
+  const lots: MoveInLotInput[] = [];
+  for (const l of cleaned.lots) {
+    if (!state.selectedLots[l.lotKey]) continue;
+    const pid = effectiveLotProductId(l, state);
+    if (!pid) continue;
+    const prod = productById.get(pid);
+    if (prod && !state.selectedProducts[prod.productId] && !prod.alreadyInDawaTill) continue;
+
+    const edit = state.lotEdits[l.lotKey];
+    if (l.alreadyHasStock && !edit?.overrideAlreadyHasStock) continue;
+
+    const qty = effectiveLotQuantity(l, state);
+    if (qty === null || !Number.isInteger(qty) || qty <= 0) continue;
+
+    const targetProductId =
+      prod?.alreadyInDawaTill && prod.existingProductId ? prod.existingProductId : pid;
+
+    lots.push({
+      lotKey: l.lotKey,
+      productId: targetProductId,
+      batchNo: l.batchNo,
+      expiryDate: effectiveLotExpiry(l, state),
+      quantity: qty,
+      costPerBaseUnitUgx: l.costPerBaseUnitUgx,
+      shelf: l.shelf ?? prod?.shelf ?? null,
+      overrideAlreadyHasStock: Boolean(edit?.overrideAlreadyHasStock),
+    });
+  }
+
+  const suppliers: MoveInSupplierInput[] = [];
+  for (const s of cleaned.suppliers) {
+    if (!state.selectedSuppliers[s.supplierId]) continue;
+    suppliers.push({
+      supplierId: s.supplierId,
+      name: s.name,
+      phone: s.phone,
+      email: s.email,
+      address: s.address,
+      contactPerson: s.contactPerson,
+      tin: s.tin,
+      alreadyInDawaTill: s.alreadyInDawaTill,
+    });
+  }
+
+  return {
+    fileSha256: cleaned.source.fileSha256,
+    asOf: asOfIso,
+    products,
+    lots,
+    suppliers,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Soft-note wording helpers (plain, short English)
+// ---------------------------------------------------------------------------------------------
+
+export function describeProductSoftNote(note: string): string {
+  switch (note) {
+    case 'check_selling_unit':
+      return 'Check the selling unit';
+    case 'wholesale_higher_than_retail':
+      return 'Wholesale price is higher than retail';
+    case 'prices_differ_used_newest':
+      return 'Prices differed between batches — used the newest';
+    case 'merged_duplicates':
+      return 'Merged duplicates';
+    case 'already_in_dawatill':
+      return 'Already in DawaTill';
+    default:
+      return note;
+  }
+}
+
+export function describeLotSoftNote(note: string): string {
+  switch (note) {
+    case 'expiry_repaired':
+      return 'Expiry written oddly — repaired';
+    case 'expired_already':
+      return 'Already expired';
+    case 'qty_stocked_lt_available':
+      return 'Stocked qty was smaller than available';
+    case 'excel_error_cell':
+      return 'Spreadsheet had an error cell';
+    case 'already_has_stock':
+      return 'Already has stock in DawaTill — skipped';
+    default:
+      return note;
+  }
+}
+
+export function describeProductIssue(issue: ProductBlockingIssue | NeedsAttentionGroupKey): string {
+  return NEEDS_ATTENTION_LABELS[issue as NeedsAttentionGroupKey] ?? issue;
+}
+
+export function describeLotIssue(issue: LotBlockingIssue | NeedsAttentionGroupKey): string {
+  return NEEDS_ATTENTION_LABELS[issue as NeedsAttentionGroupKey] ?? issue;
+}
+
+/** Formats an ISO UTC timestamp for `<input type="datetime-local">` in the browser's local time. */
+export function isoToLocalDateTimeInput(isoUtc: string | null | undefined): string {
+  if (!isoUtc) return '';
+  const d = new Date(isoUtc);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${String(d.getFullYear())}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Parses `<input type="datetime-local">` value back into an ISO-8601 UTC string. */
+export function localDateTimeInputToIso(localValue: string): string | null {
+  if (!localValue.trim()) return null;
+  const d = new Date(localValue);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString();
+}

@@ -1,11 +1,18 @@
 import { pendingJoin, vetPendingJoin } from '../sync/sync-key.js';
 import {
+  checkMoveInDryRun,
   CommandBus,
   countOwedErasures,
   finishPendingErasures,
   sweepOrphanPrescriptionImages,
   rebuildProjections,
   seedBaseCatalogue,
+  type CommandContext,
+  type MoveInDecisions,
+  type MoveInPlan,
+  type MoveInPlanInput,
+  type MoveInRunOptions,
+  type MoveInRunResult,
   type StartOverSnapshot,
 } from '@dawa/core';
 import {
@@ -59,6 +66,51 @@ export async function checkStartOverInMemory(
       rebuild: async (db) => void (await rebuildProjections(db)),
     });
     await bus.checkStartOverSeed(scratch, snapshot, audit);
+  } finally {
+    await scratch.destroy();
+  }
+}
+
+/**
+ * Runs a full Move-In dry run against an isolated in-memory SQLite copy of the current ledger.
+ * Writes nothing to the real database; surfaces any guard refusal before the real import starts.
+ */
+export async function checkMoveInInMemory(
+  input: MoveInPlanInput,
+  decisions: MoveInDecisions,
+  ctx: CommandContext,
+  options: MoveInRunOptions = {},
+): Promise<{ ok: boolean; plan: MoveInPlan; result: MoveInRunResult }> {
+  const live = await getAppLedger();
+  const worker = new Worker(new URL('../spikes/sqlite.worker.ts', import.meta.url), {
+    type: 'module',
+  });
+  const executor = new SqliteWasmWorkerExecutor(worker);
+  try {
+    await executor.open(':memory:');
+  } catch (err) {
+    worker.terminate();
+    throw err;
+  }
+  const scratch = createDawaDb<LedgerDatabase>(executor);
+  try {
+    await runLedgerMigrations(scratch, {
+      rebuild: async (db) => void (await rebuildProjections(db)),
+    });
+    const existingOps = await live.db.selectFrom('ops').selectAll().orderBy('seq', 'asc').execute();
+    const copyChunk = 500;
+    for (let i = 0; i < existingOps.length; i += copyChunk) {
+      const slice = existingOps.slice(i, i + copyChunk);
+      await scratch.insertInto('ops').values(slice).execute();
+    }
+    await rebuildProjections(scratch);
+    const scratchBus = await CommandBus.open(scratch, live.deviceId, {
+      trustedPublicKeys: live.trustedKeys,
+      devicePublicKey: getDevicePublicKey(),
+      requiredEulaVersion: EULA_VERSION,
+      allowTestLicence: __DAWA_TEST_MODE__,
+    });
+    return await checkMoveInDryRun(input, decisions, scratch, scratchBus, ctx, options);
   } finally {
     await scratch.destroy();
   }
