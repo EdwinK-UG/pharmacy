@@ -18,11 +18,13 @@ function dayLabel({ fromDay, toDay }: DayRange): string {
   return fromDay === toDay ? formatDay(fromDay) : `${formatDay(fromDay)} – ${formatDay(toDay)}`;
 }
 
+type ChartParams = Pick<ReportParams, 'fromDay' | 'toDay' | 'channel' | 'day' | 'horizonMonths'>;
+
 /** The same filtered projections as the tables, with bounded, chart-only data. */
 export async function runReportChart(
   db: ReportDb,
   metric: ChartMetric,
-  p: ReportParams,
+  p: ChartParams,
   actorUserId: string | null,
   nowMs = Date.now(),
 ): Promise<ReportChart> {
