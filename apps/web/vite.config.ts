@@ -258,6 +258,17 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ['@sqlite.org/sqlite-wasm'],
   },
+  build: {
+    rollupOptions: {
+      output: {
+        chunkFileNames: (chunk) =>
+          chunk.name === 'dist' &&
+          chunk.moduleIds.some((id) => id.includes('/@techstark/opencv-js/'))
+            ? 'assets/ocr-opencv-[hash].js'
+            : 'assets/[name]-[hash].js',
+      },
+    },
+  },
   worker: {
     format: 'es',
     plugins: () => [rewriteExternalOcrUrlsPlugin()],
@@ -299,13 +310,14 @@ export default defineConfig({
         skipWaiting: false,
         globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,webmanifest,wasm}'],
         // Keep initial POS app-shell precache lean; lazy OCR models & ORT WASM are served from
-        // our own local origin on demand (and bundled locally in Tauri).
+        // our own local origin on demand (and bundled locally in Tauri). Exclude OpenCV by its
+        // dedicated filename since other packages emit dist-* chunks needed by the offline shell.
         globIgnores: [
           '**/assets/SpikeHarness*.js',
           '**/assets/*spike-harness*.js',
           '**/assets/ocr-runner*.js',
           '**/assets/ocr-extractor*.js',
-          '**/assets/dist-*.js',
+          '**/assets/ocr-opencv-*.js',
           '**/assets/worker-entry-*.js',
           '**/assets/ort*.js',
           '**/assets/ort*.wasm',
@@ -321,7 +333,7 @@ export default defineConfig({
               url.pathname.startsWith('/ort/') ||
               url.pathname.includes('/assets/ort') ||
               url.pathname.includes('ocr-extractor') ||
-              url.pathname.includes('/assets/dist-') ||
+              url.pathname.includes('/assets/ocr-opencv-') ||
               url.pathname.includes('worker-entry-'),
             handler: 'CacheFirst',
             options: {

@@ -7,9 +7,11 @@ import {
   OWNER,
   PHARMACIST,
   seedUsers,
+  signInOwner,
   switchTo,
   waitForSearchReady,
 } from './auth-helpers.js';
+import { goTo } from './nav-helpers.js';
 
 async function seedAndSell(page: Page): Promise<void> {
   await page.evaluate(async () => {
@@ -76,6 +78,107 @@ test('dashboard shows local sales and saves card choices per user', async ({ pag
   await expect(dashboard.getByRole('region', { name: 'Last backup' })).toHaveCount(0);
   await dashboard.getByText('Choose cards', { exact: true }).click();
   await expect(dashboard.getByRole('checkbox', { name: 'Last backup' })).toHaveCount(0);
+});
+
+test('pins Reports charts offline with saved filters and current Reports access', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(90_000);
+  await openApp(page);
+  await seedAndSell(page);
+  await seedUsers(page);
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker?.controller));
+  await context.setOffline(true);
+
+  const dashboard = page.getByTestId('dashboard-view');
+  const pins = dashboard.getByTestId('dashboard-pinned-charts');
+  await page.getByTestId('nav-dashboard').click();
+  await dashboard.getByText('Choose cards', { exact: true }).click();
+  await dashboard.getByRole('checkbox', { name: 'Net sales' }).uncheck();
+  await expect(pins).toHaveCount(0);
+
+  const showSalesChart = async () => {
+    await page.getByTestId('nav-reports').click();
+    await page.getByTestId('rpt-pick-sales').click();
+    await page.getByRole('button', { name: 'Chart', exact: true }).click();
+  };
+  const pin = page.getByRole('button', { name: 'Pin to Dashboard' });
+  await showSalesChart();
+  await page.getByRole('button', { name: 'Last 7 days' }).click();
+  await page.getByTestId('rpt-channel').selectOption('retail');
+  await page.getByRole('combobox', { name: 'Metric' }).selectOption('completed-transactions');
+  await page.getByRole('combobox', { name: 'Chart type' }).selectOption('columns');
+  await pin.click();
+  await expect(page.getByRole('status').filter({ hasText: 'Sales trend pinned' })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Metric' }).selectOption('top-products');
+  await expect(pin).toHaveCount(0);
+
+  await page.getByTestId('rpt-pick-expiry-risk').click();
+  await page.getByRole('button', { name: 'Chart', exact: true }).click();
+  const expiryDay = page.getByTestId('rpt-day');
+  const asOf = new Date(await expiryDay.inputValue());
+  asOf.setUTCDate(asOf.getUTCDate() + 3);
+  await expiryDay.fill(asOf.toISOString().slice(0, 10));
+  await page.getByTestId('rpt-horizon').selectOption('6');
+  const expiryResult = page.getByTestId('rpt-chart');
+  await expect(expiryResult).toContainText('Projected as at');
+  const expiryContext = await expiryResult.getByText(/Local ledger snapshot/).innerText();
+  const expiryTotal = await expiryResult.getByTestId('rpt-chart-total').innerText();
+  await pin.click();
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Near-expiry batches pinned' }),
+  ).toBeVisible();
+
+  await page.reload();
+  await signInOwner(page);
+  await page.getByTestId('nav-dashboard').click();
+  const sales = pins.getByRole('region', { name: 'Completed transactions' });
+  const expiry = pins.getByRole('region', { name: 'On-hand batches by expiry' });
+  await expect(sales.getByTestId('rpt-chart-total')).toHaveText('1 transaction');
+  await expect(sales).toContainText('retail only');
+  await expect(sales).toContainText('Refreshed from this device’s ledger');
+  await expect(sales.locator('svg')).toBeVisible();
+  await expect(sales.locator('polyline')).toHaveCount(0);
+  await sales.getByText('View chart values').click();
+  await expect(sales.getByRole('row')).toHaveCount(8);
+
+  await expect(expiry).toContainText(expiryContext.replace(/^.* · /, ''));
+  await expect(expiry).toContainText('6 months from');
+  await expect(expiry.getByTestId('rpt-chart-total')).toHaveText(expiryTotal);
+  await expect(dashboard.getByRole('region', { name: 'Net sales', exact: true })).toHaveCount(0);
+  await dashboard.getByText('Choose cards', { exact: true }).click();
+  const expiryChoice = dashboard.getByRole('checkbox', { name: 'Near-expiry batches' });
+  await expect(expiryChoice).toBeChecked();
+  await expiryChoice.click();
+  await expect(expiryChoice).toHaveCount(0);
+  await expect(expiry).toHaveCount(0);
+  await expect(sales).toBeVisible();
+
+  await switchTo(page, PHARMACIST.name, PHARMACIST.pin);
+  await page.getByTestId('nav-dashboard').click();
+  await expect(pins).toHaveCount(0);
+  await showSalesChart();
+  await pin.click();
+  await expect(page.getByRole('status').filter({ hasText: 'Sales trend pinned' })).toBeVisible();
+
+  await switchTo(page, OWNER.name, OWNER.pin);
+  await goTo(page, 'nav-users');
+  await page.getByTestId('users-password').fill(OWNER.password);
+  await page.getByTestId('users-unlock').click();
+  await page.getByTestId('role-pick').selectOption('pharmacist');
+  await page.getByTestId('perm-reports.view').selectOption('deny');
+  await page.getByTestId('role-save').click();
+  await expect(page.getByTestId('users-ok')).toHaveText('Role saved.');
+  await switchTo(page, PHARMACIST.name, PHARMACIST.pin);
+  await expect(page.getByTestId('nav-dashboard')).toHaveCount(0);
+  await expect(page.getByTestId('nav-reports')).toHaveCount(0);
+  await expect(pins).toHaveCount(0);
+
+  await switchTo(page, OWNER.name, OWNER.pin);
+  await page.getByTestId('nav-dashboard').click();
+  await expect(sales).toBeVisible();
+  await expect(expiry).toHaveCount(0);
 });
 
 test('M13 reports: sales and profit on screen, Excel and PDF export offline with the licence watermark, costs hidden from a cashier', async ({

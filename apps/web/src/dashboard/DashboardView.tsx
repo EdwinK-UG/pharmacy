@@ -7,7 +7,7 @@ import {
   type DailySalesSummary,
   type DashboardAccess,
 } from '@dawa/core';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
 import { useBackupStatus } from '../backup/status.js';
 import { getAppLedger, type AppLedgerHandle } from '../db/client.js';
 import { formatDay, formatStamp, groupDigits } from '../reports/format.js';
@@ -15,11 +15,21 @@ import { describeSyncStatus, useSyncStatus } from '../sync/service.js';
 import { Button, GlassPanel } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import {
+  DASHBOARD_CHARTS,
+  loadDashboardChartPins,
+  removeDashboardChartPin,
+  type DashboardChartId,
+} from './chart-pins.js';
+import {
   DASHBOARD_CARDS,
   loadDashboardCards,
   saveDashboardCards,
   type DashboardCardId,
 } from './preferences.js';
+
+const DashboardChartCard = lazy(() =>
+  import('./DashboardChartCard.js').then((module) => ({ default: module.DashboardChartCard })),
+);
 
 const STAFF_LIMIT = 6;
 const noAccessSubscription = () => () => {};
@@ -85,6 +95,9 @@ export function DashboardView({
 }) {
   const [ledger, setLedger] = useState<AppLedgerHandle | null>();
   const [cards, setCards] = useState(() => loadDashboardCards(userId));
+  const [pins, setPins] = useState(() => loadDashboardChartPins(userId));
+  const [pinError, setPinError] = useState(false);
+  const [chartRefresh, setChartRefresh] = useState(0);
   const [period, setPeriod] = useState<'today' | 'yesterday'>('today');
   const [refresh, setRefresh] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -176,6 +189,15 @@ export function DashboardView({
     saveDashboardCards(userId, next);
   }
 
+  function removePin(id: DashboardChartId) {
+    if (removeDashboardChartPin(userId, id)) {
+      setPins((current) => current.filter((pin) => pin.id !== id));
+      setPinError(false);
+    } else {
+      setPinError(true);
+    }
+  }
+
   if (access?.canView !== true) {
     let message = 'Loading dashboard…';
     if (ledger === null || checkedAccess?.request === accessRequest) {
@@ -216,7 +238,20 @@ export function DashboardView({
                 </label>
               ),
             )}
+            {DASHBOARD_CHARTS.filter(({ id }) => pins.some((pin) => pin.id === id)).map(
+              ({ id, label }) => (
+                <label key={id} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked onChange={() => removePin(id)} />
+                  {label}
+                </label>
+              ),
+            )}
           </fieldset>
+          {pinError && (
+            <p role="alert" className="mt-2 text-sm">
+              Could not remove the pinned chart.
+            </p>
+          )}
         </details>
       </header>
 
@@ -376,7 +411,31 @@ export function DashboardView({
           )}
         </div>
       )}
-      {!showSummary && !showSync && !showBackup && (
+      {ledger && pins.length > 0 && (
+        <section
+          aria-label="Pinned charts"
+          className="space-y-3"
+          data-testid="dashboard-pinned-charts"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-lg font-semibold">Pinned charts</h3>
+            <Button size="sm" variant="ghost" onClick={() => setChartRefresh((value) => value + 1)}>
+              Refresh charts
+            </Button>
+          </div>
+          <Suspense fallback={<p role="status">Loading charts…</p>}>
+            {pins.map((pin) => (
+              <DashboardChartCard
+                key={`${pin.id}:${accessRequest}:${chartRefresh}`}
+                pin={pin}
+                db={ledger.db}
+                userId={userId}
+              />
+            ))}
+          </Suspense>
+        </section>
+      )}
+      {!showSummary && !showSync && !showBackup && pins.length === 0 && (
         <p className="text-sm text-fg-2">Use Choose cards to add something to your dashboard.</p>
       )}
     </div>

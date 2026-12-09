@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import {
   CHART_METRICS,
   type ChartPoint,
   type ReportChart,
   type TrendStyle,
 } from './chart-model.js';
-import { formatBps, groupDigits } from './format.js';
+import { formatBps, formatStamp, groupDigits } from './format.js';
 
 const compact = new Intl.NumberFormat('en-UG', {
   notation: 'compact',
@@ -221,20 +221,34 @@ function TrendValues({ points, unit }: { points: ChartPoint[]; unit: ChartUnit }
   );
 }
 
-export function ReportChartView({ chart, style }: { chart: ReportChart; style: TrendStyle }) {
+export function ReportChartView({
+  chart,
+  style,
+  loadedAt,
+}: {
+  chart: ReportChart;
+  style: TrendStyle;
+  loadedAt?: number;
+}) {
+  const headingId = useId();
   const { label, unit, trend } = CHART_METRICS[chart.metric];
   const empty = chart.points.length === 0 || chart.points.every((p) => p.value === 0);
   return (
     <section
       data-testid="rpt-chart"
-      aria-labelledby="rpt-chart-heading"
+      aria-labelledby={headingId}
       className="space-y-4 rounded-lg border border-slate-200 bg-white p-4 sm:p-5"
     >
       <header>
-        <h3 id="rpt-chart-heading" className="text-lg font-semibold text-slate-900">
+        <h3 id={headingId} className="text-lg font-semibold text-slate-900">
           {label}
         </h3>
         <p className="mt-1 text-xs text-slate-600">{chart.context}</p>
+        {loadedAt !== undefined && (
+          <p className="mt-1 text-xs text-slate-600">
+            Refreshed from this device’s ledger {formatStamp(loadedAt)} Kampala time
+          </p>
+        )}
       </header>
       <div>
         <p className="text-xs font-medium text-slate-600">Filtered total</p>

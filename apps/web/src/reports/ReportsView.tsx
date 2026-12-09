@@ -7,6 +7,7 @@ import {
 } from '@dawa/core';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../auth/context.js';
+import { saveDashboardChartPin } from '../dashboard/chart-pins.js';
 import { getAppLedger } from '../db/client.js';
 import { useTenantIdentity } from '../tenant.js';
 import {
@@ -187,6 +188,11 @@ export function ReportsView() {
   const [trendStyle, setTrendStyle] = useState<TrendStyle>('line');
   const [exporting, setExporting] = useState<'xlsx' | 'pdf' | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pinNotice, setPinNotice] = useState<{
+    query: typeof query;
+    message: string;
+    saved: boolean;
+  } | null>(null);
   const [tick, setTick] = useState(0);
 
   const def = REPORTS.find((r) => r.kind === kind) ?? REPORTS[0];
@@ -287,6 +293,31 @@ export function ReportsView() {
   const set = <K extends keyof ReportParams>(key: K, value: ReportParams[K]) =>
     setParams((p) => ({ ...p, [key]: value }));
   const uses = (i: (typeof REPORTS)[number]['inputs'][number]) => def?.inputs.includes(i) ?? false;
+  function pinChart() {
+    if (!actorId || !can('reports.view')) return;
+    if (chartMetric === 'net-sales' || chartMetric === 'completed-transactions') {
+      const { fromDay, toDay, channel } = params;
+      const saved = saveDashboardChartPin(actorId, {
+        id: 'sales-trend',
+        metric: chartMetric,
+        fromDay,
+        toDay,
+        channel,
+        style: trendStyle,
+      });
+      setPinNotice({ query, saved, message: 'Sales trend pinned to Dashboard.' });
+    } else if (chartMetric === 'expiry-batches') {
+      const { day, horizonMonths } = params;
+      const saved = saveDashboardChartPin(actorId, {
+        id: 'near-expiry',
+        metric: chartMetric,
+        day,
+        horizonMonths,
+      });
+      setPinNotice({ query, saved, message: 'Near-expiry batches pinned to Dashboard.' });
+    }
+  }
+
   const dateInput = 'rounded border border-slate-300 px-2 py-1 text-sm';
 
   return (
@@ -497,7 +528,19 @@ export function ReportsView() {
                 </select>
               </label>
             )}
-            <div className="ml-auto flex gap-2">
+            <div className="ml-auto flex flex-wrap gap-2">
+              {(chartMetric === 'net-sales' ||
+                chartMetric === 'completed-transactions' ||
+                chartMetric === 'expiry-batches') && (
+                <button
+                  type="button"
+                  disabled={!chart}
+                  onClick={pinChart}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm disabled:opacity-50"
+                >
+                  Pin to Dashboard
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="rpt-refresh"
@@ -535,6 +578,11 @@ export function ReportsView() {
             >
               {error}
             </div>
+          )}
+          {pinNotice?.query === query && (
+            <p role={pinNotice.saved ? 'status' : 'alert'} className="text-sm">
+              {pinNotice.saved ? pinNotice.message : 'Could not pin the chart.'}
+            </p>
           )}
           {notice && (
             <div
