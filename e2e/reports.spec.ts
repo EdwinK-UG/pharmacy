@@ -190,10 +190,30 @@ test('report charts work offline and follow the same filters and totals as their
   await page.getByTestId('nav-reports').click();
   await page.getByTestId('rpt-pick-sales').click();
   const totals = page.getByTestId('rpt-totals').first();
+  await page.getByTestId('rpt-groupby').selectOption('staff');
+  await page.getByTestId('rpt-channel').selectOption('retail');
+  await page.getByRole('button', { name: 'Last 90 days' }).click();
+  const fromDay = await page.getByTestId('rpt-from').inputValue();
+  const toDay = await page.getByTestId('rpt-to').inputValue();
+  const expectStaffWorkbook = async () => {
+    const [xlsx] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('rpt-export-xlsx').click(),
+    ]);
+    expect(xlsx.suggestedFilename()).toBe(`sales-${fromDay}_${toDay}_by-staff.xlsx`);
+    const workbook = unzipSync(new Uint8Array(readFileSync(await xlsx.path())));
+    const sheet = strFromU8(workbook['xl/worksheets/sheet1.xml'] ?? new Uint8Array());
+    const strings = strFromU8(workbook['xl/sharedStrings.xml'] ?? new Uint8Array());
+    expect(sheet + strings).toContain('Staff member');
+    expect(sheet + strings).toContain(OWNER.name);
+    expect(sheet).toContain('<v>26000</v>');
+  };
   await expect(totals).toContainText('26,000');
+  await expectStaffWorkbook();
   await page.getByRole('button', { name: 'Chart', exact: true }).click();
   const chart = page.getByTestId('rpt-chart');
   const total = chart.getByTestId('rpt-chart-total');
+  await expect(page.getByRole('combobox', { name: 'Metric' })).toHaveValue('net-sales');
   await expect(total).toHaveText('UGX 26,000');
   await expect(chart.locator('polyline')).toHaveCount(1);
   await expect(chart.getByTestId('rpt-chart-change')).toHaveCount(0);
@@ -220,20 +240,15 @@ test('report charts work offline and follow the same filters and totals as their
   if (process.env['DAWA_REPORTS_CHART_SCREENSHOTS']) {
     await page.screenshot({ path: testInfo.outputPath('reports-chart-desktop.png') });
   }
-  const [xlsx] = await Promise.all([
-    page.waitForEvent('download'),
-    page.getByTestId('rpt-export-xlsx').click(),
-  ]);
-  expect(xlsx.suggestedFilename()).toMatch(/_by-product\.xlsx$/);
-  const sheet = unzipSync(new Uint8Array(readFileSync(await xlsx.path())))[
-    'xl/worksheets/sheet1.xml'
-  ];
-  expect(strFromU8(sheet ?? new Uint8Array())).toContain('<v>26000</v>');
+  await expectStaffWorkbook();
 
   await page.getByRole('button', { name: 'Table', exact: true }).click();
-  await expect(page.getByTestId('rpt-groupby')).toHaveValue('product');
+  await expect(page.getByTestId('rpt-groupby')).toHaveValue('staff');
   await expect(page.getByTestId('rpt-channel')).toHaveValue('retail');
+  await expect(page.getByRole('columnheader', { name: 'Staff member' })).toBeVisible();
+  await expect(page.getByTestId('rpt-row')).toContainText(OWNER.name);
   await expect(totals).toContainText('26,000');
+  await expectStaffWorkbook();
   const today = await page.getByTestId('rpt-to').inputValue();
   await page.getByTestId('rpt-from').fill(today);
   await page.getByRole('button', { name: 'Chart', exact: true }).click();

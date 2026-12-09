@@ -175,7 +175,8 @@ Rankings show up to ten products with the full filtered total. Expiry uses the e
 horizon, including already expired and later batches. Receivables reads current open balances
 directly into the existing five ageing buckets. Both snapshot charts show the local read time and
 the selected reference date. Chart data contains aggregate metrics and product labels, and the
-chart renderer loads within Reports on demand. Excel and PDF use the filtered report document.
+chart renderer loads within Reports on demand. Excel and PDF use the filtered report document
+and the selected table grouping. Switching views or choosing a chart metric preserves that grouping.
 
 ## Deviations from PLAN.md
 

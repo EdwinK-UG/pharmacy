@@ -12,7 +12,7 @@ import { useTenantIdentity } from '../tenant.js';
 import {
   CHART_METRICS,
   REPORT_CHART_METRICS,
-  type ChartMetric,
+  SALES_CHART_METRICS,
   type ReportChart,
   type TrendStyle,
 } from './chart-model.js';
@@ -33,6 +33,7 @@ const ReportChartView = lazy(() =>
 );
 
 const PAGE_ROWS = 200;
+type SalesChartMetric = (typeof SALES_CHART_METRICS)[number];
 
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -182,9 +183,7 @@ export function ReportsView() {
   const [kind, setKind] = useState<ReportKind>(available[0]?.kind ?? 'day-close');
   const [params, setParams] = useState<ReportParams>(() => defaultParams(today));
   const [showChart, setShowChart] = useState(false);
-  const [trendMetric, setTrendMetric] = useState<'net-sales' | 'completed-transactions'>(
-    'net-sales',
-  );
+  const [salesChartMetric, setSalesChartMetric] = useState<SalesChartMetric | null>(null);
   const [trendStyle, setTrendStyle] = useState<TrendStyle>('line');
   const [exporting, setExporting] = useState<'xlsx' | 'pdf' | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -193,12 +192,9 @@ export function ReportsView() {
   const def = REPORTS.find((r) => r.kind === kind) ?? REPORTS[0];
   const actorId = user?.id ?? null;
   const metrics = REPORT_CHART_METRICS[kind];
-  const metric =
-    kind === 'sales'
-      ? params.salesGroupBy === 'product'
-        ? 'top-products'
-        : trendMetric
-      : metrics?.[0];
+  const salesMetric =
+    salesChartMetric ?? (params.salesGroupBy === 'product' ? 'top-products' : 'net-sales');
+  const metric = kind === 'sales' ? salesMetric : metrics?.[0];
   const chartMetric = showChart ? metric : undefined;
   const query = useMemo(
     () => ({ kind, params, actorId, chartMetric, canCosts, tick }),
@@ -229,9 +225,6 @@ export function ReportsView() {
       ...p,
       ...defaultRange(k, today),
       ...(asOfReport && p.day < today ? { day: today } : {}),
-      ...(showChart && k === 'sales' && p.salesGroupBy !== 'product'
-        ? { salesGroupBy: 'day' }
-        : {}),
     }));
   };
 
@@ -293,10 +286,6 @@ export function ReportsView() {
 
   const set = <K extends keyof ReportParams>(key: K, value: ReportParams[K]) =>
     setParams((p) => ({ ...p, [key]: value }));
-  const pickMetric = (next: ChartMetric) => {
-    if (next === 'net-sales' || next === 'completed-transactions') setTrendMetric(next);
-    set('salesGroupBy', next === 'top-products' ? 'product' : 'day');
-  };
   const uses = (i: (typeof REPORTS)[number]['inputs'][number]) => def?.inputs.includes(i) ?? false;
   const dateInput = 'rounded border border-slate-300 px-2 py-1 text-sm';
 
@@ -351,16 +340,7 @@ export function ReportsView() {
                 <button
                   type="button"
                   aria-pressed={showChart}
-                  onClick={() => {
-                    if (
-                      kind === 'sales' &&
-                      params.salesGroupBy !== 'product' &&
-                      params.salesGroupBy !== 'day'
-                    ) {
-                      set('salesGroupBy', 'day');
-                    }
-                    setShowChart(true);
-                  }}
+                  onClick={() => setShowChart(true)}
                   className="rounded-md px-3 py-1 aria-pressed:bg-[var(--selected)] aria-pressed:font-semibold aria-pressed:text-accent-ink"
                 >
                   Chart
@@ -375,10 +355,10 @@ export function ReportsView() {
                 Metric
                 <select
                   className={`${dateInput} block max-w-full`}
-                  value={chartMetric}
-                  onChange={(e) => pickMetric(e.target.value as ChartMetric)}
+                  value={salesMetric}
+                  onChange={(e) => setSalesChartMetric(e.target.value as SalesChartMetric)}
                 >
-                  {metrics?.map((option) => (
+                  {SALES_CHART_METRICS.map((option) => (
                     <option key={option} value={option}>
                       {CHART_METRICS[option].label}
                     </option>
