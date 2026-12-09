@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { createRequire } from 'node:module';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { openApp, OWNER } from './auth-helpers.js';
 import { goTo } from './nav-helpers.js';
 
@@ -12,16 +12,50 @@ const SMALL_SQL_FIXTURE = resolve(
 const requireFromIngest = createRequire(resolve(REPO_ROOT, 'packages/ingest/package.json'));
 const XLSX = requireFromIngest('xlsx') as typeof import('xlsx');
 
+async function completeBackupGateIfNeeded(page: Page, testInfo: TestInfo): Promise<void> {
+  await expect(page.getByTestId('move-in-step-before')).toBeVisible();
+  const continueBtn = page.getByTestId('move-in-continue-before');
+  if (await continueBtn.isEnabled()) {
+    await continueBtn.click();
+    return;
+  }
+
+  // Real signed E2E licence requires a recent file backup: set up backup keys if needed, then back up.
+  const passInput = page.getByTestId('bk-pass');
+  if (await passInput.isVisible()) {
+    const passphrase = 'move in test backup passphrase';
+    await passInput.fill(passphrase);
+    await page.getByTestId('bk-pass2').fill(passphrase);
+    await page.getByTestId('bk-create-keys').click();
+    await page.getByTestId('recovery-saved').check();
+    await page.getByTestId('recovery-continue').click();
+  }
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('move-in-backup-now').click(),
+  ]);
+  await download.saveAs(testInfo.outputPath('move-in-pre-backup.dawabak'));
+  await expect(continueBtn).toBeEnabled({ timeout: 20_000 });
+  await continueBtn.click();
+}
+
 test('move in from synthetic layout-A SQL dump, verify imported product, and block re-import', async ({
   page,
-}) => {
+}, testInfo) => {
   test.setTimeout(180_000);
+  await page.addInitScript(() => {
+    (window as unknown as { __DAWA_TEST_KDF_COST__?: unknown }).__DAWA_TEST_KDF_COST__ = {
+      m: 64,
+      t: 1,
+      p: 1,
+    };
+  });
   await openApp(page, '/');
 
   await goTo(page, 'nav-backup');
   await page.getByTestId('move-in-open').click();
-  await expect(page.getByTestId('move-in-step-before')).toBeVisible();
-  await page.getByTestId('move-in-continue-before').click();
+  await completeBackupGateIfNeeded(page, testInfo);
 
   await expect(page.getByTestId('move-in-step-choose')).toBeVisible();
   await page.getByTestId('move-in-file-input').setInputFiles(SMALL_SQL_FIXTURE);
@@ -70,7 +104,7 @@ test('move in from synthetic layout-A SQL dump, verify imported product, and blo
   // Re-upload the exact same file -> must detect it was already brought in
   await goTo(page, 'nav-backup');
   await page.getByTestId('move-in-open').click();
-  await page.getByTestId('move-in-continue-before').click();
+  await completeBackupGateIfNeeded(page, testInfo);
   await page.getByTestId('move-in-file-input').setInputFiles(SMALL_SQL_FIXTURE);
   await expect(page.getByTestId('move-in-already-imported')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('move-in-already-imported')).toContainText(
@@ -82,11 +116,18 @@ test('move in template .xlsx round-trip imports products, stock and suppliers', 
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
+  await page.addInitScript(() => {
+    (window as unknown as { __DAWA_TEST_KDF_COST__?: unknown }).__DAWA_TEST_KDF_COST__ = {
+      m: 64,
+      t: 1,
+      p: 1,
+    };
+  });
   await openApp(page, '/');
 
   await goTo(page, 'nav-backup');
   await page.getByTestId('move-in-open').click();
-  await page.getByTestId('move-in-continue-before').click();
+  await completeBackupGateIfNeeded(page, testInfo);
 
   // Verify the template download works
   const [download] = await Promise.all([

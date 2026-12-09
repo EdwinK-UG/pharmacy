@@ -20,7 +20,7 @@ import {
   type MoveInBundle,
   type MoveInColumnMap,
   type ParsedSpreadsheetPreview,
-} from '@dawa/ingest';
+} from '@dawa/ingest/legacy';
 import { TEST_LICENCE_ID } from '@dawa/licensing';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth/context.js';
@@ -44,6 +44,7 @@ import {
   buildMoveInPlanInput,
   canProceedPastBackupGate,
   clearMoveInProgressNote,
+  computeMoveInWrittenSummary,
   createInitialReviewState,
   describeLotIssue,
   describeLotSoftNote,
@@ -57,6 +58,7 @@ import {
   effectiveProductSellPrice,
   evaluateReview,
   hasRecentFileBackup,
+  isLiveRunComplete,
   isoToLocalDateTimeInput,
   loadMoveInProgressNote,
   loadSavedColumnMapping,
@@ -202,7 +204,7 @@ export function MoveInSection({
       </p>
       {pendingNote && (
         <p className="rounded bg-amber-50 px-3 py-2 text-xs text-amber-900">
-          An earlier import of <strong>{pendingNote.fileName}</strong> stopped at{' '}
+          An earlier import (file <code>{pendingNote.fileSha256.slice(0, 8)}</code>) stopped at{' '}
           {String(pendingNote.completedCommands)} of {String(pendingNote.totalCommands)} records.
           Choose the same file to continue where it stopped.
         </p>
@@ -535,7 +537,6 @@ function MoveInWizard({
           setImportProgress(p);
           saveMoveInProgressNote({
             fileSha256: bundle.source.fileSha256,
-            fileName: bundle.source.fileName,
             completedCommands: p.completed,
             totalCommands: p.total,
             updatedAt: new Date().toISOString(),
@@ -549,7 +550,16 @@ function MoveInWizard({
         return;
       }
 
-      clearMoveInProgressNote();
+      if (isLiveRunComplete(res)) {
+        clearMoveInProgressNote();
+      } else {
+        saveMoveInProgressNote({
+          fileSha256: bundle.source.fileSha256,
+          completedCommands: res.writtenOps,
+          totalCommands: plan.counts.totalCommands,
+          updatedAt: new Date().toISOString(),
+        });
+      }
       onChanged();
       setStep('done');
     } catch (err) {
@@ -572,6 +582,25 @@ function MoveInWizard({
     setBusy(true);
     setError(null);
     try {
+      // Re-check the 1-hour backup gate in case a long review pushed the backup past 1 hour.
+      const freshBackups = await readLastBackups();
+      setLastBackups(freshBackups);
+      const stillBackedUp = canProceedPastBackupGate({
+        isOwner: auth.user.role === 'owner',
+        canManageSettings: auth.can('settings.manage'),
+        isTestBuild,
+        lastFileBackupAt: freshBackups.file?.at,
+        backedUpNow: false,
+      });
+      if (!stillBackedUp) {
+        setBackedUpNow(false);
+        setError(
+          'Your last backup file is more than an hour old. Save a fresh backup before importing.',
+        );
+        setStep('before');
+        return;
+      }
+
       const pinResult = await auth.service.verifyPin(auth.user.id, pin);
       setPin('');
       if (!pinResult.ok) {
@@ -1960,64 +1989,125 @@ function MoveInWizard({
 
         {/* STEP 8: DONE */}
         {step === 'done' && finalPlan && finalResult && (
-          <div className="space-y-4 text-sm" data-testid="move-in-step-done">
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-1">
-              <h4 className="font-semibold text-emerald-950">All done</h4>
-              <p className="text-emerald-900">
-                Brought in <strong>{String(finalPlan.counts.products)}</strong> products,{' '}
-                <strong>{String(finalPlan.counts.openingCounts)}</strong> stock batches and{' '}
-                <strong>{String(finalPlan.counts.suppliers)}</strong> suppliers (
-                {String(finalResult.writtenOps)} records).
-              </p>
-              <p className="text-xs text-emerald-800">
-                Other devices will receive this over the next few minutes.
-              </p>
-            </div>
-
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
-              <p className="font-semibold">Not imported in this version</p>
-              <ul className="list-disc pl-4 space-y-0.5 text-fg-2">
-                <li>Sales history, old receipts/invoices, purchases, expenses, bank and loans.</li>
-                <li>Staff accounts and passwords (add staff in DawaTill with their own PINs).</li>
-                <li>Old retail customer list (add patients in DawaTill with consent).</li>
-                <li>
-                  Balances owed by wholesale customers or to suppliers (if your file had wholesale
-                  credit sales, the saved Excel report includes a &ldquo;Credit in the old
-                  system&rdquo; sheet for checking against your book).
-                </li>
-              </ul>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <Button
-                variant="secondary"
-                data-testid="move-in-save-report"
-                onClick={() => void onSaveReport()}
-              >
-                Save report (.xlsx)
-              </Button>
-              {reportNote && (
-                <span className="text-xs text-emerald-800" data-testid="move-in-report-saved">
-                  {reportNote}
-                </span>
-              )}
-            </div>
-
-            <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="font-semibold">Next step</p>
-                <p className="text-xs text-fg-2">
-                  Spot-check 20 of your fast movers on the shelf and fix any differences with a
-                  stock adjustment.
-                </p>
-              </div>
-              <Button data-testid="move-in-spot-check" onClick={onOpenProducts}>
-                Open Products &amp; stock
-              </Button>
-            </div>
-          </div>
+          <MoveInDonePanel
+            plan={finalPlan}
+            result={finalResult}
+            reportNote={reportNote}
+            onSaveReport={() => void onSaveReport()}
+            onTryAgain={() => void executeLiveImport()}
+            onOpenProducts={onOpenProducts}
+          />
         )}
       </div>
     </Modal>
+  );
+}
+
+export function MoveInDonePanel({
+  plan,
+  result,
+  reportNote,
+  onSaveReport,
+  onTryAgain,
+  onOpenProducts,
+}: {
+  plan: MoveInPlan;
+  result: MoveInRunResult;
+  reportNote: string | null;
+  onSaveReport: () => void;
+  onTryAgain: () => void;
+  onOpenProducts: () => void;
+}) {
+  const summary = computeMoveInWrittenSummary(plan, result);
+
+  return (
+    <div className="space-y-4 text-sm" data-testid="move-in-step-done">
+      {summary.complete ? (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-1">
+          <h4 className="font-semibold text-emerald-950">All done</h4>
+          <p className="text-emerald-900">
+            Brought in <strong>{String(summary.products)}</strong> products,{' '}
+            <strong>{String(summary.openingCounts)}</strong> stock batches and{' '}
+            <strong>{String(summary.suppliers)}</strong> suppliers ({String(summary.writtenOps)}{' '}
+            records).
+          </p>
+          <p className="text-xs text-emerald-800">
+            Other devices will receive this over the next few minutes.
+          </p>
+        </div>
+      ) : (
+        <div
+          data-testid="move-in-partial-warning"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2"
+        >
+          <h4 className="font-semibold text-amber-950">
+            {summary.failedCount > 0
+              ? `${String(summary.failedCount)} ${summary.failedCount === 1 ? 'item was' : 'items were'} not brought in`
+              : 'Import did not finish'}
+          </h4>
+          <p className="text-amber-900">
+            Saved <strong>{String(summary.products)}</strong> products,{' '}
+            <strong>{String(summary.openingCounts)}</strong> stock batches and{' '}
+            <strong>{String(summary.suppliers)}</strong> suppliers ({String(summary.writtenOps)}{' '}
+            records).
+          </p>
+          {result.failed.length > 0 && (
+            <ul
+              data-testid="move-in-failed-list"
+              className="max-h-48 list-disc space-y-1 overflow-y-auto pl-4 text-xs text-red-900"
+            >
+              {result.failed.map((f, idx) => (
+                <li key={`${f.refKey}-${String(idx)}`}>
+                  <strong>{f.label}</strong> ({f.step.replace('_', ' ')}): {f.message}
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="pt-1">
+            <Button data-testid="move-in-try-again" onClick={onTryAgain}>
+              Try again
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+        <p className="font-semibold">Not imported in this version</p>
+        <ul className="list-disc pl-4 space-y-0.5 text-fg-2">
+          <li>Sales history, old receipts/invoices, purchases, expenses, bank and loans.</li>
+          <li>Staff accounts and passwords (add staff in DawaTill with their own PINs).</li>
+          <li>Old retail customer list (add patients in DawaTill with consent).</li>
+          <li>
+            Balances owed by wholesale customers or to suppliers (if your file had wholesale credit
+            sales, the saved Excel report includes a &ldquo;Credit in the old system&rdquo; sheet
+            for checking against your book).
+          </li>
+        </ul>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="secondary" data-testid="move-in-save-report" onClick={onSaveReport}>
+          Save report (.xlsx)
+        </Button>
+        {reportNote && (
+          <span className="text-xs text-emerald-800" data-testid="move-in-report-saved">
+            {reportNote}
+          </span>
+        )}
+      </div>
+
+      <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="font-semibold">Next step</p>
+          <p className="text-xs text-fg-2">
+            Spot-check 20 of your fast movers on the shelf and fix any differences with a stock
+            adjustment.
+          </p>
+        </div>
+        <Button data-testid="move-in-spot-check" onClick={onOpenProducts}>
+          Open Products &amp; stock
+        </Button>
+      </div>
+    </div>
   );
 }

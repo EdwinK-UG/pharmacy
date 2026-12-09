@@ -7,24 +7,31 @@ import {
   runMoveIn,
   type CommandContext,
   type ExportMetadata,
+  type MoveInPlan,
+  type MoveInRunResult,
 } from '@dawa/core';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
 import { NodeSqliteExecutor } from '@dawa/db/node';
-import { cleanMoveInBundle, readLayoutASqlDump } from '@dawa/ingest';
+import { cleanMoveInBundle, readLayoutASqlDump } from '@dawa/ingest/legacy';
 import { unzipSync } from 'fflate';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
   applyGuardRefusals,
   buildMoveInPlanInput,
   canProceedPastBackupGate,
+  computeMoveInWrittenSummary,
   createInitialReviewState,
   evaluateReview,
   hasRecentFileBackup,
+  isLiveRunComplete,
   loadSavedColumnMapping,
   saveColumnMapping,
   setIncludeInactiveProducts,
   untickNeedsAttentionGroup,
 } from './model.js';
+import { MoveInDonePanel } from './MoveInView.js';
 import { buildMoveInReportDocument, buildMoveInReportXlsx } from './report.js';
 
 const REPO_ROOT = resolve(__dirname, '../../../..');
@@ -289,5 +296,106 @@ describe('Move-In review model, blocking rules & count parity', () => {
       expect(refusedEval.productIssues.get(someProduct.productId)).toContain('guard_refused');
       expect(refusedEval.groups.some((g) => g.key === 'guard_refused')).toBe(true);
     }
+  });
+});
+
+describe('Move-In Done panel with live-run refusal', () => {
+  const samplePlan: MoveInPlan = {
+    fileSha256: 'b'.repeat(64),
+    sectionId: 'sec_mv_bbbbbbbbbbbbbbbbbbbb',
+    alreadyImported: false,
+    finishedAt: null,
+    commands: [],
+    finishCommand: null,
+    skipped: [],
+    counts: {
+      generics: 1,
+      products: 5,
+      units: 5,
+      barcodes: 0,
+      priceLists: 0,
+      priceListItems: 0,
+      suppliers: 2,
+      locations: 0,
+      openingCounts: 4,
+      totalCommands: 17,
+    },
+  };
+
+  it('does not say "All done", keeps progress note, lists refused items, shows written counts and Try again', () => {
+    const partialResult: MoveInRunResult = {
+      sectionId: samplePlan.sectionId,
+      alreadyImported: false,
+      finishedAt: null,
+      finished: false,
+      aborted: false,
+      writtenOps: 15,
+      failed: [
+        {
+          step: 'opening_stock',
+          refKey: 'prd_mv_1|b1|2027-06-30',
+          label: 'Zentamol 500mg Tabs (B1)',
+          opType: 'opening_stock.counted',
+          message: 'Product already has stock from a synced sale',
+        },
+      ],
+      counts: samplePlan.counts,
+    };
+
+    expect(isLiveRunComplete(partialResult)).toBe(false);
+    const summary = computeMoveInWrittenSummary(samplePlan, partialResult);
+    expect(summary.complete).toBe(false);
+    expect(summary.products).toBe(5);
+    expect(summary.openingCounts).toBe(3); // 4 planned - 1 refused
+    expect(summary.suppliers).toBe(2);
+    expect(summary.writtenOps).toBe(15);
+
+    const html = renderToStaticMarkup(
+      createElement(MoveInDonePanel, {
+        plan: samplePlan,
+        result: partialResult,
+        reportNote: null,
+        onSaveReport: () => undefined,
+        onTryAgain: () => undefined,
+        onOpenProducts: () => undefined,
+      }),
+    );
+
+    expect(html).not.toContain('All done');
+    expect(html).toContain('1 item was not brought in');
+    expect(html).toContain('Zentamol 500mg Tabs (B1)');
+    expect(html).toContain('Product already has stock from a synced sale');
+    expect(html).toContain('Try again');
+    // Shows written opening count (3), not planned (4)
+    expect(html).toContain('<strong>3</strong> stock batches');
+  });
+
+  it('says "All done" only when zero items failed and finished is true', () => {
+    const completeResult: MoveInRunResult = {
+      sectionId: samplePlan.sectionId,
+      alreadyImported: false,
+      finishedAt: '2026-12-02T10:05:00.000Z',
+      finished: true,
+      aborted: false,
+      writtenOps: 17,
+      failed: [],
+      counts: samplePlan.counts,
+    };
+
+    expect(isLiveRunComplete(completeResult)).toBe(true);
+    const html = renderToStaticMarkup(
+      createElement(MoveInDonePanel, {
+        plan: samplePlan,
+        result: completeResult,
+        reportNote: null,
+        onSaveReport: () => undefined,
+        onTryAgain: () => undefined,
+        onOpenProducts: () => undefined,
+      }),
+    );
+
+    expect(html).toContain('All done');
+    expect(html).not.toContain('Try again');
+    expect(html).toContain('<strong>4</strong> stock batches');
   });
 });

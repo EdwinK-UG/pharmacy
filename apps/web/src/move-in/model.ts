@@ -1,8 +1,10 @@
 import type {
   MoveInFailure,
   MoveInLotInput,
+  MoveInPlan,
   MoveInPlanInput,
   MoveInProductInput,
+  MoveInRunResult,
   MoveInSupplierInput,
   ProductKind,
 } from '@dawa/core';
@@ -18,7 +20,7 @@ import {
   type LotBlockingIssue,
   type MoveInColumnMap,
   type ProductBlockingIssue,
-} from '@dawa/ingest';
+} from '@dawa/ingest/legacy';
 
 export const BACKUP_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour
 
@@ -120,7 +122,6 @@ export function saveColumnMapping(
 
 export interface MoveInProgressNote {
   fileSha256: string;
-  fileName: string;
   completedCommands: number;
   totalCommands: number;
   updatedAt: string;
@@ -855,4 +856,44 @@ export function localDateTimeInputToIso(localValue: string): string | null {
   const d = new Date(localValue);
   if (Number.isNaN(d.getTime())) return null;
   return d.toISOString();
+}
+
+export interface MoveInWrittenSummary {
+  /** True ONLY when zero commands failed and the run finished cleanly (not aborted). */
+  complete: boolean;
+  products: number;
+  openingCounts: number;
+  suppliers: number;
+  writtenOps: number;
+  failedCount: number;
+}
+
+export function isLiveRunComplete(result: MoveInRunResult): boolean {
+  return !result.aborted && result.failed.length === 0 && result.finished;
+}
+
+/**
+ * Computes written counts from a live run result rather than blindly echoing planned counts.
+ * When any command is refused, failed counts for that step are subtracted from the plan counts.
+ */
+export function computeMoveInWrittenSummary(
+  plan: MoveInPlan,
+  result: MoveInRunResult,
+): MoveInWrittenSummary {
+  let failedProducts = 0;
+  let failedLots = 0;
+  let failedSuppliers = 0;
+  for (const f of result.failed) {
+    if (f.step === 'product') failedProducts += 1;
+    else if (f.step === 'opening_stock') failedLots += 1;
+    else if (f.step === 'supplier') failedSuppliers += 1;
+  }
+  return {
+    complete: isLiveRunComplete(result),
+    products: Math.max(0, plan.counts.products - failedProducts),
+    openingCounts: Math.max(0, plan.counts.openingCounts - failedLots),
+    suppliers: Math.max(0, plan.counts.suppliers - failedSuppliers),
+    writtenOps: result.writtenOps,
+    failedCount: result.failed.length,
+  };
 }

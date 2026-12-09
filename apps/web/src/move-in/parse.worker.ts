@@ -7,7 +7,7 @@ import {
   type MoveInBundle,
   type MoveInColumnMap,
   type ParsedSpreadsheetPreview,
-} from '@dawa/ingest';
+} from '@dawa/ingest/legacy';
 
 export type ParseWorkerRequest =
   | {

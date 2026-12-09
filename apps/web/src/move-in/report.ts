@@ -1,5 +1,5 @@
 import type { ExportMetadata, MoveInPlan, MoveInRunResult } from '@dawa/core';
-import type { CleanedMoveIn, MoveInBundle } from '@dawa/ingest';
+import type { CleanedMoveIn, MoveInBundle } from '@dawa/ingest/legacy';
 import { buildXlsx } from '../reports/export/xlsx.js';
 import type { ExportIdentity, ReportDocument, ReportTable } from '../reports/model.js';
 import {
