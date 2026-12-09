@@ -147,7 +147,10 @@ test('pins Reports charts offline with saved filters and current Reports access'
   await expect(expiry.getByTestId('rpt-chart-total')).toHaveText(expiryTotal);
   await expect(dashboard.getByRole('region', { name: 'Net sales', exact: true })).toHaveCount(0);
   await dashboard.getByText('Choose cards', { exact: true }).click();
-  await dashboard.getByRole('checkbox', { name: 'Near-expiry batches' }).uncheck();
+  const expiryChoice = dashboard.getByRole('checkbox', { name: 'Near-expiry batches' });
+  await expect(expiryChoice).toBeChecked();
+  await expiryChoice.click();
+  await expect(expiryChoice).toHaveCount(0);
   await expect(expiry).toHaveCount(0);
   await expect(sales).toBeVisible();
 
