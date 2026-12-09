@@ -5,22 +5,54 @@ import {
   type SalesGroupBy,
   type ValuationGroupBy,
 } from '@dawa/core';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../auth/context.js';
+import { saveDashboardChartPin } from '../dashboard/chart-pins.js';
 import { getAppLedger } from '../db/client.js';
 import { useTenantIdentity } from '../tenant.js';
+import {
+  CHART_METRICS,
+  REPORT_CHART_METRICS,
+  SALES_CHART_METRICS,
+  type ReportChart,
+  type TrendStyle,
+} from './chart-model.js';
 import { formatCell } from './format.js';
-import type { ExportIdentity, ReportDocument, ReportKind, ReportTable } from './model.js';
+import type { ExportIdentity, ReportKind, ReportTable } from './model.js';
 import { describeSaved } from '../files/save-file.js';
-import { defaultParams, defaultRange, REPORTS, runReport, type ReportParams } from './runner.js';
+import {
+  defaultParams,
+  defaultRange,
+  REPORTS,
+  runReport,
+  type ReportParams,
+  type ReportRun,
+} from './runner.js';
+
+const ReportChartView = lazy(() =>
+  import('./ReportChartView.js').then((module) => ({ default: module.ReportChartView })),
+);
 
 const PAGE_ROWS = 200;
+type SalesChartMetric = (typeof SALES_CHART_METRICS)[number];
 
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function Presets({ today, onPick }: { today: string; onPick: (from: string, to: string) => void }) {
+function Presets({
+  today,
+  from,
+  to,
+  sales,
+  onPick,
+}: {
+  today: string;
+  from: string;
+  to: string;
+  sales: boolean;
+  onPick: (from: string, to: string) => void;
+}) {
   const month = today.slice(0, 7);
   const monthStart = `${month}-01`;
   const lastMonthEnd = addDaysIso(monthStart, -1);
@@ -29,6 +61,9 @@ function Presets({ today, onPick }: { today: string; onPick: (from: string, to: 
     { id: 'yesterday', label: 'Yesterday', from: addDaysIso(today, -1), to: addDaysIso(today, -1) },
     { id: '7', label: 'Last 7 days', from: addDaysIso(today, -6), to: today },
     { id: '30', label: 'Last 30 days', from: addDaysIso(today, -29), to: today },
+    ...(sales
+      ? [{ id: '90', label: 'Last 90 days', from: addDaysIso(today, -89), to: today }]
+      : []),
     { id: 'month', label: 'This month', from: monthStart, to: today },
     {
       id: 'lastmonth',
@@ -45,8 +80,9 @@ function Presets({ today, onPick }: { today: string; onPick: (from: string, to: 
           key={p.id}
           type="button"
           data-testid={`rpt-preset-${p.id}`}
+          aria-pressed={from === p.from && to === p.to}
           onClick={() => onPick(p.from, p.to)}
-          className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-50"
+          className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-50 aria-pressed:border-accent aria-pressed:bg-[var(--selected)] aria-pressed:text-accent-ink"
         >
           {p.label}
         </button>
@@ -54,6 +90,11 @@ function Presets({ today, onPick }: { today: string; onPick: (from: string, to: 
     </div>
   );
 }
+
+type ReportAnswer =
+  | { table: ReportRun; tookMs: number }
+  | { chart: ReportChart }
+  | { error: string };
 
 function TableView({ table, index }: { table: ReportTable; index: number }) {
   const [all, setAll] = useState(false);
@@ -137,26 +178,52 @@ function TableView({ table, index }: { table: ReportTable; index: number }) {
 export function ReportsView() {
   const { user, can } = useAuth();
   const tenant = useTenantIdentity();
-  const today = useMemo(() => toKampalaIsoDate(Date.now()), []);
+  const today = toKampalaIsoDate(Date.now());
   const canCosts = can('costs.view');
   const available = REPORTS.filter((r) => !r.costOnly || canCosts);
   const [kind, setKind] = useState<ReportKind>(available[0]?.kind ?? 'day-close');
   const [params, setParams] = useState<ReportParams>(() => defaultParams(today));
-  const [doc, setDoc] = useState<ReportDocument | null>(null);
-  const [rangeSlug, setRangeSlug] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [showChart, setShowChart] = useState(false);
+  const [salesChartMetric, setSalesChartMetric] = useState<SalesChartMetric | null>(null);
+  const [trendStyle, setTrendStyle] = useState<TrendStyle>('line');
   const [exporting, setExporting] = useState<'xlsx' | 'pdf' | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [tookMs, setTookMs] = useState<number | null>(null);
+  const [pinNotice, setPinNotice] = useState<{
+    query: typeof query;
+    message: string;
+    saved: boolean;
+  } | null>(null);
   const [tick, setTick] = useState(0);
 
   const def = REPORTS.find((r) => r.kind === kind) ?? REPORTS[0];
   const actorId = user?.id ?? null;
+  const metrics = REPORT_CHART_METRICS[kind];
+  const salesMetric =
+    salesChartMetric ?? (params.salesGroupBy === 'product' ? 'top-products' : 'net-sales');
+  const metric = kind === 'sales' ? salesMetric : metrics?.[0];
+  const chartMetric = showChart ? metric : undefined;
+  const query = useMemo(
+    () => ({ kind, params, actorId, chartMetric, canCosts, tick }),
+    [kind, params, actorId, chartMetric, canCosts, tick],
+  );
+  const [result, setResult] = useState<{ query: typeof query; answer: ReportAnswer } | null>(null);
+  const [exportError, setExportError] = useState<{ query: typeof query; text: string } | null>(
+    null,
+  );
+  const answer = result?.query === query ? result.answer : null;
+  const table = answer && 'table' in answer ? answer.table : null;
+  const doc = table?.doc;
+  const chart = answer && 'chart' in answer ? answer.chart : null;
+  const error =
+    answer && 'error' in answer
+      ? answer.error
+      : exportError?.query === query
+        ? exportError.text
+        : null;
 
   const pickReport = (k: ReportKind) => {
     setKind(k);
-    setDoc(null);
+    if (!REPORT_CHART_METRICS[k]) setShowChart(false);
     // Stock valuation, expiry exposure and receivables ageing read the position as it stands now:
     // a day in the past (left over from the day-close report) is moved to today.
     const asOfReport = REPORTS.find((r) => r.kind === k)?.inputs.includes('asOf') ?? false;
@@ -169,36 +236,38 @@ export function ReportsView() {
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     void (async () => {
+      let answer: ReportAnswer;
       try {
         const { db } = await getAppLedger();
-        const t0 = performance.now();
-        const run = await runReport(db, kind, params, actorId);
         if (cancelled) return;
-        setDoc(run.doc);
-        setRangeSlug(run.rangeSlug);
-        setTookMs(Math.round(performance.now() - t0));
-      } catch (e) {
-        if (!cancelled) {
-          setDoc(null);
-          setError(errorMessage(e));
+        const t0 = performance.now();
+        if (query.chartMetric) {
+          const { runReportChart } = await import('./chart-runner.js');
+          if (cancelled) return;
+          answer = {
+            chart: await runReportChart(db, query.chartMetric, query.params, query.actorId),
+          };
+        } else {
+          const run = await runReport(db, query.kind, query.params, query.actorId);
+          answer = { table: run, tookMs: Math.round(performance.now() - t0) };
         }
-      } finally {
-        if (!cancelled) setLoading(false);
+      } catch (e) {
+        answer = { error: errorMessage(e) };
       }
+      if (!cancelled) setResult({ query, answer });
     })();
     return () => {
       cancelled = true;
     };
-  }, [kind, params, actorId, tick]);
+  }, [query]);
 
   const doExport = useCallback(
     async (format: 'xlsx' | 'pdf') => {
-      if (!doc) return;
+      if (!table && !chart) return;
       setExporting(format);
       setNotice(null);
+      setExportError(null);
       try {
         const identity: ExportIdentity = {
           tradingName: tenant.tradingName,
@@ -208,21 +277,47 @@ export function ReportsView() {
         };
         // The writers are loaded only now, on the first export.
         const { exportReport, saveExportedFile } = await import('./export/index.js');
-        const file = await exportReport(doc, format, identity, rangeSlug);
+        const run = table ?? (await runReport((await getAppLedger()).db, kind, params, actorId));
+        const file = await exportReport(run.doc, format, identity, run.rangeSlug);
         const saved = await saveExportedFile(file);
         setNotice(`Saved ${describeSaved(saved)}`);
       } catch (e) {
-        setError(`Export failed: ${errorMessage(e)}`);
+        setExportError({ query, text: `Export failed: ${errorMessage(e)}` });
       } finally {
         setExporting(null);
       }
     },
-    [doc, rangeSlug, tenant],
+    [table, chart, kind, params, actorId, tenant, query],
   );
 
   const set = <K extends keyof ReportParams>(key: K, value: ReportParams[K]) =>
     setParams((p) => ({ ...p, [key]: value }));
   const uses = (i: (typeof REPORTS)[number]['inputs'][number]) => def?.inputs.includes(i) ?? false;
+  function pinChart() {
+    if (!actorId || !can('reports.view')) return;
+    if (chartMetric === 'net-sales' || chartMetric === 'completed-transactions') {
+      const { fromDay, toDay, channel } = params;
+      const saved = saveDashboardChartPin(actorId, {
+        id: 'sales-trend',
+        metric: chartMetric,
+        fromDay,
+        toDay,
+        channel,
+        style: trendStyle,
+      });
+      setPinNotice({ query, saved, message: 'Sales trend pinned to Dashboard.' });
+    } else if (chartMetric === 'expiry-batches') {
+      const { day, horizonMonths } = params;
+      const saved = saveDashboardChartPin(actorId, {
+        id: 'near-expiry',
+        metric: chartMetric,
+        day,
+        horizonMonths,
+      });
+      setPinNotice({ query, saved, message: 'Near-expiry batches pinned to Dashboard.' });
+    }
+  }
+
   const dateInput = 'rounded border border-slate-300 px-2 py-1 text-sm';
 
   return (
@@ -257,9 +352,64 @@ export function ReportsView() {
         </nav>
 
         <div className="space-y-3">
-          <p className="text-sm text-slate-600">{def?.blurb}</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-slate-600">{def?.blurb}</p>
+            {metrics && (
+              <div
+                aria-label="Report view"
+                role="group"
+                className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-sm"
+              >
+                <button
+                  type="button"
+                  aria-pressed={!showChart}
+                  onClick={() => setShowChart(false)}
+                  className="rounded-md px-3 py-1 aria-pressed:bg-[var(--selected)] aria-pressed:font-semibold aria-pressed:text-accent-ink"
+                >
+                  Table
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={showChart}
+                  onClick={() => setShowChart(true)}
+                  className="rounded-md px-3 py-1 aria-pressed:bg-[var(--selected)] aria-pressed:font-semibold aria-pressed:text-accent-ink"
+                >
+                  Chart
+                </button>
+              </div>
+            )}
+          </div>
 
           <div className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-white p-3">
+            {chartMetric && kind === 'sales' && (
+              <label className="text-xs text-slate-600">
+                Metric
+                <select
+                  className={`${dateInput} block max-w-full`}
+                  value={salesMetric}
+                  onChange={(e) => setSalesChartMetric(e.target.value as SalesChartMetric)}
+                >
+                  {SALES_CHART_METRICS.map((option) => (
+                    <option key={option} value={option}>
+                      {CHART_METRICS[option].label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {chartMetric && CHART_METRICS[chartMetric].trend && (
+              <label className="text-xs text-slate-600">
+                Chart type
+                <select
+                  className={`${dateInput} block`}
+                  value={trendStyle}
+                  onChange={(e) => setTrendStyle(e.target.value as TrendStyle)}
+                >
+                  <option value="line">Line</option>
+                  <option value="columns">Columns</option>
+                </select>
+              </label>
+            )}
             {uses('range') && (
               <>
                 <label className="text-xs text-slate-600">
@@ -286,6 +436,9 @@ export function ReportsView() {
                 </label>
                 <Presets
                   today={today}
+                  from={params.fromDay}
+                  to={params.toDay}
+                  sales={kind === 'sales'}
                   onPick={(from, to) => setParams((p) => ({ ...p, fromDay: from, toDay: to }))}
                 />
               </>
@@ -312,7 +465,7 @@ export function ReportsView() {
                 )}
               </label>
             )}
-            {uses('groupBy') && (
+            {uses('groupBy') && !chartMetric && (
               <label className="text-xs text-slate-600">
                 Group by
                 <select
@@ -375,7 +528,19 @@ export function ReportsView() {
                 </select>
               </label>
             )}
-            <div className="ml-auto flex gap-2">
+            <div className="ml-auto flex flex-wrap gap-2">
+              {(chartMetric === 'net-sales' ||
+                chartMetric === 'completed-transactions' ||
+                chartMetric === 'expiry-batches') && (
+                <button
+                  type="button"
+                  disabled={!chart}
+                  onClick={pinChart}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm disabled:opacity-50"
+                >
+                  Pin to Dashboard
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="rpt-refresh"
@@ -387,7 +552,7 @@ export function ReportsView() {
               <button
                 type="button"
                 data-testid="rpt-export-xlsx"
-                disabled={!doc || exporting !== null}
+                disabled={(!doc && !chart) || exporting !== null}
                 onClick={() => void doExport('xlsx')}
                 className="rounded-lg border border-teal-700 px-3 py-1.5 text-sm font-medium text-teal-800 disabled:opacity-50"
               >
@@ -396,7 +561,7 @@ export function ReportsView() {
               <button
                 type="button"
                 data-testid="rpt-export-pdf"
-                disabled={!doc || exporting !== null}
+                disabled={(!doc && !chart) || exporting !== null}
                 onClick={() => void doExport('pdf')}
                 className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
               >
@@ -413,6 +578,11 @@ export function ReportsView() {
             >
               {error}
             </div>
+          )}
+          {pinNotice?.query === query && (
+            <p role={pinNotice.saved ? 'status' : 'alert'} className="text-sm">
+              {pinNotice.saved ? pinNotice.message : 'Could not pin the chart.'}
+            </p>
           )}
           {notice && (
             <div
@@ -440,12 +610,27 @@ export function ReportsView() {
                   <li key={n}>{n}</li>
                 ))}
               </ul>
-              {tookMs !== null && (
-                <p className="text-xs text-slate-400">Calculated in {tookMs} ms.</p>
+              {answer && 'tookMs' in answer && (
+                <p className="text-xs text-slate-400">Calculated in {answer.tookMs} ms.</p>
               )}
             </article>
           )}
-          {loading && !doc && <p className="text-sm text-slate-500">Working it out…</p>}
+          {chart && (
+            <Suspense
+              fallback={
+                <p role="status" className="text-sm text-slate-500">
+                  Drawing chart…
+                </p>
+              }
+            >
+              <ReportChartView key={chart.metric} chart={chart} style={trendStyle} />
+            </Suspense>
+          )}
+          {!answer && (
+            <p role="status" className="text-sm text-slate-500">
+              Working it out…
+            </p>
+          )}
         </div>
       </div>
     </div>

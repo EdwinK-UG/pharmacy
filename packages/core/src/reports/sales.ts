@@ -1,8 +1,16 @@
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
-import { rangeBounds, ratioBps, SQL_KAMPALA_DAY, type DayRange } from './dates.js';
+import {
+  addDaysIso,
+  diffDaysIso,
+  rangeBounds,
+  ratioBps,
+  SQL_KAMPALA_DAY,
+  type DayRange,
+} from './dates.js';
 import { PRODUCT_CATEGORY_SQL } from '../product-kind.js';
 import { requireReportAccess } from './access.js';
+import { toKampalaIsoDate } from '../fefo.js';
 
 export type SalesGroupBy = 'day' | 'product' | 'category' | 'staff' | 'channel';
 export type SalesChannelFilter = 'all' | 'retail' | 'wholesale';
@@ -79,7 +87,12 @@ export const SALE_LINE_OPEN_QTY_SQL = `CASE WHEN sl.batch_id IS NOT NULL THEN 0
  *
  * Reads the `sales` / `sale_lines` / `credit_note_lines` projections only (no ledger replay).
  */
-export function salesFacts(fromIso: string, toExclusiveIso: string, channel: SalesChannelFilter) {
+export function salesFacts(
+  fromIso: string,
+  toExclusiveIso: string,
+  channel: SalesChannelFilter,
+  includeCosts = true,
+) {
   const channelSale = channel === 'all' ? sql`` : sql` AND s.channel = ${channel}`;
   // Credit notes are always wholesale, so a retail-only view has none.
   const creditCols =
@@ -94,7 +107,7 @@ export function salesFacts(fromIso: string, toExclusiveIso: string, channel: Sal
                0,
                -cl.qty_base,
                -cl.line_total,
-               -(cl.qty_base * ol.cost_base)
+               ${includeCosts ? sql`-(cl.qty_base * ol.cost_base)` : sql`0`}
         FROM credit_note_lines cl
         JOIN sales_documents sd ON sd.id = cl.document_id
         JOIN sale_lines ol ON ol.id = cl.original_line_id
@@ -107,10 +120,10 @@ export function salesFacts(fromIso: string, toExclusiveIso: string, channel: Sal
            s.cashier_id AS cashier_id,
            s.channel AS channel,
            s.id AS sale_id,
-           ${sql.raw(SALE_LINE_OPEN_QTY_SQL)} AS open_qty,
+           ${includeCosts ? sql.raw(SALE_LINE_OPEN_QTY_SQL) : sql`0`} AS open_qty,
            sl.qty_base AS qty_base,
            sl.qty * sl.unit_price - sl.discount AS revenue,
-           ${sql.raw(SALE_LINE_COST_SQL)} AS cost
+           ${includeCosts ? sql.raw(SALE_LINE_COST_SQL) : sql`0`} AS cost
     FROM sale_lines sl
     JOIN sales s ON s.id = sl.sale_id
     WHERE s.status = 'completed'
@@ -189,6 +202,113 @@ export function productLabel(p: {
   return [p.brand_name, strength, p.dosage_form ?? ''].filter((x) => x !== '').join(' ');
 }
 
+const PRODUCT_LABEL_SQL = `p.brand_name || CASE WHEN p.strength_value IS NOT NULL AND p.strength_value <> '' THEN ' ' || p.strength_value || COALESCE(p.strength_unit, '') ELSE '' END || CASE WHEN p.dosage_form IS NOT NULL AND p.dosage_form <> '' THEN ' ' || p.dosage_form ELSE '' END`;
+
+interface SalesChartParams extends DayRange {
+  channel: SalesChannelFilter;
+  actorUserId: string | null;
+}
+
+const MAX_TREND_POINTS = 90;
+export const TOP_SALES_PRODUCTS = 10;
+
+interface SalesChartTotals {
+  salesCount: number;
+  revenueUgx: number;
+}
+
+export interface SalesTrend {
+  points: (DayRange & SalesChartTotals)[];
+  totals: SalesChartTotals;
+  prior: (DayRange & SalesChartTotals) | null;
+}
+
+/** The sales report facts in at most 90 successive Kampala date buckets. */
+export async function salesTrendReport(
+  db: Kysely<LedgerDatabase>,
+  params: SalesChartParams & { nowMs: number },
+): Promise<SalesTrend> {
+  await requireReportAccess(db, params.actorUserId);
+  const { fromDay, toDay } = params;
+  const { fromIso, toExclusiveIso } = rangeBounds(params);
+  const days = diffDaysIso(fromDay, toDay) + 1;
+  const stepDays = Math.ceil(days / MAX_TREND_POINTS);
+  const priorFrom = toDay < toKampalaIsoDate(params.nowMs) ? addDaysIso(fromDay, -days) : null;
+  const priorStart = priorFrom && /^\d{4}-\d{2}-\d{2}$/.test(priorFrom) ? priorFrom : null;
+  const startIso = priorStart ? rangeBounds({ fromDay: priorStart, toDay }).fromIso : fromIso;
+  const { rows } = await sql<SalesChartTotals & { bucket: number }>`
+    WITH f AS (${salesFacts(startIso, toExclusiveIso, params.channel, false)})
+    SELECT CASE WHEN day < ${fromDay} THEN -1
+                ELSE CAST((julianday(day) - julianday(${fromDay})) / ${stepDays} AS INTEGER) END AS bucket,
+           COUNT(DISTINCT sale_id) AS salesCount, SUM(revenue) AS revenueUgx
+    FROM f
+    GROUP BY bucket
+    ORDER BY bucket`.execute(db);
+
+  const byBucket = new Map(rows.map((r) => [r.bucket, r]));
+  const totals = { salesCount: 0, revenueUgx: 0 };
+  if (!rows.some((r) => r.bucket >= 0)) return { points: [], totals, prior: null };
+  const points = Array.from({ length: Math.ceil(days / stepDays) }, (_, i) => {
+    const { salesCount = 0, revenueUgx = 0 } = byBucket.get(i) ?? {};
+    totals.salesCount += salesCount;
+    totals.revenueUgx += revenueUgx;
+    return {
+      fromDay: addDaysIso(fromDay, i * stepDays),
+      toDay: addDaysIso(fromDay, Math.min((i + 1) * stepDays, days) - 1),
+      salesCount,
+      revenueUgx,
+    };
+  });
+  const prior = byBucket.get(-1);
+  return {
+    points,
+    totals,
+    prior:
+      priorStart && prior
+        ? {
+            fromDay: priorStart,
+            toDay: addDaysIso(fromDay, -1),
+            salesCount: prior.salesCount,
+            revenueUgx: prior.revenueUgx,
+          }
+        : null,
+  };
+}
+
+/** Top products use the sales report's revenue sort and the grand total before the limit. */
+export async function topSalesProductsReport(
+  db: Kysely<LedgerDatabase>,
+  params: SalesChartParams,
+): Promise<{ points: { key: string; label: string; revenueUgx: number }[]; totalUgx: number }> {
+  await requireReportAccess(db, params.actorUserId);
+  const { fromIso, toExclusiveIso } = rangeBounds(params);
+  const { rows } = await sql<{
+    key: string | null;
+    label: string | null;
+    revenueUgx: number | null;
+    totalUgx: number;
+  }>`
+    WITH f AS (${salesFacts(fromIso, toExclusiveIso, params.channel, false)}),
+    by_product AS (SELECT product_id, SUM(revenue) AS revenue FROM f GROUP BY product_id),
+    ranked AS (
+      SELECT p.id AS key, ${sql.raw(PRODUCT_LABEL_SQL)} AS label, b.revenue AS revenueUgx
+      FROM by_product b JOIN products p ON p.id = b.product_id
+      ORDER BY b.revenue DESC, p.id ASC
+      LIMIT ${TOP_SALES_PRODUCTS}
+    )
+    SELECT r.key, r.label, r.revenueUgx, totals.totalUgx
+    FROM (SELECT COALESCE(SUM(revenue), 0) AS totalUgx FROM by_product) totals
+    LEFT JOIN ranked r ON 1 = 1
+    ORDER BY r.revenueUgx DESC, r.key ASC`.execute(db);
+
+  return {
+    points: rows.flatMap(({ key, label, revenueUgx }) =>
+      key !== null && revenueUgx !== null ? [{ key, label: label ?? key, revenueUgx }] : [],
+    ),
+    totalUgx: rows[0]?.totalUgx ?? 0,
+  };
+}
+
 /**
  * Sales and gross profit (PLAN §11.4) by day, product, category (therapeutic class), staff member
  * or channel (retail / wholesale), batch-cost based: each sold line carries the cost of the batch
@@ -229,7 +349,7 @@ export async function salesReport(
     case 'product':
       join = 'JOIN products p ON p.id = f.product_id';
       keyExpr = 'f.product_id';
-      labelExpr = `p.brand_name || CASE WHEN p.strength_value IS NOT NULL AND p.strength_value <> '' THEN ' ' || p.strength_value || COALESCE(p.strength_unit, '') ELSE '' END || CASE WHEN p.dosage_form IS NOT NULL AND p.dosage_form <> '' THEN ' ' || p.dosage_form ELSE '' END`;
+      labelExpr = PRODUCT_LABEL_SQL;
       break;
   }
   const order = params.groupBy === 'day' ? 'k ASC' : 'revenue DESC, k ASC';
