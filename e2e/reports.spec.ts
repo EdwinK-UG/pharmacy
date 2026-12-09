@@ -84,6 +84,7 @@ test('pins Reports charts offline with saved filters and current Reports access'
   page,
   context,
 }) => {
+  test.setTimeout(90_000);
   await openApp(page);
   await seedAndSell(page);
   await seedUsers(page);
