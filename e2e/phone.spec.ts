@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { installFakeCamera } from './fake-camera.js';
+import { barcodePhoto, installFakeCamera } from './fake-camera.js';
 import {
   CASHIER,
   openApp,
@@ -161,6 +161,43 @@ test('phone: a sale with a scanned barcode, sticky Pay, tender as a bottom sheet
   await page.getByTestId('exact-cash-btn').click();
   await expect(page.getByTestId('pos-status-banner')).toContainText('UGX 26,000');
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');
+});
+
+test('phone: Sell reads a saved barcode photo', async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () =>
+      Promise.reject(new DOMException('No test camera', 'NotFoundError'));
+  });
+  await openApp(page);
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __DAWA_TEST_SEED_POS__: () => Promise<void> }
+    ).__DAWA_TEST_SEED_POS__();
+  });
+  await waitForSearchReady(page);
+  await openShiftOnPos(page);
+
+  const scanner = page.getByRole('button', { name: 'Scan with camera', exact: true });
+  await scanner.tap();
+  const dialog = page.getByRole('dialog', { name: 'Scan with camera' });
+  await expect(dialog.getByTestId('camera-problem')).toContainText('No camera could be opened');
+  const input = dialog.getByTestId('camera-file');
+  await expect(input).toHaveAttribute('accept', 'image/*');
+  // The phone project emulates touch in Chromium. iOS offers the library when capture is absent.
+  await expect(input).not.toHaveAttribute('capture');
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    dialog.getByText('Use a photo instead', { exact: true }).tap(),
+  ]);
+  await chooser.setFiles({
+    name: 'synthetic-barcode.png',
+    mimeType: 'image/png',
+    buffer: await barcodePhoto(PANADOL_CODE),
+  });
+  await expect(page.getByRole('button', { name: 'Panadol 500 mg', exact: true })).toBeVisible();
+  await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
+  await expect(dialog).toHaveCount(0);
+  await expect(scanner).toBeFocused();
 });
 
 test('phone: receiving shows each line as a card with batch, expiry and qty editable', async ({
