@@ -13,27 +13,28 @@ const requireFromIngest = createRequire(resolve(REPO_ROOT, 'packages/ingest/pack
 const XLSX = requireFromIngest('xlsx') as typeof import('xlsx');
 
 async function completeBackupGateIfNeeded(page: Page, testInfo: TestInfo): Promise<void> {
-  await expect(page.getByTestId('move-in-step-before')).toBeVisible();
-  const continueBtn = page.getByTestId('move-in-continue-before');
+  const step = page.getByTestId('move-in-step-before');
+  await expect(step).toBeVisible();
+  const continueBtn = step.getByTestId('move-in-continue-before');
   if (await continueBtn.isEnabled()) {
     await continueBtn.click();
     return;
   }
 
   // Real signed E2E licence requires a recent file backup: set up backup keys if needed, then back up.
-  const passInput = page.getByTestId('bk-pass');
+  const passInput = step.getByTestId('bk-pass');
   if (await passInput.isVisible()) {
     const passphrase = 'move in test backup passphrase';
     await passInput.fill(passphrase);
-    await page.getByTestId('bk-pass2').fill(passphrase);
-    await page.getByTestId('bk-create-keys').click();
-    await page.getByTestId('recovery-saved').check();
-    await page.getByTestId('recovery-continue').click();
+    await step.getByTestId('bk-pass2').fill(passphrase);
+    await step.getByTestId('bk-create-keys').click();
+    await step.getByTestId('recovery-saved').check();
+    await step.getByTestId('recovery-continue').click();
   }
 
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByTestId('move-in-backup-now').click(),
+    step.getByTestId('move-in-backup-now').click(),
   ]);
   await download.saveAs(testInfo.outputPath('move-in-pre-backup.dawabak'));
   await expect(continueBtn).toBeEnabled({ timeout: 20_000 });
