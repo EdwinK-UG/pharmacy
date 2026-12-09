@@ -14,13 +14,16 @@ import {
   ratioBps,
   readDashboardAccess,
   receivablesAgeingReport,
+  receivablesAgeingTotals,
   salesReport,
+  salesTrendReport,
   stockValuationReport,
   supplierPriceHistory,
   supplierPriceReport,
   rangeBounds,
   kampalaDayStartIso,
   resolveReportAccess,
+  topSalesProductsReport,
 } from './reports/index.js';
 import { runLedgerMigrations } from '@dawa/db';
 import { sql } from 'kysely';
@@ -610,6 +613,93 @@ describe('M13 report maths on a seeded pharmacy', () => {
     }
   });
 
+  it('charts the sales facts with Kampala boundaries, empty dates and comparable prior days', async () => {
+    const h = await seed();
+    try {
+      const args = { ...RANGE, channel: 'all', actorUserId: null, nowMs: AS_AT_NOW } as const;
+      const trend = await salesTrendReport(h.db, {
+        ...args,
+        fromDay: '2026-11-25',
+        toDay: '2026-11-28',
+      });
+      expect(trend.points.map((r) => [r.fromDay, r.salesCount, r.revenueUgx])).toEqual([
+        ['2026-11-25', 0, 0],
+        ['2026-11-26', 1, 3_900],
+        ['2026-11-27', 5, 156_000],
+        ['2026-11-28', 0, 0],
+      ]);
+      expect(trend.totals).toEqual({ salesCount: 6, revenueUgx: 159_900 });
+      expect(trend.prior).toBeNull(); // Today is incomplete in Kampala.
+
+      const lastDay = { ...args, fromDay: RANGE.toDay, channel: 'retail' } as const;
+      expect(await salesTrendReport(h.db, lastDay)).toMatchObject({
+        totals: { salesCount: 2, revenueUgx: 68_000 },
+        prior: { fromDay: RANGE.fromDay, toDay: RANGE.fromDay, salesCount: 1, revenueUgx: 3_900 },
+      });
+      expect((await salesTrendReport(h.db, { ...lastDay, channel: 'wholesale' })).prior).toBeNull();
+      expect(
+        await salesTrendReport(h.db, { ...lastDay, fromDay: '2026-11-28', toDay: '2026-11-28' }),
+      ).toEqual({
+        points: [],
+        totals: { salesCount: 0, revenueUgx: 0 },
+        prior: null,
+      });
+      const long = await salesTrendReport(h.db, { ...args, fromDay: '2025-01-01' });
+      expect(long.points.length).toBeLessThanOrEqual(90);
+      expect(long.points[0]?.fromDay).toBe('2025-01-01');
+      expect(long.points.at(-1)?.toDay).toBe(RANGE.toDay);
+      expect(long.totals).toEqual(trend.totals);
+
+      const table = await salesReport(h.db, { ...args, channel: 'wholesale', groupBy: 'product' });
+      const ranked = await topSalesProductsReport(h.db, { ...args, channel: 'wholesale' });
+      expect(ranked.totalUgx).toBe(table.totals.revenueUgx);
+      expect(ranked.points).toEqual(
+        table.rows.map(({ key, label, revenueUgx }) => ({ key, label, revenueUgx })),
+      );
+
+      await dispatchAt(h, '2026-11-28T12:00:00Z', 'usr-clerk', {
+        type: 'wholesale.return_posted',
+        payload: {
+          creditNoteId: 'cn-R2',
+          number: 'CN-T-R2',
+          originalDocumentId: 'doc-W1',
+          customerId: 'c1',
+          reason: 'Wrong strength',
+          createdAt: '2026-11-28T12:00:00Z',
+          cashRefundUgx: 0,
+          lines: [
+            {
+              lineId: 'rl-R2',
+              originalLineId: 'ln-W1',
+              quarantineBatchId: 'qb-R2',
+              movementId: 'mov-ret-R2',
+              unitLevel: 'box',
+              qty: 1,
+              qtyBase: 100,
+              creditUgx: 28_000,
+            },
+          ],
+        },
+      });
+      const returnDay = await salesTrendReport(h.db, {
+        ...args,
+        channel: 'wholesale',
+        fromDay: '2026-11-28',
+        toDay: '2026-11-28',
+      });
+      expect(returnDay.points).toEqual([
+        {
+          fromDay: '2026-11-28',
+          toDay: '2026-11-28',
+          salesCount: 0,
+          revenueUgx: -28_000,
+        },
+      ]);
+    } finally {
+      h.close();
+    }
+  });
+
   it('summarizes one Kampala day using the sales report numbers, with optional staff rows', async () => {
     const h = await seed();
     try {
@@ -874,6 +964,19 @@ describe('M13 report maths on a seeded pharmacy', () => {
         nowMs: AS_AT_NOW,
       });
       expect(later.totals.buckets.d90_plus).toBe(48_000);
+      for (const table of [r, later]) {
+        expect(
+          await receivablesAgeingTotals(h.db, {
+            asOfDay: table.asOfDay,
+            nowMs: AS_AT_NOW,
+            actorUserId: null,
+          }),
+        ).toEqual({
+          asOfDay: table.asOfDay,
+          buckets: table.totals.buckets,
+          totalUgx: table.totals.totalUgx,
+        });
+      }
       expect([0, 1, 30, 31, 60, 61, 90, 91].map(ageingBucket)).toEqual([
         'current',
         'd1_30',
@@ -1396,6 +1499,14 @@ describe('M13 permissions: cost and profit only with costs.view', () => {
       await expect(
         dailySalesSummary(h.db, { day: RANGE.toDay, actorUserId: 'cash', includeStaff: true }),
       ).rejects.toMatchObject({ permission: 'reports.view' });
+      const denied = { ...RANGE, actorUserId: 'cash', channel: 'all', nowMs: AS_AT_NOW } as const;
+      for (const read of [
+        () => salesTrendReport(h.db, denied),
+        () => topSalesProductsReport(h.db, denied),
+        () => receivablesAgeingTotals(h.db, { ...denied, asOfDay: '2026-11-28' }),
+      ]) {
+        await expect(read()).rejects.toMatchObject({ permission: 'reports.view' });
+      }
       await expect(
         dayCloseReport(h.db, { day: '2026-11-27', actorUserId: null }),
       ).rejects.toMatchObject({ code: 'unknown_actor' });

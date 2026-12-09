@@ -176,3 +176,95 @@ test('M13 reports: sales and profit on screen, Excel and PDF export offline with
 
   expect(external, `unexpected external requests: ${external.join(', ')}`).toEqual([]);
 });
+
+test('report charts work offline and follow the same filters and totals as their tables', async ({
+  page,
+  context,
+}, testInfo) => {
+  await openApp(page);
+  await seedAndSell(page);
+  await seedUsers(page);
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker?.controller));
+  await context.setOffline(true);
+
+  await page.getByTestId('nav-reports').click();
+  await page.getByTestId('rpt-pick-sales').click();
+  const totals = page.getByTestId('rpt-totals').first();
+  await expect(totals).toContainText('26,000');
+  await page.getByRole('button', { name: 'Chart', exact: true }).click();
+  const chart = page.getByTestId('rpt-chart');
+  const total = chart.getByTestId('rpt-chart-total');
+  await expect(total).toHaveText('UGX 26,000');
+  await expect(chart.locator('polyline')).toHaveCount(1);
+  await expect(chart.getByTestId('rpt-chart-change')).toHaveCount(0);
+  await expect(chart).not.toContainText(/cost|profit|margin/i);
+  await page.getByRole('button', { name: 'Last 7 days' }).click();
+  await page.getByRole('combobox', { name: 'Chart type' }).selectOption('columns');
+  await page.getByRole('combobox', { name: 'Metric' }).selectOption('completed-transactions');
+  await expect(total).toHaveText('1 transaction');
+  await expect(chart.locator('polyline')).toHaveCount(0);
+  await chart.getByText('View chart values').click();
+  await expect(chart.getByRole('row')).toHaveCount(8);
+  await page.getByRole('button', { name: 'Last 90 days' }).click();
+  await expect(total).toHaveText('1 transaction');
+  await page.getByTestId('rpt-channel').selectOption('wholesale');
+  await expect(total).toHaveText('0 transactions');
+  await expect(chart.getByTestId('rpt-chart-empty')).toHaveText('No data for these filters.');
+  await page.getByTestId('rpt-channel').selectOption('retail');
+
+  await page.getByRole('combobox', { name: 'Metric' }).selectOption('top-products');
+  await expect(total).toHaveText('UGX 26,000');
+  await expect(chart.getByRole('listitem')).toHaveCount(3);
+  await expect(chart.getByRole('listitem').first()).toContainText('Coartem');
+  await expect(chart).toContainText('filtered total covers all products');
+  if (process.env['DAWA_REPORTS_CHART_SCREENSHOTS']) {
+    await page.screenshot({ path: testInfo.outputPath('reports-chart-desktop.png') });
+  }
+  const [xlsx] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('rpt-export-xlsx').click(),
+  ]);
+  expect(xlsx.suggestedFilename()).toMatch(/_by-product\.xlsx$/);
+  const sheet = unzipSync(new Uint8Array(readFileSync(await xlsx.path())))[
+    'xl/worksheets/sheet1.xml'
+  ];
+  expect(strFromU8(sheet ?? new Uint8Array())).toContain('<v>26000</v>');
+
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  await expect(page.getByTestId('rpt-groupby')).toHaveValue('product');
+  await expect(page.getByTestId('rpt-channel')).toHaveValue('retail');
+  await expect(totals).toContainText('26,000');
+  const today = await page.getByTestId('rpt-to').inputValue();
+  await page.getByTestId('rpt-from').fill(today);
+  await page.getByRole('button', { name: 'Chart', exact: true }).click();
+  await expect(total).toHaveText('UGX 26,000');
+  await expect(page.getByTestId('rpt-from')).toHaveValue(today);
+  await expect(page.getByRole('button', { name: 'Last 90 days' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
+
+  await page.getByTestId('rpt-pick-expiry-risk').click();
+  await expect(chart).toContainText('Local ledger snapshot');
+  await expect(chart).toContainText('(Kampala)');
+  await expect(total).toHaveText('3 batches');
+  await page.getByTestId('rpt-horizon').selectOption('6');
+  await expect(chart).toContainText('6-month horizon');
+  await expect(chart.getByRole('listitem').first()).toContainText('Already expired');
+  await expect(chart.getByRole('listitem').last()).toContainText('Later');
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  await expect(totals.getByRole('cell').nth(1)).toHaveText('3');
+
+  await page.getByTestId('rpt-pick-receivables').click();
+  await page.getByRole('button', { name: 'Chart', exact: true }).click();
+  await expect(total).toHaveText('UGX 0');
+  await expect(chart.getByRole('listitem')).toHaveCount(5);
+  await expect(chart).not.toContainText(/customer|phone|credit limit/i);
+
+  if (process.env['DAWA_REPORTS_CHART_SCREENSHOTS']) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByTestId('rpt-pick-sales').click();
+    await expect(total).toHaveText('UGX 26,000');
+    await chart.screenshot({ path: testInfo.outputPath('reports-chart-phone.png') });
+  }
+});
