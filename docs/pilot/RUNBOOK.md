@@ -1438,3 +1438,19 @@ its backup before selecting **Set up as a new device**. Scan the owner device's
 new code and check that the expected catalogue is present. Use the normal
 removal queue to free the old seats. Google Drive backup must be connected again
 from the owner device after the reset.
+
+### Switch-over day (moving in from another system)
+
+1. At closing time, export the old system's inventory to Excel (or export its database:
+   **phpMyAdmin → Export → Quick → SQL**). The database file is better: it also has products with
+   no batches, suppliers, and sales history (used to pick active products). Stop selling on the old
+   system.
+2. In DawaTill (signed in as owner): open **Backups** and make a backup file. Then in
+   **Backups → Move in from another system**, choose the exported file and set **"as of"** to the
+   export time.
+3. Sort out **Needs attention** (missing prices, missing medicine expiries, unlinked stock, or
+   unchosen categories). Enter your owner PIN and import.
+4. Next morning, before opening: spot-check 20 fast movers on the shelf and fix any differences
+   with a stock adjustment.
+5. Keep the old system's export file somewhere safe and private (it contains customer and staff
+   data). Do not email it around.

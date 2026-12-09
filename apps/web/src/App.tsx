@@ -1511,7 +1511,11 @@ function AppShell() {
                     <DevicesView />
                   ) : desk === 'backup' ? (
                     auth.user && auth.can('backup.manage') ? (
-                      <BackupView key={auth.user.id} onChanged={onStockChanged} />
+                      <BackupView
+                        key={auth.user.id}
+                        onChanged={onStockChanged}
+                        onOpenProducts={() => setDesk('products')}
+                      />
                     ) : (
                       <p className="text-sm text-fg-2" data-testid="backup-denied">
                         Your role cannot open backups.

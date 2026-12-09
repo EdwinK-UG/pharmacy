@@ -1,4 +1,5 @@
 import { OwedErasuresBanner } from '../patients/OwedErasuresBanner.js';
+import { MoveInSection } from '../move-in/MoveInView.js';
 import { StartOverSection } from '../start-over/StartOverView.js';
 import { useCallback, useEffect, useState } from 'react';
 import type { AppSettings } from '@dawa/core';
@@ -25,7 +26,13 @@ import { CREDENTIALS_NOTE, describeBackupError, LOSS_WARNING } from './wording.j
 const card = 'rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3';
 
 /** The Backups page: status, back up now, Google Drive, keys and restore. */
-export function BackupView({ onChanged }: { onChanged: () => void }) {
+export function BackupView({
+  onChanged,
+  onOpenProducts,
+}: {
+  onChanged: () => void;
+  onOpenProducts?: () => void;
+}) {
   const auth = useAuth();
   const status = useBackupStatus();
   const [settings, setSettings] = useState<AppSettings['backup'] | null>(null);
@@ -94,6 +101,7 @@ export function BackupView({ onChanged }: { onChanged: () => void }) {
     <div className="space-y-6" data-testid="backup-view">
       <OwedErasuresBanner />
       <StartOverSection />
+      <MoveInSection onChanged={onChanged} onOpenProducts={onOpenProducts ?? (() => undefined)} />
       <section className={card}>
         <h2 className="text-lg font-semibold">Backups</h2>
         <p
