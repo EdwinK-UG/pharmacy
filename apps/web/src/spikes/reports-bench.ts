@@ -6,12 +6,13 @@ import {
   type LedgerDatabase,
 } from '@dawa/db';
 import { defaultParams, runReport, type ReportDb } from '../reports/runner.js';
+import { runReportChart } from '../reports/chart-runner.js';
 import type { ReportKind } from '../reports/model.js';
 
 /**
  * M13 report performance harness (E2E/spike builds only). It builds the demo pharmacy inside the
- * browser's own SQLite-WASM database (the production path, not Node), then times every report
- * against it. The Playwright spec runs the timing twice: unthrottled and under Chromium's 4x CPU
+ * browser's own SQLite-WASM database, then times report and chart queries against it.
+ * The Playwright spec runs the timing twice: unthrottled and under Chromium's 4x CPU
  * throttle (the §4.1 reference condition for the 4 GB pilot PC).
  */
 let benchDb: ReportDb | null = null;
@@ -70,11 +71,10 @@ export interface BenchRow {
 const END = '2026-11-27';
 /** The benchmark ledger ends on END, so "today" for the as-at rule is END. */
 const BENCH_NOW = Date.UTC(2026, 10, 27, 9, 0);
-const CASES: {
+const CASES: ({
   name: string;
-  kind: ReportKind;
   patch: Partial<ReturnType<typeof defaultParams>>;
-}[] = [
+} & ({ kind: ReportKind } | { metric: Parameters<typeof runReportChart>[1] }))[] = [
   { name: 'Day close (a busy day)', kind: 'day-close', patch: { day: END } },
   {
     name: 'Sales by day (2 years)',
@@ -128,6 +128,31 @@ const CASES: {
     kind: 'expiry-losses',
     patch: { fromDay: '2024-11-28', toDay: END },
   },
+  {
+    name: 'Chart: Net sales trend (2 years)',
+    metric: 'net-sales',
+    patch: { fromDay: '2024-11-27', toDay: '2026-11-26' },
+  },
+  {
+    name: 'Chart: Completed transactions (90 days)',
+    metric: 'completed-transactions',
+    patch: { fromDay: '2026-08-29', toDay: '2026-11-26' },
+  },
+  {
+    name: 'Chart: Top products by net sales (2 years)',
+    metric: 'top-products',
+    patch: { fromDay: '2024-11-28', toDay: END },
+  },
+  {
+    name: 'Chart: Batches nearing expiry (24 months)',
+    metric: 'expiry-batches',
+    patch: { day: END, horizonMonths: 24 },
+  },
+  {
+    name: 'Chart: Receivables by age',
+    metric: 'receivables-ageing',
+    patch: { day: END },
+  },
 ];
 
 export async function runReportsBench(rounds = 3): Promise<BenchRow[]> {
@@ -139,9 +164,14 @@ export async function runReportsBench(rounds = 3): Promise<BenchRow[]> {
     let rows = 0;
     for (let i = 0; i < rounds; i += 1) {
       const t0 = performance.now();
-      const run = await runReport(benchDb, c.kind, params, null, BENCH_NOW);
+      if ('metric' in c) {
+        const chart = await runReportChart(benchDb, c.metric, params, null, BENCH_NOW);
+        rows = chart.points.length;
+      } else {
+        const report = await runReport(benchDb, c.kind, params, null, BENCH_NOW);
+        rows = report.doc.tables.reduce((count, table) => count + table.rows.length, 0);
+      }
       times.push(performance.now() - t0);
-      rows = run.doc.tables.reduce((a, t) => a + t.rows.length, 0);
     }
     const sorted = [...times].sort((a, b) => a - b);
     out.push({

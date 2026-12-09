@@ -164,6 +164,20 @@ verified. Median of 3 runs (5 for native). Ranges are the worst case (all 2 year
   `DAWA_REPORTS_PERF=1 pnpm test:e2e e2e/reports-perf.spec.ts` (browser, about 11 minutes, mostly
   building the data).
 
+### 9. Report charts
+
+Reports opens on the table. The Chart view uses the same report permissions, Kampala calendar,
+sales facts and expiry and ageing rules. Sales trends fill empty date buckets with zero within
+periods that have sales facts. Ranges longer than 90 days are grouped into at most 90 successive
+buckets. A percentage change uses the preceding equal-length period when both periods have facts,
+the selected range ends before the current Kampala day, and the prior metric total is positive.
+Rankings show up to ten products with the full filtered total. Expiry uses the existing monthly
+horizon, including already expired and later batches. Receivables reads current open balances
+directly into the existing five ageing buckets. Both snapshot charts show the local read time and
+the selected reference date. Chart data contains aggregate metrics and product labels, and the
+chart renderer loads within Reports on demand. Excel and PDF use the filtered report document
+and the selected table grouping. Switching views or choosing a chart metric preserves that grouping.
+
 ## Deviations from PLAN.md
 
 None. PLAN §11.4's "customer credit ageing" is the wholesale receivables ageing; "supplier

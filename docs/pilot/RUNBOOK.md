@@ -336,6 +336,15 @@ Open **Users** (the password is asked again as a safety step).
    If you have **customised a role** (for example the pharmacist), tick **"Open business reports"**
    for it in the role editor, or that person will not see the Reports page. Seeing cost and profit
    is a separate permission (`costs.view`): without it the figures show as blank.
+
+   Choose **Chart** beside **Table** in Sales and profit, Expiry at risk or Receivables ageing.
+   In Sales, pick net sales, completed transactions or top products. Use **Last 7 days**,
+   **Last 30 days**, **Last 90 days**, or enter your own **From** and **To** dates. Sales trends offer
+   **Line** and **Columns**, and **View chart values** gives exact values for every plotted date or
+   date range. A comparison appears when the period ends before today and the preceding period of
+   the same length has a positive total for the metric. Expiry and receivables charts show the
+   time of the local snapshot and the date used to group it, in Kampala. **Excel** and **PDF**
+   export the filtered report table.
 5. A user who leaves is **switched off** (Users → Switch off), not deleted: their history stays in the audit trail.
    Only an owner can add, promote, change or reset another owner.
 6. **Audit** shows who did what, built from the ledger.

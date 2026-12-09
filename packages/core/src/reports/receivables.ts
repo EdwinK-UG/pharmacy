@@ -2,7 +2,7 @@ import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import { toKampalaIsoDate } from '../fefo.js';
 import { requireReportAccess } from './access.js';
-import { diffDaysIso, resolveAsOfDay } from './dates.js';
+import { diffDaysIso, resolveAsOfDay, SQL_KAMPALA_DAY } from './dates.js';
 
 export const AGEING_BUCKETS = ['current', 'd1_30', 'd31_60', 'd61_90', 'd90_plus'] as const;
 export type AgeingBucket = (typeof AGEING_BUCKETS)[number];
@@ -15,12 +15,11 @@ export const AGEING_BUCKET_LABELS: Record<AgeingBucket, string> = {
   d90_plus: 'Over 90 days late',
 };
 
+const AGEING_LIMITS = [0, 30, 60, 90] as const;
+
 export function ageingBucket(daysPastDue: number): AgeingBucket {
-  if (daysPastDue <= 0) return 'current';
-  if (daysPastDue <= 30) return 'd1_30';
-  if (daysPastDue <= 60) return 'd31_60';
-  if (daysPastDue <= 90) return 'd61_90';
-  return 'd90_plus';
+  const i = AGEING_LIMITS.findIndex((limit) => daysPastDue <= limit);
+  return AGEING_BUCKETS[i] ?? 'd90_plus';
 }
 
 export interface AgeingInvoice {
@@ -63,6 +62,39 @@ const emptyBuckets = (): Record<AgeingBucket, number> => ({
   d90_plus: 0,
 });
 
+const OUTSTANDING = sql`sd.total_ugx - sd.paid_ugx - sd.credited_ugx`;
+const OPEN_INVOICE = sql`sd.kind = 'invoice' AND ${OUTSTANDING} > 0`;
+
+/** The same open balances as the ageing table, grouped without customer or invoice details. */
+export async function receivablesAgeingTotals(
+  db: Kysely<LedgerDatabase>,
+  params: { asOfDay: string; actorUserId: string | null; nowMs: number },
+): Promise<{ asOfDay: string; buckets: Record<AgeingBucket, number>; totalUgx: number }> {
+  await requireReportAccess(db, params.actorUserId);
+  const asOfDay = resolveAsOfDay(params.asOfDay, params.nowMs);
+  const cases = AGEING_LIMITS.map(
+    (limit, i) => sql`WHEN days_late <= ${limit} THEN ${AGEING_BUCKETS[i]}`,
+  );
+  const { rows } = await sql<{ bucket: AgeingBucket; outstanding: number }>`
+    WITH open_balances AS (
+      SELECT ${OUTSTANDING} AS outstanding,
+             julianday(${asOfDay}) - julianday(COALESCE(sd.due_date, ${sql.raw(SQL_KAMPALA_DAY('sd.created_at'))})) AS days_late
+      FROM sales_documents sd
+      WHERE ${OPEN_INVOICE}
+    )
+    SELECT CASE ${sql.join(cases, sql` `)} ELSE 'd90_plus' END AS bucket,
+           SUM(outstanding) AS outstanding
+    FROM open_balances
+    GROUP BY bucket`.execute(db);
+  const buckets = emptyBuckets();
+  let totalUgx = 0;
+  for (const row of rows) {
+    buckets[row.bucket] = row.outstanding;
+    totalUgx += row.outstanding;
+  }
+  return { asOfDay, buckets, totalUgx };
+}
+
 /**
  * Receivables ageing (PLAN §1.2 #8, §11.4): every wholesale invoice that is not fully paid or
  * credited, by how many days it is past its due date, per customer. Reads `sales_documents`
@@ -89,11 +121,11 @@ export async function receivablesAgeingReport(
     credit_limit: number | null;
   }>`
     SELECT sd.id, sd.number, sd.customer_id, sd.customer_name, sd.created_at, sd.due_date,
-           sd.total_ugx, sd.total_ugx - sd.paid_ugx - sd.credited_ugx AS outstanding,
+           sd.total_ugx, ${OUTSTANDING} AS outstanding,
            c.phone, c.credit_limit
     FROM sales_documents sd
     LEFT JOIN customers c ON c.id = sd.customer_id
-    WHERE sd.kind = 'invoice' AND sd.total_ugx - sd.paid_ugx - sd.credited_ugx > 0
+    WHERE ${OPEN_INVOICE}
     ORDER BY sd.created_at ASC, sd.id ASC`.execute(db);
 
   const invoices: AgeingInvoice[] = res.rows.map((r) => {

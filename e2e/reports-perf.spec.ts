@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 /**
- * M13 report performance on the 20,000-product, 2-year demo pharmacy, inside the browser's own
+ * Report and chart performance on the 20,000-product, 2-year demo pharmacy, inside the browser's own
  * SQLite-WASM database (the production path), unthrottled and with Chromium's 4x CPU throttle
  * on the page's main thread (HANDOFF §4 rule 9). The throttle does NOT slow the SQLite worker, so the
  * "4x" column is a lower bound; see e2e/performance.spec.ts and RUNBOOK §11.
@@ -73,5 +73,17 @@ test('M13 reports stay fast on the 20k-product / 2-year database, also at 4x CPU
   // A report is a screen the owner opens, not a keystroke: budget is "a few seconds" on the pilot PC.
   for (const r of throttled) {
     expect(r.medianMs, `${r.name} at 4x throttle`).toBeLessThan(5_000);
+  }
+  const chartLimits = [
+    ['Chart: Net sales trend (2 years)', 90],
+    ['Chart: Completed transactions (90 days)', 90],
+    ['Chart: Top products by net sales (2 years)', 10],
+    ['Chart: Batches nearing expiry (24 months)', 26],
+    ['Chart: Receivables by age', 5],
+  ] as const;
+  for (const [name, limit] of chartLimits) {
+    const result = throttled.find((row) => row.name === name);
+    expect(result, name).toBeDefined();
+    expect(result?.rows, name).toBeLessThanOrEqual(limit);
   }
 });
