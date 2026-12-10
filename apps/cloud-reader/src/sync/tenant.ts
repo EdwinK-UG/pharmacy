@@ -14,9 +14,12 @@ import {
   PHARMACY_RESET_MAX_BYTES,
   SYNC_LICENCE_PURPOSE,
   SYNC_PROOF_PURPOSE,
+  PULL_BINARY_TYPE,
+  encodePullBody,
   fromB64u,
   sha256Hex,
   syncRequestBinding,
+  toB64u,
   type SyncErrorCode,
 } from '@dawa/sync';
 import {
@@ -442,14 +445,39 @@ export class TenantSync {
       // This device pulled: a request to remove it could be seen (the finish may then go ahead).
       await core.markRequestShown(device, pubKey, now);
       const removalRequests = await core.removalRequests(now, who.licence.devices);
-      return reply(200, {
-        ...r,
+      const { batches, ...rest } = r;
+      const page = {
+        ...rest,
         ...(removals.length > 0 ? { removals } : {}),
         ...(removing !== null ? { removing } : {}),
         ...(removalRequests.length > 0 ? { removalRequests } : {}),
+      };
+      // A binary page for a client that asks (R2-P4): no base64, no big JSON string.
+      if ((request.headers.get('accept') ?? '').includes(PULL_BINARY_TYPE)) {
+        return new Response(encodePullBody(page, batches) as Uint8Array<ArrayBuffer>, {
+          status: 200,
+          headers: { 'content-type': PULL_BINARY_TYPE, 'cache-control': 'no-store' },
+        });
+      }
+      return reply(200, {
+        ...page,
+        batches: batches.map((b) => ({
+          cursor: b.cursor,
+          device: b.device,
+          data: toB64u(b.bytes),
+        })),
       });
     }
-    if (op === 'heads' && request.method === 'GET') return reply(200, await core.heads(now));
+    if (op === 'heads' && request.method === 'GET') {
+      // Which envelope version this device reads (R2-P2): writers compress only once every till
+      // reads version 2. No `rv`: an app from before, which reads 1.
+      const rv = url.searchParams.get('rv');
+      if (rv !== null && !/^[1-9]\d{0,2}$/.test(rv)) {
+        return refuse(400, 'invalid_request', 'Bad reader version');
+      }
+      await core.noteReader(device, rv === null ? 1 : Number(rv));
+      return reply(200, await core.heads(now));
+    }
     if (op === 'rekey' && request.method === 'GET') {
       // The signed key handoffs from a key id on (ADR-026, part c), whatever key id this till is
       // on: a till left behind by a rekey asks here, and checks each one itself.

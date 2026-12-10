@@ -12,6 +12,7 @@ import {
   toB64u,
   type HeadsResponse,
   type PullResponse,
+  type RawPulledBatch,
   type PulledBatch,
   type PushResponse,
   type SyncErrorCode,
@@ -78,6 +79,8 @@ export const CHUNK_BYTES = 1024 * 1024;
  * rows says `more`, so a long run of the caller's own batches just takes more pages.
  */
 export const PULL_OWN_SKIP = 64;
+/** Row with the envelope version each device last said it reads (R2-P2). */
+const READERS_KEY = 'rv';
 /** A WebSocket ticket is good for this long, once. */
 export const TICKET_TTL_MS = 60_000;
 /** A pairing token (in the pairing QR) lets a newly added device fetch its licence this long. */
@@ -833,7 +836,7 @@ export class TenantSyncCore {
     afterText: string,
     now: number,
     options: { limit?: number; ownAfter?: number; onlyOwn?: boolean } = {},
-  ): Promise<PullResponse | Fail> {
+  ): Promise<(Omit<PullResponse, 'batches'> & { batches: RawPulledBatch[] }) | Fail> {
     const meta = await this.meta(now);
     const head = formatCursor(meta.epoch, meta.head);
     const after = parseCursor(afterText);
@@ -849,7 +852,7 @@ export class TenantSyncCore {
       start: batchKey(meta.epoch, after.n + 1),
       limit: SYNC_LIMITS.pullPageBatches + 1 + PULL_OWN_SKIP,
     });
-    const batches: PulledBatch[] = [];
+    const batches: RawPulledBatch[] = [];
     let bytes = 0;
     let ops = 0;
     let next = after.n;
@@ -874,11 +877,8 @@ export class TenantSyncCore {
         row.size,
         row.chunks,
       );
-      batches.push({
-        cursor: formatCursor(meta.epoch, row.cursor),
-        device: row.d,
-        data: toB64u(data),
-      });
+      // Raw: the route sends a binary page, or base64 in JSON for a client that did not ask.
+      batches.push({ cursor: formatCursor(meta.epoch, row.cursor), device: row.d, bytes: data });
       bytes += row.size;
       ops += row.to - row.f + 1;
     }
@@ -932,7 +932,20 @@ export class TenantSyncCore {
       hashes: { ...meta.hashes },
       usedBytes: meta.usedBytes,
       quotaBytes: this.quotas.tenantMaxBytes,
+      readers: { ...((await this.store.get<Record<string, number>>(READERS_KEY)) ?? {}) },
     };
+  }
+
+  /**
+   * The envelope version `device` says it reads, from its `heads` request (R2-P2): `rv`, or 1
+   * when it does not say (an older app, perhaps reinstalled). Written only when it changes, so a
+   * device that went back to an older app is written to with version 1 again.
+   */
+  async noteReader(device: string, version: number): Promise<void> {
+    const readers = (await this.store.get<Record<string, number>>(READERS_KEY)) ?? {};
+    if (readers[device] === version) return;
+    readers[device] = version;
+    await this.store.put(READERS_KEY, readers);
   }
 
   /**

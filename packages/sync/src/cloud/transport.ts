@@ -79,8 +79,12 @@ import {
   SYNC_PROOF_PURPOSE,
   beaconKeyFor,
   cursorAfter,
+  decodePullBody,
+  ENVELOPE_COMPRESSED,
   fromB64u,
   parseCursor,
+  PULL_BINARY_TYPE,
+  SYNC_READER_VERSION,
   readCapped,
   ResponseTooLargeError,
   pairingMac,
@@ -205,7 +209,9 @@ export class CompactionTooSlowError extends Error {
 const HISTORY_PAGES_PER_PULL = 16;
 const HISTORY_BATCH_BYTES = Math.ceil(SYNC_LIMITS.maxBatchBytes / 3) * 4;
 
-type PullWire = PullResponse & { licence?: unknown };
+/** A pulled batch as it came: base64url in a JSON page, raw bytes in a binary one (R2-P4). */
+type WireBatch = Omit<PulledBatch, 'data'> & { data?: string; bytes?: Uint8Array };
+type PullWire = Omit<PullResponse, 'batches'> & { batches: WireBatch[]; licence?: unknown };
 type HistoryBudget = { pages: number; signal?: AbortSignal };
 interface HistoryScan {
   after: string;
@@ -358,6 +364,9 @@ const utf8 = new TextEncoder();
 
 /** Plaintext budget per batch, leaving room for JSON, signature, header and tag under 1 MB. */
 const BATCH_PLAINTEXT_BUDGET = SYNC_LIMITS.maxBatchBytes - 64 * 1024;
+/** How long a till trusts its last look at which envelope version the tills read (R2-P2). */
+export const COMPRESSION_CHECK_MS = 10 * 60_000;
+
 /** Polling (no WebSocket): how often to ask when nothing is new. */
 export const POLL_IDLE_MS = 60_000;
 /**
@@ -562,6 +571,8 @@ export class CloudSyncTransport implements SyncTransport {
   private clockOffset = 0;
   /** When this till last wrote its beacon (kept in the state store: survives a restart). */
   private lastBeaconAt: { at: number; epoch: string } | null = null;
+  /** Whether every till reads compressed batches, and when that was last asked (R2-P2). */
+  private compression: { at: number; ok: boolean } | null = null;
   private beaconLoaded = false;
 
   constructor(private readonly opts: CloudTransportOptions) {
@@ -1028,6 +1039,7 @@ export class CloudSyncTransport implements SyncTransport {
     pathAndQuery: string,
     body?: Uint8Array,
     signal?: AbortSignal,
+    accept?: string,
   ): Promise<Response> {
     const { signer, licenceHeader, keys } = this.r;
     const payload = body ?? new Uint8Array(0);
@@ -1041,6 +1053,7 @@ export class CloudSyncTransport implements SyncTransport {
       [SYNC_KID_HEADER]: keys.kid,
     };
     if (body) headers['content-type'] = 'application/octet-stream';
+    if (accept) headers['accept'] = accept;
     let res: Response;
     try {
       const init: RequestInit = { method, headers };
@@ -1088,10 +1101,11 @@ export class CloudSyncTransport implements SyncTransport {
     pathAndQuery: string,
     body?: Uint8Array,
     attempts = this.maxAttempts,
+    accept?: string,
   ): Promise<Response> {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.once(method, pathAndQuery, body);
+        return await this.once(method, pathAndQuery, body, undefined, accept);
       } catch (e) {
         if (!(e instanceof SyncHttpError) || !e.retryable || attempt + 1 >= attempts) throw e;
         if (this.closed) throw e;
@@ -1116,6 +1130,7 @@ export class CloudSyncTransport implements SyncTransport {
       chunk,
       this.r.signer,
       this.r.isScrubbed,
+      { compress: await this.compressWrites() },
     );
     const res = (await (
       await this.send('POST', SYNC_PATHS.push, sealed, attempts)
@@ -1903,8 +1918,9 @@ export class CloudSyncTransport implements SyncTransport {
     }
   }
 
-  private async openPullBatch(batch: PulledBatch, keys: SyncKeys): Promise<OpenedPulled> {
-    const opened = await openBatch(keys, fromB64u(batch.data), this.r.deviceKey);
+  private async openPullBatch(batch: WireBatch, keys: SyncKeys): Promise<OpenedPulled> {
+    const bytes = batch.bytes ?? fromB64u(typeof batch.data === 'string' ? batch.data : '');
+    const opened = await openBatch(keys, bytes, this.r.deviceKey);
     if (opened.header.d !== batch.device) {
       throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
     }
@@ -1925,7 +1941,7 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   private async openPullBatches(
-    wire: readonly PulledBatch[],
+    wire: readonly WireBatch[],
     after: string,
     keys: SyncKeys,
   ): Promise<OpenedPulled[]> {
@@ -1959,15 +1975,21 @@ export class CloudSyncTransport implements SyncTransport {
       q += `&own=${String(Math.max(0, Math.floor(options.includeOwnAfterSeq)))}`;
     }
     if (options.onlyOwn) q += '&only=own';
+    // A binary page where the relay has one (R2-P4); JSON otherwise.
     const response = signal
-      ? await this.once('GET', q, undefined, signal)
-      : await this.send('GET', q);
+      ? await this.once('GET', q, undefined, signal, PULL_BINARY_TYPE)
+      : await this.send('GET', q, undefined, this.maxAttempts, PULL_BINARY_TYPE);
     let res: PullWire;
     try {
       const pageBytes = Math.ceil(SYNC_LIMITS.pullPageBytes / 3) * 4 + 1024 * 1024;
-      res = JSON.parse(
-        new TextDecoder().decode(await readCapped(response, pageBytes)),
-      ) as typeof res;
+      const raw = await readCapped(response, pageBytes);
+      if ((response.headers.get('content-type') ?? '').startsWith(PULL_BINARY_TYPE)) {
+        const page = decodePullBody(raw);
+        if (!page) throw new Error('The sync server sent an unreadable page');
+        res = { ...(page.page as Omit<PullWire, 'batches'>), batches: page.batches };
+      } else {
+        res = JSON.parse(new TextDecoder().decode(raw)) as typeof res;
+      }
       if (res.batches.length > SYNC_LIMITS.pullPageBatches) throw new ResponseTooLargeError();
     } catch (err) {
       if (err instanceof ResponseTooLargeError) {
@@ -2304,12 +2326,14 @@ export class CloudSyncTransport implements SyncTransport {
     let spooled = 0;
     let id: string | null = null;
     let beganAt: number | null = null;
+    // The base is compressed when every till reads that (R2-P2), like any batch.
+    const compress = await this.compressWrites();
     try {
       const flush = async (device: string) => {
         const buf = buffers.get(device);
         if (!buf || buf.ops.length === 0) return;
         const sealOf = (ops: readonly ChainedSyncOp[], atts: readonly Attestation[]) =>
-          sealSegment(target, device, ops, atts, (op) => buf.scrubbed.has(op.id));
+          sealSegment(target, device, ops, atts, (op) => buf.scrubbed.has(op.id), { compress });
         let parts = [await sealOf(buf.ops, buf.atts)];
         const first = parts[0] as Uint8Array;
         if (first.length > SYNC_LIMITS.maxBatchBytes && buf.atts.length > 1) {
@@ -2666,8 +2690,36 @@ export class CloudSyncTransport implements SyncTransport {
     await this.opts.state.set(this.key('pullCursor'), cursor);
   }
 
+  /** The relay's heads. Says which envelope version this device reads (`rv`, R2-P2). */
   async heads(): Promise<HeadsResponse> {
-    return (await (await this.send('GET', SYNC_PATHS.heads)).json()) as HeadsResponse;
+    return (await (
+      await this.send('GET', `${SYNC_PATHS.heads}?rv=${String(SYNC_READER_VERSION)}`)
+    ).json()) as HeadsResponse;
+  }
+
+  /**
+   * Whether this device may write compressed (version 2) batches: only once every till on the
+   * licence has said it reads them (R2-P2). Asked of the relay at most every
+   * `COMPRESSION_CHECK_MS`; when it cannot be asked, or a relay does not keep readers, version 1.
+   */
+  private async compressWrites(): Promise<boolean> {
+    const now = this.now();
+    if (this.compression && now - this.compression.at < COMPRESSION_CHECK_MS) {
+      return this.compression.ok;
+    }
+    let readers: Record<string, number> | undefined;
+    try {
+      readers = (await this.heads()).readers;
+    } catch {
+      return false;
+    }
+    const devices = this.r.licence.devices;
+    const ok =
+      readers !== undefined &&
+      devices.length > 0 &&
+      devices.every((d) => (readers[d.deviceId] ?? 0) >= ENVELOPE_COMPRESSED);
+    this.compression = { at: now, ok };
+    return ok;
   }
 
   // ---------------------------------------------------------------- pairing
