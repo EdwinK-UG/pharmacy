@@ -19,7 +19,7 @@ import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import { sql, type Kysely } from 'kysely';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SyncEngine } from './engine.js';
+import { SyncEngine, summariseRemoteOps, type RemoteOpsSummary } from './engine.js';
 import type { ChainedSyncOp } from './index.js';
 import { MemoryRelay } from './memory-relay.js';
 
@@ -460,6 +460,48 @@ describe('SyncEngine (ADR-025)', () => {
     await pc.engine.syncOnce();
     expect(await stockOf(pc, 'b-prod-a')).toBe(73);
     expect(await listStockReviews(pc.db)).toEqual([]);
+  });
+
+  it('tells the screens which products and batches a pulled page touched (R3-M4)', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 333);
+    await seedShop(pc);
+    await openShift(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await openShift(phone);
+    await phone.engine.syncOnce();
+    await pc.engine.syncOnce();
+
+    const seen: RemoteOpsSummary[] = [];
+    const listening = new SyncEngine(pc.db, pc.bus, pc.id, relay.view(pc.id), {
+      pageSize: 7,
+      now: () => pc.clockMs,
+      onProjectionsCommitted: (change) => seen.push(change),
+    });
+    await sell(phone, 'prod-b', 2, 'b-prod-b');
+    await phone.engine.syncOnce();
+    await listening.syncOnce();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.opTypes).toEqual(['sale.completed']);
+    expect(seen[0]?.productIds).toEqual(['prod-b']);
+    expect(seen[0]?.batchIds).toEqual(['b-prod-b']);
+  });
+
+  it('summariseRemoteOps reads product and batch ids at any depth, each once', () => {
+    expect(
+      summariseRemoteOps([
+        { type: 'sale.completed', payload: { lines: [{ productId: 'p1', batchId: 'b1' }] } },
+        { type: 'batch.status_changed', payload: { batchId: 'b2', status: 'recalled' } },
+        { type: 'sale.completed', payload: { lines: [{ productId: 'p1', batchId: null }] } },
+        { type: 'patient.upserted', payload: { patientId: 'x', name: 'Synthetic Person' } },
+      ]),
+    ).toEqual({
+      opTypes: ['sale.completed', 'batch.status_changed', 'patient.upserted'],
+      productIds: ['p1'],
+      batchIds: ['b1', 'b2'],
+    });
   });
 
   it('a phone joins, both sell offline, both sync: identical stock and sales, nothing waiting', async () => {
