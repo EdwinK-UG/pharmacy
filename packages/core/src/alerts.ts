@@ -2,7 +2,7 @@ import type { LedgerDatabase } from '@dawa/db';
 import type { Severity } from '@dawa/notify';
 import { sql, type Kysely } from 'kysely';
 import { NotificationStateError } from './alert-guards.js';
-import type { CommandBus, CommandContext } from './command-bus.js';
+import type { CommandBus, CommandContext, LedgerCommand } from './command-bus.js';
 import { toKampalaIsoDate } from './fefo.js';
 import { parseHlc } from './hlc.js';
 import { loadSettings } from './settings.js';
@@ -163,7 +163,22 @@ export function expiryTier(
   return tier === 0 ? null : { tier, severity };
 }
 
-async function expiryAlerts(db: Db, asOfDateIso: string): Promise<DesiredAlert[]> {
+/** Runs `read` for all products (`ids` undefined) or for `ids` in chunks of 500. */
+async function forProducts<T>(
+  ids: readonly string[] | undefined,
+  read: (chunk: readonly string[] | undefined) => Promise<T[]>,
+): Promise<T[]> {
+  if (ids === undefined) return read(undefined);
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += 500) out.push(...(await read(ids.slice(i, i + 500))));
+  return out;
+}
+
+async function expiryAlerts(
+  db: Db,
+  asOfDateIso: string,
+  productIds?: readonly string[],
+): Promise<DesiredAlert[]> {
   const rules = await loadRules(db, 'expiry');
   const ruleLeads = (r: RuleRow): ExpiryLead[] =>
     (JSON.parse(r.params_json) as { leads: ExpiryLead[] }).leads;
@@ -178,30 +193,33 @@ async function expiryAlerts(db: Db, asOfDateIso: string): Promise<DesiredAlert[]
     .toISOString()
     .slice(0, 10);
 
-  const rows = await db
-    .selectFrom('batches as b')
-    .innerJoin('products as p', 'p.id', 'b.product_id')
-    .innerJoin('stock_levels as sl', 'sl.batch_id', 'b.id')
-    .leftJoin('suppliers as s', 's.id', 'b.supplier_id')
-    .select([
-      'b.id as batch_id',
-      'b.batch_no',
-      'b.expiry_date',
-      'b.cost_per_base_unit',
-      'sl.qty_base',
-      'p.id as product_id',
-      'p.brand_name',
-      'p.strength_value',
-      'p.strength_unit',
-      'p.therapeutic_class',
-      's.name as supplier_name',
-      's.return_policy_months',
-    ])
-    .where('sl.qty_base', '>', 0)
-    // Damaged and recalled stock has its own handling; everything else on the shelf is watched.
-    .where('b.status', 'not in', ['damaged', 'recalled'])
-    .where('b.expiry_date', '<=', horizon)
-    .execute();
+  const rows = await forProducts(productIds, (ids) => {
+    let q = db
+      .selectFrom('batches as b')
+      .innerJoin('products as p', 'p.id', 'b.product_id')
+      .innerJoin('stock_levels as sl', 'sl.batch_id', 'b.id')
+      .leftJoin('suppliers as s', 's.id', 'b.supplier_id')
+      .select([
+        'b.id as batch_id',
+        'b.batch_no',
+        'b.expiry_date',
+        'b.cost_per_base_unit',
+        'sl.qty_base',
+        'p.id as product_id',
+        'p.brand_name',
+        'p.strength_value',
+        'p.strength_unit',
+        'p.therapeutic_class',
+        's.name as supplier_name',
+        's.return_policy_months',
+      ])
+      .where('sl.qty_base', '>', 0)
+      // Damaged and recalled stock has its own handling; everything else on the shelf is watched.
+      .where('b.status', 'not in', ['damaged', 'recalled'])
+      .where('b.expiry_date', '<=', horizon);
+    if (ids) q = q.where('b.product_id', 'in', ids);
+    return q.execute();
+  });
 
   const units = await unitsByProduct(db, [...new Set(rows.map((r) => r.product_id))]);
   const out: DesiredAlert[] = [];
@@ -263,28 +281,31 @@ async function stockAlerts(
   asOfDateIso: string,
   forecast: ReorderPointProvider,
   hasForecast: boolean,
+  productIds?: readonly string[],
 ): Promise<DesiredAlert[]> {
   const rules = await loadRules(db, 'stock');
   if (rules.size === 0 && !hasForecast) return [];
 
-  const rows = await db
-    .selectFrom('products as p')
-    .leftJoin('batches as b', 'b.product_id', 'p.id')
-    .leftJoin('stock_levels as sl', 'sl.batch_id', 'b.id')
-    .select([
-      'p.id as product_id',
-      'p.brand_name',
-      'p.strength_value',
-      'p.strength_unit',
-      'p.therapeutic_class',
-      sql<number>`COALESCE(SUM(CASE WHEN b.status = 'available' AND b.expiry_date >= ${asOfDateIso} THEN sl.qty_base ELSE 0 END), 0)`.as(
-        'sellable',
-      ),
-      sql<number>`COUNT(b.id)`.as('batch_count'),
-    ])
-    .where('p.active', '=', 1)
-    .groupBy('p.id')
-    .execute();
+  const rows = await forProducts(productIds, (ids) => {
+    let q = db
+      .selectFrom('products as p')
+      .leftJoin('batches as b', 'b.product_id', 'p.id')
+      .leftJoin('stock_levels as sl', 'sl.batch_id', 'b.id')
+      .select([
+        'p.id as product_id',
+        'p.brand_name',
+        'p.strength_value',
+        'p.strength_unit',
+        'p.therapeutic_class',
+        sql<number>`COALESCE(SUM(CASE WHEN b.status = 'available' AND b.expiry_date >= ${asOfDateIso} THEN sl.qty_base ELSE 0 END), 0)`.as(
+          'sellable',
+        ),
+        sql<number>`COUNT(b.id)`.as('batch_count'),
+      ])
+      .where('p.active', '=', 1);
+    if (ids) q = q.where('p.id', 'in', ids);
+    return q.groupBy('p.id').execute();
+  });
 
   const units = await unitsByProduct(
     db,
@@ -400,18 +421,185 @@ async function backupAlerts(db: Db, nowMs: number): Promise<DesiredAlert[]> {
   ];
 }
 
-/** Everything the stock says should currently be alerting (pure read, no writes). */
+/**
+ * Everything the stock says should currently be alerting (pure read, no writes). With
+ * `productIds`, only the expiry and stock alerts of those products (and every batch of them).
+ */
 export async function computeDesiredAlerts(
   db: Db,
-  opts: { asOfDateIso: string; forecast?: ReorderPointProvider; nowMs?: number },
+  opts: {
+    asOfDateIso: string;
+    forecast?: ReorderPointProvider;
+    nowMs?: number;
+    productIds?: readonly string[];
+  },
 ): Promise<DesiredAlert[]> {
   const forecast = opts.forecast ?? noForecast;
   const [expiry, stock, backup] = await Promise.all([
-    expiryAlerts(db, opts.asOfDateIso),
-    stockAlerts(db, opts.asOfDateIso, forecast, opts.forecast !== undefined),
+    expiryAlerts(db, opts.asOfDateIso, opts.productIds),
+    stockAlerts(db, opts.asOfDateIso, forecast, opts.forecast !== undefined, opts.productIds),
     opts.nowMs !== undefined ? backupAlerts(db, opts.nowMs) : Promise.resolve([]),
   ]);
   return [...expiry, ...stock, ...backup];
+}
+
+/**
+ * Where a pass began reading the ledger: the newest op and the newest stock movement, each by its
+ * place in this database file (rowid) and its id. The next pass reads only what came after.
+ */
+export interface AlertPassMark {
+  opRowid: number;
+  opId: string;
+  movementRowid: number;
+  movementId: string | null;
+}
+
+/**
+ * Op types that change nothing an alert reads, except through stock movements (and every movement
+ * names its product): a sale, a void or refund, a wholesale invoice or return, a shift, the
+ * alerts' and e-mail's own ops. When only these are new since the last pass, only the products
+ * that moved need a look. Anything else (a product, unit, rule or setting, a batch received or its
+ * status changed, a stock count, a backup, a restore) makes the pass a full one, as before.
+ */
+const STOCK_ONLY_OP_TYPES: ReadonlySet<string> = new Set([
+  'sale.completed',
+  'sale.voided',
+  'sale.refunded',
+  'wholesale.invoice_issued',
+  'wholesale.return_posted',
+  'wholesale.payment_received',
+  'wholesale.signed_order_received',
+  'shift.opened',
+  'shift.closed',
+  'duty.started',
+  'duty.ended',
+  'prescription.dispensed',
+  'prescription.items_matched',
+  'patient.accessed',
+  'alert.raised',
+  'alert.resolved',
+  'alert.read',
+  'alert.dismissed',
+  'expiry.acknowledged',
+  'outbox.queued',
+  'outbox.status_changed',
+]);
+
+/** The ledger's newest op and stock movement right now, in one statement (null: no ops yet). */
+async function readPassMark(db: Db): Promise<AlertPassMark | null> {
+  const r = await sql<{
+    op_rowid: number | null;
+    op_id: string | null;
+    mv_rowid: number | null;
+    mv_id: string | null;
+  }>`
+    SELECT ops.rowid AS op_rowid, ops.id AS op_id,
+           stock_movements.rowid AS mv_rowid, stock_movements.id AS mv_id
+    FROM (SELECT 1)
+    LEFT JOIN ops ON ops.rowid = (SELECT max(rowid) FROM ops)
+    LEFT JOIN stock_movements
+      ON stock_movements.rowid = (SELECT max(rowid) FROM stock_movements)
+  `.execute(db);
+  const row = r.rows[0];
+  if (!row || row.op_rowid === null || row.op_id === null) return null;
+  return {
+    opRowid: Number(row.op_rowid),
+    opId: row.op_id,
+    movementRowid: row.mv_rowid === null ? 0 : Number(row.mv_rowid),
+    movementId: row.mv_id,
+  };
+}
+
+type PassScope =
+  | { kind: 'all' }
+  | { kind: 'none'; notices: boolean }
+  | { kind: 'products'; productIds: string[]; notices: boolean };
+
+/**
+ * Ops that change what the alerts centre shows or what e-mail is owed, not what is alerted. This
+ * device's own raises, resolves and mail are the alerts cycle's own writes, already counted; from
+ * another device they are news. A read or dismissal is news from anywhere.
+ */
+const NOTICE_OP_TYPES: ReadonlySet<string> = new Set([
+  'alert.raised',
+  'alert.resolved',
+  'alert.read',
+  'alert.dismissed',
+  'outbox.queued',
+  'outbox.status_changed',
+]);
+const PERSON_NOTICE_OP_TYPES: ReadonlySet<string> = new Set(['alert.read', 'alert.dismissed']);
+
+/**
+ * What changed between two marks, in one statement: nothing, only stock of some products (moved by
+ * sales and the like), or something else (look at everything). If the ledger behind the old mark is
+ * not there any more (a restore, a start-over, projections rebuilt or replayed), everything.
+ */
+async function changesBetween(
+  db: Db,
+  since: AlertPassMark,
+  now: AlertPassMark,
+  deviceId: string,
+): Promise<PassScope> {
+  if (now.opRowid < since.opRowid || now.movementRowid < since.movementRowid) {
+    return { kind: 'all' };
+  }
+  const r = await sql<{
+    op_anchor: string | null;
+    mv_anchor: string | null;
+    types: string;
+    foreign_types: string;
+    products: string;
+  }>`
+    SELECT
+      (SELECT id FROM ops WHERE rowid = ${since.opRowid}) AS op_anchor,
+      (SELECT id FROM stock_movements WHERE rowid = ${since.movementRowid}) AS mv_anchor,
+      (SELECT json_group_array(DISTINCT type) FROM ops
+        WHERE rowid > ${since.opRowid} AND rowid <= ${now.opRowid}) AS types,
+      (SELECT json_group_array(DISTINCT type) FROM ops
+        WHERE rowid > ${since.opRowid} AND rowid <= ${now.opRowid}
+          AND device_id <> ${deviceId}) AS foreign_types,
+      (SELECT json_group_array(DISTINCT product_id) FROM stock_movements
+        WHERE rowid > ${since.movementRowid} AND rowid <= ${now.movementRowid}) AS products
+  `.execute(db);
+  const row = r.rows[0];
+  if (!row || row.op_anchor !== since.opId || row.mv_anchor !== since.movementId) {
+    return { kind: 'all' };
+  }
+  const types = JSON.parse(row.types) as string[];
+  if (types.some((t) => !STOCK_ONLY_OP_TYPES.has(t))) return { kind: 'all' };
+  const notices =
+    types.some((t) => PERSON_NOTICE_OP_TYPES.has(t)) ||
+    (JSON.parse(row.foreign_types) as string[]).some((t) => NOTICE_OP_TYPES.has(t));
+  const productIds = JSON.parse(row.products) as string[];
+  return productIds.length === 0
+    ? { kind: 'none', notices }
+    : { kind: 'products', productIds, notices };
+}
+
+/**
+ * The stored state of every alert these products can have: `low_stock:<product>` and
+ * `expiry:<batch>` for each of their batches (whatever its stock or status, so a sold-out batch's
+ * alert is found and resolved). Seeks on the alerts' key, never a read of every alert.
+ */
+async function storedAlertsOf(
+  db: Db,
+  productIds: readonly string[],
+): Promise<Map<string, StoredAlertState>> {
+  const stored = new Map<string, StoredAlertState>();
+  for (let i = 0; i < productIds.length; i += 500) {
+    const ids = productIds.slice(i, i + 500);
+    const rows = await sql<{ dedupe_key: string; status: string; tier: number }>`
+      SELECT alerts.dedupe_key, alerts.status, alerts.tier
+      FROM batches JOIN alerts ON alerts.dedupe_key = 'expiry:' || batches.id
+      WHERE batches.product_id IN (${sql.join(ids)})
+      UNION ALL
+      SELECT dedupe_key, status, tier FROM alerts
+      WHERE dedupe_key IN (${sql.join(ids.map((id) => `low_stock:${id}`))})
+    `.execute(db);
+    for (const r of rows.rows) stored.set(r.dedupe_key, { status: r.status, tier: r.tier });
+  }
+  return stored;
 }
 
 export interface StoredAlertState {
@@ -463,12 +651,35 @@ export interface EvaluationResult {
   raised: RaisedAlert[];
   resolved: string[];
   unchanged: number;
+  /** What this pass looked at: everything, the products that moved since `since`, or nothing. */
+  scope: 'all' | 'products' | 'none';
+  /** Pass it back as `since` next time (null while the ledger has no ops). */
+  mark: AlertPassMark | null;
+  /**
+   * Nothing for the alerts centre or e-mail since `since`: this pass looked only at what changed,
+   * wrote nothing, and nobody read or dismissed an alert, nor did another device raise, resolve or
+   * mail one. A caller can skip re-counting unread alerts and queueing mail; its full pass on a
+   * timer still does both.
+   */
+  quiet: boolean;
 }
+
+/** Raises and resolves are written this many to a transaction: one commit (one fsync) each. */
+export const ALERT_WRITE_CHUNK = 200;
 
 /**
  * Compares stock with the stored alerts and dispatches only the differences, as ledger ops.
  * Safe to run at any time and from several tabs: the command layer rejects a duplicate raise
  * (`NotificationStateError`), which is ignored here.
+ *
+ * With `since` (the `mark` of the previous pass), only what changed after it is looked at: after a
+ * sale, the products it moved (their stock rule and the expiry of every batch of theirs), so the
+ * pass reads a few rows instead of the whole shelf. If anything else changed, or `since` is
+ * null, it is a full pass. Time-based changes (a date crossing a lead time, a backup growing
+ * old) are found by the full pass the app runs on a timer.
+ *
+ * Writes go in chunks of `ALERT_WRITE_CHUNK` through `dispatchBatch`: each chunk is one
+ * transaction, so an alert op and its stored state commit together or not at all.
  */
 export async function runAlertEvaluation(
   db: Db,
@@ -478,72 +689,115 @@ export async function runAlertEvaluation(
     forecast?: ReorderPointProvider;
     /** Set false to leave the backup-overdue alert out (tests of stock and expiry alerts). */
     backup?: boolean;
+    /** The previous pass's `mark`: look only at what changed since. Null or absent: everything. */
+    since?: AlertPassMark | null;
   } = {},
 ): Promise<EvaluationResult> {
   const nowMs = ctx.nowMs ?? Date.now();
   const asOfDateIso = ctx.asOfDateIso ?? toKampalaIsoDate(nowMs);
-  const desired = await computeDesiredAlerts(db, {
-    asOfDateIso,
-    ...(opts.backup === false ? {} : { nowMs }),
-    ...(opts.forecast ? { forecast: opts.forecast } : {}),
-  });
-  const storedRows = await db
-    .selectFrom('alerts')
-    .select(['dedupe_key', 'status', 'tier'])
-    .execute();
-  const stored = new Map(storedRows.map((r) => [r.dedupe_key, { status: r.status, tier: r.tier }]));
+  // Taken first: whatever is written while this pass runs is after the mark, so the next pass
+  // looks at it (at worst twice, never not at all).
+  const mark = await readPassMark(db);
+  const scope: PassScope =
+    opts.since && mark ? await changesBetween(db, opts.since, mark, ctx.deviceId) : { kind: 'all' };
+  if (scope.kind === 'none') {
+    return { raised: [], resolved: [], unchanged: 0, scope: 'none', mark, quiet: !scope.notices };
+  }
+
+  let desired: DesiredAlert[];
+  let stored: Map<string, StoredAlertState>;
+  if (scope.kind === 'products') {
+    desired = await computeDesiredAlerts(db, {
+      asOfDateIso,
+      productIds: scope.productIds,
+      ...(opts.forecast ? { forecast: opts.forecast } : {}),
+    });
+    stored = await storedAlertsOf(db, scope.productIds);
+  } else {
+    desired = await computeDesiredAlerts(db, {
+      asOfDateIso,
+      ...(opts.backup === false ? {} : { nowMs }),
+      ...(opts.forecast ? { forecast: opts.forecast } : {}),
+    });
+    const storedRows = await db
+      .selectFrom('alerts')
+      .select(['dedupe_key', 'status', 'tier'])
+      .execute();
+    stored = new Map(storedRows.map((r) => [r.dedupe_key, { status: r.status, tier: r.tier }]));
+  }
   const plan = planAlertChanges(desired, stored);
   const iso = new Date(nowMs).toISOString();
 
-  const result: EvaluationResult = { raised: [], resolved: [], unchanged: 0 };
-  let step = 0;
-  const stepCtx = (): CommandContext => ({ ...ctx, nowMs: nowMs + step++ });
-
+  const result: EvaluationResult = {
+    raised: [],
+    resolved: [],
+    unchanged: 0,
+    scope: scope.kind,
+    mark,
+    quiet: false,
+  };
+  // Each write keeps the time and id it had when the pass wrote one op per transaction.
+  const writes: { cmd: LedgerCommand; done: () => void }[] = [];
   for (const { desired: d, change } of plan.raise) {
-    const alertId = `al-${generateUlid(nowMs + step)}`;
-    try {
-      await bus.dispatch(
-        {
-          type: 'alert.raised',
-          payload: {
-            alertId,
-            dedupeKey: d.dedupeKey,
-            kind: d.kind,
-            change,
-            severity: d.severity,
-            tier: d.tier,
-            productId: d.productId,
-            batchId: d.batchId,
-            title: d.title,
-            body: d.body,
-            data: d.data,
-            raisedAt: iso,
-          },
+    const alertId = `al-${generateUlid(nowMs + writes.length)}`;
+    writes.push({
+      cmd: {
+        type: 'alert.raised',
+        payload: {
+          alertId,
+          dedupeKey: d.dedupeKey,
+          kind: d.kind,
+          change,
+          severity: d.severity,
+          tier: d.tier,
+          productId: d.productId,
+          batchId: d.batchId,
+          title: d.title,
+          body: d.body,
+          data: d.data,
+          raisedAt: iso,
         },
-        stepCtx(),
-      );
-      if (change !== 'downgraded') {
-        result.raised.push({ alertId, change, desired: d, raisedAt: iso });
-      }
-    } catch (err) {
-      if (!(err instanceof NotificationStateError)) throw err;
-    }
+      },
+      done: () => {
+        if (change !== 'downgraded') {
+          result.raised.push({ alertId, change, desired: d, raisedAt: iso });
+        }
+      },
+    });
   }
   for (const dedupeKey of plan.resolve) {
+    writes.push({
+      cmd: {
+        type: 'alert.resolved',
+        payload: { dedupeKey, resolvedAt: iso, reason: 'No longer applies' },
+      },
+      done: () => result.resolved.push(dedupeKey),
+    });
+  }
+  for (let i = 0; i < writes.length; i += ALERT_WRITE_CHUNK) {
+    const chunk = writes.slice(i, i + ALERT_WRITE_CHUNK);
     try {
-      await bus.dispatch(
-        {
-          type: 'alert.resolved',
-          payload: { dedupeKey, resolvedAt: iso, reason: 'No longer applies' },
-        },
-        stepCtx(),
+      await bus.dispatchBatch(
+        chunk.map((w) => w.cmd),
+        { ...ctx, nowMs: nowMs + i },
       );
-      result.resolved.push(dedupeKey);
+      for (const w of chunk) w.done();
     } catch (err) {
       if (!(err instanceof NotificationStateError)) throw err;
+      // Another tab or device recorded one of these first, so the whole chunk rolled back. Write
+      // this chunk one op at a time and skip what is already recorded, as a single write would.
+      for (const [j, w] of chunk.entries()) {
+        try {
+          await bus.dispatch(w.cmd, { ...ctx, nowMs: nowMs + i + j });
+          w.done();
+        } catch (e) {
+          if (!(e instanceof NotificationStateError)) throw e;
+        }
+      }
     }
   }
   result.unchanged = desired.length - plan.raise.length;
+  result.quiet = scope.kind === 'products' && !scope.notices && writes.length === 0;
   return result;
 }
 

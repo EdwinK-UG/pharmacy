@@ -372,6 +372,7 @@ export {
 
 export { NotificationStateError } from './alert-guards.js';
 export {
+  ALERT_WRITE_CHUNK,
   computeDesiredAlerts,
   DEFAULT_EXPIRY_LEADS,
   expiryTier,
@@ -380,6 +381,7 @@ export {
   resolveRule,
   runAlertEvaluation,
   shapeAlertForViewer,
+  type AlertPassMark,
   type AlertPlan,
   type DesiredAlert,
   type EvaluationResult,
