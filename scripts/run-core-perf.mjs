@@ -1,15 +1,33 @@
-// The core timing gates (PLAN §4.1 budgets), run alone and serially: `pnpm test:perf`.
+// The core timing gates (PLAN §4.1 budgets), run alone and serially.
 //
-// They are skipped in the parallel unit run (`pnpm test`) because other suites steal the CPU. This
-// script runs them with DAWA_PERF_CORE=1 and FAILS if none ran: a renamed test, a changed filter or a
-// missing flag would otherwise leave vitest exiting 0 with "skipped" and the gate a silent no-op.
+//   node scripts/run-core-perf.mjs             every core test titled "perf: ..." (`pnpm test:perf`,
+//                                              CI's "Performance gates (serial)" and perf.yml)
+//   node scripts/run-core-perf.mjs --move-in   the move-in benchmark (MOVE_IN_BENCH, perf.yml)
+//
+// Timing tests are skipped in the parallel unit run (`pnpm test`) because other suites steal the
+// CPU. This script runs them with their flag set and FAILS if none ran: a renamed test, a changed
+// filter or a missing flag would otherwise leave vitest exiting 0 with "skipped" and the gate a
+// silent no-op. Every core test whose title starts with "perf:" and is gated on DAWA_PERF_CORE=1
+// is a gate here, in any file. (Statement-count and EXPLAIN checks are deterministic: they belong
+// in the normal suite, with no flag, and run in CI's "Unit tests".)
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MIN_PERF_TESTS = 1;
+
+/**
+ * The move-in benchmark's budgets (R5-S9): about 3x its time on a CI runner. Measured on a 4-CPU
+ * Linux machine that runs core's patients perf gate as fast as CI does (520-650 ms there, 457 ms
+ * on CI): 700+700 took 2.6-2.9 s and 6,500+700 took 13.4-13.9 s. A budget is only ever tightened
+ * (when the importer gets faster), never loosened to make a slower change pass.
+ */
+export const MOVE_IN_BUDGETS_MS = {
+  '700+700': 9_000,
+  '6500+700': 42_000,
+};
 
 /** Throws unless the vitest JSON report shows at least `min` passed perf tests and nothing failed. */
 export function assertPerfResult(report, min = MIN_PERF_TESTS) {
@@ -24,7 +42,34 @@ export function assertPerfResult(report, min = MIN_PERF_TESTS) {
   }
 }
 
-function main() {
+/** The benchmark's own lines: `[MOVE_IN_BENCH 700+700] ops=2802 elapsedMs=2803`. */
+export function parseMoveInBench(output) {
+  const out = new Map();
+  for (const m of output.matchAll(/\[MOVE_IN_BENCH ([^\]]+)\] ops=(\d+) elapsedMs=(\d+)/g)) {
+    out.set(m[1], { ops: Number(m[2]), elapsedMs: Number(m[3]) });
+  }
+  return out;
+}
+
+/** Throws unless every budgeted case ran and stayed within its budget. Returns the summary lines. */
+export function assertMoveInBench(results, budgets = MOVE_IN_BUDGETS_MS) {
+  const lines = [];
+  const problems = [];
+  for (const [name, budget] of Object.entries(budgets)) {
+    const r = results.get(name);
+    if (!r) {
+      problems.push(`${name}: did not run (no "[MOVE_IN_BENCH ${name}]" line)`);
+      continue;
+    }
+    const line = `${name}: ${String(r.elapsedMs)} ms for ${String(r.ops)} ops (budget ${String(budget)} ms)`;
+    lines.push(line);
+    if (r.elapsedMs > budget) problems.push(`${line}: OVER BUDGET`);
+  }
+  if (problems.length > 0) throw new Error(`Move-in benchmark: ${problems.join('; ')}`);
+  return lines;
+}
+
+function vitest(args, env) {
   const out = join(mkdtempSync(join(tmpdir(), 'dawa-perf-')), 'report.json');
   const r = spawnSync(
     'pnpm',
@@ -34,27 +79,56 @@ function main() {
       'exec',
       'vitest',
       'run',
-      'src/patients.test.ts',
-      '-t',
-      'perf:',
+      ...args,
       '--reporter=default',
       '--reporter=json',
       `--outputFile.json=${out}`,
     ],
     {
-      stdio: 'inherit',
-      env: { ...process.env, DAWA_PERF_CORE: '1' },
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      env: { ...process.env, ...env },
       shell: process.platform === 'win32',
     },
   );
-  if (r.status !== 0) process.exit(r.status ?? 1);
+  process.stdout.write(r.stdout ?? '');
+  process.stderr.write(r.stderr ?? '');
+  let report = {};
   try {
-    assertPerfResult(JSON.parse(readFileSync(out, 'utf8')));
+    report = JSON.parse(readFileSync(out, 'utf8'));
+  } catch {
+    report = {};
+  }
+  return { status: r.status, output: `${r.stdout ?? ''}${r.stderr ?? ''}`, report };
+}
+
+function summary(text) {
+  const file = process.env['GITHUB_STEP_SUMMARY'];
+  if (file) appendFileSync(file, `${text}\n`);
+}
+
+function main() {
+  const moveIn = process.argv.includes('--move-in');
+  try {
+    if (moveIn) {
+      const r = vitest(['src/move-in.test.ts', '-t', 'move-in performance benchmark'], {
+        MOVE_IN_BENCH: '1',
+      });
+      if (r.status !== 0) process.exit(r.status ?? 1);
+      assertPerfResult(r.report, Object.keys(MOVE_IN_BUDGETS_MS).length);
+      const lines = assertMoveInBench(parseMoveInBench(r.output));
+      summary(['### Move-in benchmark', '', ...lines.map((l) => `- ${l}`)].join('\n'));
+      console.log(`[test:perf] move-in OK\n  ${lines.join('\n  ')}`);
+      return;
+    }
+    const r = vitest(['src', '-t', 'perf:'], { DAWA_PERF_CORE: '1' });
+    if (r.status !== 0) process.exit(r.status ?? 1);
+    assertPerfResult(r.report);
+    console.log(`[test:perf] OK (${String(r.report.numPassedTests)} gate(s))`);
   } catch (err) {
     console.error(`[test:perf] ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
   }
-  console.log('[test:perf] OK');
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) main();

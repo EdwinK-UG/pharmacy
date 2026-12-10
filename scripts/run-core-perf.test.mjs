@@ -17,3 +17,30 @@ test('fails when nothing was collected at all', () => {
 test('fails when a perf test failed', () => {
   assert.throws(() => assertPerfResult({ numPassedTests: 1, numFailedTests: 1 }), /failed/);
 });
+
+test('reads the move-in benchmark lines', async () => {
+  const { parseMoveInBench } = await import('./run-core-perf.mjs');
+  const r = parseMoveInBench(
+    'stdout | x\n[MOVE_IN_BENCH 700+700] ops=2802 elapsedMs=2803\nnoise\n[MOVE_IN_BENCH 6500+700] ops=16952 elapsedMs=13777\n',
+  );
+  assert.deepEqual(r.get('700+700'), { ops: 2802, elapsedMs: 2803 });
+  assert.deepEqual(r.get('6500+700'), { ops: 16952, elapsedMs: 13777 });
+});
+
+test('the move-in benchmark fails over budget, and when a case did not run', async () => {
+  const { assertMoveInBench, MOVE_IN_BUDGETS_MS } = await import('./run-core-perf.mjs');
+  const budgets = { a: 1000, b: 5000 };
+  const ok = new Map([
+    ['a', { ops: 10, elapsedMs: 900 }],
+    ['b', { ops: 20, elapsedMs: 5000 }],
+  ]);
+  assert.equal(assertMoveInBench(ok, budgets).length, 2);
+  assert.throws(
+    () => assertMoveInBench(new Map([...ok, ['a', { ops: 10, elapsedMs: 1001 }]]), budgets),
+    /a: 1001 ms .*OVER BUDGET/,
+  );
+  assert.throws(() => assertMoveInBench(new Map([['a', ok.get('a')]]), budgets), /b: did not run/);
+  // The real budgets cover both benchmark cases, tighter than the test's own 2 and 10 minutes.
+  assert.deepEqual(Object.keys(MOVE_IN_BUDGETS_MS), ['700+700', '6500+700']);
+  assert.ok(MOVE_IN_BUDGETS_MS['700+700'] < 120_000 && MOVE_IN_BUDGETS_MS['6500+700'] < 600_000);
+});
