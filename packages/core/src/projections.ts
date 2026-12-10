@@ -3657,6 +3657,118 @@ export interface LedgerIntegrityReport {
     projectedQtyBase: number;
     computedQtyBase: number;
   }>;
+  /**
+   * Business invariants the chain and the stock sums cannot see (R1-T5). REPORT-ONLY: they never
+   * make the ledger invalid, so a ledger written before the R1-S1 guards still opens and sells; the
+   * owner is shown them. At most 100 of each kind.
+   */
+  businessWarnings: BusinessWarning[];
+}
+
+export interface BusinessWarning {
+  /**
+   * `sale_subtotal`: a sale's subtotal is not the sum of qty x unit price of its lines.
+   * `movement_product`: a stock movement's product is not its batch's product.
+   * `reversed_more_than_sold`: the voids and refunds of a sale put back more of a batch than the
+   * sale took from it (stock that never existed).
+   */
+  kind: 'sale_subtotal' | 'movement_product' | 'reversed_more_than_sold';
+  /** The sale id (`sale_subtotal`, `reversed_more_than_sold`) or the movement id. */
+  ref: string;
+  /** In plain words, for the owner. */
+  detail: string;
+}
+
+const BUSINESS_WARNING_CAP = 100;
+
+/** The report-only business invariants of `verifyLedgerIntegrity` (R1-T5). */
+async function businessWarnings(db: Kysely<LedgerDatabase>): Promise<BusinessWarning[]> {
+  const out: BusinessWarning[] = [];
+  const subtotals = await sql<{ id: string; number: string; subtotal: number; worth: number }>`
+    SELECT s.id AS id, s.number AS number, s.subtotal AS subtotal,
+           COALESCE(SUM(l.qty * l.unit_price), 0) AS worth
+    FROM sales s LEFT JOIN sale_lines l ON l.sale_id = s.id
+    GROUP BY s.id
+    HAVING s.subtotal <> COALESCE(SUM(l.qty * l.unit_price), 0)
+    ORDER BY s.created_at, s.id
+    LIMIT ${BUSINESS_WARNING_CAP}
+  `.execute(db);
+  for (const r of subtotals.rows) {
+    out.push({
+      kind: 'sale_subtotal',
+      ref: r.id,
+      detail: `Sale ${r.number}: its lines add up to ${formatAmount(r.worth)}, but it was recorded as ${formatAmount(r.subtotal)}.`,
+    });
+  }
+  const wrongProduct = await sql<{
+    id: string;
+    batch_no: string;
+    moved: string | null;
+    owner: string | null;
+  }>`
+    SELECT m.id AS id, b.batch_no AS batch_no, pm.brand_name AS moved, pb.brand_name AS owner
+    FROM stock_movements m
+    JOIN batches b ON b.id = m.batch_id
+    LEFT JOIN products pm ON pm.id = m.product_id
+    LEFT JOIN products pb ON pb.id = b.product_id
+    WHERE m.product_id <> b.product_id
+    ORDER BY m.id
+    LIMIT ${BUSINESS_WARNING_CAP}
+  `.execute(db);
+  for (const r of wrongProduct.rows) {
+    out.push({
+      kind: 'movement_product',
+      ref: r.id,
+      detail: `A stock change for ${r.moved ?? 'a product'} used batch ${r.batch_no}, which belongs to ${r.owner ?? 'another product'}.`,
+    });
+  }
+  // What each sale took from each batch: its batched lines, plus what deliveries charged to a batch
+  // for its no-stock lines (Q06), which a void puts back into that batch.
+  const overReversed = await sql<{
+    sale_id: string;
+    number: string | null;
+    batch_no: string | null;
+    put_back: number;
+    took: number;
+  }>`
+    WITH rev AS (
+      SELECT json_extract(o.payload, '$.originalSaleId') AS sale_id, m.batch_id AS batch_id,
+             SUM(m.qty_base) AS qty
+      FROM stock_movements m JOIN ops o ON o.id = m.op_id
+      WHERE m.ref_type IN ('sale_refund', 'sale_void')
+      GROUP BY 1, 2
+    ),
+    took AS (
+      SELECT sale_id, batch_id, SUM(qty) AS qty FROM (
+        SELECT sale_id, batch_id, qty_base AS qty FROM sale_lines WHERE batch_id IS NOT NULL
+        UNION ALL
+        SELECT l.sale_id AS sale_id, m.batch_id AS batch_id, -m.qty_base AS qty
+        FROM stock_movements m JOIN sale_lines l ON l.movement_id = m.ref_id
+        WHERE m.ref_type = 'negative_reconcile'
+      ) GROUP BY sale_id, batch_id
+    )
+    SELECT rev.sale_id AS sale_id, s.number AS number, b.batch_no AS batch_no,
+           rev.qty AS put_back, COALESCE(took.qty, 0) AS took
+    FROM rev
+    LEFT JOIN took ON took.sale_id = rev.sale_id AND took.batch_id = rev.batch_id
+    LEFT JOIN sales s ON s.id = rev.sale_id
+    LEFT JOIN batches b ON b.id = rev.batch_id
+    WHERE rev.qty > COALESCE(took.qty, 0)
+    ORDER BY rev.sale_id, rev.batch_id
+    LIMIT ${BUSINESS_WARNING_CAP}
+  `.execute(db);
+  for (const r of overReversed.rows) {
+    out.push({
+      kind: 'reversed_more_than_sold',
+      ref: r.sale_id,
+      detail: `Sale ${r.number ?? r.sale_id}: a void or refund put back ${String(r.put_back)} of batch ${r.batch_no ?? '?'}, but the sale took ${String(r.took)}.`,
+    });
+  }
+  return out;
+}
+
+function formatAmount(ugxAmount: number): string {
+  return `UGX ${Number(ugxAmount).toLocaleString('en-UG')}`;
 }
 
 /** The hash-chain half of the integrity check (ops only; no projections are read). */
@@ -3805,6 +3917,7 @@ export async function verifyLedgerIntegrity(
     hashChainErrors: chainResult.errors,
     pendingScrubs: chainResult.pendingScrubs,
     stockMismatches,
+    businessWarnings: await businessWarnings(db),
   };
 }
 

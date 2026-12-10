@@ -180,6 +180,27 @@ export function AuditView() {
         </div>
       )}
 
+      {integrity && integrity.businessWarnings.length > 0 && (
+        <div
+          role="note"
+          data-testid="audit-business-warnings"
+          className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+        >
+          <p className="font-semibold">
+            Worth a look: {integrity.businessWarnings.length} record(s) do not add up.
+          </p>
+          <p className="text-xs">
+            They were written before today&apos;s checks or came from another device. Nothing is
+            blocked and the records stay as they are.
+          </p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5">
+            {integrity.businessWarnings.slice(0, 20).map((w, i) => (
+              <li key={`${w.kind}:${w.ref}:${String(i)}`}>{w.detail}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table className="min-w-full text-sm" data-testid="audit-table">
           <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
