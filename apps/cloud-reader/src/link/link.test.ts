@@ -261,8 +261,12 @@ describe('a phone joins and sends encrypted items; the PC collects and acknowled
     const pc = await openSession(r);
     const phone = await joinPhone(r, pc);
     const id = newItemId();
-    expect((await sendItem(r, pc, phone, {}, undefined, undefined, id)).res.status).toBe(200);
-    expect((await sendItem(r, pc, phone, {}, undefined, undefined, id)).res.status).toBe(200);
+    const first = (await sendItem(r, pc, phone, {}, undefined, undefined, id)).res;
+    expect(first.status).toBe(200);
+    const again = (await sendItem(r, pc, phone, {}, undefined, undefined, id)).res;
+    expect(again.status).toBe(200);
+    // The retry is told the same place, without the relay reading the item back (R2-P8).
+    expect(await again.json()).toEqual(await first.json());
     expect(
       ((await (await pcGet(r, pc, 'items')).json()) as { items: unknown[] }).items,
     ).toHaveLength(1);

@@ -349,6 +349,8 @@ export class SyncBatchError extends Error {
   }
 }
 
+const utf8 = new TextEncoder();
+
 /** Plaintext budget per batch, leaving room for JSON, signature, header and tag under 1 MB. */
 const BATCH_PLAINTEXT_BUDGET = SYNC_LIMITS.maxBatchBytes - 64 * 1024;
 /** Polling (no WebSocket): how often to ask when nothing is new. */
@@ -443,6 +445,8 @@ interface OpenedPulled {
   atts: Attestation[];
   /** Ids of the ops its header lists as scrubbed. */
   scrubbed: Set<string>;
+  /** Its plaintext size: bounds its ops' JSON, so a compaction need not serialise them again. */
+  plainBytes: number;
 }
 
 interface OpenedPage {
@@ -1904,6 +1908,7 @@ export class CloudSyncTransport implements SyncTransport {
       ops: opened.ops,
       atts: opened.atts,
       scrubbed,
+      plainBytes: opened.plainBytes,
     };
   }
 
@@ -2291,36 +2296,64 @@ export class CloudSyncTransport implements SyncTransport {
       const flush = async (device: string) => {
         const buf = buffers.get(device);
         if (!buf || buf.ops.length === 0) return;
-        const sealed = await sealSegment(target, device, buf.ops, buf.atts, (op) =>
-          buf.scrubbed.has(op.id),
-        );
-        if (id === null) await spool.put(spooled++, sealed);
-        else await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
+        const sealOf = (ops: readonly ChainedSyncOp[], atts: readonly Attestation[]) =>
+          sealSegment(target, device, ops, atts, (op) => buf.scrubbed.has(op.id));
+        let parts = [await sealOf(buf.ops, buf.atts)];
+        const first = parts[0] as Uint8Array;
+        if (first.length > SYNC_LIMITS.maxBatchBytes && buf.atts.length > 1) {
+          // Sizes are estimated from each batch's own plaintext; one written in an unusual form
+          // (numbers as 1e9) comes out bigger. Seal one signed range at a time instead.
+          parts = [];
+          for (const a of buf.atts) {
+            parts.push(
+              await sealOf(
+                buf.ops.filter((op) => op.seq >= a.f && op.seq <= a.to),
+                [a],
+              ),
+            );
+          }
+        }
+        for (const sealed of parts) {
+          if (id === null) await spool.put(spooled++, sealed);
+          else await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
+        }
         buffers.set(device, empty());
       };
       const take = async (b: OpenedPulled) => {
         const ops: ChainedSyncOp[] = [];
         const scrubbedHere = new Set<string>();
+        /** Bytes a scrubbed payload grew by (a scrub normally shrinks it). */
+        let grown = 0;
         for (const op of b.ops) {
           const kept = scrub ? await scrub(op) : op;
-          if (
-            kept.id !== op.id ||
-            kept.seq !== op.seq ||
-            kept.deviceId !== op.deviceId ||
-            kept.tenantId !== op.tenantId ||
-            kept.prevHash !== op.prevHash ||
-            kept.hash !== op.hash
-          ) {
-            throw new Error('scrub may change an op payload only, never its id, place or hash');
+          let changed = false;
+          // The same op given back is unchanged: nothing to check or compare.
+          if (kept !== op) {
+            if (
+              kept.id !== op.id ||
+              kept.seq !== op.seq ||
+              kept.deviceId !== op.deviceId ||
+              kept.tenantId !== op.tenantId ||
+              kept.prevHash !== op.prevHash ||
+              kept.hash !== op.hash
+            ) {
+              throw new Error('scrub may change an op payload only, never its id, place or hash');
+            }
+            const before = JSON.stringify(op.payload);
+            const after = JSON.stringify(kept.payload);
+            changed = after !== before;
+            if (changed)
+              grown += Math.max(0, utf8.encode(after).length - utf8.encode(before).length);
           }
-          const changed = JSON.stringify(kept.payload) !== JSON.stringify(op.payload);
           if (changed) erased.push({ d: op.deviceId, s: op.seq });
           if (changed || b.scrubbed.has(op.id) || this.r.isScrubbed?.(kept)) {
             scrubbedHere.add(op.id);
           }
           ops.push(kept);
         }
-        const size = new TextEncoder().encode(JSON.stringify({ ops, atts: b.atts })).length;
+        // The batch's own plaintext bounds its ops, plus the attestations it brings and anything a
+        // scrub added: no second serialisation of every op just to size it (R2-P8).
+        const size = b.plainBytes + JSON.stringify(b.atts).length + grown;
         const buf = buffers.get(b.device) ?? empty();
         if (
           buf.ops.length > 0 &&
