@@ -2,7 +2,13 @@
  * Devices & sync (ADR-025 §6): how this device stands with the others, which devices the licence
  * lists, and "Add a phone or another computer".
  */
-import { formatUgx, listSyncConflicts, saleReversalConflictDetails, ugx } from '@dawa/core';
+import {
+  formatUgx,
+  listSyncConflicts,
+  saleReversalConflictDetails,
+  ugx,
+  wholesaleReturnConflictDetails,
+} from '@dawa/core';
 import { mayRemoveDevice, type Licence } from '@dawa/licensing';
 import type { PairingStatus, RemovalRequestInfo } from '@dawa/sync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -67,6 +73,15 @@ async function lastSeenByDevice(): Promise<Map<string, number>> {
   }
 }
 
+/** How a wholesale return was paid back, in the words of the Returns screen. */
+const PAID_BY: Record<'cash' | 'momo_mtn' | 'momo_airtel' | 'card' | 'insurance', string> = {
+  cash: 'cash',
+  momo_mtn: 'MTN MoMo',
+  momo_airtel: 'Airtel Money',
+  card: 'card',
+  insurance: 'insurance',
+};
+
 /** Open clashes in plain words (ADR-025 §2). */
 async function describeConflicts(): Promise<string[]> {
   const { db } = await getAppLedger();
@@ -97,6 +112,21 @@ async function describeConflicts(): Promise<string[]> {
           : `${done(d.first)} on one device and ${done(d.second)} on another`;
       out.push(
         `Sale ${d.saleNumber} was ${how} while they were offline. Only the first counts. If device ${c.device_id} also paid the customer ${formatUgx(ugx(d.uncountedCashUgx))}, its cash will be short by that much.`,
+      );
+    } else if (c.kind === 'wholesale_return') {
+      // The same goods of an invoice taken back on two desks (ADR-031): goods kept, money once.
+      const d = await wholesaleReturnConflictDetails(db, c);
+      const amount = formatUgx(ugx(d.paidBackUgx > 0 ? d.paidBackUgx : d.notCreditedUgx));
+      const money =
+        d.paidBackUgx === 0
+          ? `It gave the customer no credit (${amount}).`
+          : d.paidBackBy === 'cash'
+            ? `${amount} was paid out twice (device ${c.device_id} paid it in cash): check the cash.`
+            : `${amount} was paid back twice (device ${c.device_id} paid it by ${PAID_BY[d.paidBackBy ?? 'card']}): check the payment.`;
+      out.push(
+        d.firstCreditNoteNumber === d.laterCreditNoteNumber
+          ? `Credit note ${d.laterCreditNoteNumber} takes back more of invoice ${d.invoiceNumber} than was sold. Its goods are in quarantine, but it does not count in the books. ${money}`
+          : `Two desks took back the same goods of invoice ${d.invoiceNumber} while offline (${d.firstCreditNoteNumber} and ${d.laterCreditNoteNumber}). The goods of both are in quarantine, but only ${d.firstCreditNoteNumber} counts in the books. ${money}`,
       );
     } else {
       out.push(
