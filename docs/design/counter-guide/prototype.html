@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DawaTill · Counter Guide (prototype)</title>
+<style>
+/* Tokens copied from apps/web/src/ui/ds.css ("quiet glass"). Self-contained: no network, no fonts. */
+:root{
+  --font-ui:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI Variable Text','Segoe UI',Arial,sans-serif;
+  --r-xs:6px;--r-sm:10px;--r-md:12px;--r-lg:18px;--r-xl:24px;--r-pill:999px;
+  --ease:cubic-bezier(.2,0,0,1);--dur:150ms;
+  --brand-50:#f1f7f6;--brand-200:#cde2e1;--brand-700:#0e6f68;--brand-800:#0c5f59;
+  --fg-1:#142e27;--fg-2:#354f46;--fg-3:#465a54;--on-brand:#fff;
+  --canvas:#eaf0ec;--glass-1:rgb(255 255 255/.9);--glass-2:rgb(250 253 250/.94);--glass-0:rgb(244 248 245/.88);
+  --hairline:#d5dfd9;--hairline-strong:#a9bcb2;--field-bg:#fff;--field-border:#61756b;
+  --hover:#e9f0eb;--press:#dfe9e2;--selected:var(--brand-50);--focus:#0d6b85;
+  --shadow-2:0 4px 16px rgb(14 39 29/.08);--shadow-3:0 12px 32px rgb(14 39 29/.18);
+  --ok:#146347;--ok-soft:#e7f3eb;--low:#865200;--low-soft:#fff1d6;--bad:#a72c35;--bad-soft:#fcebed;
+  --info:#2757a3;--info-soft:#eaf0fc;--violet:#65459a;--violet-soft:#f1ebfa;
+  --warm-bg:#edc36d;--warm-fg:#382600;
+  --wash:radial-gradient(1200px 500px at 12% -10%,rgb(14 111 104/.14),transparent 60%),radial-gradient(900px 420px at 100% 0,rgb(39 87 163/.08),transparent 60%);
+}
+:root[data-theme=dark]{
+  --brand-50:#133029;--brand-200:#9fd4cf;--brand-700:#3fb8ac;--brand-800:#7fd3c9;--on-brand:#06201c;
+  --fg-1:#e8f2ed;--fg-2:#c3d3cb;--fg-3:#a2b6ad;--canvas:#0d1815;
+  --glass-1:rgb(24 40 35/.9);--glass-2:rgb(30 48 42/.94);--glass-0:rgb(18 31 27/.88);
+  --hairline:#2b4039;--hairline-strong:#456258;--field-bg:#112019;--field-border:#6f8b80;
+  --hover:#1b2e28;--press:#233a33;--selected:#133029;--focus:#7fd0e6;
+  --shadow-2:0 4px 16px rgb(0 0 0/.35);--shadow-3:0 12px 32px rgb(0 0 0/.55);
+  --ok:#7ad6a8;--ok-soft:#12301f;--low:#f0c36a;--low-soft:#33270c;--bad:#f2a1a8;--bad-soft:#38161a;
+  --info:#9cbcf0;--info-soft:#162640;--violet:#c3a8ee;--violet-soft:#271c3d;
+  --wash:radial-gradient(1200px 500px at 12% -10%,rgb(63 184 172/.12),transparent 60%);
+}
+*{box-sizing:border-box}
+html{color-scheme:light dark}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+body{margin:0;font:15px/1.45 var(--font-ui);color:var(--fg-1);background:var(--canvas) var(--wash) no-repeat;min-height:100vh}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+.num{font-variant-numeric:tabular-nums}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+
+/* prototype review bar (not part of the product) */
+.review{position:sticky;top:0;z-index:30;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:8px 20px;background:#142e27;color:#e8f2ed;font-size:13px}
+.review b{font-weight:650;letter-spacing:.02em}
+.review .grp{display:flex;gap:2px;background:rgb(255 255 255/.1);border-radius:var(--r-pill);padding:2px}
+.review button{border:0;background:transparent;color:#cfe0d8;padding:5px 12px;border-radius:var(--r-pill)}
+.review button[aria-pressed=true]{background:#e8f2ed;color:#142e27;font-weight:650}
+.review .sp{flex:1}
+.review .note{opacity:.75}
+
+/* app shell */
+.shell{max-width:1360px;margin:0 auto;padding:16px 20px 48px}
+.top{display:flex;align-items:center;gap:16px;padding:10px 16px;margin-bottom:16px;background:var(--glass-2);border:1px solid var(--hairline);border-radius:var(--r-lg);box-shadow:var(--shadow-2);backdrop-filter:blur(16px) saturate(1.15)}
+.logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px}
+.logo i{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,var(--brand-700),var(--brand-800));display:grid;place-items:center;color:var(--on-brand);font-style:normal;font-size:16px}
+.nav{display:flex;gap:4px;flex:1;overflow:auto}
+.nav span{padding:7px 14px;border-radius:var(--r-pill);color:var(--fg-2);font-weight:550;white-space:nowrap}
+.nav span.on{background:var(--selected);color:var(--brand-800);font-weight:650;box-shadow:inset 0 0 0 1px var(--brand-200)}
+.who{font-size:13px;color:var(--fg-2);white-space:nowrap}
+
+.panel{background:var(--glass-1);border:1px solid var(--hairline);border-radius:var(--r-lg);box-shadow:var(--shadow-2);backdrop-filter:blur(16px) saturate(1.15)}
+.pad{padding:16px}
+h2{margin:0;font-size:22px;line-height:1.2}
+h3{margin:0;font-size:17px;line-height:1.25}
+.muted{color:var(--fg-2)}.small{font-size:13px}
+.row{display:flex;align-items:center;gap:10px}.sp{flex:1}.wrap{flex-wrap:wrap}
+.grid{display:grid;gap:16px;grid-template-columns:minmax(0,1fr) 392px;align-items:start}
+@media(max-width:1020px){.grid{grid-template-columns:1fr}}
+
+/* buttons */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 16px;border-radius:var(--r-sm);border:1px solid var(--hairline-strong);background:var(--glass-2);font-weight:600;transition:background var(--dur) var(--ease),transform 90ms var(--ease)}
+.btn:hover{background:var(--hover)}.btn:active{background:var(--press);transform:scale(.985)}
+.btn.pri{background:linear-gradient(135deg,var(--brand-700),var(--brand-800));color:var(--on-brand);border-color:transparent}
+.btn.pri:hover{filter:brightness(1.08)}
+.btn.ok{background:#146347;color:#fff;border-color:transparent}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--fg-2)}
+.btn.sm{min-height:32px;padding:0 12px;font-size:13px}
+.btn.lg{min-height:52px;font-size:16px;width:100%}
+.btn[disabled]{opacity:.5;cursor:not-allowed}
+kbd{font:600 11px var(--font-ui);padding:1px 6px;border-radius:5px;border:1px solid var(--hairline-strong);background:var(--field-bg);color:var(--fg-2)}
+.pri kbd,.ok kbd{background:rgb(255 255 255/.18);color:inherit;border-color:rgb(255 255 255/.4)}
+
+.chip{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 14px;border-radius:var(--r-pill);border:1px solid var(--hairline-strong);background:var(--glass-2);font-weight:600;font-size:14px;transition:background var(--dur) var(--ease)}
+.chip:hover{background:var(--hover)}
+.chip[aria-pressed=true]{background:var(--selected);border-color:var(--brand-700);color:var(--brand-800);box-shadow:inset 0 0 0 1px var(--brand-700)}
+.chip.bad[aria-pressed=true]{background:var(--bad-soft);border-color:var(--bad);color:var(--bad);box-shadow:inset 0 0 0 1px var(--bad)}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:var(--r-pill);font-size:12px;font-weight:650;background:var(--hover);color:var(--fg-2)}
+.pill.ok{background:var(--ok-soft);color:var(--ok)}.pill.low{background:var(--low-soft);color:var(--low)}
+.pill.bad{background:var(--bad-soft);color:var(--bad)}.pill.violet{background:var(--violet-soft);color:var(--violet)}.pill.info{background:var(--info-soft);color:var(--info)}
+
+/* stepper */
+.stepper{display:flex;align-items:stretch;gap:6px;padding:10px;overflow:auto}
+.step{flex:1 1 0;min-width:0;display:flex;align-items:center;gap:9px;padding:8px 12px;border-radius:var(--r-md);border:1px solid transparent;background:transparent;text-align:left;transition:background var(--dur) var(--ease)}
+.step:hover{background:var(--hover)}
+.step .dot{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:700;border:2px solid var(--hairline-strong);color:var(--fg-2);background:var(--field-bg);transition:all var(--dur) var(--ease)}
+.step .t{min-width:0}.step .t b{display:block;font-size:14px;line-height:1.2}.step .t small{display:block;color:var(--fg-3);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.step.on{background:var(--selected);border-color:var(--brand-200)}
+.step.on .dot{border-color:var(--brand-700);color:var(--brand-800)}
+.step.done .dot{background:var(--brand-700);border-color:var(--brand-700);color:var(--on-brand)}
+.step.skip .dot{border-style:dashed}
+.compact .step .t small{display:none}.compact .step{padding:6px 10px}
+.compact .step:not(.on) .t{display:none}.compact .step:not(.on){flex:0 0 auto}
+.compact .step.on{flex:0 0 auto}.compact{justify-content:flex-start}.step .t b{white-space:nowrap}.compact .step{cursor:pointer}
+@media(max-width:700px){.step:not(.on) .t{display:none}.step:not(.on){flex:0 0 auto}.step.on{flex:0 0 auto}}
+
+/* stage card */
+.stage{padding:18px}
+.stage h3{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.say{margin:10px 0 14px;padding:12px 14px;border-radius:var(--r-md);background:var(--glass-0);border:1px dashed var(--hairline-strong);color:var(--fg-2);font-style:italic}
+.q{display:grid;grid-template-columns:150px 1fr;gap:6px 14px;align-items:center;padding:8px 0;border-top:1px solid var(--hairline)}
+.q:first-of-type{border-top:0}
+.q label{font-weight:600;font-size:14px}
+@media(max-width:600px){.q{grid-template-columns:1fr}}
+.banner{display:flex;gap:10px;padding:10px 14px;border-radius:var(--r-md);margin:10px 0;font-size:14px;border:1px solid transparent}
+.banner.bad{background:var(--bad-soft);color:var(--bad);border-color:var(--bad)}
+.banner.low{background:var(--low-soft);color:var(--low);border-color:var(--low)}
+.banner.info{background:var(--info-soft);color:var(--info);border-color:var(--info)}
+.banner.ok{background:var(--ok-soft);color:var(--ok);border-color:var(--ok)}
+.banner b{font-weight:700}
+.sug{display:grid;grid-template-columns:1fr auto;gap:4px 14px;align-items:center;padding:12px 14px;border:1px solid var(--hairline);border-radius:var(--r-md);background:var(--glass-2);margin-top:8px}
+.sug.added{background:var(--ok-soft);border-color:var(--ok)}
+.sug .n{font-weight:650}.sug .why{grid-column:1;color:var(--fg-2);font-size:13px}
+.sug .act{grid-row:1/3;grid-column:2;display:flex;gap:6px;align-items:center}
+.sample{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--violet);background:var(--violet-soft);padding:1px 7px;border-radius:var(--r-pill)}
+.check{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-top:1px solid var(--hairline)}
+.check:first-of-type{border-top:0}
+.check input{width:20px;height:20px;margin-top:1px;accent-color:var(--brand-700)}
+.foot{display:flex;gap:8px;align-items:center;margin-top:16px;padding-top:14px;border-top:1px solid var(--hairline);flex-wrap:wrap}
+
+/* search + cart */
+.field{width:100%;min-height:44px;padding:0 14px;border-radius:var(--r-sm);border:1.5px solid var(--field-border);background:var(--field-bg)}
+.results{list-style:none;margin:8px 0 0;padding:0}
+.results li{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:var(--r-sm)}
+.results li:hover,.results li.first{background:var(--hover)}
+.cartline{display:grid;grid-template-columns:1fr auto auto;gap:8px 12px;align-items:center;padding:10px 0;border-top:1px solid var(--hairline)}
+.cartline:first-child{border-top:0}
+.qty{display:inline-flex;align-items:center;border:1px solid var(--hairline-strong);border-radius:var(--r-sm);overflow:hidden}
+.qty button{width:30px;height:30px;border:0;background:var(--glass-2)}
+.qty span{min-width:28px;text-align:center;font-weight:650}
+.total{display:flex;justify-content:space-between;align-items:baseline;font-size:26px;font-weight:700;margin:12px 0}
+.tray{padding:12px 16px;border-top:1px solid var(--hairline);background:var(--glass-0);border-radius:0 0 var(--r-lg) var(--r-lg)}
+.tray .chip{margin:4px 6px 0 0;min-height:34px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.empty{padding:22px 8px;text-align:center;color:var(--fg-3)}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:50;background:#142e27;color:#fff;padding:14px 20px;border-radius:var(--r-md);box-shadow:var(--shadow-3);max-width:min(560px,92vw)}
+.toast b{display:block;margin-bottom:2px}
+
+/* settings + insights */
+.set{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
+.switch{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid var(--hairline)}
+.switch:first-of-type{border-top:0}
+.tog{position:relative;width:46px;height:26px;border-radius:var(--r-pill);border:0;background:var(--hairline-strong);flex:none;transition:background var(--dur) var(--ease)}
+.tog::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform var(--dur) var(--ease)}
+.tog[aria-checked=true]{background:var(--brand-700)}.tog[aria-checked=true]::after{transform:translateX(20px)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-size:12px;color:var(--fg-3);font-weight:650;text-transform:uppercase;letter-spacing:.04em;padding:8px 10px}
+td{padding:10px;border-top:1px solid var(--hairline);vertical-align:middle}
+select{min-height:34px;border-radius:var(--r-sm);border:1px solid var(--field-border);background:var(--field-bg);padding:0 8px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:16px}
+.stat{padding:14px 16px}.stat .v{font-size:28px;font-weight:700;line-height:1.1}.stat .l{font-size:13px;color:var(--fg-2)}.stat .d{font-size:12.5px;color:var(--ok);font-weight:650}
+.bar{height:8px;border-radius:var(--r-pill);background:var(--hover);overflow:hidden;min-width:90px}.bar i{display:block;height:100%;background:var(--brand-700);border-radius:inherit}
+.hide{display:none!important}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+
+<div class="review" role="toolbar" aria-label="Prototype controls">
+  <b>PROTOTYPE · Counter Guide</b>
+  <div class="grp" id="tabs" role="group" aria-label="Screen">
+    <button data-tab="counter" aria-pressed="true">Counter</button>
+    <button data-tab="settings" aria-pressed="false">Owner settings</button>
+    <button data-tab="insights" aria-pressed="false">Insights</button>
+  </div>
+  <span class="small">Preview as:</span>
+  <div class="grp" id="modes" role="group" aria-label="Guide mode">
+    <button data-mode="full" aria-pressed="true">Full</button>
+    <button data-mode="compact" aria-pressed="false">Compact</button>
+    <button data-mode="quiet" aria-pressed="false">Quiet</button>
+  </div>
+  <div class="grp" role="group" aria-label="Theme">
+    <button data-theme-set="light" aria-pressed="true">Light</button>
+    <button data-theme-set="dark" aria-pressed="false">Dark</button>
+  </div>
+  <span class="sp"></span>
+  <span class="note">Sample data and sample rules. Nothing is saved.</span>
+</div>
+
+<div class="shell">
+  <header class="top">
+    <div class="logo"><i aria-hidden="true">+</i> DawaTill</div>
+    <nav class="nav" aria-label="Main"><span class="on">Sell</span><span>Wholesale</span><span>Stock</span><span>Receive</span><span>Reports</span><span>Alerts</span><span>Admin</span></nav>
+    <div class="who">Grace N. · Dispenser</div>
+  </header>
+
+  <main id="view"></main>
+</div>
+<div id="toast" class="toast hide" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+/* ---------- sample data (illustrative only; real content = pharmacist-reviewed pack) ---------- */
+const P = {
+  rdt:{n:'Malaria rapid test (RDT)',p:3000,s:54},
+  al_a:{n:'Artemether-lumefantrine 20/120 · adult 24 tabs',p:12000,s:38},
+  al_c:{n:'Artemether-lumefantrine 20/120 · child 12 tabs',p:8000,s:21},
+  para:{n:'Paracetamol 500 mg · 10 tabs',p:1000,s:120},
+  iron:{n:'Iron + folic acid · 30 tabs',p:4000,s:17},
+  rep:{n:'Insect repellent lotion 100 ml',p:5000,s:9},
+  salt:{n:'Saline nasal drops 10 ml',p:3000,s:26},
+  vitc:{n:'Vitamin C 100 mg · 20 tabs',p:2000,s:60},
+  cough:{n:'Cough syrup (non-sedating) 100 ml',p:6000,s:12},
+  anta:{n:'Antacid chewable · 12 tabs',p:2000,s:0},
+  mag:{n:'Magnesium trisilicate susp. 200 ml',p:3000,s:14},
+  ors:{n:'ORS sachets · pack of 5',p:2500,s:45},
+  zinc:{n:'Zinc 20 mg dispersible · 10 tabs',p:3500,s:30},
+};
+const COND = {
+  malaria:{label:'Malaria / fever',qs:['age','danger','tested','preg']},
+  flu:{label:'Cold & flu',qs:['age','danger','cough']},
+  stomach:{label:'Stomach ache',qs:['age','danger']},
+  diarrhoea:{label:'Diarrhoea',qs:['age','danger','blood']},
+};
+const STAGES = [
+  {id:'greet',label:'Greet',hint:'Welcome the customer'},
+  {id:'ask',label:'Ask',hint:'Symptoms and history'},
+  {id:'rec',label:'Recommend',hint:'The right treatment'},
+  {id:'add',label:'Add-ons',hint:'Only what helps'},
+  {id:'close',label:'Counsel',hint:'Explain and close'},
+  {id:'follow',label:'Follow-up',hint:'Return and refer'},
+];
+const COUNSEL = {
+  malaria:['Take the full course, with food or milk, even if feeling better','Come back or go to a clinic if fever continues after 3 days','Sleep under a treated net'],
+  flu:['Drink plenty of fluids and rest','Come back if symptoms last more than 3 days'],
+  stomach:['Avoid very spicy or oily food for a day or two','Come back if pain is severe or continues'],
+  diarrhoea:['Mix ORS in clean water and sip often','Keep feeding; wash hands with soap','Go to a clinic if there is blood or no improvement in 2 days'],
+  none:['Explain how and when to take each medicine','Tell the customer when to come back'],
+};
+
+/* ---------- state ---------- */
+const S = {tab:'counter',mode:'full',theme:'light',stage:0,
+  done:new Set(),skipped:new Set(),cond:null,a:{},cart:{},dismissed:new Set(),accepted:new Set(),
+  counsel:{},fu:{phone:'',consent:false,call:false,back:false,refer:false,set:false},search:'',nudge:false,
+  cfg:{enabled:true,nudge:'soft',stepDown:false,stages:{greet:true,ask:true,rec:true,add:true,close:true,follow:true},
+    users:[['Grace N.','Dispenser','full'],['Brian K.','Dispenser','compact'],['Aisha M.','Cashier','full'],['Dr. Okello','Pharmacist','quiet']]}};
+const $ = s=>document.querySelector(s);
+const fmt = n=>'UGX '+n.toLocaleString('en-US');
+const esc = s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ---------- rules engine (deterministic: same answers → same suggestions) ---------- */
+function ruleset(){
+  const a=S.a, kid=a.age==='child'||a.age==='infant';
+  let rec=[],add=[],flags=[];
+  if(a.danger==='yes') flags.push({t:'bad',h:'Possible severe illness',m:'Danger signs reported. Refer to a clinic now. The sale is never blocked, but the referral is logged.'});
+  if(a.blood==='yes') flags.push({t:'bad',h:'Blood in stool',m:'Refer to a clinic. Do not treat at the counter.'});
+  if(a.preg==='yes') flags.push({t:'low',h:'Pregnancy',m:'Pharmacist to confirm treatment before supplying.'});
+  switch(S.cond){
+    case 'malaria':
+      if(a.tested==='neg'){flags.push({t:'info',h:'Negative test',m:'No antimalarial. Consider other causes of fever.'});rec=[['para','Fever and pain relief']];}
+      else if(a.tested==='pos'){rec=[[kid?'al_c':'al_a','First-line treatment for confirmed malaria'],['para','Fever and pain relief']];
+        add=[['iron','Malaria can lower blood levels. Helps prevent anaemia.'],['rep','Helps prevent re-infection at home.']];}
+      else {rec=[['rdt','Confirm before treating. Test first.']];}
+      break;
+    case 'flu': rec=[['para','Fever and aches'],['salt','Eases a blocked nose']];
+      add=[['vitc','Supports recovery']]; if(a.cough==='yes') add.push(['cough','For the cough']); break;
+    case 'stomach': rec=[['anta','Relieves heartburn and indigestion']];
+      add=[]; break;
+    case 'diarrhoea': rec=[['ors','Replaces lost fluid. The most important item.']]; if(kid) rec.push(['zinc','Shortens the illness in children']); add=[]; break;
+  }
+  // cart-triggered (works with no Ask step, in every mode)
+  const inCart=id=>S.cart[id]>0;
+  if((inCart('al_a')||inCart('al_c'))){ for(const x of [['iron','Malaria can lower blood levels. Helps prevent anaemia.'],['rep','Helps prevent re-infection at home.']]) if(!add.find(y=>y[0]===x[0])) add.push(x); }
+  // out-of-stock substitution
+  rec=rec.map(([id,w])=>P[id].s===0?[id==='anta'?'mag':id,'Antacid is out of stock. Same-use alternative.']:[id,w]);
+  return {rec,add:add.filter(([id])=>!S.dismissed.has(id)),flags};
+}
+function stageDone(id){
+  const R=ruleset();
+  if(S.done.has(id)) return true;
+  switch(id){
+    case 'ask': return !!S.cond;
+    case 'rec': return R.rec.some(([i])=>S.cart[i]>0);
+    case 'add': return [...S.accepted].some(i=>S.cart[i]>0);
+    case 'close': { const L=COUNSEL[S.cond||'none']; return L.every((_,i)=>S.counsel[S.cond+'_'+i]); }
+    case 'follow': return S.fu.set;
+  } return false;
+}
+const enabledStages=()=>STAGES.filter(s=>S.cfg.stages[s.id]);
+const total=()=>Object.entries(S.cart).reduce((t,[id,q])=>t+P[id].p*q,0);
+
+/* ---------- actions ---------- */
+function add(id){ if(P[id].s===0) return toast('Out of stock','Pick the alternative shown.'); S.cart[id]=(S.cart[id]||0)+1; render(); }
+function addSug(id,isAdd){ if(isAdd) S.accepted.add(id); add(id); }
+function setQty(id,d){ S.cart[id]=Math.max(0,(S.cart[id]||0)+d); if(!S.cart[id]) delete S.cart[id]; render(); }
+function go(i){ const st=enabledStages(); S.stage=Math.max(0,Math.min(st.length-1,i)); render(); }
+function next(mark){ const st=enabledStages(); if(mark) S.done.add(st[S.stage].id); go(S.stage+1); }
+function skip(){ const st=enabledStages(); S.skipped.add(st[S.stage].id); go(S.stage+1); }
+let tt; function toast(h,m){ const t=$('#toast'); t.innerHTML='<b>'+esc(h)+'</b>'+esc(m||''); t.classList.remove('hide'); clearTimeout(tt); tt=setTimeout(()=>t.classList.add('hide'),4200); }
+function reset(){ Object.assign(S,{stage:0,done:new Set(),skipped:new Set(),cond:null,a:{},cart:{},dismissed:new Set(),accepted:new Set(),counsel:{},fu:{phone:'',consent:false,call:false,back:false,refer:false,set:false},search:'',nudge:false}); }
+function pay(){
+  const st=enabledStages();
+  if(S.cfg.enabled && S.cfg.nudge==='soft' && S.mode!=='quiet' && !stageDone('follow') && !S.skipped.has('follow') && !S.nudge && S.cfg.stages.follow && total()>0){ S.nudge=true; render(); return; }
+  const steps=st.filter(s=>stageDone(s.id)).length;
+  toast('Sale complete · '+fmt(total()), (S.cfg.enabled?steps+' of '+st.length+' steps done · '+S.accepted.size+' add-on(s) accepted':''));
+  reset(); render();
+}
+
+/* ---------- views ---------- */
+function opt(key,val,label,bad){ return `<button class="chip ${bad?'bad':''}" aria-pressed="${S.a[key]===val}" data-a="${key}:${val}">${label}</button>`; }
+function questions(){
+  if(!S.cond) return '';
+  const qs=COND[S.cond].qs, adult=S.a.age==='adult';
+  const L={
+    age:['Age group',opt('age','infant','Under 5')+opt('age','child','5–14')+opt('age','adult','15+')],
+    danger:['Danger signs',opt('danger','no','None')+opt('danger','yes','Convulsions · cannot drink · very drowsy',1)],
+    tested:['Malaria test',opt('tested','pos','Positive')+opt('tested','neg','Negative')+opt('tested','none','Not tested')],
+    preg:['Pregnant?',opt('preg','no','No')+opt('preg','yes','Yes')+opt('preg','unk','Unknown')],
+    cough:['Cough?',opt('cough','yes','Yes')+opt('cough','no','No')],
+    blood:['Blood in stool?',opt('blood','no','No')+opt('blood','yes','Yes',1)],
+  };
+  return qs.filter(k=>k!=='preg'||adult).map(k=>`<div class="q"><label>${L[k][0]}</label><div class="row wrap" style="gap:6px">${L[k][1]}</div></div>`).join('');
+}
+function sugRow(id,why,kind){
+  const p=P[id], inc=S.cart[id]>0, oos=p.s===0;
+  return `<div class="sug ${inc?'added':''}"><div class="n">${esc(p.n)}</div>
+    <div class="act"><span class="num" style="font-weight:650">${fmt(p.p)}</span>
+    ${inc?'<span class="pill ok">✓ In cart</span>':`<button class="btn sm pri" data-sug="${id}:${kind}" ${oos?'disabled':''}>Add</button>`}
+    ${kind==='add'&&!inc?`<button class="btn sm ghost" data-dismiss="${id}" aria-label="Not needed">Not needed</button>`:''}</div>
+    <div class="why">${esc(why)} <span class="pill ${oos?'bad':'ok'}">${oos?'Out of stock':p.s+' in stock'}</span></div></div>`;
+}
+function stageCard(){
+  const st=enabledStages(), cur=st[S.stage]; if(!cur) return '';
+  const R=ruleset(); let body='';
+  if(cur.id==='greet') body=`<div class="say">“Good morning, welcome. How can I help you today?”</div><p class="muted" style="margin:0">A warm greeting builds trust and gets the customer talking. Tap when done.</p>`;
+  if(cur.id==='ask') body=`<p class="muted" style="margin:0 0 10px">What is the customer here for? Pick the closest match.</p>
+    <div class="row wrap" style="gap:8px">${Object.entries(COND).map(([k,c])=>`<button class="chip" aria-pressed="${S.cond===k}" data-cond="${k}">${c.label}</button>`).join('')}<button class="chip" disabled>Other…</button></div>
+    ${questions()}${R.flags.map(f=>`<div class="banner ${f.t}" role="${f.t==='bad'?'alert':'note'}"><div><b>${f.h}.</b> ${f.m}</div></div>`).join('')}`;
+  if(cur.id==='rec') body=!S.cond?`<div class="banner info"><div>Pick a condition in <b>Ask</b> to see recommendations, or just search and add items. Suggestions also appear from the cart.</div></div>`
+    :`<p class="muted" style="margin:0">Based on the answers. Rules come from a reviewed guideline pack. <span class="sample">Sample rule</span></p>${R.rec.map(([i,w])=>sugRow(i,w,'rec')).join('')||'<div class="empty">Nothing to recommend for these answers.</div>'}`;
+  if(cur.id==='add') body=R.add.length?`<p class="muted" style="margin:0">Only items that help this customer. <span class="sample">Sample rule</span></p>${R.add.map(([i,w])=>sugRow(i,w,'add')).join('')}`
+    :`<div class="banner ok"><div><b>No add-on needed.</b> Sometimes the right answer is none. The guide never pushes items that do not help.</div></div>`;
+  if(cur.id==='close'){ const L=COUNSEL[S.cond||'none']; body=`<p class="muted" style="margin:0 0 6px">Tick each point as you explain it. The dose line prints on the label.</p>`+L.map((t,i)=>`<label class="check"><input type="checkbox" data-counsel="${S.cond}_${i}" ${S.counsel[S.cond+'_'+i]?'checked':''}><span>${esc(t)}</span></label>`).join(''); }
+  if(cur.id==='follow') body=`<p class="muted" style="margin:0 0 8px">Win the next visit. Optional, and only with the customer's agreement.</p>
+    <label class="check"><input type="checkbox" data-fu="call" ${S.fu.call?'checked':''}><span><b>Check-in call in 3 days</b><br><span class="muted small">“How are you feeling?” appears in Alerts on the day.</span></span></label>
+    <label class="check"><input type="checkbox" data-fu="back" ${S.fu.back?'checked':''}><span><b>Remind to return when the course ends</b><br><span class="muted small">Good for refills and chronic medicines.</span></span></label>
+    <label class="check"><input type="checkbox" data-fu="refer" ${S.fu.refer?'checked':''}><span><b>Ask for a referral</b><br><span class="muted small">Adds “Refer a friend” to the receipt.</span></span></label>
+    ${(S.fu.call||S.fu.back)?`<div class="row wrap" style="margin-top:10px"><input class="field" style="max-width:240px" placeholder="Phone, e.g. 0772 000 000" value="${esc(S.fu.phone)}" data-phone aria-label="Customer phone"><label class="row small"><input type="checkbox" data-fu="consent" ${S.fu.consent?'checked':''}> Customer agreed to be contacted</label></div>`:''}
+    <div class="foot" style="border:0;padding:0;margin-top:12px"><button class="btn pri" data-setfu ${((S.fu.call||S.fu.back)&&!(S.fu.phone&&S.fu.consent))||(!S.fu.call&&!S.fu.back&&!S.fu.refer)?'disabled':''}>${S.fu.set?'✓ Saved':'Save follow-up'}</button></div>`;
+  const last=S.stage===st.length-1;
+  return `<section class="panel stage" aria-label="${cur.label}"><h3>${S.stage+1}. ${cur.label} <span class="pill ${stageDone(cur.id)?'ok':''}">${stageDone(cur.id)?'✓ Done':cur.hint}</span></h3>${body}
+    <div class="foot">${!last?`<button class="btn pri" data-next>${cur.id==='greet'?'Greeted':'Continue'} <kbd>N</kbd></button><button class="btn ghost" data-skip>Skip this step</button>`:'<span class="muted small">Last step. Take payment on the right.</span>'}<span class="sp"></span><span class="muted small">Keys <kbd>1</kbd>–<kbd>${st.length}</kbd> jump</span></div></section>`;
+}
+function stepper(){
+  const st=enabledStages();
+  return `<nav class="panel stepper ${S.mode==='compact'?'compact':''}" aria-label="Sales steps">${st.map((s,i)=>{
+    const d=stageDone(s.id), sk=S.skipped.has(s.id)&&!d;
+    return `<button class="step ${i===S.stage?'on':''} ${d?'done':''} ${sk?'skip':''}" data-go="${i}" title="${s.label}: ${s.hint}" ${i===S.stage?'aria-current="step"':''}>
+      <span class="dot">${d?'✓':i+1}</span><span class="t"><b>${s.label}</b><small>${sk?'Skipped':s.hint}</small></span></button>`}).join('')}</nav>`;
+}
+function compactBar(){
+  return `<section class="panel pad" aria-label="Condition"><div class="row wrap" style="gap:8px"><b class="small muted">Customer has:</b>${Object.entries(COND).map(([k,c])=>`<button class="chip" aria-pressed="${S.cond===k}" data-cond="${k}">${c.label}</button>`).join('')}</div>
+  <div class="small muted" style="margin-top:8px">Tap a step above to tick it off. Suggestions appear beside the cart.${S.cond&&S.a.tested===undefined&&S.cond==='malaria'?' <b>Malaria:</b> <button class="chip" data-a="tested:pos" aria-pressed="false">Test positive</button><button class="chip" data-a="tested:none" aria-pressed="false">Not tested</button>':''}</div></section>`;
+}
+function searchPanel(){
+  const q=S.search.trim().toLowerCase();
+  const hits=q?Object.entries(P).filter(([,p])=>p.n.toLowerCase().includes(q)).slice(0,4):[];
+  return `<section class="panel pad"><div class="row"><h2 style="font-size:20px">Sell</h2><span class="sp"></span><span class="muted small">Search is always focused. <kbd>Enter</kbd> adds the top result.</span></div>
+    <input class="field" style="margin-top:10px" id="q" placeholder="Search a product, e.g. para, amox, coartem…" value="${esc(S.search)}" autocomplete="off" aria-label="Search products">
+    <ul class="results">${hits.map(([id,p],i)=>`<li class="${i?'':'first'}"><span style="flex:1">${esc(p.n)}</span><span class="num muted small">${fmt(p.p)}</span><button class="btn sm" data-add="${id}" ${p.s?'':'disabled'}>${p.s?'Add':'Out'}</button></li>`).join('')}</ul></section>`;
+}
+function cartPanel(){
+  const ids=Object.keys(S.cart), R=ruleset();
+  const tray=(S.mode!=='full'&&S.cfg.enabled)?[...R.rec.filter(([i])=>S.cond&&!(S.cart[i]>0)).map(r=>[...r,'rec']),...R.add.filter(([i])=>!(S.cart[i]>0)).map(r=>[...r,'add'])]:[];
+  const flag=S.cfg.enabled?R.flags.filter(f=>f.t==='bad'):[];
+  return `<aside class="panel" aria-label="Cart"><div class="pad"><div class="row"><h3>Active cart (${ids.reduce((n,i)=>n+S.cart[i],0)})</h3><span class="sp"></span><span class="pill info">Walk-in customer</span></div>
+    ${ids.length?`<div style="margin-top:6px">${ids.map(id=>`<div class="cartline"><div><div style="font-weight:600">${esc(P[id].n)}</div><div class="muted small num">${fmt(P[id].p)} each</div></div>
+      <div class="qty"><button data-q="${id}:-1" aria-label="Less">−</button><span class="num">${S.cart[id]}</span><button data-q="${id}:1" aria-label="More">+</button></div><div class="num" style="font-weight:650;min-width:84px;text-align:right">${fmt(P[id].p*S.cart[id])}</div></div>`).join('')}</div>`:'<div class="empty">Cart is empty.<br>Search a product or follow the steps.</div>'}
+    ${flag.map(f=>`<div class="banner bad" role="alert"><div><b>${f.h}.</b> ${f.m} <button class="btn sm" style="margin-left:6px" data-reflog>Log referral</button></div></div>`).join('')}
+    <div class="total"><span style="font-size:15px;font-weight:600" class="muted">Total</span><span class="num">${fmt(total())}</span></div>
+    ${S.nudge?`<div class="banner low" role="alert"><div><b>No follow-up set.</b> A reminder brings customers back. <button class="btn sm" data-gofu>Set it now</button> <button class="btn sm ghost" data-paygo>Skip and pay</button></div></div>`:''}
+    <button class="btn lg ok" data-pay ${ids.length?'':'disabled'}>Take payment <kbd>F8</kbd></button></div>
+    ${tray.length?`<div class="tray"><div class="small muted" style="font-weight:650">SUGGESTED <span class="sample">Sample</span></div>${tray.map(([i,w,k])=>`<button class="chip" title="${esc(w)}" data-sug="${i}:${k}">+ ${esc(P[i].n.split(' · ')[0])} <span class="num muted">${fmt(P[i].p)}</span></button>`).join('')}</div>`:''}</aside>`;
+}
+function counter(){
+  const on=S.cfg.enabled;
+  return `${on&&S.mode!=='quiet'?`<div style="margin-bottom:16px">${stepper()}</div>`:''}
+    <div class="grid"><div style="display:grid;gap:16px">${searchPanel()}${on&&S.mode==='full'?stageCard():''}${on&&S.mode==='compact'?compactBar():''}</div>${cartPanel()}</div>
+    ${!on?'<p class="muted small" style="margin-top:12px">Counter Guide is switched off for this pharmacy. The till behaves exactly as today.</p>':''}`;
+}
+function settings(){
+  const c=S.cfg, tg=(k,sub,label,desc)=>`<div class="switch"><div><b>${label}</b><div class="muted small">${desc}</div></div><button class="tog" role="switch" aria-checked="${sub?c.stages[k]:c[k]}" data-tog="${k}:${sub?1:0}" aria-label="${label}"></button></div>`;
+  return `<div class="row" style="margin-bottom:14px"><h2>Counter Guide</h2><span class="pill ${c.enabled?'ok':''}">${c.enabled?'On':'Off'}</span></div><div class="set">
+  <section class="panel pad"><h3>Feature</h3>
+    ${tg('enabled',0,'Counter Guide','Switch the whole feature on or off for this pharmacy. Off = the till is exactly as before.')}
+    <div class="switch"><div><b>Reminder at payment</b><div class="muted small">A one-line nudge if no follow-up is set. It never blocks a sale.</div></div>
+      <select data-nudge aria-label="Reminder at payment"><option value="soft" ${c.nudge==='soft'?'selected':''}>Soft nudge</option><option value="off" ${c.nudge==='off'?'selected':''}>Off</option></select></div>
+    ${tg('stepDown',0,'Offer to simplify after practice','After about 100 sales with most steps completed, suggest Compact mode. Suggest only. Never turns off by itself.')}
+    <h3 style="margin-top:16px">Steps shown</h3>
+    ${STAGES.map(s=>tg(s.id,1,s.label,s.hint)).join('')}</section>
+  <section class="panel pad"><h3>Who sees what</h3><p class="muted small" style="margin:4px 0 8px">Mode per person. <b>Full</b>: stepper and guidance card. <b>Compact</b>: slim stepper and suggestions. <b>Quiet</b>: suggestions only.</p>
+    <table><thead><tr><th>Person</th><th>Role</th><th>Mode</th></tr></thead><tbody>${c.users.map((u,i)=>`<tr><td><b>${u[0]}</b></td><td class="muted">${u[1]}</td><td><select data-user="${i}" aria-label="Mode for ${u[0]}">${['full','compact','quiet'].map(m=>`<option ${u[2]===m?'selected':''} value="${m}">${m[0].toUpperCase()+m.slice(1)}</option>`).join('')}<option value="off" ${u[2]==='off'?'selected':''}>Off</option></select></td></tr>`).join('')}</tbody></table>
+    <h3 style="margin-top:18px">Content</h3>
+    <div class="sug"><div class="n">Common conditions pack <span class="sample">Sample</span></div><div class="act"><span class="pill violet">Pending pharmacist review</span></div><div class="why">Malaria, cold and flu, stomach ache, diarrhoea. Official packs ship signed. Only reviewed packs go live.</div></div>
+    <div class="sug"><div class="n">Your own add-on rules</div><div class="act"><button class="btn sm" disabled>Edit</button></div><div class="why">Pharmacist role only. Local rules are labelled as local and layered on the official pack.</div></div></section></div>`;
+}
+function insights(){
+  const rows=[['Grace N.',92,41,36,'+18%'],['Brian K.',74,28,22,'+9%'],['Aisha M.',58,19,12,'+4%'],['Dr. Okello',81,33,30,'+12%']];
+  const stg=[['Greet',94],['Ask',88],['Recommend',83],['Add-ons',61],['Counsel',72],['Follow-up',37]];
+  return `<div class="row" style="margin-bottom:14px"><h2>Counter Guide insights</h2><span class="sample">Illustrative numbers</span></div>
+  <div class="stats"><div class="panel stat"><div class="v num">78%</div><div class="l">Sales with 5+ steps done</div></div>
+  <div class="panel stat"><div class="v num">UGX 9,400</div><div class="l">Average basket, guided</div><div class="d">+14% vs unguided</div></div>
+  <div class="panel stat"><div class="v num">46%</div><div class="l">Add-ons accepted when offered</div></div>
+  <div class="panel stat"><div class="v num">112</div><div class="l">Follow-ups set this month</div><div class="d">31 customers returned</div></div></div>
+  <div class="set"><section class="panel pad"><h3>Where steps get missed</h3><div style="margin-top:8px">${stg.map(([l,v])=>`<div class="row" style="padding:7px 0"><span style="width:100px;font-weight:600">${l}</span><div class="bar sp"><i style="width:${v}%"></i></div><span class="num" style="width:44px;text-align:right">${v}%</span></div>`).join('')}</div>
+    <p class="muted small">Follow-up is the weakest step. A good coaching target.</p></section>
+  <section class="panel pad"><h3>By person</h3><table><thead><tr><th>Person</th><th>Steps</th><th>Offered</th><th>Taken</th><th>Basket</th></tr></thead><tbody>${rows.map(r=>`<tr><td><b>${r[0]}</b></td><td><div class="bar"><i style="width:${r[1]}%"></i></div></td><td class="num">${r[2]}</td><td class="num">${r[3]}</td><td class="num" style="color:var(--ok);font-weight:650">${r[4]}</td></tr>`).join('')}</tbody></table>
+    <p class="muted small">Counts staff behaviour for coaching, not for ranking customers. Customer details stay private.</p></section></div>`;
+}
+function render(){
+  const f=document.activeElement, keep=f&&f.id==='q'?f.selectionStart:null;
+  $('#view').innerHTML = S.tab==='counter'?counter():S.tab==='settings'?settings():insights();
+  if(keep!==null){const q=$('#q'); if(q){q.focus(); q.setSelectionRange(keep,keep);}}
+}
+
+/* ---------- events ---------- */
+document.addEventListener('click',e=>{
+  const t=e.target.closest('button'); if(!t) return; const d=t.dataset;
+  if(d.tab){S.tab=d.tab; document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-pressed',b===t)); return render();}
+  if(d.mode){S.mode=d.mode; document.querySelectorAll('#modes button').forEach(b=>b.setAttribute('aria-pressed',b===t)); return render();}
+  if(d.themeSet){document.documentElement.dataset.theme=d.themeSet; document.querySelectorAll('[data-theme-set]').forEach(b=>b.setAttribute('aria-pressed',b===t)); return;}
+  if(d.go!==undefined){ if(S.mode==='compact'){const id=enabledStages()[+d.go].id; S.done.has(id)?S.done.delete(id):S.done.add(id); S.stage=+d.go; return render();} return go(+d.go); }
+  if(d.cond){S.cond=d.cond; S.a={}; if(S.mode!=='compact') S.stage=1; return render();}
+  if(d.a){const [k,v]=d.a.split(':'); S.a[k]=v; return render();}
+  if(d.sug){const [i,k]=d.sug.split(':'); return addSug(i,k==='add');}
+  if(d.dismiss){S.dismissed.add(d.dismiss); return render();}
+  if(d.add){S.search=''; return add(d.add);}
+  if(d.q){const [i,n]=d.q.split(':'); return setQty(i,+n);}
+  if('next' in d) return next(true);
+  if('skip' in d) return skip();
+  if('setfu' in d){S.fu.set=true; toast('Follow-up saved','It will appear in Alerts on the day.'); return render();}
+  if('pay' in d) return pay();
+  if('paygo' in d){S.cfg.nudge='off'; const n=S.nudge; S.nudge=false; pay(); S.cfg.nudge='soft'; return;}
+  if('gofu' in d){S.nudge=false; return go(enabledStages().findIndex(s=>s.id==='follow'));}
+  if('reflog' in d){toast('Referral logged','Added to the audit trail. Sale not blocked.'); return;}
+  if(d.tog){const [k,sub]=d.tog.split(':'); if(+sub) S.cfg.stages[k]=!S.cfg.stages[k]; else S.cfg[k]=!S.cfg[k]; S.stage=0; return render();}
+});
+document.addEventListener('change',e=>{
+  const t=e.target,d=t.dataset;
+  if(d.counsel!==undefined){S.counsel[d.counsel]=t.checked; return render();}
+  if(d.fu){S.fu[d.fu]=t.checked; S.fu.set=false; return render();}
+  if(d.user!==undefined){S.cfg.users[+d.user][2]=t.value; return;}
+  if(d.nudge!==undefined){S.cfg.nudge=t.value; return;}
+});
+document.addEventListener('input',e=>{
+  const t=e.target;
+  if(t.id==='q'){S.search=t.value; return render();}
+  if(t.dataset.phone!==undefined){S.fu.phone=t.value; S.fu.set=false; const b=document.querySelector('[data-setfu]'); if(b) b.disabled=!(S.fu.phone&&S.fu.consent);}
+});
+document.addEventListener('keydown',e=>{
+  if(S.tab!=='counter') return;
+  const typing=/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
+  if(e.key==='Enter'&&document.activeElement.id==='q'){const first=document.querySelector('.results [data-add]:not([disabled])'); if(first){S.search=''; add(first.dataset.add);} return;}
+  if(e.key==='F8'){e.preventDefault(); return pay();}
+  if(typing||e.ctrlKey||e.metaKey||e.altKey||!S.cfg.enabled||S.mode==='quiet') return;
+  if(/^[1-6]$/.test(e.key)) return go(+e.key-1);
+  if(e.key.toLowerCase()==='n') return next(true);
+});
+render();
+</script>
+</body>
+</html>
