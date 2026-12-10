@@ -9,6 +9,7 @@ import type { WarningCode } from '@dawa/print';
 import { memo } from 'react';
 import { Button, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
+import { priceUnitWording } from './counter-wording.js';
 import type { CartLine } from './RetailPos.js';
 
 /** What a cart line asks its screen to do. Each is stable (same function every render) and names the line by its key. */
@@ -24,6 +25,8 @@ export interface CartLineActions {
   onToggleWarning: (lineKey: string, code: WarningCode, on: boolean) => void;
   /** The "Set qty N" chip. */
   onSetQty: (lineKey: string) => void;
+  /** Rebuild the request at today's catalogue price. */
+  onUseNewPrice: (lineKey: string) => void;
 }
 
 export interface CartLineRowProps {
@@ -35,6 +38,11 @@ export interface CartLineRowProps {
   phone: boolean;
   /** The dose suggests a quantity in the base unit: the "Set qty N" chip is shown. */
   setQtyShown: boolean;
+  /**
+   * The catalogue price of this request's unit, when the cart was quoted another (shown on the
+   * request's first line only); null when unchanged (review R3-N9).
+   */
+  newPrice: { priceUgx: number; unitName: string } | null;
   actions: CartLineActions;
 }
 
@@ -54,6 +62,7 @@ export const CartLineRow = memo(function CartLineRow({
   open,
   phone,
   setQtyShown,
+  newPrice,
   actions,
 }: CartLineRowProps) {
   const setQty = setQtyShown ? (
@@ -104,6 +113,25 @@ export const CartLineRow = memo(function CartLineRow({
               </span>
             )}
           </div>
+          {newPrice && (
+            <div
+              className="cl-price-note mt-1 flex flex-wrap items-center gap-2 text-xs"
+              data-testid="cart-line-price-change"
+            >
+              <span className="font-semibold text-st-low-ink">
+                Price changed to {formatUgx(ugx(newPrice.priceUgx))} /{' '}
+                {priceUnitWording(newPrice.unitName)}
+              </span>
+              <Pill
+                as="button"
+                tone="brand"
+                data-testid="cart-line-use-new-price"
+                onClick={() => actions.onUseNewPrice(line.lineKey)}
+              >
+                Use new price
+              </Pill>
+            </div>
+          )}
           {/* A collapsed phone line still shows what is printed on the label. */}
           {phone &&
             !line.nonMedicine &&

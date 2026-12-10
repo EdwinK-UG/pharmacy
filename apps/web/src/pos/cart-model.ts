@@ -26,6 +26,21 @@ export function groupQtyInUnit(
   return base > 0 && base % unit.baseQty === 0 ? base / unit.baseQty : null;
 }
 
+/**
+ * The price per pack the cart was quoted at for a request: its lines add up to exactly packs x pack
+ * price (`planRequest`), so this is their gross over their packs. Null when that is not a whole
+ * number of UGX (lines of an older cart), or not a whole number of packs.
+ */
+export function quotedPackPrice(
+  lines: readonly Pick<CartLine, 'qty' | 'unitBaseQty' | 'unitPriceUgx'>[],
+  unit: Pick<PosUnitOption, 'baseQty'>,
+): number | null {
+  const packs = groupQtyInUnit(lines, unit);
+  if (!packs) return null;
+  const gross = lines.reduce((a, l) => a + l.qty * l.unitPriceUgx, 0);
+  return Number.isSafeInteger(gross / packs) ? gross / packs : null;
+}
+
 /** Spreads a carried discount over rebuilt lines, never above a line's own gross (item 12). */
 export function distributeDiscount(lines: CartLine[], totalUgx: number): CartLine[] {
   let left = Math.max(0, totalUgx);
@@ -192,11 +207,14 @@ const signature = (lines: readonly CartLine[]): string =>
     .join('|');
 
 /**
- * Re-checks a cart that was parked or saved as a draft against TODAY's stock, prices and expiry
- * (item 5). Each request is allocated again, so a batch that sold out, expired or was recalled
- * since is not kept: what cannot be covered becomes a no-stock line, which the command layer sells
- * only with the negative-stock approval. A request that cannot be rebuilt is kept as it was; the
- * command layer still refuses an oversold batch.
+ * Re-checks a cart that was parked or saved as a draft against TODAY's stock and expiry (item 5).
+ * Each request is allocated again, so a batch that sold out, expired or was recalled since is not
+ * kept: what cannot be covered becomes a no-stock line, which the command layer sells only with the
+ * negative-stock approval. A request that cannot be rebuilt is kept as it was; the command layer
+ * still refuses an oversold batch.
+ *
+ * Prices are NOT changed: a cart keeps the price it was quoted at, open, parked or restored alike
+ * (review R3-N9). A price edited since is shown on the line, for the cashier to take or not.
  */
 export function reallocateCart(
   cart: readonly CartLine[],
@@ -219,10 +237,11 @@ export function reallocateCart(
       out.push(...group);
       continue;
     }
+    const quoted = quotedPackPrice(group, unit);
     try {
       const plan = planRequest({
         prod,
-        targetUnit: unit,
+        targetUnit: quoted === null ? unit : { ...unit, sellPriceUgx: quoted },
         qty,
         existing: out
           .filter((l) => l.productId === prod.id)

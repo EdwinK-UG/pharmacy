@@ -83,6 +83,7 @@ import {
   groupQtyInUnit,
   lineGroupKey,
   planRequest,
+  quotedPackPrice,
   reallocateCart,
   replaceGroups,
   requestUnitOf,
@@ -106,6 +107,7 @@ import { PrintStatusBar } from './PrintStatusBar.js';
 import { SearchResultsList } from './SearchResultsList.js';
 import { TenderDialog } from './TenderDialog.js';
 import { useStableCallback } from './use-stable-callback.js';
+import { pickAlternative } from './counter-wording.js';
 
 export interface PosUnitOption {
   level: string;
@@ -565,16 +567,39 @@ export function RetailPos({
     }
   }, []);
 
-  const updateCart = useCallback(
-    (updater: (prev: CartLine[]) => CartLine[]) => {
-      cartTouchedRef.current = true;
-      setCart((prev) => {
-        const next = updater(prev);
-        void persistActiveDraft(next);
-        return next;
-      });
+  const updateCart = useCallback((updater: (prev: CartLine[]) => CartLine[]) => {
+    cartTouchedRef.current = true;
+    setCart(updater);
+  }, []);
+
+  /**
+   * The cart on screen is saved 250 ms after it last changed, from an effect: a dose typed is one
+   * write, not one per key, and a state updater has no side effect (review R3-N1). Never before this
+   * screen changed the cart (the restore reads the saved one first). A sale, a park and a switch of
+   * cart write the saved cart themselves, at once (`cancelDraftSave` first): the sale's mark must be
+   * written before the sale (R3-M1), never 250 ms later.
+   */
+  const draftSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelDraftSave = useCallback(() => {
+    if (draftSaveTimer.current !== null) clearTimeout(draftSaveTimer.current);
+    draftSaveTimer.current = null;
+  }, []);
+  useEffect(() => {
+    if (!cartTouchedRef.current) return;
+    cancelDraftSave();
+    draftSaveTimer.current = setTimeout(() => {
+      draftSaveTimer.current = null;
+      void persistActiveDraft(cart);
+    }, 250);
+  }, [cart, persistActiveDraft, cancelDraftSave]);
+  // Leaving the screen (a desk switch) saves what is pending at once.
+  useEffect(
+    () => () => {
+      if (draftSaveTimer.current === null) return;
+      cancelDraftSave();
+      void persistActiveDraft(cartRef.current);
     },
-    [persistActiveDraft],
+    [cancelDraftSave, persistActiveDraft],
   );
 
   /**
@@ -616,9 +641,7 @@ export function RetailPos({
       );
       updateCart((prev) => (prev.length === 0 ? re.cart : prev));
       if (re.changed) {
-        setStatusBanner(
-          'Stock or prices changed since this cart was saved: its batches were checked again.',
-        );
+        setStatusBanner('Stock changed since this cart was saved: its batches were checked again.');
       }
     } catch {
       // ignore corrupt draft
@@ -709,6 +732,8 @@ export function RetailPos({
         /** A request that already carries a no-stock line keeps that approval when it shrinks. */
         keepNegativeApproval?: boolean;
         focusSearch?: boolean;
+        /** "Use new price": the request is rebuilt at today's price, not the one it was quoted at. */
+        useCatalogPrice?: boolean;
       },
     ): void {
       if (cartChanging.current) {
@@ -760,9 +785,17 @@ export function RetailPos({
       };
 
       try {
+        // A request rebuilt in the same unit (its quantity changed) keeps the price it was quoted at;
+        // only "Use new price" takes today's (review R3-N9: no silent re-pricing).
+        const quoted =
+          !options?.useCatalogPrice &&
+          replaced.length > 0 &&
+          replaced.every((l) => requestUnitOf(l) === targetUnit.level)
+            ? quotedPackPrice(replaced, targetUnit)
+            : null;
         const plan = planRequest({
           prod,
-          targetUnit,
+          targetUnit: quoted === null ? targetUnit : { ...targetUnit, sellPriceUgx: quoted },
           qty,
           existing: existingAllocations,
           asOfIso: todayIso,
@@ -1124,6 +1157,7 @@ export function RetailPos({
         // sale and the clearing of the saved cart are two writes: if the app dies between them (or
         // the clearing fails), the next restore finds this sale and drops the cart instead of
         // putting a paid cart back on screen to be sold twice (review R3-M1). No mark, no sale.
+        cancelDraftSave();
         pendingSaleIdRef.current = saleId;
         try {
           await writeActiveDraft(db, deviceId, cart, saleId);
@@ -1340,6 +1374,7 @@ export function RetailPos({
       cart,
       updateCart,
       resetTender,
+      cancelDraftSave,
       submittingSale,
       payments,
       subtotalUgx,
@@ -1371,6 +1406,7 @@ export function RetailPos({
     try {
       const { db, deviceId } = await getAppLedger();
       const label = parkedLabel(parkSeqRef.current, lines.length);
+      cancelDraftSave();
       // Parked and taken off the screen in one write: a crash never leaves it both parked and
       // saved as the cart on screen (two copies of one customer's cart, sold twice).
       await db.transaction().execute(async (trx) => {
@@ -1391,7 +1427,7 @@ export function RetailPos({
     } finally {
       cartChanging.current = false;
     }
-  }, [canChangeCart, loadPosView, resetTender]);
+  }, [canChangeCart, loadPosView, resetTender, cancelDraftSave]);
 
   /**
    * Opens a parked cart. Several customers are served at once (PLAN §4.3): a cart in progress is
@@ -1413,6 +1449,7 @@ export function RetailPos({
           toKampalaIsoDate(Date.now()),
           () => `restored-${generateUlid()}`,
         );
+        cancelDraftSave();
         await db.transaction().execute(async (trx) => {
           if (parkedAs) await insertParkedCart(trx, deviceId, current, parkedAs);
           await trx.deleteFrom('parked_carts').where('id', '=', parked.id).execute();
@@ -1427,7 +1464,7 @@ export function RetailPos({
             parkedAs ? `Parked cart: ${parkedAs}.` : null,
             `Back to ${parked.label}.`,
             re.changed
-              ? 'Stock or prices changed since this cart was parked: its batches were checked again.'
+              ? 'Stock changed since this cart was parked: its batches were checked again.'
               : null,
           ]
             .filter(Boolean)
@@ -1443,7 +1480,7 @@ export function RetailPos({
         cartChanging.current = false;
       }
     },
-    [canChangeCart, catalogue, loadPosView, resetTender],
+    [canChangeCart, catalogue, loadPosView, resetTender, cancelDraftSave],
   );
 
   const cycleLineUnit = useCallback(
@@ -1689,6 +1726,13 @@ export function RetailPos({
   };
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // + and - change the selected cart line's quantity. The box always has the focus at the counter
+    // (PLAN §4.3), so they work from it while it is empty; typed into text, they are just characters.
+    if ((e.key === '+' || e.key === '=' || e.key === '-') && query === '' && cart.length > 0) {
+      e.preventDefault();
+      adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), e.key === '-' ? -1 : 1);
+      return;
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       selectedHitIdxRef.current = Math.min(
@@ -1770,14 +1814,7 @@ export function RetailPos({
   const suggestAlternative = useStableCallback((productId: string) => {
     const target = productsById.get(productId);
     if (!target) return;
-    const alt = [...productsById.values()].find(
-      (p) =>
-        p.id !== target.id &&
-        p.totalSellableBase > 0 &&
-        p.genericId !== null &&
-        p.genericId === target.genericId &&
-        p.dosageForm === target.dosageForm,
-    );
+    const alt = pickAlternative(target, productsById.values());
     if (alt) {
       setQuery(alt.brandName);
       setStatusBanner(`Alternative in stock: ${alt.brandName} (${alt.genericName})`);
@@ -2070,6 +2107,32 @@ export function RetailPos({
 
   const netCartTotalUgx = ugx(Math.max(0, (subtotalUgx as number) - (discountUgx as number)));
 
+  /**
+   * Requests whose catalogue price changed since the cart was quoted (here, or on another device):
+   * shown on the request's first line with "Use new price", never applied silently (review R3-N9).
+   */
+  const priceChanges = useMemo(() => {
+    const out = new Map<string, { priceUgx: number; unitName: string }>();
+    const seen = new Set<string>();
+    for (const line of cart) {
+      const key = lineGroupKey(line);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const unit = productsById
+        .get(line.productId)
+        ?.units.find((u) => u.level === requestUnitOf(line));
+      if (!unit) continue;
+      const quoted = quotedPackPrice(
+        cart.filter((l) => lineGroupKey(l) === key),
+        unit,
+      );
+      if (quoted !== null && quoted !== unit.sellPriceUgx) {
+        out.set(line.lineKey, { priceUgx: unit.sellPriceUgx, unitName: unit.name });
+      }
+    }
+    return out;
+  }, [cart, productsById]);
+
   /** The "Set qty N" chip shows when the dose suggests a quantity in the product's base unit. */
   const setQtyShownFor = (line: CartLine): boolean =>
     Boolean(line.suggestedBaseQty) &&
@@ -2136,6 +2199,27 @@ export function RetailPos({
       );
     },
   );
+  const onLineUseNewPrice = useStableCallback((lineKey: string) => {
+    const line = lineOf(lineKey);
+    if (!line) return;
+    const key = lineGroupKey(line);
+    const unit = productsById
+      .get(line.productId)
+      ?.units.find((u) => u.level === requestUnitOf(line));
+    const qty = unit
+      ? groupQtyInUnit(
+          cart.filter((l) => lineGroupKey(l) === key),
+          unit,
+        )
+      : null;
+    if (!unit || qty === null) return;
+    addProductToCart(line.productId, qty, undefined, {
+      targetUnitLevel: unit.level,
+      replaceKeys: [key],
+      keepNegativeApproval: true,
+      useCatalogPrice: true,
+    });
+  });
   const onLineSetQty = useStableCallback((lineKey: string) => {
     const line = lineOf(lineKey);
     if (!line?.suggestedBaseQty) return;
@@ -2159,6 +2243,7 @@ export function RetailPos({
       onPreset: onLinePreset,
       onToggleWarning: onLineToggleWarning,
       onSetQty: onLineSetQty,
+      onUseNewPrice: onLineUseNewPrice,
     }),
     [
       onLineSelect,
@@ -2170,6 +2255,7 @@ export function RetailPos({
       onLinePreset,
       onLineToggleWarning,
       onLineSetQty,
+      onLineUseNewPrice,
     ],
   );
 
@@ -2269,6 +2355,7 @@ export function RetailPos({
                   ['F8', 'Tender / split payment'],
                   ['F9', 'Exact cash'],
                   ['F10', 'Mobile money'],
+                  ['+ / -', 'One more or one less of the selected line'],
                   ['Alt+N', 'Add a product'],
                 ] as const
               ).map(([k, what]) => (
@@ -2553,9 +2640,7 @@ export function RetailPos({
           />
           {query.trim().length >= 2 && hits.length === 0 && onAddProduct && (
             <div className="py-4 text-center" data-testid="pos-no-match">
-              <p className="text-sm text-fg-2">
-                Nothing in stock matches &ldquo;{query.trim()}&rdquo;.
-              </p>
+              <p className="text-sm text-fg-2">No product matches &ldquo;{query.trim()}&rdquo;.</p>
               {canAddProduct && (
                 <Button variant="tonal" className="mt-2" onClick={() => onAddProduct()}>
                   No match? Add product
@@ -2610,6 +2695,7 @@ export function RetailPos({
                     open={openLineKey === line.lineKey}
                     phone={phone}
                     setQtyShown={setQtyShownFor(line)}
+                    newPrice={priceChanges.get(line.lineKey) ?? null}
                     actions={cartLineActions}
                   />
                 ))}

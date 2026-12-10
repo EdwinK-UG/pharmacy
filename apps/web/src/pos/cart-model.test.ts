@@ -6,6 +6,7 @@ import {
   groupQtyInUnit,
   lineGroupKey,
   planRequest,
+  quotedPackPrice,
   reallocateCart,
   replaceGroups,
   updateGroupMeta,
@@ -236,5 +237,66 @@ describe('item 11: labels and Set qty act on the whole request', () => {
     expect(doseUnitIsBaseUnit('ml', 'ml')).toBe(false);
     expect(doseUnitIsBaseUnit('tablet', 'Strip (10)')).toBe(false);
     expect(doseUnitIsBaseUnit('tablet', undefined)).toBe(false);
+  });
+});
+
+describe('review R3-N9: a cart keeps the price it was quoted at', () => {
+  const repriced = (p: PosProductRecord, box: number, tab: number): PosProductRecord => ({
+    ...p,
+    units: [
+      { ...BOX, sellPriceUgx: box },
+      { ...TAB, sellPriceUgx: tab },
+    ],
+  });
+
+  it('reads the pack price a request was quoted at, a split pack included', () => {
+    const lines = planRequest({
+      prod: prod([batch('b1', '2027-01-31', 60), batch('b2', '2028-01-31', 200)]),
+      targetUnit: BOX,
+      qty: 2,
+      existing: [],
+      asOfIso: TODAY,
+      lineKey: key,
+    }).lines;
+    expect(lines.length).toBeGreaterThan(1);
+    expect(quotedPackPrice(lines, BOX)).toBe(30_000);
+    expect(quotedPackPrice(lines, { baseQty: 7 })).toBe(null);
+  });
+
+  it('a restored cart keeps its price when the catalogue price changed since', () => {
+    const before = prod([batch('b1', '2027-01-31', 500)]);
+    const saved = planRequest({
+      prod: before,
+      targetUnit: BOX,
+      qty: 2,
+      existing: [],
+      asOfIso: TODAY,
+      lineKey: key,
+    }).lines;
+    const re = reallocateCart(saved, new Map([['p1', repriced(before, 36_000, 450)]]), TODAY, key);
+    expect(re.changed).toBe(false);
+    expect(total(re.cart)).toBe(60_000);
+  });
+
+  it('a batch rebuilt after a price change is still charged the quoted price', () => {
+    const before = prod([batch('b1', '2027-01-31', 100)]);
+    const saved = planRequest({
+      prod: before,
+      targetUnit: TAB,
+      qty: 10,
+      existing: [],
+      asOfIso: TODAY,
+      lineKey: key,
+    }).lines;
+    const after = repriced(
+      prod([batch('b1', '2027-01-31', 4), batch('b2', '2028-01-31', 50)]),
+      36_000,
+      450,
+    );
+    const re = reallocateCart(saved, new Map([['p1', after]]), TODAY, key);
+    expect(re.changed).toBe(true);
+    expect(re.cart.map((l) => l.batchId)).toEqual(['b1', 'b2']);
+    expect(re.cart.every((l) => l.unitPriceUgx === 400)).toBe(true);
+    expect(total(re.cart)).toBe(4_000);
   });
 });

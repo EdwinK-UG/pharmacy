@@ -1,6 +1,7 @@
 import { formatUgx, ugx } from '@dawa/core';
 import type { SearchHit } from '@dawa/search';
 import { memo } from 'react';
+import { priceUnitWording, stockWording } from './counter-wording.js';
 import type { PosProductRecord } from './RetailPos.js';
 
 export interface SearchResultsListProps {
@@ -57,13 +58,17 @@ export const SearchResultsList = memo(function SearchResultsList({
                 <span>
                   {[prod.genericName, prod.dosageForm].filter(Boolean).join(' · ')}
                   {' · '}
-                  {oos ? 'Out of stock' : `${String(prod.totalSellableBase)} base in stock`}
+                  {stockWording(prod)}
                 </span>
               </div>
             </div>
             <div className="shrink-0 text-right">
               <div className="ds-num text-base font-bold text-fg-1">
                 {formatUgx(ugx(defaultUnit?.sellPriceUgx ?? 0))}
+                <span className="text-xs font-semibold text-fg-3">
+                  {' '}
+                  / {priceUnitWording(defaultUnit?.name)}
+                </span>
               </div>
               {oos && (
                 <button
