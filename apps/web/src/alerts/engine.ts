@@ -5,6 +5,7 @@ import {
   queueImmediateNotifications,
   runAlertEvaluation,
   SYSTEM_PRINCIPAL_ID,
+  type AlertPassMark,
   type CommandContext,
   type DeliveryReport,
 } from '@dawa/core';
@@ -20,16 +21,42 @@ export interface AlertsCycleResult {
   delivery: DeliveryReport;
   unread: number;
   at: string;
+  /** False when a pass after a change found nothing to do (see `quiet`): the numbers are as before. */
+  changed: boolean;
 }
 
+/**
+ * `full`: look at the whole shelf (at start-up, on the timer, on reconnect, when asked).
+ * `since-last`: look only at what changed since the last pass; after a sale, the products it
+ * moved. The core falls back to a full pass when anything else changed or there is no last pass.
+ */
+export type AlertsCycleMode = 'full' | 'since-last';
+
+const NOTHING_DELIVERED: DeliveryReport = {
+  sent: 0,
+  retrying: 0,
+  failed: 0,
+  cancelled: 0,
+  waiting: 0,
+  unavailableReason: null,
+};
+
 let chain: Promise<unknown> = Promise.resolve();
+/** Where the last pass began reading the ledger. */
+let lastMark: AlertPassMark | null = null;
+/** The last unread count, and whose it is. */
+let lastCount: { userId: string | null; unread: number } | null = null;
 
 /**
  * One pass of the alerts engine: compare stock with the stored alerts and record the changes
  * (ledger ops), queue e-mail per each user's preferences, then try to deliver what is due.
  * Runs offline; passes are serialised so overlapping triggers cannot interleave.
+ *
+ * A `since-last` pass after a sale that changed no alert stops after the evaluation (R1-P3): no
+ * mail is owed and the unread count is unchanged. Queueing, digests and delivery still run on
+ * every other pass, including the full one on the timer.
  */
-export function runAlertsCycle(): Promise<AlertsCycleResult> {
+export function runAlertsCycle(mode: AlertsCycleMode = 'full'): Promise<AlertsCycleResult> {
   const run = chain.then(async (): Promise<AlertsCycleResult> => {
     const { db, bus, deviceId } = await getAppLedger();
     const ctx = (): CommandContext => ({
@@ -42,7 +69,26 @@ export function runAlertsCycle(): Promise<AlertsCycleResult> {
       nowMs: Date.now(),
     });
     const pharmacyName = getActiveTenantIdentity().tradingName;
-    const evaluation = await runAlertEvaluation(db, bus, ctx());
+    const evaluation = await runAlertEvaluation(
+      db,
+      bus,
+      ctx(),
+      mode === 'since-last' ? { since: lastMark } : {},
+    );
+    lastMark = evaluation.mark;
+    const me = getCurrentUser();
+    const userId = me?.id ?? null;
+    if (evaluation.quiet && lastCount?.userId === userId) {
+      return {
+        raised: 0,
+        resolved: 0,
+        queuedEmails: 0,
+        delivery: NOTHING_DELIVERED,
+        unread: lastCount.unread,
+        at: new Date().toISOString(),
+        changed: false,
+      };
+    }
     // Mail is queued from what is STORED (not from this pass's list), so a crash between the
     // alert and its e-mail loses nothing: the next pass queues what is still owed.
     const imm = await queueImmediateNotifications(db, bus, ctx());
@@ -51,15 +97,17 @@ export function runAlertsCycle(): Promise<AlertsCycleResult> {
       pharmacyName,
     });
     // Unread counts are per person: with nobody signed in there is nobody to count for.
-    const me = getCurrentUser();
     const centre = me ? await loadNotificationCentre(db, me.id) : [];
+    const unread = centre.filter((a) => !a.read).length;
+    lastCount = { userId, unread };
     return {
       raised: evaluation.raised.length,
       resolved: evaluation.resolved.length,
       queuedEmails: imm.queued + dig.queued,
       delivery,
-      unread: centre.filter((a) => !a.read).length,
+      unread,
       at: new Date().toISOString(),
+      changed: true,
     };
   });
   chain = run.catch(() => undefined);
