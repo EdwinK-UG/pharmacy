@@ -29,7 +29,9 @@ export type LegacyLotFlag =
   | 'qty_stocked_less_than_available'
   | 'expiry_repaired'
   | 'expiry_invalid'
-  | 'expired_already';
+  | 'expired_already'
+  /** The quantity had a unit word after the number ("12 tabs"): read as the number; worth a look. */
+  | 'quantity_had_unit';
 
 export type SellPriceIssue = 'missing' | 'zero' | 'non_numeric' | 'negative' | 'too_high';
 
@@ -90,6 +92,13 @@ export interface LegacyLot {
   exactQuantity?: number | null;
   /** True when the source cell had a fractional quantity that requires owner review. */
   fractionalQuantity?: boolean;
+  /**
+   * True when the quantity cell held something that is not a quantity ("1O", "#VALUE!"). The row is
+   * kept (quantity 0 until the owner types it), never dropped or counted as zero (review R5-M1).
+   */
+  quantityUnreadable?: boolean;
+  /** The quantity cell as it was, when it was not a bare number (unreadable, or with a unit word). */
+  quantityRaw?: string | null;
   /** Whole UGX integer cost per base unit (`Math.round`, 0 when missing/invalid). */
   costPerBaseUnitUgx: number;
   /** Exact unrounded `quantity * exactUnitCost` for pre-rounding valuation reporting. */
@@ -149,7 +158,10 @@ export interface MoveInBundle {
   suppliers: LegacySupplier[];
   warnings: ParseWarning[];
   negativeStock: LegacyNegativeStockRecord[];
+  /** Stock rows whose quantity is a real zero (not blank, not unreadable). */
   zeroStockRowCount: number;
+  /** Stock rows whose quantity cell is empty. */
+  blankStockRowCount: number;
   wholesaleCredit12m: LegacyWholesaleCreditSummary[];
 }
 
