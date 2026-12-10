@@ -2,6 +2,31 @@ import { describe, expect, it } from 'vitest';
 import { PharmacySearchIndex } from './index-engine.js';
 import { generateSyntheticProducts, SYNTHETIC_BENCHMARK_QUERIES } from './synthetic.js';
 
+/**
+ * Each query's time once warm, as a till that has been open a while sees it: one warm-up pass (JIT,
+ * caches), then every query REPS times, keeping its median. A sample stalled by the scheduler or a
+ * GC pause (other suites run in parallel on a 4-CPU runner) then does not decide the result, as it
+ * did in one cold pass, where the "p95" of 40 queries is the second-slowest single sample. Returns
+ * the p95 of the per-query medians. The 50 ms budget is the same; the strict in-app gate (20k
+ * products, main thread throttled 4x) is e2e/performance.spec.ts in the Performance workflow.
+ */
+function warmQueryP95(search: (q: string) => unknown, queries: readonly string[]): number {
+  const REPS = 7;
+  for (const q of queries) search(q);
+  const medians = queries.map((q) => {
+    const t: number[] = [];
+    for (let i = 0; i < REPS; i++) {
+      const t0 = performance.now();
+      search(q);
+      t.push(performance.now() - t0);
+    }
+    t.sort((a, b) => a - b);
+    return t[Math.floor(REPS / 2)] ?? Infinity;
+  });
+  medians.sort((a, b) => a - b);
+  return medians[Math.floor(medians.length * 0.95)] ?? Infinity;
+}
+
 describe('@dawa/search PharmacySearchIndex (20k products)', () => {
   const products = generateSyntheticProducts(20_000);
   const index = new PharmacySearchIndex(products);
@@ -24,16 +49,31 @@ describe('@dawa/search PharmacySearchIndex (20k products)', () => {
   });
 
   it('returns hits for all benchmark queries well under 50ms in Node', () => {
-    const timings: number[] = [];
     for (const q of SYNTHETIC_BENCHMARK_QUERIES) {
-      const t0 = performance.now();
-      const hits = index.search(q, 20);
-      timings.push(performance.now() - t0);
-      expect(hits.length).toBeGreaterThan(0);
+      expect(index.search(q, 20).length).toBeGreaterThan(0);
     }
-    timings.sort((a, b) => a - b);
-    const p95 = timings[Math.floor(timings.length * 0.95)] ?? 0;
-    expect(p95).toBeLessThan(50);
+    expect(warmQueryP95((q) => index.search(q, 20), SYNTHETIC_BENCHMARK_QUERIES)).toBeLessThan(50);
+  });
+
+  it('a sample stalled by the scheduler does not decide the timing', () => {
+    // Two of the 40 queries each lose one sample to a 60 ms stall (another suite took the CPU), on
+    // whichever run it lands: with one cold pass that is the p95 and the test fails.
+    const stalled = new Set(SYNTHETIC_BENCHMARK_QUERIES.slice(0, 2));
+    for (const stallOnRun of [1, 2, 5]) {
+      const runs = new Map<string, number>();
+      const search = (q: string) => {
+        const n = (runs.get(q) ?? 0) + 1;
+        runs.set(q, n);
+        if (stalled.has(q) && n === stallOnRun) {
+          const until = performance.now() + 60;
+          while (performance.now() < until) {
+            // busy, as a descheduled thread looks to the clock
+          }
+        }
+        return index.search(q, 20);
+      };
+      expect(warmQueryP95(search, SYNTHETIC_BENCHMARK_QUERIES)).toBeLessThan(50);
+    }
   });
 });
 
