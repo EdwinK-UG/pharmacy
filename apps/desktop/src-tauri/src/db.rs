@@ -2,6 +2,7 @@ use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{params_from_iter, Connection};
 use serde::Serialize;
 use serde_json::{Map, Value as JsonValue};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
@@ -12,6 +13,50 @@ use tauri::{AppHandle, Manager, State};
 /// still serialises statements, and the web side awaits each call in order, so a transaction
 /// (`db_begin` ... `db_commit`) is unaffected.
 pub struct DbState(pub Mutex<Option<Connection>>);
+
+/// The lock file beside the ledger. Only one DawaTill process may hold it (review R6-M1).
+pub const LOCK_FILE: &str = "dawa.lock";
+
+/// Shown to the owner when another DawaTill on this computer already has the ledger open.
+pub const ALREADY_OPEN: &str =
+    "DawaTill is already open on this computer. Use the window that is already open, or close it first.";
+
+/// How long a statement waits for another connection's write before "database is locked". Set
+/// explicitly (rusqlite's 5 s default is implicit): a long write (a move-in, a rebuild) must make a
+/// short one wait, not fail.
+pub const BUSY_TIMEOUT_MS: u32 = 15_000;
+
+/// The exclusive OS lock on `dawa.lock`, taken before the ledger is first opened and held for the
+/// life of this process (closing or wiping the ledger keeps it: this process still owns the
+/// device's files). The single-instance plugin stops a second launch first (lib.rs); this is the
+/// guard behind it, so two processes can never run on the same ledger, hub store and sync loop.
+pub struct LedgerLock(pub Mutex<Option<File>>);
+
+/// Takes the exclusive lock on `dir/dawa.lock`, or says plainly that another DawaTill holds it.
+pub fn acquire_ledger_lock(dir: &Path) -> Result<File, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("failed to create the data folder: {e}"))?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(LOCK_FILE))
+        .map_err(|e| format!("failed to open the lock file: {e}"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(ALREADY_OPEN.to_string()),
+        Err(TryLockError::Error(e)) => Err(format!("failed to lock the ledger: {e}")),
+    }
+}
+
+/// Holds this process's ledger lock, taking it on first use.
+pub fn hold_ledger_lock(lock: &LedgerLock, dir: &Path) -> Result<(), String> {
+    let mut held = lock.0.lock().map_err(|e| e.to_string())?;
+    if held.is_none() {
+        *held = Some(acquire_ledger_lock(dir)?);
+    }
+    Ok(())
+}
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -63,12 +108,13 @@ pub fn open_connection(path: &Path) -> Result<(Connection, PragmaStatus), String
         std::fs::create_dir_all(parent).map_err(|e| format!("failed to create db dir: {e}"))?;
     }
     let conn = Connection::open(path).map_err(|e| format!("failed to open sqlite db: {e}"))?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+    conn.execute_batch(&format!(
+        "PRAGMA busy_timeout = {BUSY_TIMEOUT_MS};
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = FULL;
          PRAGMA foreign_keys = ON;
-         PRAGMA secure_delete = ON;",
-    )
+         PRAGMA secure_delete = ON;"
+    ))
     .map_err(|e| format!("failed to apply pragmas: {e}"))?;
     let status = read_pragma_status(&conn)?;
     Ok((conn, status))
@@ -164,6 +210,7 @@ pub fn validate_db_name(db_name: &str) -> Result<&str, String> {
 pub fn db_open(
     app: AppHandle,
     state: State<'_, DbState>,
+    lock: State<'_, LedgerLock>,
     db_name: String,
 ) -> Result<PragmaStatus, String> {
     let valid_name = validate_db_name(&db_name)?;
@@ -171,6 +218,8 @@ pub fn db_open(
         .path()
         .app_data_dir()
         .map_err(|e| format!("failed to resolve app_data_dir: {e}"))?;
+    // Before the ledger is touched: another DawaTill on this computer means this one stops here.
+    hold_ledger_lock(&lock, &dir)?;
     let path = dir.join(valid_name);
     let (conn, status) = open_connection(&path)?;
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
@@ -279,6 +328,56 @@ mod tests {
         assert_eq!(res.rows[0].get("key"), Some(&json!("k1")));
 
         drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("dawa-tauri-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn a_second_dawatill_cannot_open_the_ledger_and_is_told_why() {
+        let dir = temp_dir("lock");
+        let first = acquire_ledger_lock(&dir).expect("the first DawaTill takes the lock");
+        // A second open of the lock (another process, or another handle) is refused, plainly.
+        let second = acquire_ledger_lock(&dir).expect_err("a second DawaTill must not open it");
+        assert_eq!(second, ALREADY_OPEN);
+        assert!(second.starts_with("DawaTill is already open on this computer."));
+        // The same process asking again keeps its own lock (reopening after a wipe, say).
+        let lock = LedgerLock(Mutex::new(Some(first)));
+        hold_ledger_lock(&lock, &dir).expect("this process already holds it");
+        // Once the first DawaTill closes, the next one starts normally.
+        drop(lock);
+        let again = LedgerLock(Mutex::new(None));
+        hold_ledger_lock(&again, &dir).expect("free again");
+        drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn waits_for_another_writer_instead_of_failing_at_once() {
+        let dir = temp_dir("busy");
+        let path = dir.join("busy.sqlite3");
+        let (a, _) = open_connection(&path).expect("open a");
+        let (b, _) = open_connection(&path).expect("open b");
+        let timeout: i64 = b
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .expect("busy_timeout");
+        assert_eq!(timeout, i64::from(BUSY_TIMEOUT_MS));
+        a.execute_batch("CREATE TABLE t (x INTEGER); BEGIN IMMEDIATE; INSERT INTO t VALUES (1);")
+            .expect("a writes");
+        let waiter = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            b.execute_batch("BEGIN IMMEDIATE; INSERT INTO t VALUES (2); COMMIT;")
+                .map(|()| started.elapsed())
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        a.execute_batch("COMMIT").expect("a commits");
+        let waited = waiter.join().expect("join").expect("b waited, then wrote");
+        assert!(waited >= std::time::Duration::from_millis(250));
+        drop(a);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

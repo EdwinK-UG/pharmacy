@@ -192,6 +192,30 @@ mod tests {
     }
 
     #[test]
+    fn set_up_as_a_new_device_works_while_this_process_holds_the_ledger_lock() {
+        let d = dir("locked");
+        // The ledger lock is held for the life of the process (review R6-M1).
+        let lock = crate::db::acquire_ledger_lock(&d).expect("lock");
+        for f in [
+            "dawa-ledger.sqlite3",
+            "dawa-ledger.sqlite3-wal",
+            "lan-hub.sqlite",
+        ] {
+            std::fs::write(d.join(f), "x").expect("write");
+        }
+        assert!(wipe_dir(&d).is_empty());
+        // The lock file is not a device file: it stays, still locked, so no second DawaTill can
+        // start on the half-made new device.
+        assert_eq!(names(&d), vec![crate::db::LOCK_FILE]);
+        assert_eq!(
+            crate::db::acquire_ledger_lock(&d).expect_err("still held"),
+            crate::db::ALREADY_OPEN
+        );
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn names_it_does_not_own_are_left() {
         for n in [
             "lan-hub-identity.txt.bak",
@@ -199,6 +223,7 @@ mod tests {
             "xdawa-ledger.sqlite3",
             "lan-hub.sqlite3",
             "dawa-ledger.sqlite3-wal2",
+            "dawa.lock",
         ] {
             assert!(!is_wiped(n), "{n}");
         }
