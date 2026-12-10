@@ -12,31 +12,29 @@ const SMALL_SQL_FIXTURE = resolve(
 const requireFromIngest = createRequire(resolve(REPO_ROOT, 'packages/ingest/package.json'));
 const XLSX = requireFromIngest('xlsx') as typeof import('xlsx');
 
-async function completeBackupGateIfNeeded(page: Page, testInfo: TestInfo): Promise<void> {
+async function createPreImportBackup(page: Page, testInfo: TestInfo): Promise<void> {
   const step = page.getByTestId('move-in-step-before');
-  await expect(step).toBeVisible();
-  const continueBtn = step.getByTestId('move-in-continue-before');
-  if (await continueBtn.isEnabled()) {
-    await continueBtn.click();
-    return;
-  }
-
-  // Real signed E2E licence requires a recent file backup: set up backup keys if needed, then back up.
   const passInput = step.getByTestId('bk-pass');
-  if (await passInput.isVisible()) {
-    const passphrase = 'move in test backup passphrase';
-    await passInput.fill(passphrase);
-    await step.getByTestId('bk-pass2').fill(passphrase);
-    await step.getByTestId('bk-create-keys').click();
-    await step.getByTestId('recovery-saved').check();
-    await step.getByTestId('recovery-continue').click();
-  }
+  await expect(passInput).toBeVisible();
+  await expect(step.getByTestId('move-in-continue-before')).toBeDisabled();
+  const passphrase = 'move in test backup passphrase';
+  await passInput.fill(passphrase);
+  await step.getByTestId('bk-pass2').fill(passphrase);
+  await step.getByTestId('bk-create-keys').click();
+  await step.getByTestId('recovery-saved').check();
+  await step.getByTestId('recovery-continue').click();
 
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     step.getByTestId('move-in-backup-now').click(),
   ]);
   await download.saveAs(testInfo.outputPath('move-in-pre-backup.dawabak'));
+}
+
+async function continueWithRecentBackup(page: Page): Promise<void> {
+  const step = page.getByTestId('move-in-step-before');
+  await expect(step.getByTestId('move-in-backup-ok')).toBeVisible({ timeout: 20_000 });
+  const continueBtn = step.getByTestId('move-in-continue-before');
   await expect(continueBtn).toBeEnabled({ timeout: 20_000 });
   await continueBtn.click();
 }
@@ -56,7 +54,8 @@ test('move in from synthetic layout-A SQL dump, verify imported product, and blo
 
   await goTo(page, 'nav-backup');
   await page.getByTestId('move-in-open').click();
-  await completeBackupGateIfNeeded(page, testInfo);
+  await createPreImportBackup(page, testInfo);
+  await continueWithRecentBackup(page);
 
   await expect(page.getByTestId('move-in-step-choose')).toBeVisible();
   await page.getByTestId('move-in-file-input').setInputFiles(SMALL_SQL_FIXTURE);
@@ -102,10 +101,10 @@ test('move in from synthetic layout-A SQL dump, verify imported product, and blo
   await expect(page.getByTestId('catalogue-list')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('catalogue-item').first()).toBeVisible();
 
-  // Re-upload the exact same file -> must detect it was already brought in
+  // Reuse the backup and verify the exact same file is detected as already imported.
   await goTo(page, 'nav-backup');
   await page.getByTestId('move-in-open').click();
-  await completeBackupGateIfNeeded(page, testInfo);
+  await continueWithRecentBackup(page);
   await page.getByTestId('move-in-file-input').setInputFiles(SMALL_SQL_FIXTURE);
   await expect(page.getByTestId('move-in-already-imported')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('move-in-already-imported')).toContainText(
@@ -128,7 +127,8 @@ test('move in template .xlsx round-trip imports products, stock and suppliers', 
 
   await goTo(page, 'nav-backup');
   await page.getByTestId('move-in-open').click();
-  await completeBackupGateIfNeeded(page, testInfo);
+  await createPreImportBackup(page, testInfo);
+  await continueWithRecentBackup(page);
 
   // Verify the template download works
   const [download] = await Promise.all([
