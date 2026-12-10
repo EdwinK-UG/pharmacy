@@ -113,8 +113,9 @@ export function InvoiceBuilder({
             customerId: string | null;
             items: OrderItemInput[];
           };
-          setCustomerId(parsed.customerId);
-          setItems(parsed.items);
+          // On a slow computer the clerk may already have started an order: that wins (T54).
+          setCustomerId((cur) => cur ?? parsed.customerId);
+          setItems((cur) => (cur.length > 0 ? cur : parsed.items));
         }
       } catch {
         // ignore a corrupt draft
@@ -124,7 +125,10 @@ export function InvoiceBuilder({
   }, []);
 
   useEffect(() => {
-    if (!draftLoaded) return;
+    // Before the saved draft is read, an empty order must not be written (it would delete the
+    // draft unread); anything the clerk adds is saved at once, so leaving the order straight away
+    // cannot lose it (T54).
+    if (!draftLoaded && items.length === 0) return;
     void (async () => {
       try {
         const { db, deviceId } = await getAppLedger();
