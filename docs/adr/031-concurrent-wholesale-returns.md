@@ -87,7 +87,8 @@ one indexed sum per line, and re-applying an earlier return after later ones nev
 
 `wholesale.return_posted` stays `global` in the footprint table (ADR-025), so a late return always
 replays in canonical order. No new op type, no payload change, `OP_SCHEMA_VERSION` stays 1.
-`PROJECTION_VERSION` goes to 3, so a checkpoint built with the old rule is not reused.
+`PROJECTION_VERSION` is 2, the bump made by the R1-M1 reversal fix that ships with this change (no
+release between them), so a checkpoint built with the old rules is not reused.
 
 ## Deviations from PLAN.md
 

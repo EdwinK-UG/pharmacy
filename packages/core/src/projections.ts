@@ -3248,12 +3248,12 @@ export const PROJECTION_TABLES = [
  * The version of the projection rules. Bump it whenever how an op is applied changes: a checkpoint
  * stamped with another version is never used (other rules built it).
  *  - 2: a void applies only to a completed sale, and a second reversal is a `sale_reversal` clash
- *    (R1-M1). Only ledgers where two tills reversed one sale project differently.
- *  - 3: a wholesale return that takes back more than is still returnable keeps its goods but not
- *    its money, and is a `wholesale_return` clash (ADR-031). Only ledgers where two desks
- *    returned the same goods project differently.
+ *    (R1-M1); a wholesale return that takes back more than is still returnable keeps its goods but
+ *    not its money, and is a `wholesale_return` clash (ADR-031). Only ledgers where two tills
+ *    reversed one sale, or two desks returned the same goods, project differently. (Both changes
+ *    ship together: no release between them, so one bump.)
  */
-export const PROJECTION_VERSION = 3;
+export const PROJECTION_VERSION = 2;
 
 const CHECKPOINT_KEY = 'projection_checkpoint';
 
