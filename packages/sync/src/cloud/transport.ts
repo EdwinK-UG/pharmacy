@@ -149,6 +149,11 @@ export interface CloudTransportOptions {
   fetch?: (request: Request) => Promise<Response>;
   /** Opens a WebSocket; leave out to poll only. */
   webSocket?: (url: string) => WebSocketLike;
+  /**
+   * How long the device has been unattended (ms; 0 while someone uses it). Polling `wait` slows
+   * to every `POLL_QUIET_MS` once it has been unattended `POLL_QUIET_AFTER_MS` (R2-P7).
+   */
+  quietMs?: () => number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** 0..1, for backoff jitter. */
@@ -355,6 +360,13 @@ const utf8 = new TextEncoder();
 const BATCH_PLAINTEXT_BUDGET = SYNC_LIMITS.maxBatchBytes - 64 * 1024;
 /** Polling (no WebSocket): how often to ask when nothing is new. */
 export const POLL_IDLE_MS = 60_000;
+/**
+ * Polling on a device nobody has used for `POLL_QUIET_AFTER_MS`: ask only this often (every
+ * request costs the relay row writes, R2-P7). It is checked each `POLL_IDLE_MS`, so it speeds up
+ * again within a minute of someone using the device.
+ */
+export const POLL_QUIET_MS = 5 * 60_000;
+export const POLL_QUIET_AFTER_MS = 10 * 60_000;
 
 interface Ready {
   keys: SyncKeys;
@@ -2776,8 +2788,16 @@ export class CloudSyncTransport implements SyncTransport {
     };
     const poll = async () => {
       let attempt = 0;
+      let askedAt: number | null = null;
       while (!stopped && !this.closed) {
+        // Unattended for a while: ask less often (a minute's sleep, then look again).
+        const quiet = (this.opts.quietMs?.() ?? 0) >= POLL_QUIET_AFTER_MS;
+        if (quiet && askedAt !== null && this.now() - askedAt < POLL_QUIET_MS) {
+          await this.sleep(POLL_IDLE_MS);
+          continue;
+        }
         try {
+          askedAt = this.now();
           const res = (await (
             await this.once('GET', `${SYNC_PATHS.wait}?after=${floor() ?? '0'}`)
           ).json()) as { head: string };
