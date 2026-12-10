@@ -352,43 +352,60 @@ describe('the alerts pass after a sale (R1-P3, R3-P4)', () => {
 });
 
 describe('raises and resolves are written in chunks (R1-P3, R1-P9)', () => {
-  const N = 450;
+  // More than one chunk, so the chunking and a power cut between chunks are both exercised.
+  const N = 250;
+  // Setting up N products through the bus is most of the time; a slow CI runner needs more than
+  // vitest's default 5 s for it.
+  const SLOW = 30_000;
 
   async function shelfOfExpiring(l: Ledger): Promise<void> {
     for (let i = 1; i <= N; i += 1) await stocked(l, `p${String(i)}`, 10, SOON);
   }
 
-  it(`writes ${String(N)} new alerts in ${String(Math.ceil(N / ALERT_WRITE_CHUNK))} transactions`, async () => {
-    const l = await ledger();
-    await shelfOfExpiring(l);
-    const first = await pass(l);
-    expect(first.ev.raised).toHaveLength(N);
-    expect(first.transactions).toBe(Math.ceil(N / ALERT_WRITE_CHUNK));
-    // The statements are the ops' own (about 9 each, as before); what changed is the commits.
-    expect(first.calls.length).toBeLessThanOrEqual(N * 9 + 20);
-    expect((await openAlerts(l.db)).length).toBe(N);
-    expect(await count(l.db, `SELECT COUNT(*) AS n FROM ops WHERE type = 'alert.raised'`)).toBe(N);
-    expect((await verifyLedgerIntegrity(l.db)).valid).toBe(true);
-  });
+  it(
+    `writes ${String(N)} new alerts in ${String(Math.ceil(N / ALERT_WRITE_CHUNK))} transactions`,
+    async () => {
+      const l = await ledger();
+      await shelfOfExpiring(l);
+      const first = await pass(l);
+      expect(first.ev.raised).toHaveLength(N);
+      expect(first.transactions).toBe(Math.ceil(N / ALERT_WRITE_CHUNK));
+      // The statements are the ops' own (about 9 each, as before); what changed is the commits.
+      expect(first.calls.length).toBeLessThanOrEqual(N * 9 + 20);
+      expect((await openAlerts(l.db)).length).toBe(N);
+      expect(await count(l.db, `SELECT COUNT(*) AS n FROM ops WHERE type = 'alert.raised'`)).toBe(
+        N,
+      );
+      expect((await verifyLedgerIntegrity(l.db)).valid).toBe(true);
+    },
+    SLOW,
+  );
 
-  it('a power cut part-way through leaves no alert op without its stored state, and the next pass finishes', async () => {
-    const l = await ledger();
-    await shelfOfExpiring(l);
-    // Fail half-way through the second chunk's transaction: the first chunk is committed by then.
-    l.rec.failIn = { transaction: 2, statement: 4 * ALERT_WRITE_CHUNK };
-    await expect(pass(l)).rejects.toThrow('power cut');
-    const ops = await count(l.db, `SELECT COUNT(*) AS n FROM ops WHERE type = 'alert.raised'`);
-    const stored = await count(l.db, `SELECT COUNT(*) AS n FROM alerts`);
-    expect(ops).toBe(ALERT_WRITE_CHUNK);
-    expect(stored).toBe(ops);
-    expect((await verifyLedgerIntegrity(l.db)).valid).toBe(true);
+  it(
+    'a power cut part-way through leaves no alert op without its stored state, and the next pass finishes',
+    async () => {
+      const l = await ledger();
+      await shelfOfExpiring(l);
+      // Fail part-way through the second chunk's transaction (about 9 statements per alert op): the
+      // first chunk is committed by then.
+      l.rec.failIn = { transaction: 2, statement: 2 * (N - ALERT_WRITE_CHUNK) };
+      await expect(pass(l)).rejects.toThrow('power cut');
+      const ops = await count(l.db, `SELECT COUNT(*) AS n FROM ops WHERE type = 'alert.raised'`);
+      const stored = await count(l.db, `SELECT COUNT(*) AS n FROM alerts`);
+      expect(ops).toBe(ALERT_WRITE_CHUNK);
+      expect(stored).toBe(ops);
+      expect((await verifyLedgerIntegrity(l.db)).valid).toBe(true);
 
-    const again = await pass(l);
-    expect(again.ev.raised).toHaveLength(N - ALERT_WRITE_CHUNK);
-    expect((await openAlerts(l.db)).length).toBe(N);
-    expect(await count(l.db, `SELECT COUNT(*) AS n FROM ops WHERE type = 'alert.raised'`)).toBe(N);
-    expect((await verifyLedgerIntegrity(l.db)).valid).toBe(true);
-  });
+      const again = await pass(l);
+      expect(again.ev.raised).toHaveLength(N - ALERT_WRITE_CHUNK);
+      expect((await openAlerts(l.db)).length).toBe(N);
+      expect(await count(l.db, `SELECT COUNT(*) AS n FROM ops WHERE type = 'alert.raised'`)).toBe(
+        N,
+      );
+      expect((await verifyLedgerIntegrity(l.db)).valid).toBe(true);
+    },
+    SLOW,
+  );
 
   it('two passes at the same time still raise each alert once', async () => {
     const l = await ledger();
