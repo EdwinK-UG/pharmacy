@@ -252,7 +252,11 @@ export function getAppLedger(startOver?: {
       const db = createDawaDb<LedgerDatabase>(executor);
       // Versioned, ordered, transactional migrations (ADR-013). A step that changes a projection
       // is followed by a full rebuild from the ops before the version is recorded.
-      await runLedgerMigrations(db, { rebuild: async (d) => void (await rebuildProjections(d)) });
+      // After a rebuild, the sync projection checkpoint is set at once, so a later late op from
+      // another device replays from there, not from op 1 (R1-P2 (e)).
+      await runLedgerMigrations(db, {
+        rebuild: async (d) => void (await rebuildProjections(d, undefined, { checkpoint: true })),
+      });
       perfMark('migrated');
       const deviceId = getOrCreateDeviceId();
       // Licence enforcement lives in the core bus. Trust roots: in the desktop shell the keys

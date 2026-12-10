@@ -3150,22 +3150,69 @@ export function rowToOp(row: LedgerDatabase['ops']): Op {
 
 /**
  * Rebuilds every projection table from scratch by replaying all ops in deterministic
- * (hlc ASC, id ASC) order inside a single transaction (PLAN §3.4, HANDOFF §4 rule 2).
+ * (hlc ASC, id ASC) order inside a single transaction (PLAN §3.4, HANDOFF §4 rule 2). Nothing of
+ * a half-done rebuild is ever visible: it commits once, or not at all.
  */
 export async function rebuildProjections(
   db: Kysely<LedgerDatabase>,
   /** Runs inside the rebuild transaction after the replay (a restore uses it to keep its record). */
   afterReplay?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
+  options: {
+    /** See `replayProjections`. */
+    onProgress?: (done: number, total: number) => void;
+    /**
+     * Set the sync projection checkpoint (ADR-025 §7) right after the rebuild commits, so a later
+     * late op from another device replays from here, not from op 1 (R1-P2 (e)). For the rebuilds
+     * that start a ledger's new life: after a migration and after a restore.
+     */
+    checkpoint?: boolean;
+  } = {},
 ): Promise<{ replayedOps: number }> {
-  return db.transaction().execute(async (trx) => {
-    const replayedOps = await replayProjections(trx);
+  const result = await db.transaction().execute(async (trx) => {
+    const replayedOps = await replayProjections(
+      trx,
+      options.onProgress ? { onProgress: options.onProgress } : {},
+    );
     if (afterReplay) await afterReplay(trx);
     return { replayedOps };
   });
+  if (options.checkpoint) await takeCheckpoint(db);
+  return result;
 }
 
 /** How often (in ops) a replay reports its progress. */
 export const REPLAY_PROGRESS_EVERY = 500;
+
+/**
+ * Ops read per page of a replay (R1-P2 (c)): memory stays about one page of rows instead of the
+ * whole ledger (a 100k-op ledger held ~300 MB), and the replay yields between pages.
+ */
+export const REPLAY_PAGE_OPS = 2_000;
+
+type OpPosition = { hlc: string; id: string };
+
+/** The next page of ops after `after` in (hlc, id) order (keyset paging on idx_ops_hlc_id). */
+function opsPage(
+  trx: DbOrTrx,
+  after: OpPosition | null,
+  limit: number,
+): Promise<Array<LedgerDatabase['ops']>> {
+  let q = trx.selectFrom('ops').selectAll();
+  if (after) {
+    q = q.where((eb) =>
+      eb.or([
+        eb('hlc', '>', after.hlc),
+        eb.and([eb('hlc', '=', after.hlc), eb('id', '>', after.id)]),
+      ]),
+    );
+  }
+  return q.orderBy('hlc', 'asc').orderBy('id', 'asc').limit(limit).execute();
+}
+
+/** Lets the event loop run (a frame paints, input is handled) between pages of a long replay. */
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
 
 /**
  * Empties every projection table and replays all ops in (hlc ASC, id ASC) order, inside the
@@ -3185,33 +3232,47 @@ export async function replayProjections(
      * ops and at the end, so a long replay can show how far it is.
      */
     onProgress?: (done: number, total: number) => void;
+    /** Ops per page (default `REPLAY_PAGE_OPS`); tests use a small one to cross page boundaries. */
+    pageOps?: number;
   } = {},
 ): Promise<number> {
+  const pageOps = Math.max(1, options.pageOps ?? REPLAY_PAGE_OPS);
   const from = options.fromCheckpoint ? await restoreCheckpoint(trx) : null;
   if (!from) {
     // A replay from op 1 rebuilds everything: no journal of it is kept (the checkpoint goes).
     await dropCheckpoint(trx);
     for (const t of PROJECTION_TABLES) await trx.deleteFrom(t).execute();
   }
-  let q = trx.selectFrom('ops').selectAll();
+  let counted = trx.selectFrom('ops').select((eb) => eb.fn.countAll<number>().as('n'));
   if (from) {
-    q = q.where((eb) =>
+    counted = counted.where((eb) =>
       eb.or([eb('hlc', '>', from.hlc), eb.and([eb('hlc', '=', from.hlc), eb('id', '>', from.id)])]),
     );
   }
-  const rows = await q.orderBy('hlc', 'asc').orderBy('id', 'asc').execute();
+  const total = Number((await counted.executeTakeFirst())?.n ?? 0);
   const report = options.onProgress;
-  report?.(0, rows.length);
+  report?.(0, total);
+  // Page by (hlc, id): the same canonical order as one big read, one page in memory at a time.
+  // Ops a page applies may rewrite later ops' payloads (an erasure scrubs them), and the next page
+  // reads them as they are now, as a fresh replay from that point would.
   let done = 0;
-  for (const row of rows) {
-    await applyOpToProjections(trx, rowToOp(row));
-    done += 1;
-    if (report && done % REPLAY_PROGRESS_EVERY === 0) report(done, rows.length);
+  let after: OpPosition | null = from;
+  for (;;) {
+    const rows = await opsPage(trx, after, pageOps);
+    for (const row of rows) {
+      await applyOpToProjections(trx, rowToOp(row));
+      done += 1;
+      if (report && done % REPLAY_PROGRESS_EVERY === 0) report(done, total);
+    }
+    const last = rows[rows.length - 1];
+    if (!last || rows.length < pageOps) break;
+    after = { hlc: last.hlc, id: last.id };
+    await yieldToEventLoop();
   }
-  if (report && rows.length % REPLAY_PROGRESS_EVERY !== 0) report(rows.length, rows.length);
+  if (report && done % REPLAY_PROGRESS_EVERY !== 0) report(done, total);
   // Every stored op is now shown: a replay sync deferred is no longer due.
   await trx.deleteFrom('sync_local').where('key', '=', 'replay_due').execute();
-  return rows.length;
+  return done;
 }
 
 /**

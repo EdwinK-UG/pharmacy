@@ -4,6 +4,7 @@ import {
   AuthService,
   AttemptLimiter,
   loadSettings,
+  takeCheckpoint,
   SYSTEM_PRINCIPAL_ID,
   type AppSettings,
 } from '@dawa/core';
@@ -211,6 +212,10 @@ export async function readLastBackups(): Promise<LastBackups> {
 // ---- restore -----------------------------------------------------------------------------------
 
 async function afterRestore(result: RestoreResult, deviceId: string): Promise<RestoreResult> {
+  // The restored ledger starts a new life: set the sync projection checkpoint now (its journal
+  // starts empty, so nothing of the replaced ledger is in it), so a late op from another device
+  // replays from here, not from op 1 (R1-P2 (e)).
+  await takeCheckpoint((await getAppLedger()).db);
   // This PC carries on backing up under the same passphrase and recovery key.
   saveKeyset(result.keyset);
   // What Drive holds is the pre-restore timeline: start a new one (cursor at the restored head,
