@@ -236,9 +236,7 @@ export function useSyncStatus(): SyncStatus {
  * Called after other devices' changes commit to the local projections. `change` says what a pulled
  * page touched (op types, products, batches); null when unknown (a replay rebuilt everything).
  */
-export function onRemoteChanges(
-  listener: (change: RemoteOpsSummary | null) => void,
-): () => void {
+export function onRemoteChanges(listener: (change: RemoteOpsSummary | null) => void): () => void {
   changeListeners.add(listener);
   return () => changeListeners.delete(listener);
 }
