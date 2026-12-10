@@ -852,3 +852,48 @@ fn the_app_wakes_the_hub_instead_of_waiting_for_its_next_turn() {
         t0.elapsed()
     );
 }
+
+/// R6-S1: the frames of one message, given to the hub in one call, reach the till in order and
+/// none is lost, even while the app keeps sending other messages from another thread.
+#[test]
+fn a_message_sent_in_one_call_arrives_whole_and_in_order() {
+    let identity = Identity::generate();
+    let (hub, rx) = quiet_hub(&identity, loopback_config());
+    let hub = std::sync::Arc::new(hub);
+    let mut till = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    let peer = connected_peer(&rx, &mut till);
+    // Another thread sends small notices meanwhile (as the page's head notices are).
+    let other = {
+        let hub = hub.clone();
+        std::thread::spawn(move || {
+            for i in 0..200u32 {
+                hub.send(peer, [&[0xEEu8][..], &i.to_be_bytes()].concat());
+            }
+        })
+    };
+    let frames: Vec<Vec<u8>> = (0..300u32)
+        .map(|i| [&[0xAAu8][..], &i.to_be_bytes(), &[i as u8; 100][..]].concat())
+        .collect();
+    hub.send_many(peer, frames.clone());
+    other.join().unwrap();
+    let mut got: Vec<Vec<u8>> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while got.iter().filter(|m| m[0] == 0xAA).count() < frames.len() && Instant::now() < deadline {
+        got.extend(till.pump(20, |_, _| {}));
+    }
+    let message: Vec<Vec<u8>> = got.iter().filter(|m| m[0] == 0xAA).cloned().collect();
+    assert_eq!(
+        message, frames,
+        "the message's frames, all of them, in order"
+    );
+    // The other thread's notices are never split into the message: its frames are contiguous.
+    let first = got.iter().position(|m| m[0] == 0xAA).unwrap();
+    assert!(got[first..first + frames.len()]
+        .iter()
+        .all(|m| m[0] == 0xAA));
+}

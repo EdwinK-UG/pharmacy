@@ -6,7 +6,7 @@
 import type { KvBackend, PeerEvent } from '@dawa/sync';
 import { fromB64url } from '../sync-key.js';
 
-type RawInvoke = (
+export type RawInvoke = (
   cmd: string,
   args?: unknown,
   options?: { headers?: Record<string, string> },
@@ -68,6 +68,63 @@ function tauriInvoke(): RawInvoke | null {
   return null;
 }
 
+/**
+ * One message's frames as ONE body for `lan_hub_send`: each frame a 4-byte big-endian length and
+ * its bytes (the shell's `unpack_frames`).
+ */
+export function packFrames(frames: readonly Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(frames.reduce((n, f) => n + 4 + f.length, 0));
+  const view = new DataView(out.buffer);
+  let at = 0;
+  for (const f of frames) {
+    view.setUint32(at, f.length);
+    out.set(f, at + 4);
+    at += 4 + f.length;
+  }
+  return out;
+}
+
+/**
+ * Sends to tills through the shell with their frames in order (R6-S1). The channel sends a
+ * message as several frames, one `send` each, and they must arrive in that order. The shell runs
+ * every call as its own task, so one call per frame could let two frames swap places on the way to
+ * the hub. Here everything sent to a till in the same task is packed into ONE call, and a till's
+ * calls go one after another (each waits for the one before). Calls to different tills still run
+ * side by side.
+ */
+export function frameSender(invoke: RawInvoke): (peer: number, data: Uint8Array) => void {
+  const waiting = new Map<number, Uint8Array[]>();
+  const sending = new Map<number, Promise<void>>();
+  let scheduled = false;
+  const flush = () => {
+    scheduled = false;
+    for (const [peer, frames] of waiting) {
+      waiting.delete(peer);
+      const body = packFrames(frames);
+      const call = (sending.get(peer) ?? Promise.resolve())
+        .then(() => invoke('lan_hub_send', body, { headers: { 'x-peer': String(peer) } }))
+        // A till that has gone, or a hub that stopped: the till's request fails and is retried.
+        .then(
+          () => undefined,
+          () => undefined,
+        );
+      sending.set(peer, call);
+      void call.then(() => {
+        if (sending.get(peer) === call) sending.delete(peer);
+      });
+    }
+  };
+  return (peer, data) => {
+    const frames = waiting.get(peer);
+    if (frames) frames.push(data);
+    else waiting.set(peer, [data]);
+    if (!scheduled) {
+      scheduled = true;
+      queueMicrotask(flush);
+    }
+  };
+}
+
 function b64ToBytes(b64: string): Uint8Array {
   // The shell sends standard base64; the app's decoder takes base64url.
   return fromB64url(b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
@@ -76,6 +133,7 @@ function b64ToBytes(b64: string): Uint8Array {
 export function desktopHub(): DesktopHub | null {
   const invoke = tauriInvoke();
   if (!invoke) return null;
+  const send = frameSender(invoke);
   return {
     start: (opts) =>
       invoke('lan_hub_start', {
@@ -98,11 +156,7 @@ export function desktopHub(): DesktopHub | null {
         ...(e.data ? { data: b64ToBytes(e.data) } : {}),
       }));
     },
-    send: (peer, data) => {
-      void invoke('lan_hub_send', data, { headers: { 'x-peer': String(peer) } }).catch(
-        () => undefined,
-      );
-    },
+    send,
     close: (peer) => {
       void invoke('lan_hub_close_peer', { peer }).catch(() => undefined);
     },
