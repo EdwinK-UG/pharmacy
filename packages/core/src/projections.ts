@@ -1,5 +1,5 @@
 import type { LedgerDatabase } from '@dawa/db';
-import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
+import { CompiledQuery, sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import {
   sha256Hex,
   verifyHashChain,
@@ -29,12 +29,75 @@ import {
 type DbOrTrx = Kysely<LedgerDatabase> | Transaction<LedgerDatabase>;
 
 /**
- * Per-field last-writer-wins: records (hlc, op id) for this field and returns true when this op is
- * the newest writer (higher hlc; on a tie, higher op id), false when a newer or the same op already
- * wrote it. One statement (R2-P5: it was a read then a write): the upsert only updates when the
- * candidate is newer, and RETURNING says whether a row was written. HLCs and op ids are ASCII, so
- * SQLite's text order is the same as JavaScript's string order.
+ * The hot projection statements as SQL text built once per shape and run without Kysely's per-call
+ * build and compile (R1-P2 (b): about 10 us a statement, a large part of a 100k-op replay's time
+ * outside SQLite). Only for statements whose text is fixed by the code: table and column names
+ * are constants, every value is a bound parameter.
  */
+const SQL_TEXT = new Map<string, string>();
+
+/** `INSERT INTO table (columns) VALUES (?, ...), ... <tail>` for `rows` rows. */
+function insertSql(table: string, columns: readonly string[], rows: number, tail = ''): string {
+  const key = `${table}\u0000${columns.join(',')}\u0000${String(rows)}\u0000${tail}`;
+  let text = SQL_TEXT.get(key);
+  if (!text) {
+    const row = `(${columns.map(() => '?').join(', ')})`;
+    text =
+      `INSERT INTO "${table}" (${columns.map((c) => `"${c}"`).join(', ')}) VALUES ` +
+      Array.from({ length: rows }, () => row).join(', ') +
+      (tail ? ` ${tail}` : '');
+    SQL_TEXT.set(key, text);
+  }
+  return text;
+}
+
+/** Runs prepared SQL text in the caller's transaction; `undefined` values are bound as NULL. */
+async function runSql<R = Record<string, unknown>>(
+  trx: DbOrTrx,
+  text: string,
+  params: readonly unknown[],
+): Promise<R[]> {
+  const bound = params.map((v) => (v === undefined ? null : v));
+  return (await trx.executeQuery<R>(CompiledQuery.raw(text, bound))).rows;
+}
+
+const LWW_COLUMNS = ['entity_type', 'entity_id', 'field', 'hlc', 'op_id'] as const;
+// The row is written only when the candidate is newer (higher hlc; on a tie, higher op id).
+const LWW_TAIL =
+  'ON CONFLICT ("entity_type", "entity_id", "field") DO UPDATE SET "hlc" = excluded."hlc", ' +
+  '"op_id" = excluded."op_id" WHERE "entity_field_hlc"."hlc" < excluded."hlc" OR ' +
+  '("entity_field_hlc"."hlc" = excluded."hlc" AND "entity_field_hlc"."op_id" < excluded."op_id") ' +
+  'RETURNING "field"';
+
+/**
+ * Per-field last-writer-wins for several fields of one entity: records (hlc, op id) for each field
+ * this op is the newest writer of and returns those fields. A field a newer op (or this same op)
+ * already wrote is left alone. ONE statement for all of an op's fields (R2-P5, R1-P2 (a): it was a
+ * read then a write per field): each row's upsert only updates when the candidate is newer, and
+ * RETURNING says which rows were written. HLCs and op ids are ASCII, so SQLite's text order is the
+ * same as JavaScript's string order.
+ */
+async function winningFields(
+  trx: DbOrTrx,
+  entityType: string,
+  entityId: string,
+  fields: readonly string[],
+  hlc: string,
+  opId: string,
+): Promise<Set<string>> {
+  const won = new Set<string>();
+  for (const chunk of chunked(fields, rowsPerInsert(LWW_COLUMNS.length))) {
+    const rows = await runSql<{ field: string }>(
+      trx,
+      insertSql('entity_field_hlc', LWW_COLUMNS, chunk.length, LWW_TAIL),
+      chunk.flatMap((f) => [entityType, entityId, f, hlc, opId]),
+    );
+    for (const r of rows) won.add(r.field);
+  }
+  return won;
+}
+
+/** `winningFields` for one field. */
 async function shouldApplyField(
   trx: DbOrTrx,
   entityType: string,
@@ -43,29 +106,34 @@ async function shouldApplyField(
   hlc: string,
   opId: string,
 ): Promise<boolean> {
-  const written = await trx
-    .insertInto('entity_field_hlc')
-    .values({
-      entity_type: entityType,
-      entity_id: entityId,
-      field,
-      hlc,
-      op_id: opId,
-    })
-    .onConflict((oc) =>
-      oc
-        .columns(['entity_type', 'entity_id', 'field'])
-        .doUpdateSet({ hlc, op_id: opId })
-        .where((eb) =>
-          eb.or([
-            eb('entity_field_hlc.hlc', '<', hlc),
-            eb.and([eb('entity_field_hlc.hlc', '=', hlc), eb('entity_field_hlc.op_id', '<', opId)]),
-          ]),
-        ),
-    )
-    .returning('field')
-    .executeTakeFirst();
-  return written !== undefined;
+  return (await winningFields(trx, entityType, entityId, [field], hlc, opId)).has(field);
+}
+
+/**
+ * The column updates an op wins under per-field last-writer-wins, for `[field, column, value]`
+ * entries (an `undefined` value is not part of the op): one statement for all of them.
+ */
+async function lwwUpdates(
+  trx: DbOrTrx,
+  entityType: string,
+  entityId: string,
+  fieldMap: ReadonlyArray<readonly [string, string, unknown]>,
+  hlc: string,
+  opId: string,
+): Promise<Record<string, unknown>> {
+  const present = fieldMap.filter(([, , value]) => value !== undefined);
+  const updates: Record<string, unknown> = {};
+  if (present.length === 0) return updates;
+  const won = await winningFields(
+    trx,
+    entityType,
+    entityId,
+    present.map(([field]) => field),
+    hlc,
+    opId,
+  );
+  for (const [field, column, value] of present) if (won.has(field)) updates[column] = value;
+  return updates;
 }
 
 /**
@@ -141,25 +209,22 @@ interface MovementInput {
 async function recordMovements(trx: DbOrTrx, movements: readonly MovementInput[]): Promise<void> {
   if (movements.length === 0) return;
   const inserted = new Set<string>();
-  for (const chunk of chunked(movements, rowsPerInsert(9))) {
-    const rows = await trx
-      .insertInto('stock_movements')
-      .values(
-        chunk.map((m) => ({
-          id: m.id,
-          op_id: m.opId,
-          batch_id: m.batchId,
-          product_id: m.productId,
-          qty_base: m.qtyBase,
-          type: m.type,
-          ref_type: m.refType ?? null,
-          ref_id: m.refId ?? null,
-          reason: m.reason ?? null,
-        })),
-      )
-      .onConflict((oc) => oc.column('id').doNothing())
-      .returning('id')
-      .execute();
+  for (const chunk of chunked(movements, rowsPerInsert(MOVEMENT_COLUMNS.length))) {
+    const rows = await runSql<{ id: string }>(
+      trx,
+      insertSql('stock_movements', MOVEMENT_COLUMNS, chunk.length, MOVEMENT_TAIL),
+      chunk.flatMap((m) => [
+        m.id,
+        m.opId,
+        m.batchId,
+        m.productId,
+        m.qtyBase,
+        m.type,
+        m.refType ?? null,
+        m.refId ?? null,
+        m.reason ?? null,
+      ]),
+    );
     for (const r of rows) inserted.add(r.id);
   }
   const perBatch = new Map<string, { productId: string; qtyBase: number }>();
@@ -173,24 +238,31 @@ async function recordMovements(trx: DbOrTrx, movements: readonly MovementInput[]
       perBatch.set(m.batchId, { productId: m.productId, qtyBase: m.qtyBase });
     }
   }
-  const levels = [...perBatch].map(([batchId, l]) => ({
-    batch_id: batchId,
-    product_id: l.productId,
-    qty_base: l.qtyBase,
-  }));
-  for (const chunk of chunked(levels, rowsPerInsert(3))) {
-    await trx
-      .insertInto('stock_levels')
-      .values(chunk)
-      .onConflict((oc) =>
-        oc.column('batch_id').doUpdateSet({
-          product_id: (eb) => eb.ref('excluded.product_id'),
-          qty_base: sql<number>`stock_levels.qty_base + excluded.qty_base`,
-        }),
-      )
-      .execute();
+  for (const chunk of chunked([...perBatch], rowsPerInsert(LEVEL_COLUMNS.length))) {
+    await runSql(
+      trx,
+      insertSql('stock_levels', LEVEL_COLUMNS, chunk.length, LEVEL_TAIL),
+      chunk.flatMap(([batchId, l]) => [batchId, l.productId, l.qtyBase]),
+    );
   }
 }
+
+const MOVEMENT_COLUMNS = [
+  'id',
+  'op_id',
+  'batch_id',
+  'product_id',
+  'qty_base',
+  'type',
+  'ref_type',
+  'ref_id',
+  'reason',
+] as const;
+const MOVEMENT_TAIL = 'ON CONFLICT ("id") DO NOTHING RETURNING "id"';
+const LEVEL_COLUMNS = ['batch_id', 'product_id', 'qty_base'] as const;
+const LEVEL_TAIL =
+  'ON CONFLICT ("batch_id") DO UPDATE SET "product_id" = excluded."product_id", ' +
+  '"qty_base" = "stock_levels"."qty_base" + excluded."qty_base"';
 
 function recordMovement(trx: DbOrTrx, movement: MovementInput): Promise<void> {
   return recordMovements(trx, [movement]);
@@ -615,53 +687,47 @@ type SaleCompletedPayload = LedgerOpPayloadMap['sale.completed'];
 
 /** Inserts the `sales` / `sale_lines` / `payments` rows and stock movements for one sale. */
 async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload): Promise<void> {
-  await trx
-    .insertInto('sales')
-    .values({
-      id: p.saleId,
-      number: p.number,
-      branch_id: op.branchId,
-      device_id: op.deviceId,
-      cashier_id: p.cashierId,
-      customer_id: p.customerId ?? null,
-      patient_id: p.patientId ?? null,
-      channel: p.channel,
-      status: 'completed',
-      subtotal: p.subtotalUgx,
-      discount: p.discountUgx,
-      tax: p.taxUgx,
-      total: p.totalUgx,
-      rounding: p.roundingUgx,
-      created_at: p.createdAt,
-      shift_id: p.shiftId ?? null,
-      efris_fdn: p.efrisFdn ?? null,
-    })
-    .onConflict((oc) => oc.column('id').doNothing())
-    .execute();
+  await runSql(trx, insertSql('sales', SALE_COLUMNS, 1, ON_ID_DO_NOTHING), [
+    p.saleId,
+    p.number,
+    op.branchId,
+    op.deviceId,
+    p.cashierId,
+    p.customerId ?? null,
+    p.patientId ?? null,
+    p.channel,
+    'completed',
+    p.subtotalUgx,
+    p.discountUgx,
+    p.taxUgx,
+    p.totalUgx,
+    p.roundingUgx,
+    p.createdAt,
+    p.shiftId ?? null,
+    p.efrisFdn ?? null,
+  ]);
 
   // One multi-row INSERT per table instead of one per line (R1-P5: each statement is an IPC hop on
   // the PWA and the desktop). Rows keep the order of the lines.
-  for (const chunk of chunked(p.lines, rowsPerInsert(12))) {
-    await trx
-      .insertInto('sale_lines')
-      .values(
-        chunk.map((line) => ({
-          id: line.lineId,
-          sale_id: p.saleId,
-          product_id: line.productId,
-          batch_id: line.batchId,
-          unit_level: line.unitLevel,
-          qty: line.qty,
-          qty_base: line.qtyBase,
-          unit_price: line.unitPriceUgx,
-          discount: line.discountUgx,
-          cost_base: line.costBaseUgx,
-          label_instructions: line.labelInstructions ?? null,
-          movement_id: line.movementId,
-        })),
-      )
-      .onConflict((oc) => oc.column('id').doNothing())
-      .execute();
+  for (const chunk of chunked(p.lines, rowsPerInsert(SALE_LINE_COLUMNS.length))) {
+    await runSql(
+      trx,
+      insertSql('sale_lines', SALE_LINE_COLUMNS, chunk.length, ON_ID_DO_NOTHING),
+      chunk.flatMap((line) => [
+        line.lineId,
+        p.saleId,
+        line.productId,
+        line.batchId,
+        line.unitLevel,
+        line.qty,
+        line.qtyBase,
+        line.unitPriceUgx,
+        line.discountUgx,
+        line.costBaseUgx,
+        line.labelInstructions ?? null,
+        line.movementId,
+      ]),
+    );
   }
 
   const movements: MovementInput[] = [];
@@ -685,40 +751,75 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
   await recordMovements(trx, movements);
 
   // Unallocated negative-stock sales (Q06): tracked until reconciled on the next GRN.
-  for (const chunk of chunked(unallocated, rowsPerInsert(7))) {
-    await trx
-      .insertInto('unallocated_stock_movements')
-      .values(
-        chunk.map((line) => ({
-          id: line.movementId,
-          op_id: op.id,
-          product_id: line.productId,
-          qty_base: -line.qtyBase,
-          reconciled_batch_id: null,
-          reconciled_op_id: null,
-          created_at: p.createdAt,
-        })),
-      )
-      .onConflict((oc) => oc.column('id').doNothing())
-      .execute();
+  for (const chunk of chunked(unallocated, rowsPerInsert(UNALLOCATED_COLUMNS.length))) {
+    await runSql(
+      trx,
+      insertSql('unallocated_stock_movements', UNALLOCATED_COLUMNS, chunk.length, ON_ID_DO_NOTHING),
+      chunk.flatMap((line) => [
+        line.movementId,
+        op.id,
+        line.productId,
+        -line.qtyBase,
+        null,
+        null,
+        p.createdAt,
+      ]),
+    );
   }
 
-  for (const chunk of chunked(p.payments, rowsPerInsert(5))) {
-    await trx
-      .insertInto('payments')
-      .values(
-        chunk.map((pay) => ({
-          id: pay.paymentId,
-          sale_id: p.saleId,
-          method: pay.method,
-          amount: pay.amountUgx,
-          ref: pay.ref ?? null,
-        })),
-      )
-      .onConflict((oc) => oc.column('id').doNothing())
-      .execute();
+  for (const chunk of chunked(p.payments, rowsPerInsert(PAYMENT_COLUMNS.length))) {
+    await runSql(
+      trx,
+      insertSql('payments', PAYMENT_COLUMNS, chunk.length, ON_ID_DO_NOTHING),
+      chunk.flatMap((pay) => [pay.paymentId, p.saleId, pay.method, pay.amountUgx, pay.ref ?? null]),
+    );
   }
 }
+
+const ON_ID_DO_NOTHING = 'ON CONFLICT ("id") DO NOTHING';
+const SALE_COLUMNS = [
+  'id',
+  'number',
+  'branch_id',
+  'device_id',
+  'cashier_id',
+  'customer_id',
+  'patient_id',
+  'channel',
+  'status',
+  'subtotal',
+  'discount',
+  'tax',
+  'total',
+  'rounding',
+  'created_at',
+  'shift_id',
+  'efris_fdn',
+] as const;
+const SALE_LINE_COLUMNS = [
+  'id',
+  'sale_id',
+  'product_id',
+  'batch_id',
+  'unit_level',
+  'qty',
+  'qty_base',
+  'unit_price',
+  'discount',
+  'cost_base',
+  'label_instructions',
+  'movement_id',
+] as const;
+const UNALLOCATED_COLUMNS = [
+  'id',
+  'op_id',
+  'product_id',
+  'qty_base',
+  'reconciled_batch_id',
+  'reconciled_op_id',
+  'created_at',
+] as const;
+const PAYMENT_COLUMNS = ['id', 'sale_id', 'method', 'amount', 'ref'] as const;
 
 /** Two shelves were given one code (ADR-025): kept for the owner to rename one. */
 async function recordShelfClash(
@@ -868,21 +969,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         ['efrisCommodityCode', 'efris_commodity_code', payload.fields.efrisCommodityCode],
       ];
 
-      const updates: Record<string, unknown> = {};
-      for (const [fieldKey, colName, val] of fieldMap) {
-        if (val === undefined) continue;
-        const win = await shouldApplyField(
-          trx,
-          'product',
-          payload.productId,
-          fieldKey,
-          op.hlc,
-          op.id,
-        );
-        if (win) {
-          updates[colName] = val;
-        }
-      }
+      const updates = await lwwUpdates(trx, 'product', payload.productId, fieldMap, op.hlc, op.id);
 
       // Switching a product off or on by hand IS discontinuing or reactivating it, so it shares the
       // one `lifecycle` register with those ops (devices converge), and a removed product stays removed.
@@ -1077,13 +1164,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         ['active', 'active', p.fields.active === undefined ? undefined : p.fields.active ? 1 : 0],
       ];
 
-      const updates: Record<string, unknown> = {};
-      for (const [fieldKey, colName, val] of fieldMap) {
-        if (val === undefined) continue;
-        if (await shouldApplyField(trx, 'supplier', p.supplierId, fieldKey, op.hlc, op.id)) {
-          updates[colName] = val;
-        }
-      }
+      const updates = await lwwUpdates(trx, 'supplier', p.supplierId, fieldMap, op.hlc, op.id);
       if (Object.keys(updates).length > 0) {
         await trx.updateTable('suppliers').set(updates).where('id', '=', p.supplierId).execute();
       }
@@ -1137,13 +1218,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         ['active', 'active', p.fields.active === undefined ? undefined : p.fields.active ? 1 : 0],
       ];
 
-      const updates: Record<string, unknown> = {};
-      for (const [fieldKey, colName, val] of fieldMap) {
-        if (val === undefined) continue;
-        if (await shouldApplyField(trx, 'location', p.locationId, fieldKey, op.hlc, op.id)) {
-          updates[colName] = val;
-        }
-      }
+      const updates = await lwwUpdates(trx, 'location', p.locationId, fieldMap, op.hlc, op.id);
       // A code is unique per branch: if another location already holds it (two devices named two
       // shelves alike while offline), the first in ledger order keeps it (ADR-025).
       if (updates.code !== undefined) {
@@ -1842,13 +1917,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         ['repUserId', 'rep_user_id', f.repUserId],
         ['active', 'active', f.active === undefined ? undefined : f.active ? 1 : 0],
       ];
-      const updates: Record<string, unknown> = {};
-      for (const [fieldKey, colName, val] of fieldMap) {
-        if (val === undefined) continue;
-        if (await shouldApplyField(trx, 'customer', p.customerId, fieldKey, op.hlc, op.id)) {
-          updates[colName] = val;
-        }
-      }
+      const updates = await lwwUpdates(trx, 'customer', p.customerId, fieldMap, op.hlc, op.id);
       if (Object.keys(updates).length > 0) {
         await trx.updateTable('customers').set(updates).where('id', '=', p.customerId).execute();
       }
@@ -1879,13 +1948,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         ['kind', 'kind', p.fields.kind],
         ['active', 'active', p.fields.active === undefined ? undefined : p.fields.active ? 1 : 0],
       ];
-      const updates: Record<string, unknown> = {};
-      for (const [fieldKey, colName, val] of fieldMap) {
-        if (val === undefined) continue;
-        if (await shouldApplyField(trx, 'price_list', p.priceListId, fieldKey, op.hlc, op.id)) {
-          updates[colName] = val;
-        }
-      }
+      const updates = await lwwUpdates(trx, 'price_list', p.priceListId, fieldMap, op.hlc, op.id);
       if (Object.keys(updates).length > 0) {
         await trx.updateTable('price_lists').set(updates).where('id', '=', p.priceListId).execute();
       }
