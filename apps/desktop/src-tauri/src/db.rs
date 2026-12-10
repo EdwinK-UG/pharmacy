@@ -99,7 +99,9 @@ fn sql_to_json(v: ValueRef<'_>) -> JsonValue {
         ValueRef::Integer(i) => JsonValue::from(i),
         ValueRef::Real(f) => JsonValue::from(f),
         ValueRef::Text(bytes) => JsonValue::String(String::from_utf8_lossy(bytes).into_owned()),
-        ValueRef::Blob(bytes) => JsonValue::Array(bytes.iter().map(|b| JsonValue::from(*b)).collect()),
+        ValueRef::Blob(bytes) => {
+            JsonValue::Array(bytes.iter().map(|b| JsonValue::from(*b)).collect())
+        }
     }
 }
 
@@ -197,12 +199,16 @@ pub fn validate_db_name(db_name: &str) -> Result<&str, String> {
         || db_name.contains('\\')
         || db_name.contains("..")
     {
-        return Err(format!("invalid db_name (must be a plain filename): {db_name}"));
+        return Err(format!(
+            "invalid db_name (must be a plain filename): {db_name}"
+        ));
     }
     let mut components = Path::new(db_name).components();
     match (components.next(), components.next()) {
         (Some(std::path::Component::Normal(_)), None) => Ok(db_name),
-        _ => Err(format!("invalid db_name (must be a single normal path component): {db_name}")),
+        _ => Err(format!(
+            "invalid db_name (must be a single normal path component): {db_name}"
+        )),
     }
 }
 
@@ -281,10 +287,7 @@ mod tests {
 
     #[test]
     fn opens_with_wal_full_and_handles_transactions() {
-        let dir = std::env::temp_dir().join(format!(
-            "dawa-tauri-db-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("dawa-tauri-db-test-{}", std::process::id()));
         let path = dir.join("spike.sqlite3");
         let _ = std::fs::remove_dir_all(&dir);
 
@@ -337,8 +340,14 @@ mod tests {
         dir
     }
 
+    /// Starting a process duplicates this one's open files until the child runs (fork, then
+    /// exec), and an OS file lock lasts while any duplicate is open. So a test that releases the
+    /// ledger lock and takes it again must not overlap the kill test's spawning: they take turns.
+    static PROCESS_TESTS: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_second_dawatill_cannot_open_the_ledger_and_is_told_why() {
+        let _turn = PROCESS_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let dir = temp_dir("lock");
         let first = acquire_ledger_lock(&dir).expect("the first DawaTill takes the lock");
         // A second open of the lock (another process, or another handle) is refused, plainly.
@@ -379,6 +388,354 @@ mod tests {
         assert!(waited >= std::time::Duration::from_millis(250));
         drop(a);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn memory() -> Connection {
+        let conn = Connection::open_in_memory().expect("open in memory");
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("pragmas");
+        conn
+    }
+
+    /// The response exactly as it crosses to the web side (Tauri serialises it with serde_json).
+    fn wire(res: &ExecuteResponse) -> JsonValue {
+        serde_json::from_slice(&serde_json::to_vec(res).expect("serialise")).expect("parse")
+    }
+
+    #[test]
+    fn rows_cross_in_the_same_json_shape() {
+        let conn = memory();
+        let res = run_execute(
+            &conn,
+            "SELECT 42 AS int, -7 AS neg, 9007199254740993 AS big, 2.5 AS real, 1e999 AS inf,
+                    'Paracétamol 500 mg' AS text, CAST(x'ff41' AS TEXT) AS bad_utf8, NULL AS missing,
+                    x'00ff10' AS blob, '' AS empty
+             UNION ALL
+             SELECT 0, 0, 0, 0.0, 0.0, 'b', 'c', NULL, x'', ''",
+            &[],
+        )
+        .expect("select");
+        assert_eq!(
+            wire(&res),
+            json!({
+                "rows": [
+                    {
+                        "int": 42, "neg": -7, "big": 9007199254740993_i64, "real": 2.5, "inf": null,
+                        "text": "Paracétamol 500 mg", "bad_utf8": "\u{FFFD}A", "missing": null,
+                        "blob": [0, 255, 16], "empty": ""
+                    },
+                    {
+                        "int": 0, "neg": 0, "big": 0, "real": 0.0, "inf": 0.0, "text": "b",
+                        "bad_utf8": "c", "missing": null, "blob": [], "empty": ""
+                    }
+                ],
+                "numAffectedRows": 0,
+                "insertId": null
+            })
+        );
+        // Two columns with one name: the last one wins, as it always has (and as JSON.parse does).
+        let dup = run_execute(&conn, "SELECT 1 AS id, 2 AS id", &[]).expect("dup");
+        assert_eq!(wire(&dup)["rows"], json!([{ "id": 2 }]));
+        // No rows: an empty list, still the same object.
+        let empty = run_execute(&conn, "SELECT 1 AS a WHERE 0", &[]).expect("empty");
+        assert_eq!(
+            wire(&empty),
+            json!({ "rows": [], "numAffectedRows": 0, "insertId": null })
+        );
+    }
+
+    #[test]
+    fn sqlite_errors_come_back_as_its_own_messages_and_the_connection_goes_on() {
+        let conn = memory();
+        run_execute(&conn, "CREATE TABLE p (id TEXT PRIMARY KEY)", &[]).expect("create p");
+        run_execute(
+            &conn,
+            "CREATE TABLE c (id TEXT PRIMARY KEY, p TEXT NOT NULL REFERENCES p(id))",
+            &[],
+        )
+        .expect("create c");
+        run_execute(&conn, "INSERT INTO p (id) VALUES (?)", &[json!("a")]).expect("insert");
+        let dup = run_execute(&conn, "INSERT INTO p (id) VALUES (?)", &[json!("a")]).unwrap_err();
+        assert!(dup.contains("UNIQUE constraint failed: p.id"), "{dup}");
+        let fk =
+            run_execute(&conn, "INSERT INTO c (id, p) VALUES ('c1', 'nope')", &[]).unwrap_err();
+        assert!(fk.contains("FOREIGN KEY constraint failed"), "{fk}");
+        let nn = run_execute(&conn, "INSERT INTO c (id, p) VALUES ('c2', NULL)", &[]).unwrap_err();
+        assert!(nn.contains("NOT NULL constraint failed: c.p"), "{nn}");
+        let syntax = run_execute(&conn, "SELEC id FROM p", &[]).unwrap_err();
+        assert!(syntax.contains("syntax error"), "{syntax}");
+        let missing = run_execute(&conn, "SELECT id FROM nowhere", &[]).unwrap_err();
+        assert!(missing.contains("no such table: nowhere"), "{missing}");
+        let params = run_execute(&conn, "SELECT ?", &[]).unwrap_err();
+        assert!(!params.is_empty());
+        // The same statements work right after their failures (nothing stuck in a statement cache).
+        run_execute(&conn, "INSERT INTO p (id) VALUES (?)", &[json!("b")]).expect("insert again");
+        let ok = run_execute(&conn, "SELECT id FROM p ORDER BY id", &[]).expect("select");
+        assert_eq!(wire(&ok)["rows"], json!([{ "id": "a" }, { "id": "b" }]));
+    }
+
+    #[test]
+    fn a_large_result_set_comes_back_whole_and_in_order() {
+        let conn = memory();
+        run_execute(
+            &conn,
+            "CREATE TABLE big (id INTEGER PRIMARY KEY, name TEXT, qty INTEGER)",
+            &[],
+        )
+        .expect("create");
+        conn.execute_batch(
+            "WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 60000)
+             INSERT INTO big SELECT i, 'Product ' || i, i % 97 FROM s",
+        )
+        .expect("fill");
+        let res =
+            run_execute(&conn, "SELECT id, name, qty FROM big ORDER BY id", &[]).expect("select");
+        assert_eq!(res.rows.len(), 60_000);
+        let rows = wire(&res)["rows"].clone();
+        assert_eq!(rows[0], json!({ "id": 1, "name": "Product 1", "qty": 1 }));
+        assert_eq!(
+            rows[59_999],
+            json!({ "id": 60000, "name": "Product 60000", "qty": 60000 % 97 })
+        );
+    }
+
+    #[test]
+    fn a_second_connection_reads_only_committed_data_and_waits_to_write() {
+        let dir = temp_dir("two");
+        let path = dir.join("two.sqlite3");
+        let (a, _) = open_connection(&path).expect("open a");
+        let (b, _) = open_connection(&path).expect("open b");
+        run_execute(&a, "CREATE TABLE t (x INTEGER)", &[]).expect("create");
+        a.execute_batch("BEGIN IMMEDIATE").expect("begin");
+        run_execute(&a, "INSERT INTO t VALUES (1)", &[]).expect("insert");
+        // WAL: the reader sees the last commit, not the open transaction, and is not blocked.
+        let seen = run_execute(&b, "SELECT COUNT(*) AS n FROM t", &[]).expect("read during write");
+        assert_eq!(wire(&seen)["rows"], json!([{ "n": 0 }]));
+        a.execute_batch("COMMIT").expect("commit");
+        let seen = run_execute(&b, "SELECT COUNT(*) AS n FROM t", &[]).expect("read after");
+        assert_eq!(wire(&seen)["rows"], json!([{ "n": 1 }]));
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The kill test's child: commits one row at a time through `open_connection` and `run_execute`
+    /// (as the app does), and prints each number only after its COMMIT returned. Does nothing
+    /// unless started by `a_killed_writer_never_loses_an_acknowledged_commit`.
+    #[test]
+    fn kill_test_child_writer() {
+        use std::io::Write;
+        let Ok(path) = std::env::var(KILL_CHILD_ENV) else {
+            return;
+        };
+        let (conn, _) = open_connection(Path::new(&path)).expect("child open");
+        run_execute(
+            &conn,
+            "CREATE TABLE IF NOT EXISTS acked (n INTEGER PRIMARY KEY, pad TEXT NOT NULL)",
+            &[],
+        )
+        .expect("child create");
+        let start: i64 = conn
+            .query_row("SELECT COALESCE(MAX(n), 0) FROM acked", [], |r| r.get(0))
+            .expect("child max");
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        let pad = "x".repeat(300);
+        // Until the parent kills this process.
+        let mut n = start;
+        loop {
+            n += 1;
+            conn.execute_batch("BEGIN IMMEDIATE").expect("child begin");
+            run_execute(
+                &conn,
+                "INSERT INTO acked (n, pad) VALUES (?, ?)",
+                &[json!(n), json!(pad)],
+            )
+            .expect("child insert");
+            conn.execute_batch("COMMIT").expect("child commit");
+            writeln!(out, "ACK {n}").expect("child print");
+            out.flush().expect("child flush");
+        }
+    }
+
+    const KILL_CHILD_ENV: &str = "DAWA_KILL_TEST_DB";
+
+    /// Review R6 test item 1: a till that loses power (here: the process is killed outright at a
+    /// random moment, mid-transaction or mid-commit) must reopen to an intact ledger that still
+    /// holds every commit it was told had succeeded.
+    #[test]
+    fn a_killed_writer_never_loses_an_acknowledged_commit() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        let _turn = PROCESS_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("kill");
+        let path = dir.join("kill.sqlite3");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let exe = std::env::current_exe().expect("test binary");
+        let mut seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos() as u64
+            | 1;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut acked: i64 = 0;
+        for round in 0..12 {
+            let mut child = Command::new(&exe)
+                .args([
+                    "--exact",
+                    "db::tests::kill_test_child_writer",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(KILL_CHILD_ENV, &path)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn the writer");
+            let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+            let wanted = 5 + (next() % 150) as i64;
+            let mut seen = 0;
+            while seen < wanted {
+                let line = lines
+                    .next()
+                    .expect("the writer stopped early")
+                    .expect("read");
+                if let Some(n) = line.strip_prefix("ACK ") {
+                    acked = acked.max(n.parse().expect("number"));
+                    seen += 1;
+                }
+            }
+            // Somewhere inside the next BEGIN / INSERT / COMMIT.
+            std::thread::sleep(std::time::Duration::from_micros(next() % 3_000));
+            child.kill().expect("kill");
+            // Every "ACK" printed before the kill was a commit that returned: it counts too.
+            for line in lines.map_while(Result::ok) {
+                if let Some(n) = line.strip_prefix("ACK ") {
+                    acked = acked.max(n.parse().expect("number"));
+                }
+            }
+            child.wait().expect("reap");
+
+            let (conn, _) = open_connection(&path).expect("reopen after the kill");
+            let check: String = conn
+                .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+                .expect("integrity_check");
+            assert_eq!(check, "ok", "round {round}");
+            let (count, max): (i64, i64) = conn
+                .query_row(
+                    "SELECT COUNT(*), COALESCE(MAX(n), 0) FROM acked WHERE n <= ?",
+                    [acked],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .expect("count");
+            assert_eq!(
+                (count, max),
+                (acked, acked),
+                "round {round}: a commit was lost"
+            );
+        }
+        assert!(acked >= 12 * 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// PERF-3 / R1-P8 bench (not a test): the POS start-up catalogue reads on a real ledger, and
+    /// a point query through `prepare` vs `prepare_cached`. Make a ledger with
+    /// `node scripts/generate-demo-db.mjs tmp/demo-20k.sqlite3 --products 20000 --days 2`, then
+    /// `DAWA_BENCH_DB=$PWD/tmp/demo-20k.sqlite3 cargo test --release --lib bench_ -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_run_execute_on_a_20k_shelf() {
+        let path = std::env::var("DAWA_BENCH_DB").expect("set DAWA_BENCH_DB to a demo ledger");
+        let conn = Connection::open(&path).expect("open");
+        // apps/web/src/pos/catalogue.ts loadWholeCatalogue: the six reads, as Kysely writes them.
+        let reads: [(&str, Vec<JsonValue>); 6] = [
+            (
+                r#"select "id", "brand_name", "generic_id", "strength_value", "strength_unit", "dosage_form", "reg_class", "kind" from "products" where "active" = ?"#,
+                vec![json!(1)],
+            ),
+            (
+                r#"select "id", "inn_name", "synonyms" from "generics""#,
+                vec![],
+            ),
+            (
+                r#"select "product_id", "level", "name", "base_qty", "sell_price", "splittable" from "product_units""#,
+                vec![],
+            ),
+            (
+                r#"select "code", "product_id" from "product_barcodes""#,
+                vec![],
+            ),
+            (
+                r#"select "b"."id", "b"."product_id", "b"."batch_no", "b"."expiry_date", "b"."status", "b"."cost_per_base_unit", "s"."qty_base" from "batches" as "b" left join "stock_levels" as "s" on "s"."batch_id" = "b"."id" order by "b"."id" asc"#,
+                vec![],
+            ),
+            (
+                r#"select "id", "brand_name" from "products" where "lifecycle" = ?"#,
+                vec![json!("discontinued")],
+            ),
+        ];
+        let mut times = Vec::new();
+        let (mut rows, mut bytes) = (0, 0);
+        for i in 0..9 {
+            let t = std::time::Instant::now();
+            let (mut r, mut b) = (0, 0);
+            for (sql, params) in &reads {
+                let res = run_execute(&conn, sql, params).expect("read");
+                r += res.rows.len();
+                b += serde_json::to_vec(&res).expect("json").len();
+            }
+            if i >= 2 {
+                times.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            (rows, bytes) = (r, b);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).expect("number"));
+        println!(
+            "catalogue reads + JSON: median {:.1} ms (min {:.1}, max {:.1}), {rows} rows, {bytes} bytes of JSON",
+            times[times.len() / 2],
+            times[0],
+            times[times.len() - 1]
+        );
+
+        let ids: Vec<String> = conn
+            .prepare("SELECT id FROM products LIMIT 2000")
+            .expect("ids")
+            .query_map([], |r| r.get(0))
+            .expect("ids")
+            .collect::<Result<_, _>>()
+            .expect("ids");
+        let point = r#"select "id", "brand_name", "reg_class" from "products" where "id" = ?"#;
+        let per_call = |f: &dyn Fn(&str)| {
+            let t = std::time::Instant::now();
+            for _ in 0..10 {
+                for id in &ids {
+                    f(id);
+                }
+            }
+            t.elapsed().as_secs_f64() * 1e6 / (10.0 * ids.len() as f64)
+        };
+        let prepare = per_call(&|id| {
+            conn.prepare(point)
+                .expect("prepare")
+                .query_row([id], |r| r.get::<_, String>(0))
+                .expect("row");
+        });
+        let cached = per_call(&|id| {
+            conn.prepare_cached(point)
+                .expect("prepare_cached")
+                .query_row([id], |r| r.get::<_, String>(0))
+                .expect("row");
+        });
+        let through = per_call(&|id| {
+            run_execute(&conn, point, &[json!(id)]).expect("run_execute");
+        });
+        println!(
+            "point query: prepare {prepare:.2} µs, prepare_cached {cached:.2} µs, run_execute {through:.2} µs per call"
+        );
     }
 
     #[test]
