@@ -75,7 +75,7 @@ jobs:
   lan-hub:
     # The local-network relay (ADR-027): the Rust WebRTC hub's tests, then a real Chromium opening
     # a data channel to it from an https page with only the QR code's details (and refusing a
-    # wrong certificate). No Tauri and no system WebView needed.
+    # wrong certificate). Also the desktop shell's Rust unit tests on Linux (below).
     name: Local network hub (Rust + Chromium)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -97,10 +97,23 @@ jobs:
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: apps/desktop/lan-hub
+          workspaces: |
+            apps/desktop/lan-hub
+            apps/desktop/src-tauri
 
       - name: Test the hub crate
         run: cargo test --manifest-path apps/desktop/lan-hub/Cargo.toml
+
+      # The desktop shell's Rust unit tests (licence verifier, updater rules, SMTP, ...) on EVERY pull
+      # request (R6 TQ8); the Windows build runs them only on its own triggers and keeps doing so.
+      # Linking Tauri needs the WebKitGTK development libraries; the tests need no window or web build.
+      - name: Install the WebKitGTK build libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Test the desktop shell (src-tauri, Linux)
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
 
       - name: Build the probe hub and the stdio bridge
         run: |
@@ -125,13 +138,15 @@ jobs:
       - name: Browser to hub over WebRTC (E2E)
         run: pnpm test:lan
 
+  # The E2E jobs do not wait for "Lint, Typecheck, Test & Build": each builds what it needs, so they
+  # all run side by side (PERF-4/6: about 8 minutes from push to green instead of about 20).
+
   sync-worker-e2e:
     # Two devices syncing through the REAL relay Worker (wrangler dev --local, its Durable Objects
     # in a local SQLite; TEST builds with the built-in test licence, as on staging). No Cloudflare
     # account or secret is used. Separate from the main E2E so it stays short (a few minutes).
     name: Sync through the real Worker (E2E)
     runs-on: ubuntu-24.04
-    needs: verify
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -157,16 +172,38 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm build
 
+      - name: Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
       - name: Install Playwright Chromium
-        run: pnpm exec playwright install --with-deps chromium
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            pnpm exec playwright install-deps chromium
+          else
+            pnpm exec playwright install --with-deps chromium
+          fi
 
       - name: Run the real-Worker sync E2E
         run: pnpm test:sync-worker
 
-  e2e:
-    name: Playwright E2E
+  # The browser suite in four shards side by side (Playwright --shard, about a quarter of the tests
+  # each). The required check is the job "Playwright E2E" below, which needs all of them.
+  e2e-shard:
+    name: Playwright E2E (shard ${{ matrix.shard }} of 4)
     runs-on: ubuntu-24.04
-    needs: verify
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
 
@@ -188,13 +225,19 @@ jobs:
           path: apps/web/public/ocr-models
           key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
 
-      - name: Build workspace packages (with spikes enabled for E2E)
-        env:
-          VITE_ENABLE_SPIKES: 'true'
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: pnpm build
+      - name: Build the packages
+        run: pnpm -r --filter "./packages/*" run build
 
-      - name: Verify spike-enabled dist reaches only allowlisted hosts
+      # The web app the tests drive, built ONCE (Playwright's webServer then only serves it, see
+      # DAWA_E2E_PREBUILT in playwright.config.ts): exactly the build its webServer command runs
+      # (the E2E brand with the spikes on, trusting this run's EPHEMERAL licence key, e2e/.keys,
+      # never uploaded), read from the config so the two can never differ.
+      - name: Build the E2E web app
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/e2e-web-build.mjs
+
+      - name: Verify the spike-enabled dist reaches only allowlisted hosts
         run: pnpm check:dist
 
       # The local-network E2E (ADR-027) drives the real Rust WebRTC hub through its stdio bridge.
@@ -211,18 +254,95 @@ jobs:
       - name: Build the local-network hub bridge
         run: cargo build --manifest-path apps/desktop/lan-hub/Cargo.toml --example bridge
 
-      - name: Install Playwright Chromium
-        run: pnpm exec playwright install --with-deps chromium
+      - name: Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
 
-      - name: Run Playwright E2E
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+      - name: Install Playwright Chromium
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            pnpm exec playwright install-deps chromium
+          else
+            pnpm exec playwright install --with-deps chromium
+          fi
+
+      - name: Run Playwright E2E (this shard)
+        env:
+          DAWA_E2E_PREBUILT: '1'
+        run: pnpm exec playwright test --shard=${{ matrix.shard }}/4 --reporter=github,blob
+
+      - name: Keep this shard's report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blob-report-${{ matrix.shard }}
+          path: blob-report/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # PLAN §5.6: the invoice reader is measured on every change. The synthetic set is the only one in
+  # git (the real invoices are private); the gate keeps a parser or preprocessing change from
+  # silently dropping accuracy. Two floors: `all` (every improvement on) and `default` (what the app
+  # ships; the synthetic photos are skewed, so preprocessing-off numbers are low by design). Offline:
+  # the harness aborts any non-local request. Its own job, side by side with the E2E shards; the
+  # required check "Playwright E2E" needs it, as when it was a step of that job.
+  reader-gate:
+    name: Invoice reader regression gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+
+      - name: Build the packages
+        run: pnpm -r --filter "./packages/*" run build
+
+      - name: Prepare the OCR models
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: pnpm test:e2e
+        run: node scripts/prepare-ocr-assets.mjs
 
-      # PLAN §5.6: the invoice reader is measured on every change. The synthetic set is the only one
-      # in git (the real invoices are private); the gate keeps a parser or preprocessing change from
-      # silently dropping accuracy. Two floors: `all` (every improvement on) and `default` (what the app
-      # ships; the synthetic photos are skewed, so preprocessing-off numbers are low by design). Offline: the harness aborts any non-local request.
+      - name: Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+      - name: Install Playwright Chromium
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            pnpm exec playwright install-deps chromium
+          else
+            pnpm exec playwright install --with-deps chromium
+          fi
+
       - name: Invoice reader regression gate (synthetic invoices)
         run: >
           node scripts/reader-eval.mjs
@@ -240,3 +360,62 @@ jobs:
           name: reader-eval-synthetic
           path: reader-eval-synthetic.json
           if-no-files-found: ignore
+
+  # The required check. Merges the shards' reports (one HTML report, artifact "playwright-report"),
+  # lists every flaky test in the job summary and as annotations (R5-S8), and FAILS unless every
+  # shard and the reader gate passed; a shard that was skipped or cancelled is a failure too, and
+  # so is a shard with a flaky test (`failOnFlakyTests` in playwright.config.ts).
+  e2e:
+    name: Playwright E2E
+    needs: [e2e-shard, reader-gate]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Fetch the shards' reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: blob-report-*
+          merge-multiple: true
+          path: all-blob-reports
+
+      - name: Merge the reports
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: e2e-results.json
+        run: pnpm exec playwright merge-reports --reporter html,json all-blob-reports
+
+      - name: List the flaky tests
+        run: node scripts/e2e-flaky-summary.mjs e2e-results.json
+
+      - name: Keep the merged report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Every shard and the reader gate passed
+        if: always()
+        env:
+          SHARDS: ${{ needs.e2e-shard.result }}
+          READER: ${{ needs.reader-gate.result }}
+        run: |
+          echo "E2E shards: $SHARDS; invoice reader gate: $READER"
+          if [ "$SHARDS" != "success" ] || [ "$READER" != "success" ]; then
+            echo "::error::Playwright E2E is red: shards '$SHARDS', invoice reader gate '$READER'."
+            exit 1
+          fi
