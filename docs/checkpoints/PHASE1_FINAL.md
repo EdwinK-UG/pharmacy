@@ -208,7 +208,7 @@ In order (the RUNBOOK has the exact steps):
 
 1. **Create the licence key** on your own computer, keep the private key offline and backed up, and
    set the public key as the GitHub repository variable `LICENCE_PUBLIC_KEYS` (RUNBOOK §1.1 and §1.2).
-2. **Build the branded installer** (GitHub Actions: Windows Desktop Build, brand `titanium`) and
+2. **Build the branded installer** (GitHub Actions: Windows Desktop Build, brand `pilot`) and
    issue the pilot licence (§1.3 and §1.4).
 3. **Optional, once:** click **Actions, Mirror OCR models, Run workflow** so builds do not depend on
    the original model website (RUNBOOK §1.5).
