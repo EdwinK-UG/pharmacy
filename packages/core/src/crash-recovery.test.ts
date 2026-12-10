@@ -1,5 +1,5 @@
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,19 +32,35 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
 const child = join(root, 'test-support', 'crash-child.mjs');
 
-let dir = '';
-beforeAll(() => {
-  dir = mkdtempSync(join(tmpdir(), 'dawa-crash-'));
-  // The child runs the built output; build it if this is a fresh checkout.
-  if (!existsSync(join(root, 'dist', 'index.js'))) {
-    const r = spawnSync('pnpm', ['exec', 'tsc', '-p', 'tsconfig.json'], {
-      cwd: root,
-      encoding: 'utf8',
-    });
-    if (r.status !== 0)
-      throw new Error(`Could not build @dawa/core for the crash test:\n${r.stdout}`);
+/**
+ * The child runs the BUILT output while this file runs the source, so the two must match: a source
+ * file with no built output, or one changed after it was built, means `dist` is stale.
+ */
+function staleSource(): string | null {
+  const src = join(root, 'src');
+  for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
+    if (!file.endsWith('.ts')) continue;
+    const out = join(root, 'dist', file.replace(/\.ts$/, '.js'));
+    if (!existsSync(out) || statSync(out).mtimeMs < statSync(join(src, file)).mtimeMs) return file;
   }
-});
+  return null;
+}
+
+let dir = '';
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'dawa-crash-'));
+  // Fresh after `pnpm build` (as on CI); rebuilt here after a source change or on a fresh checkout.
+  // Asynchronous and with its own time limit: a build takes ~10 s, the default hook limit is 10 s.
+  if (staleSource() === null) return;
+  await new Promise<void>((done, fail) => {
+    execFile('pnpm', ['exec', 'tsc', '-p', 'tsconfig.json'], { cwd: root }, (err, stdout) => {
+      if (err) fail(new Error(`Could not build @dawa/core for the crash test:\n${stdout}`));
+      else done();
+    });
+  });
+  const still = staleSource();
+  if (still !== null) throw new Error(`@dawa/core build left dist older than src/${still}`);
+}, 180_000);
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 /** Runs the till until it has announced at least `minCommits` sales, lets it run `extraMs`, then SIGKILLs it. */
