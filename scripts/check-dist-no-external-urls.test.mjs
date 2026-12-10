@@ -92,16 +92,19 @@ test('missing Pages files, an oversize file or no build info are all problems', 
 
 import { findUnusedOrtRuntimes } from './check-dist-no-external-urls.mjs';
 
-test('only the CPU onnxruntime build ships: a WebGPU, JSPI or asyncify runtime is refused', () => {
+test('only the CPU onnxruntime build ships, once, in ort/: other runtimes and copies are refused', () => {
   const cpu = [
     'ort/ort-wasm-simd-threaded.wasm',
     'ort/ort-wasm-simd-threaded.mjs',
-    'assets/ort-wasm-simd-threaded-B1c2D3e4.wasm',
     'assets/index-abc.js',
+    'assets/export-B8y1ufgc.js',
+    'assets/sqlite3-k2cTanUO.wasm',
     'models/ppocr-det.onnx',
   ];
   assert.deepEqual(findUnusedOrtRuntimes(cpu), []);
   const unused = [
+    // A second, never-loaded copy of the CPU runtime emitted by the bundler.
+    'assets/ort-wasm-simd-threaded-B1c2D3e4.wasm',
     'assets/ort-wasm-simd-threaded.jsep-Dt5UNR3U.wasm',
     'ort/ort-wasm-simd-threaded.jsep.wasm',
     'ort/ort-wasm-simd-threaded.jsep.mjs',

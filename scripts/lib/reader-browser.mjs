@@ -59,16 +59,28 @@ function rewriteExternalOcrUrlsPlugin() {
 }
 
 /**
- * The same CPU-only runtime the app's vite.config.ts aliases in: the app (and so the reader it runs)
- * ships only `ort-wasm-simd-threaded.{wasm,mjs}`, so the harness must load exactly that.
+ * The same CPU-only runtime, in the same "extern wasm" form, that the app's vite.config.ts resolves:
+ * the app (and so the reader it runs) loads only `ort-wasm-simd-threaded.{wasm,mjs}` from /ort/, so
+ * the harness must load exactly that.
  */
 function ortCpuOnlyPlugin() {
   return {
     name: 'dawa-reader-eval-ort-cpu-only',
     enforce: 'pre',
-    resolveId(source, importer, options) {
-      if (source !== 'onnxruntime-web') return null;
-      return this.resolve('onnxruntime-web/wasm', importer, { ...options, skipSelf: true });
+    async resolveId(source, importer, options) {
+      if (source !== 'onnxruntime-web' && source !== 'onnxruntime-web/wasm') return null;
+      const resolved = await this.resolve('onnxruntime-web/wasm', importer, {
+        ...options,
+        skipSelf: true,
+      });
+      if (!resolved) return null;
+      if (!resolved.id.endsWith('/ort.wasm.bundle.min.mjs')) {
+        this.error(`onnxruntime-web/wasm resolved to an unexpected file: ${resolved.id}`);
+      }
+      return {
+        ...resolved,
+        id: resolved.id.replace(/ort\.wasm\.bundle\.min\.mjs$/, 'ort.wasm.min.mjs'),
+      };
     },
   };
 }

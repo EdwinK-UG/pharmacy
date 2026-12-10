@@ -123,16 +123,19 @@ export function findProductionLeaks(text) {
 }
 
 /**
- * The app runs OCR on ONNX Runtime's CPU `wasm` backend only (pack-ocr.ts, photo-reader.ts). The
- * WebGPU (`jsep`), JSPI and asyncify runtimes are 18 to 30 MB each and never loaded, so every build
- * ships only `ort-wasm-simd-threaded.{wasm,mjs}` (vite.config.ts, prepare-ocr-assets.mjs). One of
- * them in the output means that rule was lost: about 13 MB more in every installer and update.
+ * The app runs OCR on ONNX Runtime's CPU `wasm` backend only (pack-ocr.ts, photo-reader.ts), and
+ * loads it from `/ort/` (`wasmPaths`). So every build ships exactly `ort/ort-wasm-simd-threaded.
+ * {wasm,mjs}` (vite.config.ts, prepare-ocr-assets.mjs). Any other ONNX Runtime file is never
+ * loaded: the WebGPU (`jsep`), JSPI and asyncify runtimes (18 to 30 MB each), or a second copy of
+ * the CPU one that the bundler emitted into assets/. One in the output means that rule was lost:
+ * about 13 MB (runtimes) or 2.3 MB (a copy) more in every compressed installer and update.
  */
-const UNUSED_ORT_RUNTIME = /(?:^|\/)ort-[^/]*[.-](?:jsep|jspi|asyncify)[.-][^/]*$/i;
+const ORT_RUNTIME_FILE = /(?:^|\/)ort-wasm[^/]*\.(?:wasm|mjs)$/i;
+const SHIPPED_ORT_RUNTIME = /^ort\/ort-wasm-simd-threaded\.(?:wasm|mjs)$/;
 
 /** The paths (relative to dist) of ONNX Runtime files that must not be shipped. */
 export function findUnusedOrtRuntimes(paths) {
-  return paths.filter((p) => UNUSED_ORT_RUNTIME.test(p));
+  return paths.filter((p) => ORT_RUNTIME_FILE.test(p) && !SHIPPED_ORT_RUNTIME.test(p));
 }
 
 /** Cloudflare Pages limits (free plan): 20,000 files per site, 25 MiB per file. */
@@ -245,7 +248,7 @@ function main() {
   const unusedOrt = findUnusedOrtRuntimes(listFiles(distDir).map((f) => f.path));
   if (unusedOrt.length > 0) {
     console.error(
-      'ERROR: apps/web/dist ships an ONNX Runtime the app never loads (only the CPU wasm is used):',
+      'ERROR: apps/web/dist ships ONNX Runtime files the app never loads (only ort/ort-wasm-simd-threaded.{wasm,mjs} is used):',
     );
     for (const f of unusedOrt) console.error(`  - ${f}`);
     process.exit(1);

@@ -79,15 +79,33 @@ function rewriteExternalOcrUrlsPlugin(): Plugin {
  * only ever uses the CPU `wasm` backend (`pack-ocr.ts`, `photo-reader.ts`), so every build swaps in
  * the package's own CPU-only build (`onnxruntime-web/wasm`, 14.8 MB WASM, same kernels). That keeps
  * each file under the Cloudflare Pages limit (25 MiB) and about 13 MB out of every desktop
- * installer and update. `pnpm check:dist` fails if a WebGPU, JSPI or asyncify runtime is emitted.
+ * installer and update.
+ *
+ * And its "extern wasm" form (`ort.wasm.min.mjs`, what the package's `onnxruntime-web-use-extern-
+ * wasm` condition selects), not the default `ort.wasm.bundle.min.mjs`: the bundle form references
+ * its WASM by URL, so Vite emits a second 14.8 MB copy into assets/ that is never loaded, because
+ * the app always loads `ort-wasm-simd-threaded.{mjs,wasm}` from `/ort/` (`wasmPaths`; copied there
+ * by prepare-ocr-assets.mjs and cached for offline use by the service worker). `pnpm check:dist`
+ * fails if any other ONNX Runtime file reaches the output.
  */
 function ortCpuOnlyPlugin(): Plugin {
   return {
     name: 'dawa-ort-cpu-only',
     enforce: 'pre',
     async resolveId(source, importer, options) {
-      if (source !== 'onnxruntime-web') return null;
-      return this.resolve('onnxruntime-web/wasm', importer, { ...options, skipSelf: true });
+      if (source !== 'onnxruntime-web' && source !== 'onnxruntime-web/wasm') return null;
+      const resolved = await this.resolve('onnxruntime-web/wasm', importer, {
+        ...options,
+        skipSelf: true,
+      });
+      if (!resolved) return null;
+      if (!resolved.id.endsWith('/ort.wasm.bundle.min.mjs')) {
+        this.error(`onnxruntime-web/wasm resolved to an unexpected file: ${resolved.id}`);
+      }
+      return {
+        ...resolved,
+        id: resolved.id.replace(/ort\.wasm\.bundle\.min\.mjs$/, 'ort.wasm.min.mjs'),
+      };
     },
   };
 }
