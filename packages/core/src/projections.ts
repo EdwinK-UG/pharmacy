@@ -117,69 +117,95 @@ export async function scrubPatientOps(
   }
 }
 
-/**
- * Recomputes a single batch's stock_levels row strictly from SUM(stock_movements.qty_base).
- * Stock quantities are NEVER written directly — they are always derived from movements.
- */
-async function syncBatchStockLevel(
-  trx: DbOrTrx,
-  batchId: string,
-  productId: string,
-): Promise<void> {
-  const row = await trx
-    .selectFrom('stock_movements')
-    .select(sql<number>`COALESCE(SUM(qty_base), 0)`.as('total'))
-    .where('batch_id', '=', batchId)
-    .executeTakeFirst();
-
-  const total = Number(row?.total ?? 0);
-  await trx
-    .insertInto('stock_levels')
-    .values({
-      batch_id: batchId,
-      product_id: productId,
-      qty_base: total,
-    })
-    .onConflict((oc) =>
-      oc.column('batch_id').doUpdateSet({
-        product_id: productId,
-        qty_base: total,
-      }),
-    )
-    .execute();
+/** Rows per multi-row INSERT, so a statement never binds more than ~900 values (SQLite floor 999). */
+function rowsPerInsert(columns: number): number {
+  return Math.max(1, Math.floor(900 / columns));
 }
 
-async function recordMovement(
-  trx: DbOrTrx,
-  movement: {
-    id: string;
-    opId: string;
-    batchId: string;
-    productId: string;
-    qtyBase: number;
-    type: string;
-    refType?: string | null;
-    refId?: string | null;
-    reason?: string | null;
-  },
-): Promise<void> {
-  await trx
-    .insertInto('stock_movements')
-    .values({
-      id: movement.id,
-      op_id: movement.opId,
-      batch_id: movement.batchId,
-      product_id: movement.productId,
-      qty_base: movement.qtyBase,
-      type: movement.type,
-      ref_type: movement.refType ?? null,
-      ref_id: movement.refId ?? null,
-      reason: movement.reason ?? null,
-    })
-    .onConflict((oc) => oc.column('id').doNothing())
-    .execute();
+function chunked<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
 
-  await syncBatchStockLevel(trx, movement.batchId, movement.productId);
+interface MovementInput {
+  id: string;
+  opId: string;
+  batchId: string;
+  productId: string;
+  qtyBase: number;
+  type: string;
+  refType?: string | null;
+  refId?: string | null;
+  reason?: string | null;
+}
+
+/**
+ * Records stock movements and keeps `stock_levels` equal to SUM(stock_movements.qty_base) per batch.
+ * Stock quantities are NEVER written directly: a level only ever changes by the movements just
+ * recorded. The movements go in with one multi-row INSERT that returns the ids it really inserted
+ * (a movement already there, an op applied again, changes nothing), then each touched batch's level
+ * is raised by the sum of ITS new movements in one upsert (R1-P5, R2-P5: the old way read
+ * SUM(qty_base) over all of a batch's movements after every movement). Integer additions commute,
+ * so the level is the same in any order, and `verifyLedgerIntegrity` still recomputes every level
+ * from the movements as its check. The level's product is the last new movement's, as before.
+ */
+async function recordMovements(trx: DbOrTrx, movements: readonly MovementInput[]): Promise<void> {
+  if (movements.length === 0) return;
+  const inserted = new Set<string>();
+  for (const chunk of chunked(movements, rowsPerInsert(9))) {
+    const rows = await trx
+      .insertInto('stock_movements')
+      .values(
+        chunk.map((m) => ({
+          id: m.id,
+          op_id: m.opId,
+          batch_id: m.batchId,
+          product_id: m.productId,
+          qty_base: m.qtyBase,
+          type: m.type,
+          ref_type: m.refType ?? null,
+          ref_id: m.refId ?? null,
+          reason: m.reason ?? null,
+        })),
+      )
+      .onConflict((oc) => oc.column('id').doNothing())
+      .returning('id')
+      .execute();
+    for (const r of rows) inserted.add(r.id);
+  }
+  const perBatch = new Map<string, { productId: string; qtyBase: number }>();
+  for (const m of movements) {
+    if (!inserted.delete(m.id)) continue;
+    const level = perBatch.get(m.batchId);
+    if (level) {
+      level.productId = m.productId;
+      level.qtyBase += m.qtyBase;
+    } else {
+      perBatch.set(m.batchId, { productId: m.productId, qtyBase: m.qtyBase });
+    }
+  }
+  const levels = [...perBatch].map(([batchId, l]) => ({
+    batch_id: batchId,
+    product_id: l.productId,
+    qty_base: l.qtyBase,
+  }));
+  for (const chunk of chunked(levels, rowsPerInsert(3))) {
+    await trx
+      .insertInto('stock_levels')
+      .values(chunk)
+      .onConflict((oc) =>
+        oc.column('batch_id').doUpdateSet({
+          product_id: (eb) => eb.ref('excluded.product_id'),
+          qty_base: sql<number>`stock_levels.qty_base + excluded.qty_base`,
+        }),
+      )
+      .execute();
+  }
+}
+
+function recordMovement(trx: DbOrTrx, movement: MovementInput): Promise<void> {
+  return recordMovements(trx, [movement]);
 }
 
 /**
@@ -625,28 +651,36 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
     .onConflict((oc) => oc.column('id').doNothing())
     .execute();
 
-  for (const line of p.lines) {
+  // One multi-row INSERT per table instead of one per line (R1-P5: each statement is an IPC hop on
+  // the PWA and the desktop). Rows keep the order of the lines.
+  for (const chunk of chunked(p.lines, rowsPerInsert(12))) {
     await trx
       .insertInto('sale_lines')
-      .values({
-        id: line.lineId,
-        sale_id: p.saleId,
-        product_id: line.productId,
-        batch_id: line.batchId,
-        unit_level: line.unitLevel,
-        qty: line.qty,
-        qty_base: line.qtyBase,
-        unit_price: line.unitPriceUgx,
-        discount: line.discountUgx,
-        cost_base: line.costBaseUgx,
-        label_instructions: line.labelInstructions ?? null,
-        movement_id: line.movementId,
-      })
+      .values(
+        chunk.map((line) => ({
+          id: line.lineId,
+          sale_id: p.saleId,
+          product_id: line.productId,
+          batch_id: line.batchId,
+          unit_level: line.unitLevel,
+          qty: line.qty,
+          qty_base: line.qtyBase,
+          unit_price: line.unitPriceUgx,
+          discount: line.discountUgx,
+          cost_base: line.costBaseUgx,
+          label_instructions: line.labelInstructions ?? null,
+          movement_id: line.movementId,
+        })),
+      )
       .onConflict((oc) => oc.column('id').doNothing())
       .execute();
+  }
 
+  const movements: MovementInput[] = [];
+  const unallocated: SaleCompletedPayload['lines'] = [];
+  for (const line of p.lines) {
     if (line.batchId) {
-      await recordMovement(trx, {
+      movements.push({
         id: line.movementId,
         opId: op.id,
         batchId: line.batchId,
@@ -657,10 +691,17 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
         refId: p.saleId,
       });
     } else {
-      // Unallocated negative-stock sale (Q06): tracked until reconciled on next GRN
-      await trx
-        .insertInto('unallocated_stock_movements')
-        .values({
+      unallocated.push(line);
+    }
+  }
+  await recordMovements(trx, movements);
+
+  // Unallocated negative-stock sales (Q06): tracked until reconciled on the next GRN.
+  for (const chunk of chunked(unallocated, rowsPerInsert(7))) {
+    await trx
+      .insertInto('unallocated_stock_movements')
+      .values(
+        chunk.map((line) => ({
           id: line.movementId,
           op_id: op.id,
           product_id: line.productId,
@@ -668,22 +709,24 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
           reconciled_batch_id: null,
           reconciled_op_id: null,
           created_at: p.createdAt,
-        })
-        .onConflict((oc) => oc.column('id').doNothing())
-        .execute();
-    }
+        })),
+      )
+      .onConflict((oc) => oc.column('id').doNothing())
+      .execute();
   }
 
-  for (const pay of p.payments) {
+  for (const chunk of chunked(p.payments, rowsPerInsert(5))) {
     await trx
       .insertInto('payments')
-      .values({
-        id: pay.paymentId,
-        sale_id: p.saleId,
-        method: pay.method,
-        amount: pay.amountUgx,
-        ref: pay.ref ?? null,
-      })
+      .values(
+        chunk.map((pay) => ({
+          id: pay.paymentId,
+          sale_id: p.saleId,
+          method: pay.method,
+          amount: pay.amountUgx,
+          ref: pay.ref ?? null,
+        })),
+      )
       .onConflict((oc) => oc.column('id').doNothing())
       .execute();
   }

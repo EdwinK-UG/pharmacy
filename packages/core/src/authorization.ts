@@ -1,6 +1,6 @@
 import type { LedgerDatabase } from '@dawa/db';
 import { evaluatePharmacistOnDuty } from '@dawa/rules';
-import type { Kysely, Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import { hasUsableCredentialHash } from './credentials.js';
 import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
 import {
@@ -116,7 +116,12 @@ export async function loadUser(trx: Trx, userId: string): Promise<AuthUser | nul
 export async function loadRoleTable(
   trx: Trx | Kysely<LedgerDatabase>,
 ): Promise<RolePermissionTable> {
-  const rows = await trx.selectFrom('role_permissions').selectAll().execute();
+  return roleTableFrom(await trx.selectFrom('role_permissions').selectAll().execute());
+}
+
+function roleTableFrom(
+  rows: ReadonlyArray<{ role: string; allow_json: string; request_json: string }>,
+): RolePermissionTable {
   const overrides = new Map<string, RolePermissionSet>();
   for (const r of rows) {
     try {
@@ -144,13 +149,39 @@ export async function authorizeOp(
   payload: unknown,
   ctx: AuthorizationContext,
 ): Promise<AuthorizationResult> {
-  const countRow = await trx
-    .selectFrom('users')
-    .select((eb) => eb.fn.countAll<number>().as('n'))
-    .executeTakeFirst();
-  const table = await loadRoleTable(trx);
+  // One round trip for the user count, the role table and the actor and approver rows (R1-P5:
+  // each statement is an IPC hop on the PWA and the desktop). Read fresh on every dispatch, not
+  // cached: users and roles also change through start-over, restore and sync paths.
+  const { rows } = await sql<{
+    k: 'n' | 'role' | 'user';
+    a: string | null;
+    b: string | null;
+    c: string | null;
+    d: number | null;
+  }>`
+    SELECT 'n' AS k, NULL AS a, NULL AS b, NULL AS c, (SELECT COUNT(*) FROM users) AS d
+    UNION ALL
+    SELECT 'role', role, allow_json, request_json, NULL FROM role_permissions
+    UNION ALL
+    SELECT 'user', id, display_name, role, active FROM users
+    WHERE id IN (${ctx.actorUserId}, ${ctx.approverUserId ?? ctx.actorUserId})
+  `.execute(trx);
+  const userCount = Number(rows.find((r) => r.k === 'n')?.d ?? 0);
+  const table = roleTableFrom(
+    rows
+      .filter((r) => r.k === 'role')
+      .map((r) => ({ role: r.a ?? '', allow_json: r.b ?? '[]', request_json: r.c ?? '[]' })),
+  );
+  const userRows = new Map(
+    rows
+      .filter((r) => r.k === 'user')
+      .map((r) => [
+        r.a ?? '',
+        toAuthUser({ id: r.a ?? '', display_name: r.b ?? '', role: r.c ?? '', active: Number(r.d) }),
+      ]),
+  );
 
-  if (Number(countRow?.n ?? 0) === 0) {
+  if (userCount === 0) {
     return {
       bootstrap: true,
       actor: null,
@@ -171,7 +202,7 @@ export async function authorizeOp(
     return { bootstrap: false, actor: null, approver: null, table, holds: () => false };
   }
 
-  const actor = await loadUser(trx, ctx.actorUserId);
+  const actor = userRows.get(ctx.actorUserId) ?? null;
   if (!actor) {
     throw new PermissionDeniedError('unknown_actor', 'Sign in to continue: this user is not known');
   }
@@ -181,7 +212,7 @@ export async function authorizeOp(
 
   let approver: AuthUser | null = null;
   if (ctx.approverUserId) {
-    approver = await loadUser(trx, ctx.approverUserId);
+    approver = userRows.get(ctx.approverUserId) ?? null;
     if (!approver || !approver.active || approver.id === actor.id) {
       throw new PermissionDeniedError(
         'invalid_approver',

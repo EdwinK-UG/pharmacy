@@ -137,6 +137,8 @@ export class CommandBus {
   private seeded = false;
   /** Highest PHYSICAL clock reading this device wrote an op at (not raised by other devices). */
   private physicalHighMs = 0;
+  /** The `clock_high` value last written to `sync_local` (or read from it when the bus opened). */
+  private persistedHighMs = 0;
   private accessVersion = 0;
   private readonly accessListeners = new Set<() => void>();
 
@@ -220,7 +222,8 @@ export class CommandBus {
       .where('key', '=', `clock_high:${this.deviceId}`)
       .executeTakeFirst();
     if (physical) {
-      this.physicalHighMs = Math.max(this.physicalHighMs, Number(physical.value) || 0);
+      this.persistedHighMs = Number(physical.value) || 0;
+      this.physicalHighMs = Math.max(this.physicalHighMs, this.persistedHighMs);
     } else {
       // A ledger from before this was recorded: this device's own newest op.
       const own = await executor
@@ -755,39 +758,43 @@ export class CommandBus {
         );
       }
 
-      const lastOp = await trx
-        .selectFrom('ops')
-        .select(['seq', 'hash'])
-        .where('device_id', '=', this.deviceId)
-        .orderBy('seq', 'desc')
-        .limit(1)
-        .executeTakeFirst();
+      // This device's chain head and the newest op of any device, in one round trip (R1-P5).
+      const { rows: headRows } = await sql<{
+        seq: number | null;
+        hash: string | null;
+        frontier: string | null;
+      }>`
+        SELECT
+          (SELECT seq FROM ops WHERE device_id = ${this.deviceId} ORDER BY seq DESC LIMIT 1) AS seq,
+          (SELECT hash FROM ops WHERE device_id = ${this.deviceId} ORDER BY seq DESC LIMIT 1) AS hash,
+          (SELECT hlc FROM ops ORDER BY hlc DESC LIMIT 1) AS frontier
+      `.execute(trx);
+      const head = headRows[0];
 
-      const seq = (lastOp?.seq ?? 0) + 1;
-      const prevHash = lastOp?.hash ?? GENESIS_HASH;
+      const seq = (head?.seq ?? 0) + 1;
+      const prevHash = head?.hash ?? GENESIS_HASH;
       const nowMs = ctx.nowMs ?? Date.now();
       const id = generateUlid(nowMs);
       let hlc = this.clock.tick(nowMs);
       // A local op must sort after everything stored (it is never "late"): a second bus on the same
       // file, or a restore under this one, could otherwise slip one in without the commutation
       // check (review #84). Re-seed and tick again if not.
-      const frontier = await trx
-        .selectFrom('ops')
-        .select('hlc')
-        .orderBy('hlc', 'desc')
-        .limit(1)
-        .executeTakeFirst();
-      if (frontier && frontier.hlc >= hlc) {
-        this.clock.seed(frontier.hlc);
+      if (head?.frontier && head.frontier >= hlc) {
+        this.clock.seed(head.frontier);
         hlc = this.clock.tick(nowMs);
       }
       if (nowMs > this.physicalHighMs) {
-        await trx
-          .insertInto('sync_local')
-          .values({ key: `clock_high:${this.deviceId}`, value: String(nowMs) })
-          .onConflict((oc) => oc.column('key').doUpdateSet({ value: String(nowMs) }))
-          .execute();
         this.physicalHighMs = nowMs;
+        // Kept in memory for every op; written down at most once a minute (R1-P5). It is read
+        // only after a restart, to warn when the clock is more than a day behind.
+        if (nowMs - this.persistedHighMs >= CLOCK_HIGH_PERSIST_MS) {
+          await trx
+            .insertInto('sync_local')
+            .values({ key: `clock_high:${this.deviceId}`, value: String(nowMs) })
+            .onConflict((oc) => oc.column('key').doUpdateSet({ value: String(nowMs) }))
+            .execute();
+          this.persistedHighMs = nowMs;
+        }
       }
       // Older version 1 readers keep the signed payload but ignore these review-only fields.
       if (recordsStockActivity(cmd.type, validatedPayload)) {
@@ -1471,6 +1478,13 @@ async function guardManualStockMove(
 
 /** `sync_local` key: projections must be replayed to show ops already stored (ADR-025 §3). */
 export const REPLAY_DUE_KEY = 'replay_due';
+
+/**
+ * How often, at most, the physical clock high-water mark is written to `sync_local` (R1-P5). The
+ * bus keeps it exactly in memory; the stored copy only has to survive a restart for the "clock is
+ * more than a day behind" warning, so a minute is far finer than needed.
+ */
+const CLOCK_HIGH_PERSIST_MS = 60_000;
 
 async function isReplayDue(trx: Transaction<LedgerDatabase>): Promise<boolean> {
   const row = await trx
