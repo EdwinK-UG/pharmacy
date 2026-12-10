@@ -13,6 +13,7 @@ import {
   type MoveInPlanInput,
   type MoveInRunOptions,
   type MoveInRunResult,
+  type ReplayRunner,
   type StartOverSnapshot,
 } from '@dawa/core';
 import {
@@ -250,12 +251,20 @@ export function getAppLedger(startOver?: {
 
       perfMark('db-opened');
       const db = createDawaDb<LedgerDatabase>(executor);
+      // In the browser the projection replay runs inside the SQLite worker, next to the data: one
+      // message per replay instead of one per statement (R1-P2 (d)). The desktop shell replays
+      // from here for now.
+      const replayRunner: ReplayRunner | null =
+        executor instanceof SqliteWasmWorkerExecutor
+          ? (options) => executor.replayProjections(options)
+          : null;
       // Versioned, ordered, transactional migrations (ADR-013). A step that changes a projection
       // is followed by a full rebuild from the ops before the version is recorded.
       // After a rebuild, the sync projection checkpoint is set at once, so a later late op from
       // another device replays from there, not from op 1 (R1-P2 (e)).
       await runLedgerMigrations(db, {
-        rebuild: async (d) => void (await rebuildProjections(d, undefined, { checkpoint: true })),
+        rebuild: async (d) =>
+          void (await rebuildProjections(d, undefined, { checkpoint: true, runner: replayRunner })),
       });
       perfMark('migrated');
       const deviceId = getOrCreateDeviceId();
@@ -264,14 +273,19 @@ export function getAppLedger(startOver?: {
       // public keys this build was made with. A build with no keys trusts no licence.
       const trusted = await trustedLicenceKeys(tauriInvoke);
       const openBus = () =>
-        CommandBus.open(db, deviceId, {
-          trustedPublicKeys: trusted,
-          devicePublicKey: getDevicePublicKey(),
-          requiredEulaVersion: EULA_VERSION,
-          // ONLY a staging/preview build trusts the built-in TEST licence; production never does
-          // (ADR-016).
-          allowTestLicence: __DAWA_TEST_MODE__,
-        });
+        CommandBus.open(
+          db,
+          deviceId,
+          {
+            trustedPublicKeys: trusted,
+            devicePublicKey: getDevicePublicKey(),
+            requiredEulaVersion: EULA_VERSION,
+            // ONLY a staging/preview build trusts the built-in TEST licence; production never does
+            // (ADR-016).
+            allowTestLicence: __DAWA_TEST_MODE__,
+          },
+          { replayRunner },
+        );
       const bus = await openBus();
       const handle: AppLedgerHandle = {
         db,
