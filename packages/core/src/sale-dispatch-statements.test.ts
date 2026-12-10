@@ -11,11 +11,24 @@
  * Made-up products only (the repository is public).
  */
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
+import {
+  activateDevice,
+  computeFingerprintHash,
+  createActivationRequestCode,
+  EULA_VERSION,
+  eulaTextHash,
+  generateDeviceKeyPair,
+  generateKeyPair,
+  issueLicence,
+  parseActivationRequestCode,
+  publicKeyFromSecret,
+} from '@dawa/licensing';
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import type { Kysely } from 'kysely';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildUserCreatedPayload } from './auth.js';
 import { CommandBus, type CommandContext } from './command-bus.js';
+import type { LicencePolicy } from './licence-gate.js';
 import type { LedgerOpPayloadMap } from './ops.js';
 import { verifyLedgerIntegrity } from './projections.js';
 
@@ -44,11 +57,57 @@ afterEach(async () => {
   db = null;
 });
 
-async function till() {
+/** An installed, activated perpetual licence (ephemeral keys: nothing is committed, Q11). */
+function licensed(): { policy: LicencePolicy; licenceJson: string } {
+  const issuer = generateKeyPair();
+  const device = generateDeviceKeyPair();
+  const licence = issueLicence(
+    {
+      type: 'perpetual',
+      tenant: {
+        legalName: 'Count Test Pharmacy Ltd',
+        tradingName: 'Count Test Pharmacy',
+        premisesLicenceNo: 'TEST/0001',
+        address: 'Test Street',
+        tin: null,
+      },
+      licenceProfile: 'retail_pharmacy',
+      seats: 1,
+      maintenanceUntil: '2030-01-01',
+      nowMs: T0,
+    },
+    issuer.secretKeyHex,
+  );
+  const request = parseActivationRequestCode(
+    createActivationRequestCode(
+      {
+        deviceId: 'dev-count',
+        secretKeyHex: device.secretKeyHex,
+        fingerprintHash: computeFingerprintHash(['count-pc']),
+      },
+      { nowMs: T0, nonceHex: '0123456789abcdef' },
+    ),
+  );
+  const activated = activateDevice(licence, request, issuer.secretKeyHex, {
+    nowMs: T0,
+    signerPublicKeyHex: issuer.publicKeyHex,
+  });
+  return {
+    policy: {
+      trustedPublicKeys: [issuer.publicKeyHex],
+      devicePublicKey: publicKeyFromSecret(device.secretKeyHex),
+      requiredEulaVersion: EULA_VERSION,
+    },
+    licenceJson: JSON.stringify(activated),
+  };
+}
+
+async function till(enforced = false) {
   const exec = new CountingExecutor(':memory:');
   db = createDawaDb<LedgerDatabase>(exec);
   await runLedgerMigrations(db);
-  const bus = await CommandBus.open(db, 'dev-count', 'unenforced');
+  const lic = enforced ? licensed() : null;
+  const bus = await CommandBus.open(db, 'dev-count', lic ? lic.policy : 'unenforced');
   let now = T0;
   const ctx = (actorUserId: string): CommandContext => ({
     tenantId: 'ten-count',
@@ -57,6 +116,29 @@ async function till() {
     actorUserId,
     nowMs: (now += 1_000),
   });
+  if (lic) {
+    // Installed and accepted on a new ledger, before any user exists.
+    await bus.dispatch(
+      {
+        type: 'licence.installed',
+        payload: { licenceJson: lic.licenceJson, installedAt: new Date(now).toISOString() },
+      },
+      ctx('owner-c'),
+    );
+    await bus.dispatch(
+      {
+        type: 'eula.accepted',
+        payload: {
+          eulaVersion: EULA_VERSION,
+          textHash: eulaTextHash(),
+          licenceId: null,
+          acceptedByName: 'Count Owner',
+          acceptedAt: new Date(now).toISOString(),
+        },
+      },
+      ctx('owner-c'),
+    );
+  }
   for (const [userId, role] of [
     ['owner-c', 'owner'],
     ['cashier-c', 'cashier'],
@@ -161,13 +243,16 @@ function sale(lines: number, createdAt: string): LedgerOpPayloadMap['sale.comple
 }
 
 describe('statements per retail sale (R1-P5)', () => {
-  for (const [lines, expected] of [
-    [1, 15],
-    [3, 15],
-    [10, 15],
+  // An enforced till (production) also reads the licence and the EULA acceptance: one statement
+  // more (it was two before T16).
+  for (const [lines, expected, enforced] of [
+    [1, 15, false],
+    [3, 15, false],
+    [10, 15, false],
+    [3, 16, true],
   ] as const) {
-    it(`a ${String(lines)}-line cash sale costs ${String(expected)} statements`, async () => {
-      const t = await till();
+    it(`a ${String(lines)}-line cash sale costs ${String(expected)} statements${enforced ? ' on a licensed till' : ''}`, async () => {
+      const t = await till(enforced);
       // The second sale of a session: nothing left over from setup.
       for (const counted of [false, true]) {
         const c = t.ctx();
