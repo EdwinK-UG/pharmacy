@@ -75,6 +75,7 @@ import {
   dropCheckpoint,
   parsePendingScrub,
   replayProjections,
+  type ReplayRunner,
   scrubPatientOps,
 } from './projections.js';
 import { canonicalJson } from './canonical.js';
@@ -137,6 +138,8 @@ export class CommandBus {
   private seeded = false;
   /** Highest PHYSICAL clock reading this device wrote an op at (not raised by other devices). */
   private physicalHighMs = 0;
+  /** See `CommandBus.open`: null replays statement by statement from here. */
+  private replayRunner: ReplayRunner | null = null;
   /** The `clock_high` value last written to `sync_local` (or read from it when the bus opened). */
   private persistedHighMs = 0;
   private accessVersion = 0;
@@ -199,8 +202,13 @@ export class CommandBus {
     db: Kysely<LedgerDatabase>,
     deviceId: string,
     licence: LicenceEnforcement,
+    options: {
+      /** Replays where the database lives (the PWA's SQLite worker), R1-P2 (d). */
+      replayRunner?: ReplayRunner | null;
+    } = {},
   ): Promise<CommandBus> {
     const bus = new CommandBus(db, deviceId, licence);
+    bus.replayRunner = options.replayRunner ?? null;
     await bus.seedClockFromDb(db);
     // A projection checkpoint journal built for another schema is not kept (ADR-025 §7).
     await db.transaction().execute((trx) => discardStaleCheckpointJournal(trx));
@@ -916,6 +924,19 @@ export class CommandBus {
   }
 
   /**
+   * Replays the projections from the checkpoint (or from op 1) inside `trx`: with the replay runner
+   * where the database lives, else here (R1-P2 (d)). The runner works on the same connection, in
+   * the transaction `trx` holds open, so a failure rolls the whole replay back as before.
+   */
+  private async replay(
+    trx: Transaction<LedgerDatabase>,
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<number> {
+    const options = { fromCheckpoint: true, ...(onProgress ? { onProgress } : {}) };
+    return this.replayRunner ? this.replayRunner(options) : replayProjections(trx, options);
+  }
+
+  /**
    * Runs the deferred replay, if one is due: one transaction, so the till waits for it. Callers
    * run it at an idle moment (no open cart). Returns true when it replayed.
    */
@@ -923,7 +944,7 @@ export class CommandBus {
     const replayed = await this.db.transaction().execute(async (trx) => {
       if (!(await isReplayDue(trx))) return false;
       const pendingRestore = await readPendingRestoreRows(trx);
-      await replayProjections(trx, { fromCheckpoint: true, ...(onProgress ? { onProgress } : {}) });
+      await this.replay(trx, onProgress);
       if (pendingRestore) await writePendingRestoreRows(trx, pendingRestore);
       return true;
     });
@@ -1135,7 +1156,7 @@ export class CommandBus {
         }
       }
       if (replay) {
-        await replayProjections(trx, { fromCheckpoint: true });
+        await this.replay(trx);
         if (pendingRestore) await writePendingRestoreRows(trx, pendingRestore);
       } else if (deferReplay && !alreadyDue) {
         // Durable, in the same transaction as the ops: a power cut cannot leave ops that no

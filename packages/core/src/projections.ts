@@ -3229,19 +3229,33 @@ export async function rebuildProjections(
      * that start a ledger's new life: after a migration and after a restore.
      */
     checkpoint?: boolean;
+    /** Replays where the database lives (the PWA's SQLite worker); see `ReplayRunner`. */
+    runner?: ReplayRunner | null;
   } = {},
 ): Promise<{ replayedOps: number }> {
   const result = await db.transaction().execute(async (trx) => {
-    const replayedOps = await replayProjections(
-      trx,
-      options.onProgress ? { onProgress: options.onProgress } : {},
-    );
+    const progress = options.onProgress ? { onProgress: options.onProgress } : {};
+    const replayedOps = options.runner
+      ? await options.runner({ fromCheckpoint: false, ...progress })
+      : await replayProjections(trx, progress);
     if (afterReplay) await afterReplay(trx);
     return { replayedOps };
   });
   if (options.checkpoint) await takeCheckpoint(db);
   return result;
 }
+
+/**
+ * Runs `replayProjections` where the database lives, inside the transaction the caller has open on
+ * the same connection, and returns the number of ops replayed (R1-P2 (d)). The PWA's SQLite worker
+ * provides one (`SqliteWasmWorkerExecutor.replayProjections`): a replay is then one message to the
+ * worker instead of hundreds of thousands of statement round trips. Same code, same order, same
+ * result; without a runner the replay runs here, statement by statement.
+ */
+export type ReplayRunner = (options: {
+  fromCheckpoint: boolean;
+  onProgress?: (done: number, total: number) => void;
+}) => Promise<number>;
 
 /** How often (in ops) a replay reports its progress. */
 export const REPLAY_PROGRESS_EVERY = 500;
