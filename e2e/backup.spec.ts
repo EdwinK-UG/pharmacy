@@ -81,7 +81,10 @@ async function digestNow(page: Page): Promise<string> {
 /** Opens the restore screen on a fresh install and returns to the wizard. */
 async function openRestoreOnFreshInstall(page: Page): Promise<void> {
   await page.goto('/');
-  await expect(page.getByTestId('activation-screen')).toBeVisible();
+  // A fresh install first creates its ledger ("Opening the ledger…"): about 4 s of the default
+  // 5 s on a dev machine, over 5 s with the page at half speed. openApp gives the same first start
+  // 30 s (activateThroughScreen); a reload of an existing install takes about 0.5 s.
+  await expect(page.getByTestId('activation-screen')).toBeVisible({ timeout: 30_000 });
   await page.getByTestId('restore-from-backup-open').click();
   await expect(page.getByTestId('restore-wizard')).toBeVisible();
 }
