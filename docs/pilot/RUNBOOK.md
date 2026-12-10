@@ -259,6 +259,30 @@ A test build can never be used as a real till: the real app refuses the test lic
 > **Do not install over the top of a newer version.** The app refuses to open data that a newer
 > version has changed, and tells you to install the newest version.
 
+**Always use the same Windows account for DawaTill.** DawaTill installs for the Windows user who
+ran the installer, and keeps its records in that user's own folder. If someone signs in to Windows
+with another account on the same PC, DawaTill there starts empty, and activating it takes another
+licence seat (§12). Use one Windows account for the shop, every day.
+
+**Where the records are kept.** Everything (products, stock, sales, users, settings) is in one
+folder on this PC:
+
+`%APPDATA%\ug.dawa.pharmacy.pos\`
+
+(type that line in the address bar of File Explorer and press Enter). The main file is
+`dawa-ledger.sqlite3`; the files beside it with the same name and `-wal` or `-shm` at the end are
+part of it, and the `lan-hub` files belong to the local network (§16).
+
+- **Never delete, move or rename this folder or its files.** That is the pharmacy's whole record.
+- **Antivirus:** if the antivirus slows DawaTill down or blocks its files, ask your computer helper
+  to leave this folder out of scanning (an exclusion). Do not turn the antivirus off.
+- **Backups are made with Back up now (§9), not by copying files.** Only if DawaTill will not open
+  at all and the vendor asks for it: close DawaTill, then copy the **whole folder** to a USB stick.
+
+**Uninstalling.** You normally never need to: a new installer goes over the old one and keeps the
+records. If DawaTill is ever uninstalled, Windows shows a box **"Delete the application data"**.
+**Never tick it.** It deletes the folder above, with every record in it.
+
 ---
 
 ## 3. Activating the licence
@@ -691,6 +715,7 @@ Notes:
 | Windows warns when installing | Expected until the installer is signed: **More info → Run anyway** (§2, §13) |
 | "Licence needed" after sign-in | The licence row was lost or the PC changed. The **owner** sends the request code shown on that screen (§3). Data is not lost; the owner can still export |
 | "This database is newer than this app" | An older installer was run over newer data. Install the newest installer |
+| DawaTill asks to be activated again, or starts empty, on a PC that already had it | Most often someone signed in to **another Windows account**: sign out and use the shop's usual account, where the records are (§2). Do not activate it on the second account: that takes another seat |
 | Activation says the licence is invalid | The installer's trusted key (§1.2) differs from the key that signed it. Rebuild the installer after setting `LICENCE_PUBLIC_KEYS` |
 | Activation says "All 3 seat(s) are in use. Remove a device first" | A licence allows a fixed number of PCs (`--seats`, 3 for the pilot). Each activated PC takes one, including a test PC or a PC that was reinstalled (it gets a new device identity). To free one: on your computer run `node packages/licensing/dist/cli.js remove-device --key ~/dawa-vendor-keys/licence-signing.secret.hex --licence titanium.licence.json --device-id <the old PC's id> --out titanium.licence.json`. The device ids are listed inside the licence file (`devices`). Then re-sign the new PC's request (§3). Or issue the licence with more seats. |
 | Cannot sell, banner says read-only | A subscription ended more than 30 days ago. Install the renewed licence on the **Licence** page (works even when read-only). Exports still work |
@@ -721,6 +746,8 @@ Notes:
 | Updates: "The backup before the update did not work, so the update was NOT started" | Nothing changed. Fix the backup first (§9: passphrase set? disk space?), then try again |
 | Updates: "The update did not pass the safety check" | The file was not signed with DawaTill's key (or was damaged on the way). Nothing was installed. Try again later; if it repeats, tell the vendor |
 | Updates: "Could not reach the update server" | The PC is offline or the internet is blocking downloads.dawatill.app. Selling is not affected; try again when online |
+| Update stays at the same percentage for several minutes | Close DawaTill and open it again, then press **Update now** again. Nothing is lost (§15.1) |
+| DawaTill does not open after an update | Run the installer from the USB stick over the top; the records are kept. See §15.1, "If DawaTill does not open after an update" |
 | Sync dot: "Offline, N changes waiting" | No internet on this device (no data bundle?). Keep selling: everything is sent when it is online again. Nothing is lost |
 | Sync dot: "Sync stopped: Another device has a newer version of the app" | Update this device (§15), then it continues where it stopped |
 | Sync dot: "Sync stopped: … tamper check" or "two different histories" | Do not reset anything. Make a backup (§9.2) and call the vendor with the message on **Devices & sync** |
@@ -730,7 +757,7 @@ Notes:
 | Devices & sync: "Barcode … was given to two products" | Two devices gave one barcode to different products while offline. Scanning it adds neither: search the product by name. Fix it on the Products screen: give the other product its own barcode |
 | A new phone says "Not ready yet" | The vendor has not added it to the licence yet, or the PC has not synced since. Wait a minute and press **Get my licence** again, or paste the licence |
 | A restored PC is slow to sync the first time | After a restore the PC downloads everything once more (§9.4). Leave it online |
-| Anything else | Do not delete data. Make a backup (§9.2), note the exact message, and call the vendor |
+| Anything else | Do not delete data (the folder in §2). Make a backup (§9.2), note the exact message, and call the vendor |
 
 ---
 
@@ -1085,7 +1112,7 @@ stick any more: you press a button.
 
 1. Open **More → Licence**. At the bottom, under **Updates**, you see the version you are using.
 2. Press **Check for updates**. If a newer version exists you see its number and **What is new**.
-3. Choose a quiet moment with no customer waiting. The update is about 35 MB, so it can take a few minutes on a slow internet line, and when it is ready the app **closes and opens again by itself**. Finish any sale first and do not sell until it is back.
+3. Choose a quiet moment with no customer waiting. The update is about 23 MB, so it can take a few minutes on a slow internet line, and when it is ready the app **closes and opens again by itself**. Finish any sale first and do not sell until it is back.
 4. Press **Update now**, then **Yes, back up and update**.
    - The app first makes an **encrypted backup file** (the same as **Back up now**). If the backup does
      not work, **nothing is updated** and the screen tells you why. You must have set your backup
@@ -1110,6 +1137,27 @@ Good to know:
 - If the screen says *Updates from inside the app are not set up in this copy*, this copy was built
   before the update key existed (or is a test copy). Install the newest installer once; after that
   updates work from inside the app.
+
+<!-- TODO(R6-S2): once the update screen stops a download that makes no progress by itself,
+replace the next paragraph with what the screen then says. -->
+
+**If the update stays at the same percentage for several minutes,** close DawaTill and open it
+again, then press **Update now** again. Nothing is lost: the backup was made first, and nothing is
+installed until the whole update has arrived and passed its check.
+
+<!-- TODO(R6-S3): once the app keeps the installer of the version before for recovery, describe
+that here instead of the USB stick. -->
+
+**If DawaTill does not open after an update:**
+
+1. Restart the PC once and try again.
+2. Still not opening: plug in the USB stick and run the **newest installer** on it, over the top
+   (§2). Do not uninstall first. Your records are kept: they are in the folder in §2, which the
+   installer does not touch.
+3. Open DawaTill and sign in. If it says **"This database is newer than this app"**, the update had
+   already upgraded your records: ask the vendor for the installer of the new version, and run it
+   the same way.
+4. Never tick **"Delete the application data"** if Windows offers it (§2).
 
 ### 15.2 For you (the vendor): releasing an update
 
@@ -1284,6 +1332,11 @@ each phone (or "Cannot scan? Show the link" for another computer). Each device t
 there is internet. A LAN-only device may show **Added, but it has not synced yet** in Devices &
 sync because that list uses cloud status.
 
+- **When the PC is off, or DawaTill is closed on it:** every till and phone keeps selling as
+  usual. Devices that sync only through the PC (no internet of their own) exchange nothing until
+  it is back; devices with internet still sync through the cloud. Nothing is lost: changes wait
+  and are sent later. **Leave the PC on, with DawaTill open, during trading hours.** When DawaTill
+  opens again on the PC, the local network starts again by itself if it was on.
 - **Reserve the PC's address on the router** (DHCP reservation), so phones keep finding it. If the
   PC's address changes, scan the code again.
 - **Tills behind a router of their own (double NAT).** If several tills reach the PC through a
@@ -1443,14 +1496,31 @@ from the owner device after the reset.
 
 1. At closing time, export the old system's inventory to Excel (or export its database:
    **phpMyAdmin → Export → Quick → SQL**). The database file is better: it also has products with
-   no batches, suppliers, and sales history (used to pick active products). Stop selling on the old
-   system.
-2. In DawaTill (signed in as owner): open **Backups** and make a backup file. Then in
-   **Backups → Move in from another system**, choose the exported file and set **"as of"** to the
-   export time.
-3. Sort out **Needs attention** (missing prices, missing medicine expiries, unlinked stock, or
-   unchosen categories). Enter your owner PIN and import.
-4. Next morning, before opening: spot-check 20 fast movers on the shelf and fix any differences
+   no batches, suppliers, and sales history (used to pick active products). At the same moment,
+   print or save the old system's **stock valuation report** (total stock value at cost). Stop
+   selling on the old system.
+2. In DawaTill (signed in as owner): open **Backups** and make a backup file. Then open
+   **Backups → Move in from another system** and choose the exported file.
+   - **Reading takes time.** A 100 MB database file takes about 40 seconds on a fast computer; a
+     300 MB one can take several minutes on an older PC. Leave the screen open and do not close
+     DawaTill while it reads.
+3. **Check "Export date and time"** (the stock is counted "as of" this time). The screen fills it
+   from the file. A phpMyAdmin export often carries the clock of a server set to another time
+   zone, so the time shown can be a few hours off (often **2 hours earlier** than the real time).
+   Make it the real time you exported, in Kampala time.
+4. Sort out **Needs attention** (missing prices, missing medicine expiries, unlinked stock,
+   unchosen categories, and rows whose quantity could not be read: type the quantity from the
+   shelf, or leave the row out).
+5. **Before you press Import, check the numbers** on the summary:
+   - **Value at cost** (the **Stock** line) should be close to the old system's stock valuation
+     report from step 1. A big difference: stop and call the vendor before importing.
+   - The stock rows in the old export should add up to: **batches** to bring + **negative stock
+     rows** left out + rows with **zero stock** + rows **left out because the quantity could not
+     be read**. The zero-stock rows are not on this screen: count them in the export (in Excel,
+     filter the quantity column for 0), or ask your computer helper.
+6. Enter your owner PIN and import. Save the **report** it offers (it lists what came in, what was
+   left out and the zero-stock rows).
+7. Next morning, before opening: spot-check 20 fast movers on the shelf and fix any differences
    with a stock adjustment.
-5. Keep the old system's export file somewhere safe and private (it contains customer and staff
+8. Keep the old system's export file somewhere safe and private (it contains customer and staff
    data). Do not email it around.
