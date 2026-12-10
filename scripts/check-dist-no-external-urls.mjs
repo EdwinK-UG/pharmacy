@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { RULES, findNames } from './check-names.mjs';
 
 /**
  * `pnpm check:dist`: the built web app must not reach any host that was not reviewed (offline-first,
@@ -201,6 +202,26 @@ export function needsProductionScan(info) {
   return buildInfoProblem(info) !== null || info.testMode !== true;
 }
 
+/**
+ * Neutral brand naming (scripts/check-names.mjs): the built app must not name a client pharmacy.
+ * The one exception is a build that carries a client's OWN app name on purpose, from the build
+ * settings (DAWA_APP_NAME / DAWA_SHORT_NAME / DAWA_UPDATE_CHANNEL, docs/pilot/BRAND_OVERRIDE.md):
+ * hits of the same kind as those values are allowed in that build, nothing else is.
+ * `files` is [{ file, text }]; returns [{ file, line, what }].
+ */
+export function clientNameLeaks(files, env = process.env, rules = RULES) {
+  const own = ['DAWA_APP_NAME', 'DAWA_SHORT_NAME', 'DAWA_UPDATE_CHANNEL']
+    .map((k) => env[k]?.trim() ?? '')
+    .filter(Boolean)
+    .join('\n');
+  const allowed = new Set(findNames(own, rules).map((h) => h.what));
+  const leaks = [];
+  for (const { file, text } of files) {
+    for (const h of findNames(text, rules)) if (!allowed.has(h.what)) leaks.push({ file, ...h });
+  }
+  return leaks;
+}
+
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
@@ -279,6 +300,18 @@ function main() {
       `[check-dist] deployment OK: environment ${String(info?.env)}, ${String(listFiles(distDir).length)} files.`,
     );
   }
+  const names = clientNameLeaks(
+    files.map((file) => ({ file, text: readFileSync(file, 'utf8') })),
+    process.env,
+  );
+  if (names.length > 0) {
+    console.error('ERROR: apps/web/dist names a client pharmacy (neutral brand naming):');
+    for (const n of names) console.error(`  - ${n.file}:${String(n.line)}: ${n.what}`);
+    console.error(
+      '\nThe built app may carry a client name only from the build settings (docs/pilot/BRAND_OVERRIDE.md).',
+    );
+    process.exit(1);
+  }
   if (violations.length > 0) {
     console.error('ERROR: apps/web/dist reaches a host that is not on the reviewed allowlist:');
     for (const v of violations) console.error(`  - ${v.file}: ${v.url}\n      ${v.reason}`);
@@ -288,7 +321,7 @@ function main() {
     process.exit(1);
   }
   console.log(
-    `[check-dist-no-external-urls] OK: scanned ${String(files.length)} text assets in apps/web/dist, every URL host is on the allowlist.`,
+    `[check-dist-no-external-urls] OK: scanned ${String(files.length)} text assets in apps/web/dist, every URL host is on the allowlist, no client name.`,
   );
 }
 

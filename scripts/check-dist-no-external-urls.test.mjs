@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ALLOWED_HOSTS, findViolations } from './check-dist-no-external-urls.mjs';
+import { ALLOWED_HOSTS, clientNameLeaks, findViolations } from './check-dist-no-external-urls.mjs';
+import { makeRules, phraseHash } from './check-names.mjs';
 
 test('allowed namespace, documentation and runtime hosts pass', () => {
   const ok = [
@@ -88,6 +89,49 @@ test('missing Pages files, an oversize file or no build info are all problems', 
     checkDeployment({ files: FILES, info: null }).join('\n'),
     /dawa-build\.json is missing/,
   );
+});
+
+// Neutral brand naming: a made-up client, passed in by the test.
+const clientRules = makeRules(
+  [
+    { ...phraseHash('Zorblax'), what: 'the client brand word' },
+    { ...phraseHash('Zorblax Family Chemists'), what: 'the client trading name' },
+    { ...phraseHash('Plot 9 Zorb Lane'), what: 'the client street address' },
+  ],
+  [],
+);
+
+test('a built app that names a client pharmacy fails', () => {
+  const files = [
+    {
+      file: 'assets/index.js',
+      text: 'const t="DawaTill";\nconst n="Zorblax Family Chemists POS";',
+    },
+    { file: 'index.html', text: '<title>DawaTill Pilot</title>' },
+  ];
+  assert.deepEqual(
+    clientNameLeaks(files, {}, clientRules).map((l) => [l.file, l.line, l.what]),
+    [
+      ['assets/index.js', 2, 'the client brand word'],
+      ['assets/index.js', 2, 'the client trading name'],
+    ],
+  );
+});
+
+test("a release build may carry the client's OWN app name from the build settings, nothing more", () => {
+  const env = { DAWA_APP_NAME: 'Zorblax Family Chemists POS', DAWA_UPDATE_CHANNEL: 'zorblax' };
+  const own = [{ file: 'assets/index.js', text: 'document.title="Zorblax Family Chemists POS"' }];
+  assert.deepEqual(clientNameLeaks(own, env, clientRules), []);
+  // The address is not part of the app name: still a leak.
+  const more = [
+    { file: 'assets/index.js', text: 'Zorblax Family Chemists POS, Plot 9, Zorb Lane' },
+  ];
+  assert.deepEqual(
+    clientNameLeaks(more, env, clientRules).map((l) => l.what),
+    ['the client street address'],
+  );
+  // Without the settings (a pull request or public build) the same text fails.
+  assert.equal(clientNameLeaks(own, {}, clientRules).length, 2);
 });
 
 // R5-S14: a socket or a protocol-relative address reaches a host just as https:// does.

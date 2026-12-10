@@ -50,6 +50,11 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      # Neutral brand naming: no client pharmacy's name or details in any tracked file. The guard
+      # holds only hashes (scripts/check-names.mjs); check:dist runs it on the built app too.
+      - name: No client pharmacy names in the repository
+        run: node scripts/check-names.mjs
+
       - name: Build
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
