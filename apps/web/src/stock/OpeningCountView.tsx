@@ -51,6 +51,7 @@ import { Icon } from '../ui/Icon.js';
 import { OverflowMenu } from '../ui/Popover.js';
 import { useToast } from '../ui/toast-context.js';
 import { CountLineFields } from './CountLineFields.js';
+import { focusQtyUnlessInForm, openCountForm } from './count-form-open.js';
 import { PhoneCountLauncher } from './PhoneCountLauncher.js';
 import {
   doubleCountWarning,
@@ -153,6 +154,9 @@ export function OpeningCountView({
   const [state, setState] = useState<ProductCountState | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const qtyRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  /** Bumped each time an item's form opens: a late answer for an earlier form is dropped. */
+  const openSeq = useRef(0);
   /** Batch / expiry read from the last GS1 scan, waiting for the product to be opened. */
   const packRef = useRef<PackFields | null>(null);
   /** A camera scan arrives as the product code only: keep its batch / expiry by that code. */
@@ -341,32 +345,48 @@ export function OpeningCountView({
   const product = form ? productsById.get(form.productId) : undefined;
 
   const startForProduct = useCallback(
-    async (productId: string) => {
-      // The newest catalogue, not this render's copy: a product just created is only in the newer one.
-      const p = catalogue.snapshot().productsById.get(productId);
-      if (!p) return;
-      const top = [...p.units].sort((a, b) => b.baseQty - a.baseQty)[0];
-      const pack = packRef.current;
-      packRef.current = null;
-      setForm({
-        productId,
-        unitLevel: top?.level ?? p.units[0]?.level ?? '',
-        qty: '',
-        expiry: pack?.expiryField ?? '',
-        noExpiry: false,
-        batch: pack?.batchNo ?? '',
-        cost: '',
-        ...(pack?.expiryField ? { expiryFromPack: true } : {}),
-        ...(pack?.batchNo ? { batchFromPack: true } : {}),
+    async (productId: string, edit?: { entryId: string; form: FormState }) => {
+      let mine = -1;
+      await openCountForm<ProductCountState>({
+        show: () => {
+          // The newest catalogue, not this render's copy: a product just created is only in the newer one.
+          const p = catalogue.snapshot().productsById.get(productId);
+          if (!p) return false;
+          mine = ++openSeq.current;
+          const pack = packRef.current;
+          packRef.current = null;
+          if (edit) {
+            setForm(edit.form);
+          } else {
+            const top = [...p.units].sort((a, b) => b.baseQty - a.baseQty)[0];
+            setForm({
+              productId,
+              unitLevel: top?.level ?? p.units[0]?.level ?? '',
+              qty: '',
+              expiry: pack?.expiryField ?? '',
+              noExpiry: false,
+              batch: pack?.batchNo ?? '',
+              cost: '',
+              ...(pack?.expiryField ? { expiryFromPack: true } : {}),
+              ...(pack?.batchNo ? { batchFromPack: true } : {}),
+            });
+          }
+          setEditingId(edit?.entryId ?? null);
+          setCountedAt(new Date().toISOString());
+          setQuery('');
+          setSuggestions([]);
+          setError(null);
+          return true;
+        },
+        // The cursor goes to Quantity as soon as the fields show, never when the database answers:
+        // by then the person may be typing the expiry (count-form-open.ts).
+        defer: (fn) => window.setTimeout(fn, 0),
+        focusQty: () =>
+          focusQtyUnlessInForm(qtyRef.current, formRef.current, document.activeElement),
+        load: async () => productCountState((await getAppLedger()).db, productId),
+        apply: setState,
+        isCurrent: () => openSeq.current === mine,
       });
-      setEditingId(null);
-      setCountedAt(new Date().toISOString());
-      setQuery('');
-      setSuggestions([]);
-      setError(null);
-      const { db } = await getAppLedger();
-      setState(await productCountState(db, productId));
-      window.setTimeout(() => qtyRef.current?.focus(), 0);
     },
     [catalogue],
   );
@@ -564,25 +584,26 @@ export function OpeningCountView({
     }
   }
 
+  /** Opens the line's own values straight away (not after a database read: see count-form-open.ts). */
   async function editLine(entry: OpeningEntryRow) {
-    await startForProduct(entry.productId);
-    setEditingId(entry.id);
-    setCountedAt(new Date().toISOString());
-    setForm({
-      productId: entry.productId,
-      unitLevel: entry.unitLevel,
-      qty: String(entry.unitQty),
-      expiry: hasExpiry(entry.expiryDate) ? expiryLabel(entry.expiryDate) : '',
-      noExpiry: !hasExpiry(entry.expiryDate),
-      batch: entry.batchAuto ? '' : entry.batchNo,
-      cost:
-        entry.costPerBaseUnitUgx > 0
-          ? String(
-              entry.costPerBaseUnitUgx *
-                (productsById.get(entry.productId)?.units.find((u) => u.level === entry.unitLevel)
-                  ?.baseQty ?? 1),
-            )
-          : '',
+    await startForProduct(entry.productId, {
+      entryId: entry.id,
+      form: {
+        productId: entry.productId,
+        unitLevel: entry.unitLevel,
+        qty: String(entry.unitQty),
+        expiry: hasExpiry(entry.expiryDate) ? expiryLabel(entry.expiryDate) : '',
+        noExpiry: !hasExpiry(entry.expiryDate),
+        batch: entry.batchAuto ? '' : entry.batchNo,
+        cost:
+          entry.costPerBaseUnitUgx > 0
+            ? String(
+                entry.costPerBaseUnitUgx *
+                  (productsById.get(entry.productId)?.units.find((u) => u.level === entry.unitLevel)
+                    ?.baseQty ?? 1),
+              )
+            : '',
+      },
     });
   }
 
@@ -881,6 +902,7 @@ export function OpeningCountView({
 
             {form && product && (
               <form
+                ref={formRef}
                 data-testid="oc-form"
                 className="space-y-3"
                 onSubmit={(e) => {
@@ -922,7 +944,7 @@ export function OpeningCountView({
                 )}
                 <CountLineFields
                   values={form}
-                  onChange={(patch) => setForm({ ...form, ...patch })}
+                  onChange={(patch) => setForm((f) => (f ? { ...f, ...patch } : f))}
                   units={product.units}
                   unitName={unit?.name}
                   nonMedicine={nonMedicine}
