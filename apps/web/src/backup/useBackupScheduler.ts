@@ -1,8 +1,21 @@
 import { useEffect, useRef } from 'react';
-import { isDriveConnected, readBackupSettings, runDriveBackup } from './actions.js';
-import { hasBackupKeys } from './actions.js';
+import type { DriveCycleResult } from '@dawa/backup';
+import { hasBackupKeys, isDriveConnected, readBackupSettings, runDriveBackup } from './actions.js';
 
 const CHECK_MS = 60_000;
+
+/**
+ * One scheduled Drive check. While the computer knows it is offline it does nothing at all (the
+ * database is not read); the `online` event runs a check as soon as the connection is back. Online,
+ * the pass itself probes Google cheaply before any heavy work, and backs off a failing snapshot.
+ */
+export async function scheduledDriveBackup(): Promise<DriveCycleResult | null> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+  if (!hasBackupKeys() || !isDriveConnected()) return null;
+  const settings = await readBackupSettings();
+  if (!settings.drive.enabled) return null;
+  return runDriveBackup(settings.drive);
+}
 
 /**
  * Automatic backups (PLAN §3.4 `gdrive`): while the app is open and Drive backup is on, every
@@ -21,12 +34,9 @@ export function useBackupScheduler(enabled: boolean, onDone: () => void): void {
     let stopped = false;
     const tick = async () => {
       if (busy.current || stopped) return;
-      if (!hasBackupKeys() || !isDriveConnected()) return;
       busy.current = true;
       try {
-        const settings = await readBackupSettings();
-        if (!settings.drive.enabled) return;
-        const res = await runDriveBackup(settings.drive);
+        const res = await scheduledDriveBackup();
         if (res && (res.snapshot || res.segments > 0)) onDoneRef.current();
       } catch {
         // Offline or signed out of Google: the status line shows it; the next tick retries.
