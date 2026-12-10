@@ -94,6 +94,7 @@ import { generateUlid } from './ulid.js';
 import { baseQty } from './units.js';
 import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
 import {
+  guardRefundHasNoStockLines,
   guardRetailSale,
   guardShiftClosed,
   guardShiftOpened,
@@ -603,6 +604,7 @@ export class CommandBus {
           );
         }
         await guardSaleReversal(trx, refundPayload, this.deviceId);
+        await guardRefundHasNoStockLines(trx, refundPayload);
       } else if (cmd.type === 'grn.posted') {
         const grnPayload = validatedPayload as LedgerOpPayloadMap['grn.posted'];
         const asOfDate = ctx.asOfDateIso ?? toKampalaIsoDate(ctx.nowMs ?? Date.now());
