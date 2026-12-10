@@ -19,7 +19,8 @@ name: Publish public installer
 #
 # IN-APP UPDATES (UPD1). The same run also builds every brand pack in brand/ (the generic "default"
 # one and each client brand, for example pilot2) and publishes a signed UPDATE for each to its own
-# feed, https://downloads.dawatill.app/updates/<brand>/latest.json, which the installed app checks
+# feed, https://downloads.dawatill.app/updates/<channel>/latest.json (the brand name, or the pilot's own
+# channel from the PILOT_UPDATE_CHANNEL secret, docs/pilot/BRAND_OVERRIDE.md), which the installed app checks
 # from More, Licence, Updates. Each brand only ever receives its own build. The update files are
 # signed in the Linux upload job with the PRIVATE update key (the environment secrets
 # TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD), which the Windows build never
@@ -95,6 +96,15 @@ jobs:
       # "default" is the public installer; every other brand is a client build whose only job is
       # to be published as an in-app update for that client.
       DAWA_BRAND: ${{ matrix.brand }}
+      # Every run but a pull request dry run builds what is published.
+      DAWA_RELEASE_BUILD: ${{ github.event_name != 'pull_request' && '1' || '' }}
+      # The pilot brand's REAL app name and update channel (the feed its installed tills poll), kept
+      # outside this public repository (docs/pilot/BRAND_OVERRIDE.md). Secrets so the logs mask them.
+      # A release build of the pilot brand without them FAILS: it is never published to the neutral
+      # channel (scripts/brand-identity.mjs). `prepare` records the channel in update-meta.json.
+      DAWA_UPDATE_CHANNEL: ${{ matrix.brand == 'pilot' && github.event_name != 'pull_request' && secrets.PILOT_UPDATE_CHANNEL || '' }}
+      DAWA_APP_NAME: ${{ matrix.brand == 'pilot' && github.event_name != 'pull_request' && secrets.PILOT_APP_NAME || '' }}
+      DAWA_SHORT_NAME: ${{ matrix.brand == 'pilot' && github.event_name != 'pull_request' && secrets.PILOT_SHORT_NAME || '' }}
     defaults:
       run:
         shell: bash
@@ -290,7 +300,8 @@ jobs:
             echo
             echo "Branch: \`$GITHUB_REF_NAME\`. Update files:"
             echo '```json'
-            cat "update-out/$DAWA_BRAND/update-meta.json"
+            # A private channel and file name stay out of the summary.
+            node -e "const m=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); if (m.channel !== m.brand) { m.channel = '(private)'; m.file = '(private)'; } console.log(JSON.stringify(m, null, 2))" "update-out/$DAWA_BRAND/update-meta.json"
             echo '```'
             if [ "$GITHUB_REF" != "refs/heads/${{ github.event.repository.default_branch }}" ]; then
               echo

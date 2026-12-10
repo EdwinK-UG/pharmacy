@@ -56,7 +56,7 @@ jobs:
       matrix:
         # A pull request builds the default installer only; the pilot brand pack is built on push to
         # dev/phase-1, on manual runs and on a pull request labelled run-windows.
-        brand: ${{ fromJSON(inputs.brand != '' && format('["{0}"]', inputs.brand) || ((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-windows')) && '["default","titanium"]' || '["default"]')) }}
+        brand: ${{ fromJSON(inputs.brand != '' && format('["{0}"]', inputs.brand) || ((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-windows')) && '["default","pilot"]' || '["default"]')) }}
     defaults:
       run:
         shell: bash
@@ -64,6 +64,15 @@ jobs:
       DAWA_BRAND: ${{ matrix.brand }}
       # Not a secret: the timestamp server used only while signing (build time).
       DAWA_WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
+      # Push and manual runs build installers that ship; a pull request check does not.
+      DAWA_RELEASE_BUILD: ${{ github.event_name != 'pull_request' && '1' || '' }}
+      # The pilot brand's REAL app name and update channel, kept outside this public repository
+      # (docs/pilot/BRAND_OVERRIDE.md). Not credentials: secrets so that the logs mask them. Only for
+      # the pilot brand and only on release builds; a pilot release build without them FAILS
+      # (scripts/brand-identity.mjs), it never falls back to the neutral channel.
+      DAWA_UPDATE_CHANNEL: ${{ matrix.brand == 'pilot' && github.event_name != 'pull_request' && secrets.PILOT_UPDATE_CHANNEL || '' }}
+      DAWA_APP_NAME: ${{ matrix.brand == 'pilot' && github.event_name != 'pull_request' && secrets.PILOT_APP_NAME || '' }}
+      DAWA_SHORT_NAME: ${{ matrix.brand == 'pilot' && github.event_name != 'pull_request' && secrets.PILOT_SHORT_NAME || '' }}
       # The signing certificate secrets are deliberately NOT set here (job-wide): every step, including
       # `pnpm install` lifecycle scripts and cargo build scripts, could read them. They are given to
       # the single step that imports the certificate, and to nothing else. The workflow token is
@@ -220,9 +229,10 @@ jobs:
             Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' }
           if ($bad) { Write-Error "Unsigned or invalid signature: $($bad.Name)"; exit 1 }
 
-      - name: Check the installer carries the brand pack's name
+      - name: Check the installer carries the brand's app name
         run: |
-          name="$(node -e "console.log(JSON.parse(require('fs').readFileSync('brand/' + process.env.DAWA_BRAND + '.json','utf8')).appName)")"
+          # The pack's app name, or the pilot's own (the override) on a release build.
+          name="$(node scripts/brand-identity.mjs app-name)"
           ls apps/desktop/src-tauri/target/release/bundle/nsis/
           if ! ls apps/desktop/src-tauri/target/release/bundle/nsis/ | grep -qF "$name"; then
             echo "Installer file name does not contain the brand's app name: $name" >&2

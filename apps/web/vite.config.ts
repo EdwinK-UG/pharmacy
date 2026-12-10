@@ -6,12 +6,19 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import { applyIdentity, resolveBrandIdentity } from '../../scripts/brand-identity.mjs';
 import { isPagesBuild, resolveBuildEnv } from '../../scripts/build-env.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const brandName = process.env['DAWA_BRAND']?.trim() || 'default';
 const brandPath = resolve(__dirname, '../../brand', `${brandName}.json`);
-const brand = parseBrandPack(JSON.parse(readFileSync(brandPath, 'utf8')) as unknown);
+const brandPack = parseBrandPack(JSON.parse(readFileSync(brandPath, 'utf8')) as unknown);
+// A brand whose real app name is kept outside the repository gets it from the build settings, the
+// same way the desktop installer does (scripts/brand-identity.mjs, docs/pilot/BRAND_OVERRIDE.md).
+const brand = applyIdentity(
+  brandPack,
+  resolveBrandIdentity({ brandName, pack: brandPack, env: process.env }),
+);
 /**
  * Which environment is this build for (ADR-016)? Production unless the build runs on Cloudflare
  * Pages from another branch, or `DAWA_ENV` says otherwise. A TEST build (staging, preview) trusts

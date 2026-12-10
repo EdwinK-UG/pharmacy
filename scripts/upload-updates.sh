@@ -79,7 +79,14 @@ for dir in "${dirs[@]}"; do
   brand="$(node -e "console.log(JSON.parse(require('fs').readFileSync('$meta','utf8')).brand)")"
   version="$(node -e "console.log(JSON.parse(require('fs').readFileSync('$meta','utf8')).version)")"
   file="$(node -e "console.log(JSON.parse(require('fs').readFileSync('$meta','utf8')).file)")"
-  feed_url="$BASE_URL/updates/$brand/latest.json"
+  # The feed the app was compiled with: the brand name, or a channel kept outside the repository
+  # (docs/pilot/BRAND_OVERRIDE.md), which is masked in this public log.
+  channel="$(node -e "const m=JSON.parse(require('fs').readFileSync('$meta','utf8')); console.log(m.channel || m.brand)")"
+  if [ "$channel" != "$brand" ]; then
+    echo "::add-mask::$channel"
+    echo "::add-mask::$file"
+  fi
+  feed_url="$BASE_URL/updates/$channel/latest.json"
 
   # Only a definite 404 means "nothing published yet"; any other failure stops the run rather than guess.
   code="$(curl -sS --max-time 20 -o "published-$brand.json" -w '%{http_code}' "$feed_url" || true)"
@@ -108,8 +115,12 @@ for dir in "${dirs[@]}"; do
   node scripts/publish-updates.mjs feed --meta "$meta" --sig "$dir/$file.sig" --base-url "$BASE_URL" --out "$dir/latest.json"
 
   # The installer first, the feed LAST, so the feed never points at a file that is not there yet.
-  put "updates/$brand/$version/$file" "$dir/$file" application/octet-stream "no-cache"
-  put "updates/$brand/latest.json" "$dir/latest.json" application/json "no-cache"
+  put "updates/$channel/$version/$file" "$dir/$file" application/octet-stream "no-cache"
+  put "updates/$channel/latest.json" "$dir/latest.json" application/json "no-cache"
   echo "Published the $brand $version update."
-  summary "- **$brand $version**: published to $feed_url"
+  if [ "$channel" = "$brand" ]; then
+    summary "- **$brand $version**: published to $feed_url"
+  else
+    summary "- **$brand $version**: published to its own (private) channel"
+  fi
 done

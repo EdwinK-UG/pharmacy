@@ -13,5 +13,9 @@ receipts. `parseBrandPack` rejects a pack that contains a `tenant` block.
 - `appName` and `shortName` are "locked": their hash goes into the licence (`brandPackHash`).
   Colours, logo and footer text can be changed by the client without a new licence.
 
+The pilot's pack (`pilot.json`) is neutral: its real app name and update channel come from
+GitHub Actions secrets at build time (docs/pilot/BRAND_OVERRIDE.md), so this public repository
+names no client.
+
 Build a branded Windows installer from a pack with the **Branded installer** workflow
 (`.github/workflows/branded-installer.yml`), or locally with `DAWA_BRAND=<name>`.
