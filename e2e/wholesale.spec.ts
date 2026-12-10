@@ -1,5 +1,13 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-import { DISPENSER, openApp, OWNER, seedUsers, signInOwner, switchTo } from './auth-helpers.js';
+import {
+  DISPENSER,
+  openApp,
+  openShiftOnPos,
+  OWNER,
+  seedUsers,
+  signInOwner,
+  switchTo,
+} from './auth-helpers.js';
 
 async function guardExternalRequests(page: Page): Promise<string[]> {
   const external: string[] = [];
@@ -19,25 +27,28 @@ async function guardExternalRequests(page: Page): Promise<string[]> {
   return external;
 }
 
-async function boot(page: Page, withWholesaleSeed = false): Promise<void> {
+async function boot(page: Page, withWholesaleSeed = false, openShift = false): Promise<void> {
   await openApp(page);
   // The retail POS is the home screen (pilot profile wholesale_and_retail).
   await expect(page.getByTestId('pos-search-input')).toBeVisible();
-  await page.evaluate(async (wholesale) => {
-    if ('serviceWorker' in navigator) {
-      await navigator.serviceWorker.ready;
-    }
-    const win = window as unknown as {
-      __DAWA_TEST_SEED_POS__?: (opts?: { openShift?: boolean }) => Promise<void>;
-      __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
-    };
-    if (!win.__DAWA_TEST_SEED_POS__ || !win.__DAWA_TEST_SEED_WHOLESALE__) {
-      throw new Error('test seed hooks not available');
-    }
-    // No open shift: the wholesale tests check what cash does without one.
-    await win.__DAWA_TEST_SEED_POS__({ openShift: false });
-    if (wholesale) await win.__DAWA_TEST_SEED_WHOLESALE__();
-  }, withWholesaleSeed);
+  await page.evaluate(
+    async ({ wholesale, shift }) => {
+      if ('serviceWorker' in navigator) {
+        await navigator.serviceWorker.ready;
+      }
+      const win = window as unknown as {
+        __DAWA_TEST_SEED_POS__?: (opts?: { openShift?: boolean }) => Promise<void>;
+        __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
+      };
+      if (!win.__DAWA_TEST_SEED_POS__ || !win.__DAWA_TEST_SEED_WHOLESALE__) {
+        throw new Error('test seed hooks not available');
+      }
+      // By default no open shift: the wholesale tests check what cash does without one.
+      await win.__DAWA_TEST_SEED_POS__({ openShift: shift });
+      if (wholesale) await win.__DAWA_TEST_SEED_WHOLESALE__();
+    },
+    { wholesale: withWholesaleSeed, shift: openShift },
+  );
 }
 
 async function openWholesale(page: Page): Promise<void> {
@@ -230,7 +241,8 @@ test('M07 wholesale desk: price list breaks, batch+expiry invoice, credit limit 
 test('M07 wholesale desk: compliance checks are opt-in, short-dated guard needs a reason', async ({
   page,
 }) => {
-  await boot(page, true);
+  // These invoices are paid in cash at the desk: cash goes into this computer's open shift.
+  await boot(page, true, true);
   await openWholesale(page);
   await addCustomer(page, 'Plain Clinic');
 
@@ -284,4 +296,67 @@ test('M07 wholesale desk: compliance checks are opt-in, short-dated guard needs 
   await page.getByTestId('ws-issue-btn').click();
   await expect(page.getByTestId('ws-doc-batch').first()).toHaveText('AMF-LONG');
   await expect(page.getByTestId('ws-doc-batch').nth(1)).toHaveText('AMF-SHORT');
+});
+
+test('wholesale desk: a lower price needs a manager PIN, cash needs a shift on this computer, numbers are whole (R4)', async ({
+  page,
+}) => {
+  await boot(page);
+  await openWholesale(page);
+  // R4-N2 on the customer form: a credit limit of "2.5" is refused, never saved as 2.
+  await page.getByTestId('ws-tab-customers').click();
+  await page.getByTestId('ws-cust-name').fill('Decimal Clinic');
+  await page.getByTestId('ws-cust-credit-limit').fill('2.5');
+  await page.getByTestId('ws-cust-save').click();
+  await expect(page.getByTestId('ws-cust-error')).toContainText('whole UGX amount');
+  await expect(page.getByTestId('ws-cust-saved')).toHaveCount(0);
+
+  await seedUsers(page);
+  // A dispenser may issue invoices but only ASK for a discount.
+  await switchTo(page, DISPENSER.name, DISPENSER.pin);
+  await addToOrder(page, '2*pcm');
+  await expect(page.getByTestId('ws-total')).toHaveText('UGX 5,000');
+  await expect(page.getByTestId('ws-price-pin-note')).toHaveCount(0);
+
+  // R4-N2: "2.5" is not quietly read as 2: the box says so and the invoice waits.
+  const qty = page.getByTestId('ws-qty-input');
+  await qty.fill('2.5');
+  await expect(qty).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByTestId('ws-blockers')).toContainText('whole numbers');
+  await expect(page.getByTestId('ws-issue-btn')).toBeDisabled();
+  await qty.fill('2');
+  await expect(qty).toHaveAttribute('aria-invalid', 'false');
+  await expect(page.getByTestId('ws-issue-btn')).toBeEnabled();
+
+  // R4-M1: typing a lower unit price is a discount, so a manager PIN will be asked.
+  await page.getByTestId('ws-price-input').fill('1500');
+  await expect(page.getByTestId('ws-total')).toHaveText('UGX 3,000');
+  await expect(page.getByTestId('ws-price-pin-note')).toBeVisible();
+
+  // R4-M3: cash goes into a drawer; no shift is open on this computer, so it is refused.
+  await page.getByTestId('ws-issue-btn').click();
+  await expect(page.getByTestId('ws-error')).toContainText('open shift on this computer');
+  await expect(page.getByTestId('approval-dialog')).toHaveCount(0);
+
+  // Mobile money needs no drawer: the PIN is asked, and the owner approves the lower price.
+  await page.getByTestId('ws-pay-method').selectOption('momo_mtn');
+  await page.getByTestId('ws-issue-btn').click();
+  await expect(page.getByTestId('approval-dialog')).toContainText('lower than the usual price');
+  await page.getByTestId('approval-approver').selectOption({ label: 'Olivia Owner (Owner)' });
+  await page.getByTestId('approval-pin').fill(OWNER.pin);
+  await page.getByTestId('approval-submit').click();
+  await expect(page.getByTestId('ws-document')).toBeVisible();
+  await expect(page.getByTestId('ws-doc-total')).toHaveText('UGX 3,000');
+  await page.getByTestId('ws-doc-close').click();
+
+  // With a shift open on this computer's till, cash at the usual price needs nothing more.
+  await page.keyboard.press('Alt+r');
+  await expect(page.getByTestId('pos-search-input')).toBeVisible();
+  await openShiftOnPos(page);
+  await openWholesale(page);
+  await addToOrder(page, '1*pcm');
+  await page.getByTestId('ws-pay-method').selectOption('cash');
+  await page.getByTestId('ws-issue-btn').click();
+  await expect(page.getByTestId('ws-document')).toBeVisible();
+  await expect(page.getByTestId('ws-doc-total')).toHaveText('UGX 2,500');
 });
