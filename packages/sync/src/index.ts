@@ -72,6 +72,12 @@ export interface OpRelay {
    */
   readonly relayId: string;
   /**
+   * Ops per page to ask for while catching up (a join, or the page before said `more`), when the
+   * relay says where each batch ends (`parts`) so a big page is applied in small steps (R2-P3).
+   * Left out: always the engine's `pageSize`.
+   */
+  readonly catchUpPageSize?: number;
+  /**
    * Appends this device's ops (consecutive seqs of its own chain). `acceptedSeq` is the highest
    * seq of this device the relay now holds; it may take fewer than sent (a size cap). Branch on
    * `conflict` only: `fork` when the relay holds a different op at a position sent, `gap` when it
@@ -103,6 +109,12 @@ export interface RelayPullResult {
   historyIssue?: SyncBlock;
   /** Earliest position to keep while proceeding past an incomplete history in this round. */
   checkpoint?: string;
+  /**
+   * Where each of the page's batches ends, in order: once its `ops` (the next ones in `ops`) are
+   * applied, the position may move to its `cursor` (R2-P3). Lets a big page be applied a batch or
+   * so at a time. A relay that leaves it out is applied whole.
+   */
+  parts?: Array<{ cursor: string; ops: number }>;
 }
 
 export {

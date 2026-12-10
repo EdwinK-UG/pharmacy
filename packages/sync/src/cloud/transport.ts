@@ -364,6 +364,12 @@ const utf8 = new TextEncoder();
 
 /** Plaintext budget per batch, leaving room for JSON, signature, header and tag under 1 MB. */
 const BATCH_PLAINTEXT_BUDGET = SYNC_LIMITS.maxBatchBytes - 64 * 1024;
+/**
+ * Ops per pull page while a device catches up (R2-P3): about 10 batches a request instead of one.
+ * The engine still applies them about a batch at a time (`RelayPullResult.parts`).
+ */
+export const CATCH_UP_PAGE_OPS = 5_000;
+
 /** How long a till trusts its last look at which envelope version the tills read (R2-P2). */
 export const COMPRESSION_CHECK_MS = 10 * 60_000;
 
@@ -457,6 +463,8 @@ export interface PullPage {
   atomic?: true;
   historyIssue?: SyncBlock;
   checkpoint?: string;
+  /** Where each batch of `ops` ends (see `RelayPullResult.parts`). */
+  parts: Array<{ cursor: string; ops: number }>;
 }
 
 interface OpenedPulled {
@@ -1379,6 +1387,7 @@ export class CloudSyncTransport implements SyncTransport {
     const page = await this.verifiedBatches(cursor, options, options.deferredHistory !== undefined);
     return {
       ops: page.batches.flatMap((b) => b.ops),
+      parts: page.batches.map((b) => ({ cursor: b.cursor, ops: b.ops.length })),
       cursor: page.next,
       more: page.more,
       head: page.head,
@@ -3085,6 +3094,8 @@ export interface CloudOpRelay {
   readonly kind: 'cloud';
   /** Key the engine's sync state by this (see `CloudSyncTransport.relayId`). */
   readonly relayId: string;
+  /** See `OpRelay.catchUpPageSize`. */
+  readonly catchUpPageSize: number;
   /** See `RelayPushResult`: branch on `conflict`. */
   push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<RelayPushResult>;
   /**
@@ -3109,6 +3120,7 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
     get relayId() {
       return transport.relayId;
     },
+    catchUpPageSize: CATCH_UP_PAGE_OPS,
     subscribe: (onNew) => transport.subscribe(onNew, { after: () => pulledTo }),
     push: (deviceId, ops) => {
       if (deviceId !== transport.deviceId) {
@@ -3138,6 +3150,7 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
         ops: page.ops,
         cursor: page.cursor,
         more: page.more,
+        parts: page.parts,
         ...(reset ? { reset: true as const } : {}),
         ...(page.atomic ? { atomic: true as const } : {}),
         ...(page.historyIssue ? { historyIssue: page.historyIssue } : {}),
