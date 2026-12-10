@@ -75,17 +75,18 @@ function rewriteExternalOcrUrlsPlugin(): Plugin {
 }
 
 /**
- * Cloudflare Pages refuses any file over 25 MiB. The default `onnxruntime-web` bundle includes the
- * WebGPU runtime, whose WASM is 29.5 MB; the app only ever uses the CPU `wasm` backend (see
- * `ocr-extractor.ts`), so a Pages build swaps in the package's own CPU-only build
- * (`onnxruntime-web/wasm`, 14.8 MB WASM, same kernels). Other builds (desktop, CI) are unchanged.
+ * The default `onnxruntime-web` bundle includes the WebGPU runtime, whose WASM is 29.5 MB; the app
+ * only ever uses the CPU `wasm` backend (`pack-ocr.ts`, `photo-reader.ts`), so every build swaps in
+ * the package's own CPU-only build (`onnxruntime-web/wasm`, 14.8 MB WASM, same kernels). That keeps
+ * each file under the Cloudflare Pages limit (25 MiB) and about 13 MB out of every desktop
+ * installer and update. `pnpm check:dist` fails if a WebGPU, JSPI or asyncify runtime is emitted.
  */
-function ortCpuOnlyForPagesPlugin(): Plugin {
+function ortCpuOnlyPlugin(): Plugin {
   return {
-    name: 'dawa-ort-cpu-only-for-pages',
+    name: 'dawa-ort-cpu-only',
     enforce: 'pre',
     async resolveId(source, importer, options) {
-      if (!pagesBuild || source !== 'onnxruntime-web') return null;
+      if (source !== 'onnxruntime-web') return null;
       return this.resolve('onnxruntime-web/wasm', importer, { ...options, skipSelf: true });
     },
   };
@@ -277,7 +278,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     spikeHarnessGatePlugin(),
-    ortCpuOnlyForPagesPlugin(),
+    ortCpuOnlyPlugin(),
     buildInfoPlugin(),
     testPagesPlugin(),
     countManifestPlugin(),

@@ -58,6 +58,21 @@ function rewriteExternalOcrUrlsPlugin() {
   };
 }
 
+/**
+ * The same CPU-only runtime the app's vite.config.ts aliases in: the app (and so the reader it runs)
+ * ships only `ort-wasm-simd-threaded.{wasm,mjs}`, so the harness must load exactly that.
+ */
+function ortCpuOnlyPlugin() {
+  return {
+    name: 'dawa-reader-eval-ort-cpu-only',
+    enforce: 'pre',
+    resolveId(source, importer, options) {
+      if (source !== 'onnxruntime-web') return null;
+      return this.resolve('onnxruntime-web/wasm', importer, { ...options, skipSelf: true });
+    },
+  };
+}
+
 export function assertOcrAssets() {
   const need = [
     'ocr-models/PP-OCRv6_tiny_det_onnx_infer.tar',
@@ -81,7 +96,7 @@ async function buildHarness(outDir) {
     logLevel: 'warn',
     configFile: false,
     publicDir: false,
-    plugins: [rewriteExternalOcrUrlsPlugin()],
+    plugins: [ortCpuOnlyPlugin(), rewriteExternalOcrUrlsPlugin()],
     build: {
       outDir,
       emptyOutDir: true,
