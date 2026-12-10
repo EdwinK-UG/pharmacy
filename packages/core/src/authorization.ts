@@ -23,7 +23,8 @@ import {
   type RolePermissionSet,
   type RolePermissionTable,
 } from './permissions.js';
-import type { AppSettings } from './settings.js';
+import { loadSettings, type AppSettings } from './settings.js';
+import { findWholesalePriceCuts } from './wholesale-guards.js';
 
 type Trx = Transaction<LedgerDatabase>;
 
@@ -214,6 +215,7 @@ export async function authorizeOp(
 
   requirements = await refinePriceRequirements(trx, type, payload, requirements);
   requirements = await refineReleaseRequirements(trx, type, payload, requirements);
+  requirements = await refineWholesalePriceRequirements(trx, type, payload, requirements);
 
   for (const req of requirements) {
     const decision = roleDecision(table, actor.role, req.permission);
@@ -325,6 +327,36 @@ async function refineReleaseRequirements(
     ...requirements,
     { permission: 'stock.release', reason: `Release a ${batch.status} batch back to sale` },
   ];
+}
+
+/**
+ * A unit price typed below what the wholesale desk would charge, or below the owner's minimum
+ * margin, is a discount by another name (review R4-M1): it needs `sale.discount`, exactly as a
+ * discount on the line does, so a sales rep or dispenser asks for a PIN. The prices are read from
+ * the ledger (`findWholesalePriceCuts`). Like everything here this runs for a new local invoice
+ * only: a synced op or a replay never comes through `authorizeOp`.
+ */
+async function refineWholesalePriceRequirements(
+  trx: Trx,
+  type: LedgerOpType,
+  payload: unknown,
+  requirements: PermissionRequirement[],
+): Promise<PermissionRequirement[]> {
+  if (type !== 'wholesale.invoice_issued') return requirements;
+  const settings = await loadSettings(trx);
+  const cuts = await findWholesalePriceCuts(
+    trx,
+    payload as LedgerOpPayloadMap['wholesale.invoice_issued'],
+    settings.wholesale.minMarginPercent,
+  );
+  const out = [...requirements];
+  if (cuts.some((c) => c.kind === 'below_list')) {
+    out.push({ permission: 'sale.discount', reason: 'Price lower than the usual price' });
+  }
+  if (cuts.some((c) => c.kind === 'below_margin')) {
+    out.push({ permission: 'sale.discount', reason: 'Price below the minimum margin' });
+  }
+  return out;
 }
 
 // ---- user-management guards --------------------------------------------------------------

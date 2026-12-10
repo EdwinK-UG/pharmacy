@@ -6,9 +6,17 @@ import {
   toKampalaIsoDate,
   type BatchStatus,
 } from './fefo.js';
+import { divRoundHalfUpUgx, ugx } from './money.js';
 import type { LedgerOpPayloadMap } from './ops.js';
-import { effectiveMinShelfLifeMonths, meetsMinShelfLife } from './pricing.js';
+import {
+  effectiveMinShelfLifeMonths,
+  isBelowMinimumMargin,
+  meetsMinShelfLife,
+  resolveUnitPrice,
+  type PriceBreak,
+} from './pricing.js';
 import { baseQty } from './units.js';
+import { requireOpenShift } from './sale-guards.js';
 import { loadSettings, type AppSettings } from './settings.js';
 import {
   ComplianceBlockError,
@@ -28,6 +36,142 @@ export interface WholesaleGuardContext {
   /** True when the actor, or the approver who entered their PIN, may override a credit limit. */
   creditOverrideApproved: boolean;
   asOfDateIso?: string;
+  /** This till. Cash taken on the invoice goes into a shift that is open on it (review R4-M3). */
+  deviceId?: string;
+}
+
+// ---- prices (review R4-M1) ------------------------------------------------------------------
+
+export interface WholesalePriceCut {
+  lineId: string;
+  /** `below_list`: under the lowest price the desk itself would charge; `below_margin`: under cost + X %. */
+  kind: 'below_list' | 'below_margin';
+}
+
+interface UnitRow {
+  level: string;
+  base_qty: number;
+  sell_price: number;
+}
+
+/** The lowest price `resolveUnitPrice` gives for `unit` at any quantity from `minQty` to `maxQty`. */
+function lowestBreakPrice(
+  breaks: readonly PriceBreak[],
+  unit: UnitRow,
+  minQty: number,
+  maxQty: number,
+): number {
+  // The resolved price only changes where a break starts: the ends and every break inside.
+  const qtys = [
+    minQty,
+    ...breaks
+      .filter((b) => b.unitLevel === unit.level && b.minQty > minQty && b.minQty <= maxQty)
+      .map((b) => b.minQty),
+  ];
+  return Math.min(
+    ...qtys.map((q) => resolveUnitPrice(breaks, unit.level, q, unit.sell_price).priceUgx as number),
+  );
+}
+
+/**
+ * A unit price typed below what the desk would charge is a discount by another name, and so is a
+ * price below the owner's minimum margin (review R4-M1). This finds the lines that are, from the
+ * ledger (never from the screen): the customer's price list, the units' own prices and each
+ * batch's cost.
+ *
+ * "What the desk would charge" is the lowest price `deriveWholesaleOrder` can produce for a line,
+ * so an invoice built on the screen without typing a price never needs approval:
+ *  - the quantity break for any quantity of that unit up to the product's total on the invoice
+ *    (a row's break uses the row quantity, and a row can be split over batches);
+ *  - for the single-unit level, a pack's price per unit, when the invoice holds at least a pack of
+ *    the product (the loose remainder of a pack split at a batch boundary is sold at that price).
+ * A price above the list is the seller's call and is never flagged.
+ */
+export async function findWholesalePriceCuts(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['wholesale.invoice_issued'],
+  minMarginPercent: number,
+): Promise<WholesalePriceCut[]> {
+  const productIds = [...new Set(payload.lines.map((l) => l.productId))];
+  if (productIds.length === 0) return [];
+  const customer = payload.customerId
+    ? await trx
+        .selectFrom('customers')
+        .select('price_list_id')
+        .where('id', '=', payload.customerId)
+        .executeTakeFirst()
+    : undefined;
+  const priceListId = customer?.price_list_id ?? null;
+  const unitRows = await trx
+    .selectFrom('product_units')
+    .select(['product_id', 'level', 'base_qty', 'sell_price'])
+    .where('product_id', 'in', productIds)
+    .execute();
+  const breakRows = priceListId
+    ? await trx
+        .selectFrom('price_list_items')
+        .select(['product_id', 'unit_level', 'min_qty', 'price'])
+        .where('price_list_id', '=', priceListId)
+        .where('product_id', 'in', productIds)
+        .execute()
+    : [];
+  const batchRows = await trx
+    .selectFrom('batches')
+    .select(['id', 'cost_per_base_unit'])
+    .where(
+      'id',
+      'in',
+      payload.lines.map((l) => l.batchId),
+    )
+    .execute();
+  const costOf = new Map(batchRows.map((b) => [b.id, b.cost_per_base_unit]));
+
+  const cuts: WholesalePriceCut[] = [];
+  for (const line of payload.lines) {
+    const units = unitRows.filter((u) => u.product_id === line.productId);
+    const unit = units.find((u) => u.level === line.unitLevel);
+    // An unknown unit or batch is refused by the invoice guard itself.
+    if (!unit) continue;
+    const breaks: PriceBreak[] = breakRows
+      .filter((b) => b.product_id === line.productId)
+      .map((b) => ({ unitLevel: b.unit_level, minQty: b.min_qty, priceUgx: b.price }));
+    const totalBase = payload.lines
+      .filter((l) => l.productId === line.productId)
+      .reduce((a, l) => a + l.qtyBase, 0);
+    const own = [
+      lowestBreakPrice(
+        breaks,
+        unit,
+        line.qty,
+        Math.max(line.qty, Math.floor(totalBase / Math.max(1, unit.base_qty))),
+      ),
+    ];
+    if (unit.base_qty === 1) {
+      for (const pack of units) {
+        if (pack.base_qty <= 1 || totalBase < pack.base_qty) continue;
+        const packPrice = lowestBreakPrice(breaks, pack, 1, Math.floor(totalBase / pack.base_qty));
+        own.push(divRoundHalfUpUgx(ugx(packPrice), pack.base_qty) as number);
+      }
+    }
+    if (line.unitPriceUgx < Math.min(...own)) {
+      cuts.push({ lineId: line.lineId, kind: 'below_list' });
+    }
+    const cost = costOf.get(line.batchId);
+    if (
+      cost !== undefined &&
+      isBelowMinimumMargin({
+        unitPriceUgx: line.unitPriceUgx,
+        discountUgx: line.discountUgx,
+        qty: line.qty,
+        costPerBaseUnitUgx: cost,
+        unitBaseQty: unit.base_qty,
+        marginPercent: minMarginPercent,
+      })
+    ) {
+      cuts.push({ lineId: line.lineId, kind: 'below_margin' });
+    }
+  }
+  return cuts;
 }
 
 /**
@@ -69,6 +213,20 @@ export async function guardWholesaleInvoice(
   }
   if (payload.creditUgx > 0 && !payload.dueDate) {
     throw new WholesaleValidationError('Credit sales need a due date');
+  }
+  // Cash goes into a drawer, and a drawer belongs to the device it sits at (review R4-M3): the
+  // shift must be open on THIS device, as for payments and cash refunds. Credit and mobile money
+  // need no shift, but an invoice never names another till's shift (its Z-report would be wrong).
+  if (ctx.deviceId !== undefined) {
+    const cash = payload.payments.some((p) => p.method === 'cash');
+    if (cash || payload.shiftId) {
+      await requireOpenShift(
+        trx,
+        payload.shiftId,
+        ctx.deviceId,
+        cash ? 'An invoice paid in cash' : 'An invoice',
+      );
+    }
   }
 
   // ---- customer --------------------------------------------------------------------------
