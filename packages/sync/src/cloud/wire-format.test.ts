@@ -5,13 +5,16 @@
 import { createDeviceProof, generateDeviceKeyPair, type LicenceDevice } from '@dawa/licensing';
 import { describe, expect, it } from 'vitest';
 import {
+  BatchTooLargeError,
   deflateRaw,
   deriveSyncKeys,
   deviceKeysFrom,
   newSyncKey,
+  open,
   openBatch,
   seal,
   sealBatch,
+  sealFitting,
   sealSegment,
   type DeviceProofSigner,
 } from './crypto.js';
@@ -20,6 +23,7 @@ import {
   decodePullBody,
   encodeEnvelope,
   encodePullBody,
+  fromB64u,
   parseEnvelope,
   validateHeader,
 } from './protocol.js';
@@ -110,24 +114,98 @@ describe('compressed op batches (R2-P2)', () => {
     });
   });
 
-  it('refuses to inflate a batch past the cap (it never grows that far)', async () => {
-    const keys = await deriveSyncKeys(newSyncKey(), TENANT);
-    const huge = new Uint8Array(SYNC_LIMITS.maxBatchPlainBytes + 1024);
-    const ops = await chain('till-A', 1, 1);
-    const header = {
-      kind: 'ops' as const,
-      d: 'till-A',
-      f: 1,
-      to: 1,
-      n: 1,
-      p: ops[0]!.prevHash,
-      h: ops[0]!.hash,
+  describe('one limit for writers and readers (SYNC_LIMITS.maxBatchPlainBytes)', () => {
+    const LIMIT = SYNC_LIMITS.maxBatchPlainBytes;
+    const header = async () => {
+      const ops = await chain('till-A', 1, 1);
+      return {
+        kind: 'ops' as const,
+        d: 'till-A',
+        f: 1,
+        to: 1,
+        n: 1,
+        p: ops[0]!.prevHash,
+        h: ops[0]!.hash,
+      };
     };
-    // Sealed by hand: a version-2 envelope whose content inflates to more than the cap.
-    const sealed = await seal(keys, header, huge, { compress: true });
-    expect((await deflateRaw(huge)).length).toBeLessThan(10_000);
-    await expect(openBatch(keys, sealed, deviceKeysFrom(DEVICES))).rejects.toMatchObject({
-      code: 'bad_batch',
+    const random = (n: number) => {
+      const b = new Uint8Array(n);
+      for (let i = 0; i < n; i += 65536) crypto.getRandomValues(b.subarray(i, i + 65536));
+      return b;
+    };
+
+    it('a batch exactly at the limit is sealed, fits the relay and opens, compressed or not', async () => {
+      const keys = await deriveSyncKeys(newSyncKey(), TENANT);
+      for (const content of [random(LIMIT), new Uint8Array(LIMIT)]) {
+        for (const compress of [false, true]) {
+          const sealed = await seal(keys, await header(), content, { compress });
+          expect(sealed.length).toBeLessThanOrEqual(SYNC_LIMITS.maxBatchBytes);
+          const opened = await open(keys, sealed);
+          expect(opened.plaintext.length).toBe(LIMIT);
+          expect(Buffer.compare(opened.plaintext, content)).toBe(0);
+        }
+      }
+    });
+
+    it('one byte more is never sealed, compressed or not', async () => {
+      const keys = await deriveSyncKeys(newSyncKey(), TENANT);
+      for (const compress of [false, true]) {
+        await expect(
+          seal(keys, await header(), new Uint8Array(LIMIT + 1), { compress }),
+        ).rejects.toBeInstanceOf(BatchTooLargeError);
+      }
+    });
+
+    it('a reader does not inflate past the same limit', async () => {
+      const keys = await deriveSyncKeys(newSyncKey(), TENANT);
+      // A version-2 envelope made by hand (seal refuses to), content one byte over the limit.
+      const env = parseEnvelope(
+        await seal(keys, await header(), new Uint8Array(1), { compress: true }),
+      )!;
+      const bomb = await deflateRaw(new Uint8Array(LIMIT + 1));
+      const ct = new Uint8Array(
+        await crypto.subtle.encrypt(
+          {
+            name: 'AES-GCM',
+            iv: fromB64u(env.header.iv),
+            additionalData: env.headerBytes,
+            tagLength: 128,
+          },
+          keys.enc,
+          bomb,
+        ),
+      );
+      await expect(open(keys, encodeEnvelope(env.headerBytes, ct))).rejects.toMatchObject({
+        code: 'bad_batch',
+      });
+    });
+
+    it('a run of ops over the limit is sealed as several batches, in order, each opening', async () => {
+      const keys = await deriveSyncKeys(newSyncKey(), TENANT);
+      const ops = (await chain('till-A', 1, 6)).map((op) => ({
+        ...op,
+        payload: { note: 'x'.repeat(Math.floor(LIMIT / 4)) },
+      }));
+      await expect(sealBatch(keys, 'till-A', ops, signer)).rejects.toBeInstanceOf(
+        BatchTooLargeError,
+      );
+      const parts = await sealFitting(ops, (run) =>
+        sealBatch(keys, 'till-A', run, signer, undefined, { compress: true }),
+      );
+      expect(parts.map((p) => p.ops.length)).toEqual([3, 3]);
+      const back: string[] = [];
+      for (const p of parts) {
+        expect(p.sealed.length).toBeLessThanOrEqual(SYNC_LIMITS.maxBatchBytes);
+        back.push(
+          ...(await openBatch(keys, p.sealed, deviceKeysFrom(DEVICES))).ops.map((o) => o.id),
+        );
+      }
+      expect(back).toEqual(ops.map((o) => o.id));
+      // One op over the limit on its own cannot be split: it throws.
+      const big = { ...ops[0]!, payload: { note: 'x'.repeat(LIMIT) } };
+      await expect(
+        sealFitting([big], (run) => sealBatch(keys, 'till-A', run, signer)),
+      ).rejects.toBeInstanceOf(BatchTooLargeError);
     });
   });
 

@@ -52,6 +52,19 @@ export class SyncCryptoError extends Error {
   }
 }
 
+/**
+ * An op batch whose plaintext is over `SYNC_LIMITS.maxBatchPlainBytes`: never sealed (a reader
+ * would refuse it). Split the run instead (`sealFitting`).
+ */
+export class BatchTooLargeError extends Error {
+  constructor(readonly plainBytes: number) {
+    super(
+      `A batch of ${String(plainBytes)} bytes is over the ${String(SYNC_LIMITS.maxBatchPlainBytes)}-byte limit`,
+    );
+    this.name = 'BatchTooLargeError';
+  }
+}
+
 export const SYNC_KEY_BYTES = 32;
 
 export function newSyncKey(): Uint8Array {
@@ -151,6 +164,10 @@ export async function seal(
   plaintext: Uint8Array,
   options: SealOptions = {},
 ): Promise<Uint8Array> {
+  // The limit a reader inflates to, enforced here for every op batch (R2-P2).
+  if (header.kind === 'ops' && plaintext.length > SYNC_LIMITS.maxBatchPlainBytes) {
+    throw new BatchTooLargeError(plaintext.length);
+  }
   const iv = new Uint8Array(12);
   crypto.getRandomValues(iv);
   // Only op batches are compressed: blobs keep version 1.
@@ -229,8 +246,8 @@ export async function open(
     throw new SyncCryptoError('corrupt', 'The synced data was changed or damaged');
   }
   if (env.header.kind === 'ops' && env.header.v === ENVELOPE_COMPRESSED) {
-    // Sealed by a device with the sync key, so authentic; still bounded, never inflated past a
-    // batch's size.
+    // Sealed by a device with the sync key, so authentic; still bounded, and by the same limit a
+    // writer seals to: never inflated past it.
     const inflated = await inflateRaw(pt, SYNC_LIMITS.maxBatchPlainBytes).catch(() => null);
     if (!inflated) throw new SyncCryptoError('bad_batch', 'The batch is not readable');
     pt = inflated;
@@ -316,6 +333,27 @@ export function scrubbedOffsets(
     if (isScrubbed(op)) out.push(i);
   });
   return out;
+}
+
+/**
+ * Seals a run of ops in as few batches as fit `SYNC_LIMITS.maxBatchPlainBytes`: a run that does
+ * not fit is split in two, and so on (R2-P2). One op that does not fit throws `BatchTooLargeError`.
+ * In order; nothing is sent here.
+ */
+export async function sealFitting(
+  ops: readonly ChainedSyncOp[],
+  sealRun: (run: readonly ChainedSyncOp[]) => Promise<Uint8Array>,
+): Promise<Array<{ ops: ChainedSyncOp[]; sealed: Uint8Array }>> {
+  try {
+    return [{ ops: [...ops], sealed: await sealRun(ops) }];
+  } catch (e) {
+    if (!(e instanceof BatchTooLargeError) || ops.length < 2) throw e;
+    const half = Math.ceil(ops.length / 2);
+    return [
+      ...(await sealFitting(ops.slice(0, half), sealRun)),
+      ...(await sealFitting(ops.slice(half), sealRun)),
+    ];
+  }
 }
 
 /** Builds and seals one batch of this device's ops (seq-contiguous, hash-linked). */

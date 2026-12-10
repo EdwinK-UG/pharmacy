@@ -27,6 +27,7 @@ import {
   type SyncTransport,
 } from '../index.js';
 import {
+  BatchTooLargeError,
   SyncCryptoError,
   deriveSyncKeys,
   deviceKeysFrom,
@@ -34,6 +35,7 @@ import {
   openBlob,
   sealBatch,
   sealBlob,
+  sealFitting,
   sealSegment,
   type Attestation,
   type DeviceKeyLookup,
@@ -362,8 +364,12 @@ export class SyncBatchError extends Error {
 
 const utf8 = new TextEncoder();
 
-/** Plaintext budget per batch, leaving room for JSON, signature, header and tag under 1 MB. */
-const BATCH_PLAINTEXT_BUDGET = SYNC_LIMITS.maxBatchBytes - 64 * 1024;
+/**
+ * Plaintext budget per batch, as estimated from its ops: under the limit a batch is sealed to
+ * (`SYNC_LIMITS.maxBatchPlainBytes`), leaving room for the JSON around them and the signature.
+ * Sealing checks the exact size; a run over it is split.
+ */
+const BATCH_PLAINTEXT_BUDGET = SYNC_LIMITS.maxBatchPlainBytes - 64 * 1024;
 /**
  * Ops per pull page while a device catches up (R2-P3): about 10 batches a request instead of one.
  * The engine still applies them about a batch at a time (`RelayPullResult.parts`).
@@ -1132,18 +1138,21 @@ export class CloudSyncTransport implements SyncTransport {
 
   /** Seals and sends one contiguous run. Returns the server's high mark for this device. */
   private async sendChunk(chunk: readonly ChainedSyncOp[], attempts: number): Promise<number> {
-    const sealed = await sealBatch(
-      this.r.keys,
-      this.r.deviceId,
-      chunk,
-      this.r.signer,
-      this.r.isScrubbed,
-      { compress: await this.compressWrites() },
+    const compress = await this.compressWrites();
+    // Normally one batch; a run over the sealing limit goes as two or more, in order.
+    const parts = await sealFitting(chunk, (run) =>
+      sealBatch(this.r.keys, this.r.deviceId, run, this.r.signer, this.r.isScrubbed, {
+        compress,
+      }),
     );
-    const res = (await (
-      await this.send('POST', SYNC_PATHS.push, sealed, attempts)
-    ).json()) as PushResponse;
-    return res.high;
+    let high = 0;
+    for (const part of parts) {
+      const res = (await (
+        await this.send('POST', SYNC_PATHS.push, part.sealed, attempts)
+      ).json()) as PushResponse;
+      high = res.high;
+    }
+    return high;
   }
 
   /**
@@ -2343,11 +2352,13 @@ export class CloudSyncTransport implements SyncTransport {
         if (!buf || buf.ops.length === 0) return;
         const sealOf = (ops: readonly ChainedSyncOp[], atts: readonly Attestation[]) =>
           sealSegment(target, device, ops, atts, (op) => buf.scrubbed.has(op.id), { compress });
-        let parts = [await sealOf(buf.ops, buf.atts)];
-        const first = parts[0] as Uint8Array;
-        if (first.length > SYNC_LIMITS.maxBatchBytes && buf.atts.length > 1) {
+        let parts: Uint8Array[];
+        try {
+          parts = [await sealOf(buf.ops, buf.atts)];
+        } catch (e) {
           // Sizes are estimated from each batch's own plaintext; one written in an unusual form
           // (numbers as 1e9) comes out bigger. Seal one signed range at a time instead.
+          if (!(e instanceof BatchTooLargeError) || buf.atts.length < 2) throw e;
           parts = [];
           for (const a of buf.atts) {
             parts.push(

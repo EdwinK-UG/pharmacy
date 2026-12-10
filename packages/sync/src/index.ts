@@ -132,6 +132,7 @@ export { MemoryRelay } from './memory-relay.js';
 
 export * from './cloud/protocol.js';
 export {
+  BatchTooLargeError,
   SyncCryptoError,
   SYNC_KEY_BYTES,
   deriveSyncKeys,
@@ -142,6 +143,7 @@ export {
   openBlob,
   sealBatch,
   sealBlob,
+  sealFitting,
   sealSegment,
   scrubbedOffsets,
   type Attestation,

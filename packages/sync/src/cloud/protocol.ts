@@ -76,9 +76,12 @@ export const SYNC_DEVICE_HEADER = 'x-dawa-device';
  */
 export const SYNC_KID_HEADER = 'x-dawa-kid';
 
+const MAX_BATCH_BYTES = 1024 * 1024;
+const MAX_HEADER_BYTES = 1024;
+
 export const SYNC_LIMITS = {
   /** One sealed op batch (header + ciphertext). */
-  maxBatchBytes: 1024 * 1024,
+  maxBatchBytes: MAX_BATCH_BYTES,
   /** Ops per batch. */
   maxOpsPerBatch: 500,
   /** One sealed blob (a snapshot for bootstrapping a new device). */
@@ -86,7 +89,7 @@ export const SYNC_LIMITS = {
   /** Blobs kept per tenant. */
   maxBlobs: 64,
   /** The cleartext envelope header. */
-  maxHeaderBytes: 1024,
+  maxHeaderBytes: MAX_HEADER_BYTES,
   /** The licence header (base64url of the signed licence JSON). */
   maxLicenceHeaderBytes: 24 * 1024,
   /** Batches returned by one pull page, and their total size. */
@@ -97,10 +100,14 @@ export const SYNC_LIMITS = {
   /** Long-poll wait. */
   waitMs: 25_000,
   /**
-   * A compressed batch's plaintext, once inflated (R2-P2). Writers keep a batch's plaintext under
-   * `maxBatchBytes`, so twice that is room to spare; anything bigger is refused, not inflated.
+   * An op batch's plaintext, before any compression: the ONE limit both ends use (R2-P2). A writer
+   * refuses to seal more (the run is split instead), and a reader refuses to inflate more, so no
+   * batch a writer seals is one a reader turns away. It leaves room in `maxBatchBytes` for the
+   * header, the framing (6 bytes), the tag (16) and DEFLATE's worst case on data that does not
+   * compress (zlib's bound is under 400 bytes per MB), so a batch at the limit is also one the
+   * relay takes, compressed or not.
    */
-  maxBatchPlainBytes: 2 * 1024 * 1024,
+  maxBatchPlainBytes: MAX_BATCH_BYTES - MAX_HEADER_BYTES - 22 - 1024,
 } as const;
 
 /**
