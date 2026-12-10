@@ -9,7 +9,6 @@ import {
   DEFAULT_POS_SETTINGS,
   DOSAGE_SHORTHAND_PRESETS,
   formatExpiryMmYyyy,
-  hasExpiry,
   formatUgx,
   generateUlid,
   nextDocumentNumber,
@@ -18,10 +17,10 @@ import {
   parseScanInput,
   toKampalaIsoDate,
   ugx,
-  UGX_NOTE_DENOMINATIONS,
   type BatchCandidate,
   type ShiftZReport,
   type TenderPaymentLine,
+  type Ugx,
   type UgxRoundingStep,
   isPomRegClass,
   loadSettings,
@@ -37,6 +36,7 @@ import {
 import type { SearchHit } from '@dawa/search';
 import { flushSync } from 'react-dom';
 import {
+  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -100,6 +100,12 @@ import {
   writeActiveDraft,
 } from './active-draft.js';
 import { applyLineDiscount } from './line-discount.js';
+import { CartLineRow, type CartLineActions } from './CartLineRow.js';
+import { CartTotalsBar } from './CartTotalsBar.js';
+import { PrintStatusBar } from './PrintStatusBar.js';
+import { SearchResultsList } from './SearchResultsList.js';
+import { TenderDialog } from './TenderDialog.js';
+import { useStableCallback } from './use-stable-callback.js';
 
 export interface PosUnitOption {
   level: string;
@@ -388,8 +394,6 @@ export function RetailPos({
     receipt: PrintJobStatus;
     labels: PrintJobStatus | null;
   } | null>(null);
-  const [, setPrintTick] = useState(0);
-  useEffect(() => getPrintQueue().subscribe(() => setPrintTick((n) => n + 1)), [getPrintQueue]);
 
   // Tender modal state
   const [tenderOpen, setTenderOpen] = useState(false);
@@ -679,8 +683,11 @@ export function RetailPos({
           hitsQueryRef.current = cleanQ;
           hitsRef.current = res;
           selectedHitIdxRef.current = 0;
-          setHits(res);
-          setSelectedHitIdx(0);
+          // The list may wait for the next keystroke's render: typing comes first (R3-P2).
+          startTransition(() => {
+            setHits(res);
+            setSelectedHitIdx(0);
+          });
         }
       },
       () => undefined,
@@ -1539,103 +1546,91 @@ export function RetailPos({
     );
   };
 
-  // Global POS keyboard shortcuts (PLAN §4.3)
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      // A locked till takes no POS keys at all (the screen stays mounted behind the lock screen).
-      if (!getCurrentUser()) return;
-      if (approvalOpen || shiftModalOpen) {
-        if (e.key === 'Escape') {
-          setShiftModalOpen(false);
-        }
-        return;
+  // Global POS keyboard shortcuts (PLAN §4.3). One listener for the screen's life, which runs the
+  // handler of the newest render: re-adding it on every keystroke cost work per key (R3-P2).
+  const onPosKeyDown = (e: KeyboardEvent): void => {
+    // A locked till takes no POS keys at all (the screen stays mounted behind the lock screen).
+    if (!getCurrentUser()) return;
+    if (approvalOpen || shiftModalOpen) {
+      if (e.key === 'Escape') {
+        setShiftModalOpen(false);
       }
-      // Another dialog is open (Add product, a prescription...): the keys are its own. F9 must not
-      // sell, nor F4 park, the cart behind it (review R3-S2).
-      if (
-        [...document.querySelectorAll('[aria-modal="true"]')].some(
-          (d) => !d.hasAttribute('data-pos-dialog'),
-        )
-      ) {
-        return;
-      }
-
-      if (tenderOpen) {
-        if (e.key === 'Escape') {
-          // Same as the dialog's "Cancel (Esc)": its lines are dropped, never kept for later.
-          e.preventDefault();
-          resetTender();
-          setTenderOpen(false);
-          searchInputRef.current?.focus();
-        } else if (e.key === 'F9' && tenderSummary.isSettled && !submittingSale) {
-          e.preventDefault();
-          void completeSale();
-        }
-        return;
-      }
-
-      const activeTag = (document.activeElement?.tagName ?? '').toLowerCase();
-      const inSearch = document.activeElement === searchInputRef.current;
-
-      if (e.key === 'F2') {
-        e.preventDefault();
-        setCustomerOpen((open) => !open);
-        setTimeout(() => customerInputRef.current?.focus(), 0);
-      } else if (e.key === 'F4') {
-        e.preventDefault();
-        void parkCurrentCart();
-      } else if (e.key === 'F8') {
-        e.preventDefault();
-        if (cart.length > 0 && ensureShiftOpen()) setTenderOpen(true);
-      } else if (e.key === 'F9') {
-        e.preventDefault();
-        if (cart.length > 0) {
-          const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
-          void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
-        }
-      } else if (e.key === 'F10') {
-        e.preventDefault();
-        if (cart.length > 0 && ensureShiftOpen()) {
-          setTenderOpen(true);
-          const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
-          setMomoAmountStr(String(exactSummary.payableTotalUgx));
-          setTimeout(() => momoRefInputRef.current?.focus(), 0);
-        }
-      } else if (e.key === 'Tab' && inSearch && cart.length > 0) {
-        // Cycle unit only when focused in search box so normal Tab navigation works elsewhere
-        e.preventDefault();
-        cycleLineUnit(Math.min(selectedLineIdx, cart.length - 1));
-      } else if ((e.key === '+' || e.key === '=') && activeTag !== 'input' && cart.length > 0) {
-        e.preventDefault();
-        adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), 1);
-      } else if (e.key === '-' && activeTag !== 'input' && cart.length > 0) {
-        e.preventDefault();
-        adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), -1);
-      } else if (e.key === 'Escape' && query) {
-        setQuery('');
-      }
+      return;
     }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    approvalOpen,
-    shiftModalOpen,
-    tenderOpen,
-    tenderSummary.isSettled,
-    submittingSale,
-    cart.length,
-    subtotalUgx,
-    discountUgx,
-    roundingStep,
-    selectedLineIdx,
-    query,
-    parkCurrentCart,
-    completeSale,
-    cycleLineUnit,
-    adjustLineQty,
-    ensureShiftOpen,
-    resetTender,
-  ]);
+    // Another dialog is open (Add product, a prescription...): the keys are its own. F9 must not
+    // sell, nor F4 park, the cart behind it (review R3-S2).
+    if (
+      [...document.querySelectorAll('[aria-modal="true"]')].some(
+        (d) => !d.hasAttribute('data-pos-dialog'),
+      )
+    ) {
+      return;
+    }
+
+    if (tenderOpen) {
+      if (e.key === 'Escape') {
+        // Same as the dialog's "Cancel (Esc)": its lines are dropped, never kept for later.
+        e.preventDefault();
+        resetTender();
+        setTenderOpen(false);
+        searchInputRef.current?.focus();
+      } else if (e.key === 'F9' && tenderSummary.isSettled && !submittingSale) {
+        e.preventDefault();
+        void completeSale();
+      }
+      return;
+    }
+
+    const activeTag = (document.activeElement?.tagName ?? '').toLowerCase();
+    const inSearch = document.activeElement === searchInputRef.current;
+
+    if (e.key === 'F2') {
+      e.preventDefault();
+      setCustomerOpen((open) => !open);
+      setTimeout(() => customerInputRef.current?.focus(), 0);
+    } else if (e.key === 'F4') {
+      e.preventDefault();
+      void parkCurrentCart();
+    } else if (e.key === 'F8') {
+      e.preventDefault();
+      if (cart.length > 0 && ensureShiftOpen()) setTenderOpen(true);
+    } else if (e.key === 'F9') {
+      e.preventDefault();
+      if (cart.length > 0) {
+        const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
+        void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
+      }
+    } else if (e.key === 'F10') {
+      e.preventDefault();
+      if (cart.length > 0 && ensureShiftOpen()) {
+        setTenderOpen(true);
+        const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
+        setMomoAmountStr(String(exactSummary.payableTotalUgx));
+        setTimeout(() => momoRefInputRef.current?.focus(), 0);
+      }
+    } else if (e.key === 'Tab' && inSearch && cart.length > 0) {
+      // Cycle unit only when focused in search box so normal Tab navigation works elsewhere
+      e.preventDefault();
+      cycleLineUnit(Math.min(selectedLineIdx, cart.length - 1));
+    } else if ((e.key === '+' || e.key === '=') && activeTag !== 'input' && cart.length > 0) {
+      e.preventDefault();
+      adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), 1);
+    } else if (e.key === '-' && activeTag !== 'input' && cart.length > 0) {
+      e.preventDefault();
+      adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), -1);
+    } else if (e.key === 'Escape' && query) {
+      setQuery('');
+    }
+  };
+  const posKeyDownRef = useRef(onPosKeyDown);
+  useLayoutEffect(() => {
+    posKeyDownRef.current = onPosKeyDown;
+  });
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => posKeyDownRef.current(e);
+    window.addEventListener('keydown', listener);
+    return () => window.removeEventListener('keydown', listener);
+  }, []);
 
   const submitSearch = async (trimmed: string): Promise<void> => {
     if (cartChanging.current) {
@@ -1772,7 +1767,7 @@ export function RetailPos({
     }
   };
 
-  const suggestAlternative = (productId: string) => {
+  const suggestAlternative = useStableCallback((productId: string) => {
     const target = productsById.get(productId);
     if (!target) return;
     const alt = [...productsById.values()].find(
@@ -1791,7 +1786,7 @@ export function RetailPos({
         `No in-stock alternative found for ${target.genericName || target.brandName}`,
       );
     }
-  };
+  });
 
   const openShiftModal = async () => {
     let shiftId = activeShiftId;
@@ -2075,42 +2070,152 @@ export function RetailPos({
 
   const netCartTotalUgx = ugx(Math.max(0, (subtotalUgx as number) - (discountUgx as number)));
 
-  /** The "Set qty N" suggestion for a line (shown in its dose row, and on a collapsed phone line). */
-  const renderSetQty = (line: (typeof cart)[number]) => {
-    const unitWord = doseUnitWord(line.dosageForm);
-    if (
-      !line.suggestedBaseQty ||
-      !doseUnitIsBaseUnit(
-        unitWord,
-        productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)?.name,
-      )
-    ) {
-      return null;
-    }
-    return (
-      <Pill
-        as="button"
-        tone="brand"
-        onClick={() => {
-          if (!line.suggestedBaseQty) return;
-          const baseLevel = productsById
-            .get(line.productId)
-            ?.units.find((u) => u.baseQty === 1)?.level;
-          // Replaces EVERY line of this product, whatever its unit.
-          addProductToCart(line.productId, line.suggestedBaseQty, undefined, {
-            ...(baseLevel ? { targetUnitLevel: baseLevel } : {}),
-            replaceKeys: [
-              ...new Set(
-                cart.filter((l) => l.productId === line.productId).map((l) => lineGroupKey(l)),
-              ),
-            ],
-          });
-        }}
-      >
-        Set qty {line.suggestedBaseQty}
-      </Pill>
+  /** The "Set qty N" chip shows when the dose suggests a quantity in the product's base unit. */
+  const setQtyShownFor = (line: CartLine): boolean =>
+    Boolean(line.suggestedBaseQty) &&
+    doseUnitIsBaseUnit(
+      doseUnitWord(line.dosageForm),
+      productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)?.name,
     );
-  };
+
+  // What the memoised parts call. Each keeps one identity for the screen's life and finds its line by
+  // key in the cart as it is now, so typing or a new line re-renders no other line (R3-P2).
+  const lineOf = (lineKey: string) => cart.find((l) => l.lineKey === lineKey);
+  const lineIndexOf = (lineKey: string) => cart.findIndex((l) => l.lineKey === lineKey);
+  const onLineSelect = useStableCallback((idx: number) => setSelectedLineIdx(idx));
+  const onLineToggleOpen = useStableCallback((lineKey: string) =>
+    setOpenLineKey((k) => (k === lineKey ? null : lineKey)),
+  );
+  const onLineCycleUnit = useStableCallback((lineKey: string) => {
+    const i = lineIndexOf(lineKey);
+    if (i >= 0) cycleLineUnit(i);
+  });
+  const onLineDiscount = useStableCallback((lineKey: string) => {
+    const i = lineIndexOf(lineKey);
+    if (i >= 0) requestLineDiscount(i);
+  });
+  const onLineAdjustQty = useStableCallback((lineKey: string, delta: number) => {
+    const i = lineIndexOf(lineKey);
+    if (i >= 0) adjustLineQty(i, delta);
+  });
+  const onLineDose = useStableCallback((lineKey: string, rawVal: string) => {
+    const line = lineOf(lineKey);
+    if (!line) return;
+    const parsed = parseDosageShorthand(rawVal, doseUnitWord(line.dosageForm));
+    updateCart((prev) =>
+      updateGroupMeta(prev, lineGroupKey(line), () => ({
+        dosageShorthand: rawVal,
+        labelInstructions: parsed?.instructions ?? null,
+        suggestedBaseQty: parsed?.suggestedBaseQty ?? null,
+      })),
+    );
+  });
+  const onLinePreset = useStableCallback((lineKey: string, presetCode: string) => {
+    const line = lineOf(lineKey);
+    const preset = DOSAGE_SHORTHAND_PRESETS.find((p) => p.code === presetCode);
+    if (!line || !preset) return;
+    const parsed = parseDosageShorthand(preset.shorthand, doseUnitWord(line.dosageForm));
+    updateCart((prev) =>
+      updateGroupMeta(prev, lineGroupKey(line), () => ({
+        dosageShorthand: preset.shorthand,
+        labelInstructions: parsed?.instructions ?? preset.instructions,
+        suggestedBaseQty: preset.suggestedBaseQty,
+      })),
+    );
+  });
+  const onLineToggleWarning = useStableCallback(
+    (lineKey: string, code: WarningCode, turnOn: boolean) => {
+      const line = lineOf(lineKey);
+      if (!line) return;
+      // The same set on every line of the request, so all lines end up agreeing.
+      updateCart((prev) =>
+        updateGroupMeta(prev, lineGroupKey(line), (l) => {
+          const cur = (l.labelWarnings ?? []).filter((c) => c !== code);
+          return { labelWarnings: turnOn ? [...cur, code] : cur };
+        }),
+      );
+    },
+  );
+  const onLineSetQty = useStableCallback((lineKey: string) => {
+    const line = lineOf(lineKey);
+    if (!line?.suggestedBaseQty) return;
+    const baseLevel = productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)?.level;
+    // Replaces EVERY line of this product, whatever its unit.
+    addProductToCart(line.productId, line.suggestedBaseQty, undefined, {
+      ...(baseLevel ? { targetUnitLevel: baseLevel } : {}),
+      replaceKeys: [
+        ...new Set(cart.filter((l) => l.productId === line.productId).map((l) => lineGroupKey(l))),
+      ],
+    });
+  });
+  const cartLineActions = useMemo<CartLineActions>(
+    () => ({
+      onSelect: onLineSelect,
+      onToggleOpen: onLineToggleOpen,
+      onCycleUnit: onLineCycleUnit,
+      onDiscount: onLineDiscount,
+      onAdjustQty: onLineAdjustQty,
+      onDose: onLineDose,
+      onPreset: onLinePreset,
+      onToggleWarning: onLineToggleWarning,
+      onSetQty: onLineSetQty,
+    }),
+    [
+      onLineSelect,
+      onLineToggleOpen,
+      onLineCycleUnit,
+      onLineDiscount,
+      onLineAdjustQty,
+      onLineDose,
+      onLinePreset,
+      onLineToggleWarning,
+      onLineSetQty,
+    ],
+  );
+
+  const pickSearchHit = useStableCallback((productId: string) =>
+    addProductToCart(productId, parseQtyPrefixedSearch(query).qty),
+  );
+  const payExactCash = useStableCallback(() => {
+    const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
+    void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
+  });
+  const openTender = useStableCallback(() => {
+    setTenderError(null);
+    if (ensureShiftOpen()) setTenderOpen(true);
+  });
+  const addCashNote = useStableCallback((note: Ugx) => {
+    setTenderError(null);
+    setPayments((prev) => [...prev, { method: 'cash', amountUgx: note }]);
+  });
+  const addMomoPayment = useStableCallback(() => {
+    const amt = Number(momoAmountStr);
+    if (!Number.isSafeInteger(amt) || amt <= 0) {
+      setTenderError('Enter a valid whole-number UGX MoMo amount.');
+      return;
+    }
+    if (!momoRef.trim()) {
+      setTenderError('Enter the Mobile Money transaction reference.');
+      return;
+    }
+    setTenderError(null);
+    setPayments((prev) => [
+      ...prev,
+      { method: momoMethod, amountUgx: ugx(amt), ref: momoRef.trim() },
+    ]);
+    setMomoAmountStr('');
+    setMomoRef('');
+  });
+  const removePayment = useStableCallback((index: number) =>
+    setPayments((prev) => prev.filter((_, i) => i !== index)),
+  );
+  const cancelTender = useStableCallback(() => {
+    resetTender();
+    setTenderOpen(false);
+    // Same as Escape: the cashier is mid-sale, so the field gets the focus (not on a phone, where
+    // that would raise the keyboard).
+    if (!phone) searchInputRef.current?.focus();
+  });
 
   return (
     <div className="space-y-4" data-area="sales">
@@ -2118,37 +2223,7 @@ export function RetailPos({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-2xl font-bold text-fg-1">Sell</h2>
         <div className="flex flex-wrap items-center gap-1.5">
-          {lastSaleJobs && (
-            <span className="flex flex-wrap items-center gap-2 text-xs">
-              <span data-testid="print-status" className="font-semibold text-accent-ink">
-                Receipt {lastSaleJobs.receipt.receiptNumber}: {lastSaleJobs.receipt.status}
-              </span>
-              {lastSaleJobs.labels && (
-                <span data-testid="print-status-labels" className="font-semibold text-accent-ink">
-                  Labels: {lastSaleJobs.labels.status}
-                </span>
-              )}
-              {[lastSaleJobs.receipt, lastSaleJobs.labels].some((j) => j?.status === 'failed') && (
-                <span data-testid="print-error" className="font-medium text-st-expired-ink">
-                  {[lastSaleJobs.receipt, lastSaleJobs.labels]
-                    .map((j) => j?.error)
-                    .find((e) => e) ?? 'Printer problem'}
-                </span>
-              )}
-              <Button
-                size="sm"
-                variant="ghost"
-                data-testid="print-reprint"
-                onClick={() => {
-                  const q = getPrintQueue();
-                  q.retry(lastSaleJobs.receipt.id);
-                  if (lastSaleJobs.labels) q.retry(lastSaleJobs.labels.id);
-                }}
-              >
-                Reprint
-              </Button>
-            </span>
-          )}
+          {lastSaleJobs && <PrintStatusBar jobs={lastSaleJobs} queue={getPrintQueue()} />}
           <Button
             size="sm"
             variant={activeShiftId ? 'tonal' : 'secondary'}
@@ -2469,63 +2544,13 @@ export function RetailPos({
             You can also type &ldquo;3*amox&rdquo; to add 3.
           </p>
 
-          <ul data-testid="pos-search-results" className="mt-3 space-y-1 empty:hidden">
-            {hits.map((hit, idx) => {
-              const prod = productsById.get(hit.productId);
-              if (!prod) return null;
-              const defaultUnit = prod.units[0];
-              const oos = prod.totalSellableBase <= 0;
-              return (
-                <li
-                  key={hit.productId}
-                  data-selected={idx === selectedHitIdx ? 'true' : 'false'}
-                  className={`ds-row text-sm ${oos ? 'opacity-70' : ''}`}
-                  onClick={() => addProductToCart(prod.id, parseQtyPrefixedSearch(query).qty)}
-                >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-fg-1">
-                      {prod.brandName}{' '}
-                      {prod.strengthValue && (
-                        <span className="font-normal text-fg-2">
-                          {prod.strengthValue}
-                          {prod.strengthUnit}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5 text-xs text-fg-3">
-                      <span
-                        aria-hidden="true"
-                        className="inline-block size-2 shrink-0 rounded-full"
-                        style={{ background: oos ? 'var(--st-low)' : 'var(--st-ok)' }}
-                      />
-                      <span>
-                        {[prod.genericName, prod.dosageForm].filter(Boolean).join(' · ')}
-                        {' · '}
-                        {oos ? 'Out of stock' : `${String(prod.totalSellableBase)} base in stock`}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <div className="ds-num text-base font-bold text-fg-1">
-                      {formatUgx(ugx(defaultUnit?.sellPriceUgx ?? 0))}
-                    </div>
-                    {oos && (
-                      <button
-                        type="button"
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                          suggestAlternative(prod.id);
-                        }}
-                        className="text-xs font-semibold text-accent-ink underline"
-                      >
-                        Suggest alternative
-                      </button>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+          <SearchResultsList
+            hits={hits}
+            selectedIdx={selectedHitIdx}
+            productsById={productsById}
+            onPick={pickSearchHit}
+            onSuggest={suggestAlternative}
+          />
           {query.trim().length >= 2 && hits.length === 0 && onAddProduct && (
             <div className="py-4 text-center" data-testid="pos-no-match">
               <p className="text-sm text-fg-2">
@@ -2576,469 +2601,56 @@ export function RetailPos({
               </p>
             ) : (
               <ul data-testid="pos-cart-lines" className="space-y-2">
-                {cart.map((line, idx) => {
-                  const unitWord = doseUnitWord(line.dosageForm);
-                  return (
-                    <li
-                      key={line.lineKey}
-                      onClick={() => setSelectedLineIdx(idx)}
-                      data-selected={idx === selectedLineIdx ? 'true' : 'false'}
-                      data-open={openLineKey === line.lineKey ? 'true' : 'false'}
-                      className="cl ds-row !block !cursor-default border border-hairline bg-glass-0"
-                    >
-                      <div className="cl-head flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-                        <div className="cl-info min-w-0">
-                          {phone ? (
-                            <button
-                              type="button"
-                              className="cl-name"
-                              aria-expanded={openLineKey === line.lineKey}
-                              aria-controls={`cl-unit-${String(idx)} cl-disc-${String(idx)}${
-                                line.nonMedicine ? '' : ` cl-dose-${String(idx)}`
-                              }`}
-                              onClick={() =>
-                                setOpenLineKey((k) => (k === line.lineKey ? null : line.lineKey))
-                              }
-                            >
-                              <span className="font-semibold text-fg-1">{line.brandName}</span>{' '}
-                              <span className="text-xs text-fg-3">{line.strengthLabel}</span>
-                              <span className="cl-chevron" aria-hidden="true" />
-                            </button>
-                          ) : (
-                            <span className="cl-name">
-                              <span className="font-semibold text-fg-1">{line.brandName}</span>{' '}
-                              <span className="text-xs text-fg-3">{line.strengthLabel}</span>
-                            </span>
-                          )}
-                          <div className="cl-meta text-xs text-fg-3">
-                            <span className="ds-phone-only">{line.unitName} · </span>
-                            Batch: {line.batchNo ?? 'UNALLOCATED'}
-                            {line.expiryDate
-                              ? hasExpiry(line.expiryDate)
-                                ? ` · Exp ${formatExpiryMmYyyy(line.expiryDate)}`
-                                : ' · No expiry'
-                              : ''}
-                            {line.discountUgx > 0 && (
-                              <span className="ml-2 font-semibold text-st-low-ink">
-                                -{formatUgx(ugx(line.discountUgx))}
-                              </span>
-                            )}
-                          </div>
-                          {/* A collapsed phone line still shows what is printed on the label. */}
-                          {phone &&
-                            !line.nonMedicine &&
-                            (line.labelInstructions ||
-                              (line.labelWarnings ?? []).length > 0 ||
-                              renderSetQty(line)) && (
-                              <div
-                                className="cl-summary flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
-                                data-testid={`cart-line-summary-${String(idx)}`}
-                              >
-                                {line.labelInstructions && (
-                                  <span className="min-w-0 max-w-full truncate font-medium text-accent-ink">
-                                    {line.labelInstructions}
-                                  </span>
-                                )}
-                                {(line.labelWarnings ?? []).length > 0 && (
-                                  <span className="inline-flex items-center gap-1 font-semibold text-st-low-ink">
-                                    <Icon name="warn" size={12} />
-                                    {[
-                                      (line.labelWarnings ?? []).includes('shake_well')
-                                        ? 'Shake well'
-                                        : null,
-                                      (line.labelWarnings ?? []).includes('complete_course')
-                                        ? 'Complete the course'
-                                        : null,
-                                    ]
-                                      .filter(Boolean)
-                                      .join(' · ')}
-                                  </span>
-                                )}
-                                {renderSetQty(line)}
-                              </div>
-                            )}
-                        </div>
-
-                        <div className="cl-controls flex flex-wrap items-center gap-1.5">
-                          <Button
-                            size="sm"
-                            id={`cl-unit-${String(idx)}`}
-                            className="cl-unit"
-                            onClick={() => cycleLineUnit(idx)}
-                            title="Cycle unit (Tab)"
-                          >
-                            {line.unitName}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="tonal"
-                            area="wholesale"
-                            data-testid="cart-line-discount"
-                            id={`cl-disc-${String(idx)}`}
-                            className="cl-disc"
-                            onClick={() => requestLineDiscount(idx)}
-                            title="Line discount (Manager PIN)"
-                          >
-                            Disc
-                          </Button>
-                          <span className="cl-step inline-flex items-center gap-1.5">
-                            <Button
-                              size="sm"
-                              aria-label="Decrease quantity"
-                              onClick={() => adjustLineQty(idx, -1)}
-                              className="ds-num !px-3 text-base"
-                            >
-                              -
-                            </Button>
-                            <span className="ds-num w-7 text-center text-base font-bold">
-                              {line.qty}
-                            </span>
-                            <Button
-                              size="sm"
-                              aria-label="Increase quantity"
-                              onClick={() => adjustLineQty(idx, 1)}
-                              className="ds-num !px-3 text-base"
-                            >
-                              +
-                            </Button>
-                          </span>
-                          <span className="cl-price ds-num min-w-24 whitespace-nowrap text-right text-base font-bold text-fg-1 sm:w-28">
-                            {formatUgx(ugx(line.qty * line.unitPriceUgx - line.discountUgx))}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Dosage shorthand row + presets + suggested qty (medicines only: a cannula has no dose) */}
-                      {!line.nonMedicine && (
-                        <div
-                          id={`cl-dose-${String(idx)}`}
-                          className="cl-dose mt-2 flex flex-wrap items-center gap-2 text-xs"
-                        >
-                          <input
-                            type="text"
-                            placeholder="Dose e.g. 1x3x5"
-                            value={line.dosageShorthand}
-                            onChange={(e) => {
-                              const rawVal = e.target.value;
-                              const parsed = parseDosageShorthand(rawVal, unitWord);
-                              updateCart((prev) =>
-                                updateGroupMeta(prev, lineGroupKey(line), () => ({
-                                  dosageShorthand: rawVal,
-                                  labelInstructions: parsed?.instructions ?? null,
-                                  suggestedBaseQty: parsed?.suggestedBaseQty ?? null,
-                                })),
-                              );
-                            }}
-                            className="ds-input !min-h-9 max-sm:!min-h-11 !w-32 !px-2.5 !text-xs max-sm:!text-base font-mono"
-                          />
-                          <span className="cl-presets contents">
-                            {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
-                              <Pill
-                                as="button"
-                                key={preset.code}
-                                onClick={() => {
-                                  const parsed = parseDosageShorthand(preset.shorthand, unitWord);
-                                  updateCart((prev) =>
-                                    updateGroupMeta(prev, lineGroupKey(line), () => ({
-                                      dosageShorthand: preset.shorthand,
-                                      labelInstructions:
-                                        parsed?.instructions ?? preset.instructions,
-                                      suggestedBaseQty: preset.suggestedBaseQty,
-                                    })),
-                                  );
-                                }}
-                              >
-                                {preset.shorthand}
-                              </Pill>
-                            ))}
-                          </span>
-                          {line.labelInstructions && (
-                            <span className="font-medium text-accent-ink">
-                              {line.labelInstructions}
-                            </span>
-                          )}
-                          {line.labelInstructions &&
-                            (
-                              [
-                                ['shake_well', 'Shake well'],
-                                ['complete_course', 'Complete the course'],
-                              ] as const
-                            ).map(([code, text]) => {
-                              const on = (line.labelWarnings ?? []).includes(code);
-                              return (
-                                <Pill
-                                  as="button"
-                                  key={code}
-                                  tone={on ? 'low' : 'neutral'}
-                                  data-testid={`warn-${code}-${String(idx)}`}
-                                  aria-pressed={on}
-                                  onClick={() => {
-                                    // The same set on every line of the request: ticked from this
-                                    // line's state, so all lines end up agreeing.
-                                    const turnOn = !on;
-                                    updateCart((prev) =>
-                                      updateGroupMeta(prev, lineGroupKey(line), (l) => {
-                                        const cur = (l.labelWarnings ?? []).filter(
-                                          (c) => c !== code,
-                                        );
-                                        return { labelWarnings: turnOn ? [...cur, code] : cur };
-                                      }),
-                                    );
-                                  }}
-                                >
-                                  {text}
-                                </Pill>
-                              );
-                            })}
-                          {renderSetQty(line)}
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
+                {cart.map((line, idx) => (
+                  <CartLineRow
+                    key={line.lineKey}
+                    line={line}
+                    idx={idx}
+                    selected={idx === selectedLineIdx}
+                    open={openLineKey === line.lineKey}
+                    phone={phone}
+                    setQtyShown={setQtyShownFor(line)}
+                    actions={cartLineActions}
+                  />
+                ))}
               </ul>
             )}
           </div>
 
           {/* Totals & Primary Tender Actions */}
-          <GlassPanel
-            level={3}
-            className="ds-actionbar flex flex-wrap items-center justify-between gap-x-4 gap-y-3 p-4"
-          >
-            <div>
-              <div className="ds-field-label !mb-0">Cart Total</div>
-              <div
-                data-testid="cart-total"
-                className="ds-num text-4xl font-extrabold leading-tight text-fg-1 md:text-5xl"
-              >
-                {formatUgx(netCartTotalUgx)}
-              </div>
-            </div>
-            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-1 sm:justify-end">
-              <Button
-                variant="success"
-                size="xl"
-                className="min-w-40 flex-1"
-                data-testid="exact-cash-btn"
-                disabled={cart.length === 0 || submittingSale}
-                onClick={() => {
-                  const exactSummary = calculateTenderSummary(
-                    subtotalUgx,
-                    discountUgx,
-                    [],
-                    roundingStep,
-                  );
-                  void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
-                }}
-              >
-                <span className="ds-hide-xs">Exact Cash (F9)</span>
-                <span className="ds-phone-only">Cash</span>
-              </Button>
-              <Button
-                variant="secondary"
-                size="xl"
-                className="min-w-40 flex-1"
-                data-testid="open-tender-btn"
-                disabled={cart.length === 0 || submittingSale}
-                onClick={() => {
-                  setTenderError(null);
-                  if (ensureShiftOpen()) setTenderOpen(true);
-                }}
-              >
-                <span className="ds-phone-only">Pay</span>
-                <span className="ds-hide-xs">Tender / Split (F8)</span>
-              </Button>
-            </div>
-          </GlassPanel>
+          <CartTotalsBar
+            netTotalUgx={netCartTotalUgx}
+            disabled={cart.length === 0 || submittingSale}
+            onExactCash={payExactCash}
+            onTender={openTender}
+          />
         </GlassPanel>
       </div>
 
       {/* Tender Modal */}
       {tenderOpen && (
-        <Modal label="Tender Payment" className="space-y-4" data-pos-dialog="tender">
-          <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xl font-bold">Tender Payment</h3>
-              <select
-                aria-label="Cash rounding step"
-                value={roundingStep}
-                onChange={(e) => setRoundingStep(Number(e.target.value) as UgxRoundingStep)}
-                className="ds-input !min-h-9 max-sm:!min-h-11 !w-auto !text-xs max-sm:!text-base"
-              >
-                <option value={0}>Rounding: None</option>
-                <option value={50}>Round 50 UGX</option>
-                <option value={100}>Round 100 UGX</option>
-                <option value={500}>Round 500 UGX</option>
-              </select>
-            </div>
-
-            {tenderError && (
-              <Banner tone="expired" className="!py-2 !text-xs">
-                {tenderError}
-              </Banner>
-            )}
-
-            <GlassPanel level={0} className="flex items-center justify-between gap-3 p-4">
-              <div>
-                <div className="ds-field-label !mb-0">Payable Total</div>
-                <div className="ds-num text-3xl font-extrabold">
-                  {formatUgx(tenderSummary.payableTotalUgx)}
-                </div>
-              </div>
-              <div className="text-right">
-                <div className="ds-field-label !mb-0">
-                  {tenderSummary.isSettled ? 'Change Due' : 'Remaining'}
-                </div>
-                <div
-                  data-testid="tender-change"
-                  className={`ds-num text-3xl font-extrabold ${
-                    tenderSummary.isSettled ? 'text-st-ok-ink' : 'text-st-low-ink'
-                  }`}
-                >
-                  {formatUgx(
-                    tenderSummary.isSettled
-                      ? tenderSummary.changeDueUgx
-                      : tenderSummary.shortfallUgx,
-                  )}
-                </div>
-              </div>
-            </GlassPanel>
-
-            {/* Quick UGX Banknote Buttons */}
-            <div>
-              <div className="ds-field-label">Add Cash Note</div>
-              <div className="grid grid-cols-3 gap-2">
-                {UGX_NOTE_DENOMINATIONS.map((note) => (
-                  <Button
-                    key={note}
-                    onClick={() => {
-                      setTenderError(null);
-                      setPayments((prev) => [...prev, { method: 'cash', amountUgx: note }]);
-                    }}
-                    className="ds-num !px-1"
-                  >
-                    +{formatUgx(note)}
-                  </Button>
-                ))}
-              </div>
-            </div>
-
-            {/* Mobile Money Split Row */}
-            <div className="grid grid-cols-6 items-end gap-2 sm:grid-cols-12">
-              <div className="col-span-3 sm:col-span-4">
-                <label className="ds-field-label">MoMo</label>
-                <select
-                  value={momoMethod}
-                  onChange={(e) => setMomoMethod(e.target.value as 'momo_mtn' | 'momo_airtel')}
-                  className="ds-input !px-2 !text-xs max-sm:!text-base"
-                >
-                  <option value="momo_mtn">MTN MoMo</option>
-                  <option value="momo_airtel">Airtel Money</option>
-                </select>
-              </div>
-              <div className="col-span-3 sm:col-span-3">
-                <label className="ds-field-label">UGX</label>
-                <input
-                  type="number"
-                  step="1"
-                  value={momoAmountStr}
-                  onChange={(e) => setMomoAmountStr(e.target.value)}
-                  className="ds-input !px-2 !text-xs max-sm:!text-base font-mono"
-                />
-              </div>
-              <div className="col-span-4 sm:col-span-3">
-                <label className="ds-field-label">Ref *</label>
-                <input
-                  ref={momoRefInputRef}
-                  type="text"
-                  value={momoRef}
-                  onChange={(e) => setMomoRef(e.target.value)}
-                  placeholder="TXN ID"
-                  className="ds-input !px-2 !text-xs max-sm:!text-base font-mono"
-                />
-              </div>
-              <div className="col-span-2">
-                <Button
-                  variant="primary"
-                  className="w-full !px-0"
-                  onClick={() => {
-                    const amt = Number(momoAmountStr);
-                    if (!Number.isSafeInteger(amt) || amt <= 0) {
-                      setTenderError('Enter a valid whole-number UGX MoMo amount.');
-                      return;
-                    }
-                    if (!momoRef.trim()) {
-                      setTenderError('Enter the Mobile Money transaction reference.');
-                      return;
-                    }
-                    setTenderError(null);
-                    setPayments((prev) => [
-                      ...prev,
-                      { method: momoMethod, amountUgx: ugx(amt), ref: momoRef.trim() },
-                    ]);
-                    setMomoAmountStr('');
-                    setMomoRef('');
-                  }}
-                >
-                  Add
-                </Button>
-              </div>
-            </div>
-
-            {payments.length > 0 && (
-              <ul className="divide-y divide-hairline text-sm">
-                {payments.map((p, i) => (
-                  <li
-                    key={`${p.method}-${String(i)}`}
-                    className="flex items-center justify-between py-1.5"
-                  >
-                    <span>
-                      {p.method} {p.ref ? `(${p.ref})` : ''}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <span className="ds-num font-semibold">{formatUgx(p.amountUgx)}</span>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        aria-label="Remove payment"
-                        onClick={() => setPayments((prev) => prev.filter((_, idx) => idx !== i))}
-                        className="!px-2 text-st-expired-ink"
-                      >
-                        ×
-                      </Button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            <div className="flex flex-wrap justify-end gap-2 pt-2">
-              <Button
-                size="lg"
-                onClick={() => {
-                  resetTender();
-                  setTenderOpen(false);
-                  // Same as Escape: the cashier is mid-sale, so the field gets the focus
-                  // (not on a phone, where that would raise the keyboard).
-                  if (!phone) searchInputRef.current?.focus();
-                }}
-              >
-                Cancel (Esc)
-              </Button>
-              <Button
-                variant="success"
-                size="lg"
-                data-testid="complete-sale-btn"
-                disabled={!tenderSummary.isSettled || submittingSale}
-                onClick={() => {
-                  void completeSale();
-                }}
-              >
-                Complete Sale
-              </Button>
-            </div>
-          </div>
-        </Modal>
+        <TenderDialog
+          roundingStep={roundingStep}
+          onRoundingStep={setRoundingStep}
+          error={tenderError}
+          summary={tenderSummary}
+          payments={payments}
+          momoMethod={momoMethod}
+          onMomoMethod={setMomoMethod}
+          momoAmountStr={momoAmountStr}
+          onMomoAmount={setMomoAmountStr}
+          momoRef={momoRef}
+          onMomoRef={setMomoRef}
+          momoRefInputRef={momoRefInputRef}
+          onAddCash={addCashNote}
+          onAddMomo={addMomoPayment}
+          onRemovePayment={removePayment}
+          onCancel={cancelTender}
+          onComplete={() => {
+            void completeSale();
+          }}
+          submitting={submittingSale}
+        />
       )}
 
       {/* Shift & Z-Report + Recent Sales Void / Refund Modal */}
