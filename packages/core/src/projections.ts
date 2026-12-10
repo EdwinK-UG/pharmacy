@@ -28,18 +28,13 @@ import {
 
 type DbOrTrx = Kysely<LedgerDatabase> | Transaction<LedgerDatabase>;
 
-function isNewerLww(
-  candidateHlc: string,
-  candidateOpId: string,
-  existingHlc: string,
-  existingOpId: string,
-): boolean {
-  if (candidateHlc !== existingHlc) {
-    return candidateHlc > existingHlc;
-  }
-  return candidateOpId > existingOpId;
-}
-
+/**
+ * Per-field last-writer-wins: records (hlc, op id) for this field and returns true when this op is
+ * the newest writer (higher hlc; on a tie, higher op id), false when a newer or the same op already
+ * wrote it. One statement (R2-P5: it was a read then a write): the upsert only updates when the
+ * candidate is newer, and RETURNING says whether a row was written. HLCs and op ids are ASCII, so
+ * SQLite's text order is the same as JavaScript's string order.
+ */
 async function shouldApplyField(
   trx: DbOrTrx,
   entityType: string,
@@ -48,19 +43,7 @@ async function shouldApplyField(
   hlc: string,
   opId: string,
 ): Promise<boolean> {
-  const existing = await trx
-    .selectFrom('entity_field_hlc')
-    .select(['hlc', 'op_id'])
-    .where('entity_type', '=', entityType)
-    .where('entity_id', '=', entityId)
-    .where('field', '=', field)
-    .executeTakeFirst();
-
-  if (existing && !isNewerLww(hlc, opId, existing.hlc, existing.op_id)) {
-    return false;
-  }
-
-  await trx
+  const written = await trx
     .insertInto('entity_field_hlc')
     .values({
       entity_type: entityType,
@@ -70,14 +53,19 @@ async function shouldApplyField(
       op_id: opId,
     })
     .onConflict((oc) =>
-      oc.columns(['entity_type', 'entity_id', 'field']).doUpdateSet({
-        hlc,
-        op_id: opId,
-      }),
+      oc
+        .columns(['entity_type', 'entity_id', 'field'])
+        .doUpdateSet({ hlc, op_id: opId })
+        .where((eb) =>
+          eb.or([
+            eb('entity_field_hlc.hlc', '<', hlc),
+            eb.and([eb('entity_field_hlc.hlc', '=', hlc), eb('entity_field_hlc.op_id', '<', opId)]),
+          ]),
+        ),
     )
-    .execute();
-
-  return true;
+    .returning('field')
+    .executeTakeFirst();
+  return written !== undefined;
 }
 
 /**
