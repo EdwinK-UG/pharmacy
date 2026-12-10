@@ -19,6 +19,13 @@ export interface CellConfidence {
   rawText: string;
 }
 
+export interface QtyReadIssue {
+  raw: string;
+  reason: 'not_whole' | 'negative' | 'unreadable';
+  /** The quantity the reader put on the line instead (0). */
+  parsedAs: number;
+}
+
 export interface DraftInvoiceLine {
   rowId?: string;
   lineIndex: number;
@@ -41,6 +48,12 @@ export interface DraftInvoiceLine {
   freeQty: number;
   unitCostUgx: number;
   lineTotalUgx: number;
+  /**
+   * The quantity cell was not a whole number of units ("2.5", "-2", "1O"): `invoicedQty` was set to
+   * `parsedAs` (0) instead of guessing, the cell is amber, and the line cannot be posted until the
+   * clerk changes the quantity (review R5-M2).
+   */
+  qtyIssue?: QtyReadIssue | null;
   matchedProductId?: string | null;
   matchedUnitLevel?: string | null;
   matchSource?: 'alias' | 'gtin' | 'fuzzy' | 'manual' | null;

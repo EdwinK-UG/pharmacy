@@ -15,7 +15,8 @@ export type ValidationCode =
   | 'UNMATCHED_PRODUCT'
   | 'PRICE_CHANGE_ALERT'
   | 'DISCREPANCY_NO_REASON'
-  | 'UNVERIFIED_LINE';
+  | 'UNVERIFIED_LINE'
+  | 'QTY_NOT_READ';
 
 export interface GrnValidationIssue {
   code: ValidationCode;
@@ -93,12 +94,26 @@ export function validateDraftGrn(params: {
   let computedSubtotal = 0;
 
   for (const line of draft.lines) {
-    // 2. Line arithmetic check
+    // 2a. A quantity the reader could not take as a whole number ("2.5", "-2", "1O") was put on the
+    // line as 0: it waits for the clerk to type the real quantity (review R5-M2).
+    if (line.qtyIssue && line.invoicedQty === line.qtyIssue.parsedAs) {
+      issues.push({
+        code: 'QTY_NOT_READ',
+        severity: 'error',
+        lineIndex: line.lineIndex,
+        message: `Line ${String(line.lineIndex + 1)} (${line.description}): the quantity "${line.qtyIssue.raw}" could not be read as a whole number. Type the quantity on the invoice.`,
+      });
+    }
+
+    // 2. Line arithmetic check. More than 1 % off is a misread number (a quantity 100 times too
+    // big, a price missing a zero), so it holds the posting; a smaller gap is supplier rounding.
     const expectedLineTotal = line.invoicedQty * line.unitCostUgx;
     if (expectedLineTotal !== line.lineTotalUgx) {
+      const gap = Math.abs(expectedLineTotal - line.lineTotalUgx);
+      const tolerance = 0.01 * Math.max(expectedLineTotal, line.lineTotalUgx);
       issues.push({
         code: 'ARITHMETIC_LINE_MISMATCH',
-        severity: 'warning',
+        severity: gap > tolerance ? 'error' : 'warning',
         lineIndex: line.lineIndex,
         message: `Line ${String(line.lineIndex + 1)} (${line.description}): ${String(line.invoicedQty)} × UGX ${line.unitCostUgx.toLocaleString()} = UGX ${expectedLineTotal.toLocaleString()}, invoice shows UGX ${line.lineTotalUgx.toLocaleString()}.`,
       });
