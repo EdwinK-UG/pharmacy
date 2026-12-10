@@ -160,16 +160,15 @@ jobs:
       - name: Validate the brand pack (no identity fields; colours; logo)
         run: node scripts/validate-brand-pack.mjs
 
+      # Only the packages the app needs: Tauri's beforeBuildCommand builds @dawa/web itself (once).
       - name: Build workspace packages
-        env:
-          # read-only workflow token: lets the build fetch the OCR models from this repo's release
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: pnpm build
+        run: pnpm -r --filter "@dawa/web^..." run build
 
-      # The installer bundles this dist: it must reach only reviewed hosts and hold no test-mode
-      # code (ADR-016).
-      - name: Verify the dist (allowlisted hosts, no test-mode code)
-        run: pnpm check:dist
+      - name: Prepare the OCR models
+        env:
+          # read-only workflow token: lets it fetch the OCR models from this repo's release
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/prepare-ocr-assets.mjs
 
       - name: Run Tauri Rust unit tests (includes the Ed25519 licence verifier)
         run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
@@ -207,6 +206,11 @@ jobs:
           # with a real licence key never does.
           DAWA_SMOKE_DEBUG_PORT: ${{ steps.smoke.outputs.port }}
         run: pnpm --filter @dawa/desktop build:windows
+
+      # The installer bundles this dist (built by the step above): it must reach only reviewed hosts
+      # and hold no test-mode code (ADR-016).
+      - name: Verify the dist (allowlisted hosts, no test-mode code)
+        run: pnpm check:dist
 
       - name: Verify the installer signature (only when signing is on)
         if: steps.cert.outputs.has_cert == 'true'
