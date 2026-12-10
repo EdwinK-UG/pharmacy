@@ -737,7 +737,13 @@ function MoveInWizard({
               Your file stays on this device. It is never uploaded.
             </p>
           </div>
-          <Button variant="ghost" size="sm" onClick={onClose} disabled={!canClose}>
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="move-in-close"
+            onClick={onClose}
+            disabled={!canClose}
+          >
             Close
           </Button>
         </div>
