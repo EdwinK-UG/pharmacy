@@ -24,20 +24,30 @@
   --brand-on-primary: #ffffff;
 }
 
-/* Printing the recovery key: only the sheet appears on paper. */
+/*
+ * Printing from the app page itself (review R4-M2). While a document meant for paper is on screen
+ * (the recovery key sheet, a wholesale invoice or delivery note), <html> carries `print-isolate`
+ * (usePrintIsolation) and only its `.print-target` is printed: everything else is taken out, and
+ * the elements around it lose their app layout so nothing is clipped and a long invoice runs on to
+ * the next page. Without `print-isolate` this does nothing: every other screen prints as it is.
+ */
 @media print {
-  body * {
-    visibility: hidden;
+  html.print-isolate body *:not(.print-target, .print-target *, :has(.print-target)) {
+    display: none !important;
   }
-  .recovery-sheet,
-  .recovery-sheet * {
-    visibility: visible;
-  }
-  .recovery-sheet {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
+  html.print-isolate body *:has(.print-target) {
+    display: block !important;
+    position: static !important;
+    overflow: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: none !important;
+    transform: none !important;
   }
 }
 
