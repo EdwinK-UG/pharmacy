@@ -94,8 +94,8 @@ import { generateUlid } from './ulid.js';
 import { baseQty } from './units.js';
 import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
 import {
-  guardRefundHasNoStockLines,
   guardRetailSale,
+  guardReversalLines,
   guardShiftClosed,
   guardShiftOpened,
   guardSaleReversal,
@@ -494,7 +494,7 @@ export class CommandBus {
 
         const asOfDate = ctx.asOfDateIso ?? toKampalaIsoDate(salePayload.createdAt);
 
-        await guardRetailSale(
+        const lineFacts = await guardRetailSale(
           trx,
           salePayload,
           this.deviceId,
@@ -514,34 +514,26 @@ export class CommandBus {
           saleSettings,
         ) as typeof validatedPayload;
 
-        for (const line of salePayload.lines) {
+        // The batch rows and stock levels guardRetailSale read, in the same transaction (R1-P5).
+        for (const [i, line] of salePayload.lines.entries()) {
           if (!line.batchId) continue;
-          const batch = await trx
-            .selectFrom('batches')
-            .select(['id', 'batch_no', 'expiry_date', 'status'])
-            .where('id', '=', line.batchId)
-            .executeTakeFirst();
+          const batch = lineFacts[i]?.batch;
           if (!batch) {
             throw new Error(`Cannot sell from unknown batch: ${line.batchId}`);
           }
-          const level = await trx
-            .selectFrom('stock_levels')
-            .select('qty_base')
-            .where('batch_id', '=', line.batchId)
-            .executeTakeFirst();
           const check = checkBatchSellable(
             {
               status: batch.status as BatchStatus,
-              expiryDate: batch.expiry_date,
-              qtyBase: baseQty(level?.qty_base ?? 0),
+              expiryDate: batch.expiryDate,
+              qtyBase: baseQty(batch.qtyBase),
             },
             asOfDate,
           );
           if (!check.sellable && check.reason !== 'empty') {
             throw new SafetyBlockError(
               check.reason,
-              batch.id,
-              `Blocked sale of batch ${batch.batch_no}: batch is ${check.reason}`,
+              line.batchId,
+              `Blocked sale of batch ${batch.batchNo}: batch is ${check.reason}`,
             );
           }
         }
@@ -567,6 +559,7 @@ export class CommandBus {
         }
         await guardSaleReversal(trx, voidPayload, this.deviceId);
         await guardVoidLinks(trx, voidPayload);
+        await guardReversalLines(trx, 'void', voidPayload);
       } else if (cmd.type === 'sale.refunded') {
         const refundPayload = validatedPayload as LedgerOpPayloadMap['sale.refunded'];
         const target = await trx
@@ -588,7 +581,7 @@ export class CommandBus {
           );
         }
         await guardSaleReversal(trx, refundPayload, this.deviceId);
-        await guardRefundHasNoStockLines(trx, refundPayload);
+        await guardReversalLines(trx, 'refund', refundPayload);
       } else if (cmd.type === 'grn.posted') {
         const grnPayload = validatedPayload as LedgerOpPayloadMap['grn.posted'];
         const asOfDate = ctx.asOfDateIso ?? toKampalaIsoDate(ctx.nowMs ?? Date.now());

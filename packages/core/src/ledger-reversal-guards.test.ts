@@ -88,6 +88,18 @@ async function reversedOnTwoTills(
     type: 'product.upserted',
     payload: { productId: 'p1', fields: { brandName: 'Sim Tabs 500', regClass: 'OTC' } },
   });
+  // The sale is in tablets, a unit of the product (the till checks the unit since R1-S1).
+  await strictDispatch(a, {
+    type: 'product_unit.upserted',
+    payload: {
+      productId: 'p1',
+      level: 'tab',
+      name: 'Tablet',
+      baseQty: 1,
+      sellPriceUgx: 100,
+      splittable: false,
+    },
+  });
   await strictDispatch(a, {
     type: 'batch.received',
     payload: {
