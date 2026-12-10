@@ -4,7 +4,7 @@ An offline-first POS and inventory system for Ugandan community pharmacies and d
 
 - **Plan:** [docs/PLAN.md](docs/PLAN.md). Read it before writing code.
 - **Implementation brief:** [docs/HANDOFF.md](docs/HANDOFF.md)
-- **Pilot site:** [docs/pilot/titanium-family-medicare.md](docs/pilot/titanium-family-medicare.md)
+- **Pilot site:** [docs/pilot/pilot-site.md](docs/pilot/pilot-site.md)
 - **Hosting the web app on Cloudflare Pages** (production, staging and per-PR previews, built by
   Cloudflare, no GitHub Actions minutes): [docs/hosting/CLOUDFLARE.md](docs/hosting/CLOUDFLARE.md).
   Staging and previews are **TEST BUILDS** (built-in test licence, `TEST — NOT FOR SALE` stamps,

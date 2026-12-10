@@ -25,18 +25,18 @@ node packages/licensing/dist/cli.js keygen --out ~/dawa-vendor-keys
 Set the public key as the repository variable `LICENCE_PUBLIC_KEYS` (Settings → Secrets and
 variables → Actions → Variables) so the installer job trusts it.
 
-## Issue the pilot licence (Titanium Family Medicare, no TIN)
+## Issue the pilot licence (the pilot pharmacy, no TIN)
 
 ```bash
 node packages/licensing/dist/cli.js issue \
   --key ~/dawa-vendor-keys/licence-signing.secret.hex \
   --type perpetual --maintenance-until 2027-12-01 \
-  --legal-name "TITANIUM FAMILY MEDICARE LIMITED" \
-  --trading-name "Titanium Family Medicare" \
-  --premises-licence-no "NDA/PRE/WHP/0020" \
-  --address "Masanafu, Sentema Road, Kampala" \
+  --legal-name "<legal name>" \
+  --trading-name "<trading name>" \
+  --premises-licence-no "<premises licence no.>" \
+  --address "<address>" \
   --profile wholesale_and_retail --seats 3 \
-  --brand brand/titanium.json --out titanium.licence.json
+  --brand brand/titanium.json --out pilot.licence.json
 ```
 
 Omit `--tin` (the TIN is optional and prints only if given). `--no-attribution` hides the
@@ -103,7 +103,7 @@ ledger and still verify on the other devices.
    ```bash
    node packages/licensing/dist/cli.js sign-activation \
      --key ~/dawa-vendor-keys/licence-signing.secret.hex \
-     --licence titanium.licence.json --request "<code or file>" --out titanium.licence.json
+     --licence pilot.licence.json --request "<code or file>" --out pilot.licence.json
    ```
 
    It prints the updated licence as a `DAWA-LIC-…` code as well as writing the file.
@@ -191,7 +191,7 @@ can use the new file without another activation request.
 ## Check a licence
 
 ```bash
-node packages/licensing/dist/cli.js verify --pub <public key or file> titanium.licence.json
+node packages/licensing/dist/cli.js verify --pub <public key or file> pilot.licence.json
 # prints the full status as JSON: "state" (active, grace, maintenance_lapsed, read_only, invalid ...)
 # and "canSell". Exit code 0 = valid AND can sell; exit code 1 = it cannot (a read-only
 # subscription, an edited licence). A device that is not in the licence: add --device <id>.
