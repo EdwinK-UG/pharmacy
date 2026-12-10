@@ -1186,6 +1186,26 @@ To release:
 **One-time setup:** the update signing key (docs/hosting/CLOUDFLARE.md, "In-app updates", U1 to U6).
 Until it is done the workflow builds the update files and **skips publishing them with a warning**; nothing breaks.
 
+**The release gate.** Nothing is uploaded (public installer or in-app update) unless, in the same run:
+
+- the **update and start-up test** passed for that exact commit: on Windows, version N goes through the
+  start-up smoke test (first run, activation, a sale, exports, a backup and a restore), then updates
+  itself to N+1 from a local feed and keeps its data (the job "Release gate (update and start-up
+  test)", the same test as the workflow **Desktop update test**);
+- each **exact installer** about to be published was installed and started on Windows: its window
+  opened and it was still running 20 seconds later. The upload checks the file's SHA-256 against
+  that check, so a file that was not started is never published.
+
+If either fails, the run is red and nothing reaches the pharmacies. The **Desktop update test** also
+runs every night on the default branch, so a broken updater shows up even on days nothing is released.
+
+**Releases are live: set `RELEASES_LIVE`.** The pilot channel has received updates, so in the
+repository settings (**Settings → Secrets and variables → Actions → Variables**) create the variable
+`RELEASES_LIVE` with the value `true`. From then on, a missing or lost Cloudflare secret, update key or
+public key makes the release run **fail** instead of going green while publishing nothing. Once a
+code-signing certificate is in place (§13), also set `REQUIRE_SIGNED_INSTALLERS` to `true`, so
+a lost certificate stops the release instead of shipping unsigned installers.
+
 **The first time, Titanium still needs one manual install.** A pharmacy can only update itself from a
 build that already contains the updater. So Titanium's till gets one more installer carried on a USB
 stick (run it over the old one; the data is kept, §12 "newer than this app" explains the rule). After
