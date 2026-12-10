@@ -39,3 +39,15 @@ keyring = { version = "3", default-features = false, features = ["apple-native"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["linux-native"] }
+
+# The shipping build (`tauri build`: the Windows installer and its updates). One codegen unit with
+# whole-program LTO and no symbol table make the exe about 4.5 MB (LTO) + 8 MB (symbols, Linux)
+# smaller; on Windows the debug symbols already live in a .pdb that is not shipped. It costs about
+# a fifth more Rust build time. The workflows read target/release, so this is `release`, not a
+# separately named profile. `cargo test` and `tauri dev` use the dev profile and are unchanged.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+# A panic inside one command must not take the till down with it: keep unwinding (the default).
+panic = "unwind"
