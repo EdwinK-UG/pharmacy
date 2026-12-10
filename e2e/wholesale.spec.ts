@@ -1,6 +1,11 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { DISPENSER, openApp, OWNER, seedUsers, signInOwner, switchTo } from './auth-helpers.js';
 
+// The short-dated guard test failed on CI without a trace of the failing attempt (the config
+// traces only the retry, which passed). Here the first attempt of each test is recorded, and the
+// trace is kept only when it fails, so the next failure shows what happened.
+test.use({ trace: 'retain-on-first-failure' });
+
 async function guardExternalRequests(page: Page): Promise<string[]> {
   const external: string[] = [];
   await page.route('**/*', (route) => {
