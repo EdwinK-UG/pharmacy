@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp } from './auth-helpers.js';
+import { openApp, waitForSearchReady } from './auth-helpers.js';
 
 /**
  * T13, the Sell screen at the counter (review R3):
@@ -7,6 +7,8 @@ import { openApp } from './auth-helpers.js';
  *    since is shown on the line, with one tap to take it; nothing is re-priced silently.
  *  - S9: + and - change the selected line from the empty search box (which always has the focus).
  *  - S8 / N5: plain result wording ("8 bottles in stock", "UGX 2,500 / bottle", "No product matches").
+ *  - P2 (d): the one key listener always runs the handler of the screen as it is on screen: an F9
+ *    pressed the instant a line appears sells that line.
  */
 
 const product = 'Test Syrup';
@@ -107,4 +109,54 @@ test('a cart keeps its quoted price after a price change, open or parked, and ta
   await expect(search).toHaveValue('zzqx+');
   await expect(page.getByTestId('pos-no-match')).toContainText('No product matches “zzqx+”.');
   await expect(total).toHaveText('UGX 2,500');
+});
+
+test('F9 pressed the instant a line appears sells it: the key handler is never one render behind (R3-P2 d)', async ({
+  page,
+}) => {
+  await openApp(page);
+  await page.evaluate(async () => {
+    const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
+    if (!win.__DAWA_TEST_SEED_POS__) throw new Error('__DAWA_TEST_SEED_POS__ not available');
+    await win.__DAWA_TEST_SEED_POS__();
+  });
+  await waitForSearchReady(page);
+  const search = page.getByTestId('pos-search-input');
+  const total = page.getByTestId('cart-total');
+  await expect(total).toHaveText('UGX 0');
+
+  // F9 is sent from the same task that puts the line's total on screen (a MutationObserver runs
+  // before the browser does anything else). The line is added on the async path: Enter comes
+  // before the results for the typed text, so the till waits for the search, then adds the line,
+  // outside any key event. Before, the listener was re-attached by a passive effect after that
+  // render, so this F9 reached the old handler (an empty cart) and was silently ignored.
+  await search.focus();
+  await page.evaluate(async () => {
+    const total = document.querySelector('[data-testid="cart-total"]');
+    const box = document.querySelector<HTMLInputElement>('[data-testid="pos-search-input"]');
+    if (!total || !box) throw new Error('cart total or search box missing');
+    const obs = new MutationObserver(() => {
+      if (total.textContent === 'UGX 0') return;
+      obs.disconnect();
+      (window as Window & { __f9SentAt?: string }).__f9SentAt = total.textContent ?? '';
+      (document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'F9', bubbles: true, cancelable: true }),
+      );
+    });
+    obs.observe(total, { childList: true, subtree: true, characterData: true });
+    // "pcm" typed, then Enter in the same task: the search worker cannot have answered yet. (One
+    // microtask between them lets the typed text render, as it would between two real keys.)
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(box, 'pcm');
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    await Promise.resolve();
+    box.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    );
+  });
+
+  await expect
+    .poll(() => page.evaluate(() => (window as Window & { __f9SentAt?: string }).__f9SentAt))
+    .toMatch(/^UGX [1-9]/);
+  await expect(page.getByTestId('pos-status-banner')).toContainText('completed');
+  await expect(total).toHaveText('UGX 0');
 });
