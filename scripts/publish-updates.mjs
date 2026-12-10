@@ -18,6 +18,13 @@
  *       Fails unless the signature was made by the private key that matches the PUBLIC key the apps
  *       trust (their key ids agree), so a wrong key pasted into the secret can never publish updates
  *       that no installed app would accept.
+ *   check-launch --meta FILE --check FILE
+ *       Fails unless the start-up check ran on THIS installer (publish-installer.yml, "Start-up check
+ *       of the exact installer"): same brand, version and SHA-256, and it passed. --meta is an
+ *       update-meta.json or the public installer's latest.json.
+ *   check-gate --gate FILE --commit SHA
+ *       Fails unless the update and start-up test (desktop-update-test.yml, the release gate) passed
+ *       for this very commit.
  *   feed --meta FILE --sig FILE --base-url URL --out FILE
  *       Writes the feed (latest.json). The signature is the content of the `.sig` file made with the
  *       PRIVATE update key, in the upload job only.
@@ -151,6 +158,38 @@ export function prepareUpdate({ brand, installer, version, outDir, notesDir }) {
   return meta;
 }
 
+/**
+ * The release gate, part 2: the start-up check of the exact installer (`check`) must be for the
+ * file about to be published (`meta`: update-meta.json or the public latest.json). Returns a reason
+ * when it is not, or null.
+ */
+export function launchCheckProblem(meta, check) {
+  if (!check || typeof check !== 'object')
+    return 'no start-up check of this installer was recorded';
+  if (check.ok !== true) return 'the start-up check of this installer did not pass';
+  if (!/^[0-9a-f]{64}$/.test(String(meta?.sha256))) return 'the installer has no SHA-256';
+  if (check.sha256 !== meta.sha256) {
+    return 'the start-up check was made on a different installer (SHA-256 differs)';
+  }
+  if (check.version !== meta.version) {
+    return `the start-up check was for version ${String(check.version)}, not ${String(meta.version)}`;
+  }
+  if (meta.brand !== undefined && check.brand !== meta.brand) {
+    return `the start-up check was for brand "${String(check.brand)}", not "${String(meta.brand)}"`;
+  }
+  return null;
+}
+
+/** The release gate, part 1: the update and start-up test passed for this commit. */
+export function gateProblem(gate, commit) {
+  if (!gate || typeof gate !== 'object') return 'the update and start-up test did not run';
+  if (gate.passed !== true) return 'the update and start-up test did not pass';
+  if (!commit || gate.commit !== commit) {
+    return `the update and start-up test ran on commit ${String(gate.commit)}, not ${String(commit)}`;
+  }
+  return null;
+}
+
 export function feedFromMeta({ meta, signature, baseUrl, pubDate = new Date().toISOString() }) {
   const url = `${baseUrl.replace(/\/+$/, '')}/updates/${assertChannel(meta.brand)}/${meta.version}/${meta.file}`;
   return buildLatestJson({
@@ -237,6 +276,22 @@ function main(argv) {
     const d = shouldPublishUpdate(published, version, arg(args, '--republish') === 'true');
     console.log(`publish=${String(d.publish)}`);
     console.error(d.reason);
+    return;
+  }
+  if (cmd === 'check-launch' || cmd === 'check-gate') {
+    const read = (file) => {
+      try {
+        return JSON.parse(readFileSync(file, 'utf8'));
+      } catch {
+        return null; // missing or unreadable: the check below names it
+      }
+    };
+    const problem =
+      cmd === 'check-launch'
+        ? launchCheckProblem(read(arg(args, '--meta') ?? ''), read(arg(args, '--check') ?? ''))
+        : gateProblem(read(arg(args, '--gate') ?? ''), arg(args, '--commit'));
+    if (problem) throw new Error(`Release gate: ${problem}. Nothing was published.`);
+    console.log('Release gate: OK');
     return;
   }
   if (cmd === 'check-key') {

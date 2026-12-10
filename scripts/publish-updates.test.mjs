@@ -156,3 +156,32 @@ test('decide refuses to overwrite a published feed it cannot read', () => {
   assert.equal(run(join(dir, 'ok.json')).toString().trim(), 'publish=true');
   assert.equal(run('none').toString().trim(), 'publish=true');
 });
+
+test('release gate: the start-up check must be of the exact installer being published', async () => {
+  const { launchCheckProblem } = await import('./publish-updates.mjs');
+  const sha = 'a'.repeat(64);
+  const meta = { brand: 'pilot', version: '0.5.0', sha256: sha };
+  const ok = { brand: 'pilot', version: '0.5.0', sha256: sha, ok: true };
+  assert.equal(launchCheckProblem(meta, ok), null);
+  // the public installer's latest.json has no brand: the version and bytes still must match
+  assert.equal(
+    launchCheckProblem({ version: '0.5.0', sha256: sha }, { ...ok, brand: 'default' }),
+    null,
+  );
+  assert.match(launchCheckProblem(meta, null), /no start-up check/);
+  assert.match(launchCheckProblem(meta, { ...ok, ok: false }), /did not pass/);
+  assert.match(launchCheckProblem(meta, { ...ok, sha256: 'b'.repeat(64) }), /different installer/);
+  assert.match(launchCheckProblem(meta, { ...ok, version: '0.4.9' }), /version 0.4.9/);
+  assert.match(launchCheckProblem(meta, { ...ok, brand: 'default' }), /brand "default"/);
+  assert.match(launchCheckProblem({ ...meta, sha256: '' }, ok), /no SHA-256/);
+});
+
+test('release gate: the update and start-up test must have passed for this commit', async () => {
+  const { gateProblem } = await import('./publish-updates.mjs');
+  const gate = { commit: 'c0ffee', passed: true };
+  assert.equal(gateProblem(gate, 'c0ffee'), null);
+  assert.match(gateProblem(null, 'c0ffee'), /did not run/);
+  assert.match(gateProblem({ ...gate, passed: false }, 'c0ffee'), /did not pass/);
+  assert.match(gateProblem(gate, 'deadbeef'), /ran on commit c0ffee, not deadbeef/);
+  assert.match(gateProblem(gate, undefined), /not undefined/);
+});

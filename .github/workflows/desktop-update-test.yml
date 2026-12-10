@@ -5,14 +5,29 @@ name: Desktop update test
 # N+1 (the same code with the patch number raised, signed with a THROW-AWAY update key that this
 # build trusts), the app is told "Update now" from its own screen, makes a backup, downloads,
 # verifies and installs N+1 and restarts, and the owner, product and licence are still there.
-# It also checks that a feed offering an OLDER version is ignored.
+# It also checks that a feed offering an OLDER version is ignored. Before that, the same version N
+# goes through the start-up smoke test (first run, activation, a sale printed RAW, exports, a backup
+# and a restore on a fresh install: e2e-desktop/smoke.spec.ts).
 #
-# Costs two Windows builds (~30 minutes), so it runs only on request: start it by hand, or put the
-# label "run-update-test" on a pull request. Uses NO real keys: the update key and the licence key
-# are made for the run, and the builds open the smoke debug port, so they are never shipped.
+# Costs two Windows builds (~30 minutes). It runs:
+#   - as the RELEASE GATE: "Publish public installer" calls it, and uploads nothing unless it passed
+#     for that exact commit (gate marker artifact, checked by the upload job);
+#   - every night on the default branch, so a broken updater is found on days nothing is released;
+#   - by hand, or on a pull request labelled "run-update-test".
+# It publishes NOTHING and uses NO real keys: the update key and the licence key are made for the
+# run, the feed is local, and the builds open the smoke debug port, so they are never shipped.
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '43 0 * * *' # 00:43 UTC, 03:43 in Kampala
+  workflow_call:
+    inputs:
+      gate:
+        description: 'Called as the release gate: always run, and record the gate marker'
+        type: boolean
+        required: false
+        default: false
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
@@ -24,16 +39,18 @@ on:
 permissions:
   contents: read
 
+# Called from the publish workflow, `github.workflow` is the caller's name: the gate has its own group
+# and a nightly or pull request run of this workflow can never cancel it.
 concurrency:
-  group: desktop-update-test-${{ github.ref }}
-  cancel-in-progress: true
+  group: desktop-update-test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   update-test:
     name: Update N to N+1 on Windows
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-update-test')
+    if: inputs.gate || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || contains(github.event.pull_request.labels.*.name, 'run-update-test')
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -142,8 +159,58 @@ jobs:
           "DAWA_SMOKE_DIR=$(Join-Path $env:RUNNER_TEMP 'dawa-update\work')" | Out-File -FilePath $env:GITHUB_ENV -Append
           "DAWA_DOWNLOAD_DIR=$(Join-Path $env:RUNNER_TEMP 'dawa-update\work\downloads')" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+      # ---- Start-up smoke test of version N (as in desktop-windows.yml) ----------------------------
+      - name: Smoke test, set up a RAW test printer (its port is a file)
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'dawa-smoke'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $port = Join-Path $dir 'raw-printer.out'
+          Set-Service -Name Spooler -StartupType Automatic
+          Start-Service -Name Spooler
+          if (-not (Get-PrinterDriver -Name 'Generic / Text Only' -ErrorAction SilentlyContinue)) {
+            Add-PrinterDriver -Name 'Generic / Text Only'
+          }
+          Add-PrinterPort -Name $port
+          Add-Printer -Name 'DawaRawTest' -DriverName 'Generic / Text Only' -PortName $port
+          "DAWA_RAW_PRINTER=DawaRawTest" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "DAWA_RAW_PRINT_FILE=$port" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      # Its own work folder (WebView2 profile, downloads), apart from the update test's (set inline,
+      # so it wins over the value the install step wrote to GITHUB_ENV).
+      - name: Smoke test, run the day on version N
+        run: DAWA_SMOKE_DIR="$RUNNER_TEMP/dawa-smoke/work" pnpm exec playwright test -c playwright.desktop.config.ts e2e-desktop/smoke.spec.ts
+
+      # The update test starts on a fresh install (activation screen): the app's data from the smoke
+      # test is removed, as on a new PC (the same folder e2e-desktop/app.ts wipes for a fresh start).
+      - name: Fresh data for the update test
+        shell: pwsh
+        run: |
+          Get-Process | Where-Object { $_.Path -eq $env:DAWA_DESKTOP_EXE } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          $id = node -p "require('./apps/desktop/src-tauri/tauri.conf.json').identifier"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $env:APPDATA $id)
+
       - name: Run the update test
         run: pnpm exec playwright test -c playwright.desktop.config.ts e2e-desktop/update.spec.ts
+
+      # Reached only when both tests passed. The publish workflow's upload job refuses to publish
+      # unless this marker exists for the very commit it is publishing.
+      - name: Record the release gate marker
+        if: inputs.gate
+        run: |
+          mkdir -p release-gate
+          node -e "require('fs').writeFileSync('release-gate/gate.json', JSON.stringify({ commit: process.env.GITHUB_SHA, from: process.env.DAWA_UPDATE_FROM, to: process.env.DAWA_UPDATE_TO, smoke: 'passed', update: 'passed', passed: true }, null, 2) + '\\n')"
+          cat release-gate/gate.json
+
+      - name: Keep the release gate marker
+        if: inputs.gate
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-gate-update-test
+          path: release-gate/gate.json
+          retention-days: 14
+          if-no-files-found: error
 
       - name: Upload the report
         if: always()
