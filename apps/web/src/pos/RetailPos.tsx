@@ -35,6 +35,7 @@ import {
   type WarningCode,
 } from '@dawa/print';
 import type { SearchHit } from '@dawa/search';
+import { flushSync } from 'react-dom';
 import {
   useCallback,
   useEffect,
@@ -168,6 +169,25 @@ interface RecentSaleRecord {
   totalUgx: number;
   status: string;
   createdAt: string;
+}
+
+/** A field that takes typed text (a scan typed into it belongs to it, not to the cart). */
+function isEditableField(el: Element | null): boolean {
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return true;
+  if (el instanceof HTMLInputElement) {
+    return ![
+      'button',
+      'checkbox',
+      'radio',
+      'submit',
+      'reset',
+      'file',
+      'image',
+      'range',
+      'color',
+    ].includes(el.type);
+  }
+  return el instanceof HTMLElement && el.isContentEditable;
 }
 
 /** The label of a parked cart: "Customer #n (k items)". */
@@ -863,14 +883,70 @@ export function RetailPos({
     [catalogue, catalogVersion, afterCatalogueRefresh, addProductToCart],
   );
 
-  // Attach global HID barcode scanner listener
-  useEffect(() => {
-    return attachHidScannerListener({
-      onScan: (raw) => {
+  // The USB/Bluetooth scanner (a keyboard to the browser). Its handlers are read through a ref, so
+  // the listener is attached once per mount: re-attaching on a re-render would cut a scan in two.
+  const scannerRef = useRef<{
+    onScan: (raw: string, typed: string) => void;
+    isScan: (payload: string) => boolean;
+  }>({ onScan: () => undefined, isScan: () => true });
+  useLayoutEffect(() => {
+    scannerRef.current = {
+      onScan: (raw, typed) => {
+        // The start of the scan that reached the search box before it was taken for a scanner comes
+        // out again. A scan the scanner itself paused in (its start already in the box) is joined
+        // back together when that makes a known code (review R3-M6).
+        const box = searchInputRef.current?.value ?? '';
+        const rest = typed && box.endsWith(typed) ? box.slice(0, box.length - typed.length) : box;
+        const known = catalogue.snapshot().barcodeToProductId;
+        const joined = rest.trim() + raw;
+        if (rest.trim() && !known.has(raw) && known.has(joined)) {
+          setQuery('');
+          handleBarcodeOrGs1Scan(joined);
+          return;
+        }
+        if (typed) setQuery(rest);
         handleBarcodeOrGs1Scan(raw);
       },
-    });
-  }, [handleBarcodeOrGs1Scan]);
+      // A fast run of letters only is a word typed fast (a search), not a barcode.
+      isScan: (payload) => {
+        const { barcodeToProductId, discontinuedBarcodes } = catalogue.snapshot();
+        return (
+          barcodeToProductId.has(payload) ||
+          discontinuedBarcodes.has(payload) ||
+          payload.includes('\u001d') ||
+          /\d/.test(payload)
+        );
+      },
+    };
+  }, [catalogue, handleBarcodeOrGs1Scan]);
+  useEffect(
+    () =>
+      attachHidScannerListener({
+        // A scan is read only for the Sell screen itself: never while the till is locked or a dialog
+        // is open (Add product, a PIN, a prescription...), and never when another field has the focus:
+        // that field gets the scan (review R3-S1).
+        accept: () => {
+          if (!getCurrentUser() || document.querySelector('[aria-modal="true"]')) return false;
+          const el = document.activeElement;
+          const search = searchInputRef.current;
+          if (search && el === search) {
+            // Typing inside the text (or over a selection) is a person editing it.
+            const end = search.value.length;
+            return search.selectionStart === end && search.selectionEnd === end;
+          }
+          return !isEditableField(el);
+        },
+        isScan: (payload) => scannerRef.current.isScan(payload),
+        onScan: (raw, { typed }) => scannerRef.current.onScan(raw, typed),
+        // Characters kept off the screen for a run that was not a scan go back into the box, at
+        // once (flushSync), so an Enter that follows searches for all of them.
+        onRelease: (text) => {
+          if (document.activeElement !== searchInputRef.current) return;
+          flushSync(() => setQuery((q) => q + text));
+        },
+      }),
+    [],
+  );
 
   // Phone link (ADR-023): a barcode scanned on the phone goes where a USB scanner's would. The
   // screens stay mounted (inert) behind the lock screen, so the hub itself refuses items while no
@@ -1427,10 +1503,21 @@ export function RetailPos({
   // Global POS keyboard shortcuts (PLAN §4.3)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      // A locked till takes no POS keys at all (the screen stays mounted behind the lock screen).
+      if (!getCurrentUser()) return;
       if (approvalOpen || shiftModalOpen) {
         if (e.key === 'Escape') {
           setShiftModalOpen(false);
         }
+        return;
+      }
+      // Another dialog is open (Add product, a prescription...): the keys are its own. F9 must not
+      // sell, nor F4 park, the cart behind it (review R3-S2).
+      if (
+        [...document.querySelectorAll('[aria-modal="true"]')].some(
+          (d) => !d.hasAttribute('data-pos-dialog'),
+        )
+      ) {
         return;
       }
 
@@ -2729,7 +2816,7 @@ export function RetailPos({
 
       {/* Tender Modal */}
       {tenderOpen && (
-        <Modal label="Tender Payment" className="space-y-4">
+        <Modal label="Tender Payment" className="space-y-4" data-pos-dialog="tender">
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xl font-bold">Tender Payment</h3>
@@ -2917,7 +3004,7 @@ export function RetailPos({
 
       {/* Shift & Z-Report + Recent Sales Void / Refund Modal */}
       {shiftModalOpen && (
-        <Modal label="Shift & Z-Report">
+        <Modal label="Shift & Z-Report" data-pos-dialog="shift">
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xl font-bold">Shift &amp; Z-Report</h3>
