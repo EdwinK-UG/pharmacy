@@ -22,6 +22,7 @@ import {
 import { addDeviceToLicence } from './licence-helpers.js';
 import { attachLanShell, lanBridgeBuilt } from './lan-hub-helpers.js';
 import { goTo, hasNavItem } from './nav-helpers.js';
+import { scanLikeAScanner } from './scanner-helpers.js';
 
 const READER = 'https://reader.dawatill.app';
 const CORS = {
@@ -580,6 +581,55 @@ test('both devices sell while offline; after sync both show the same stock (ADR-
   await syncUntilClean(phone);
   await expect.poll(() => onHand(pc), { timeout: 30_000 }).toBe(start - 2 * sold);
   await expect.poll(() => onHand(phone), { timeout: 30_000 }).toBe(start - 2 * sold);
+  await pair.close();
+});
+
+test("another till's sale reaches a till with a cart open: only its products are read again, and scans go on (R3-M4)", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  for (const page of [pc, phone]) await openShiftOnPos(page);
+  const start = await onHand(pc);
+  const fullLoads = () =>
+    pc.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __DAWA_TEST_POS_CATALOGUE__?: { fullLoads: () => number };
+          }
+        ).__DAWA_TEST_POS_CATALOGUE__?.fullLoads() ?? Number.NaN,
+    );
+
+  // Till A (the PC) is serving a customer: one pack in the cart.
+  const cdp = await pair.pcCtx.newCDPSession(pc);
+  await pc.getByTestId('pos-search-input').focus();
+  await scanLikeAScanner(cdp, '6161100123463');
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 8,500');
+  const loadsBefore = await fullLoads();
+  expect(loadsBefore).toBeGreaterThan(0);
+
+  // Till B (the phone) sells; the PC's next pull brings the sale while its cart stays open.
+  await sellOnePcm(phone);
+  const sold = start - (await onHand(phone));
+  expect(sold).toBeGreaterThan(0);
+  await expect.poll(() => onHand(pc), { timeout: 90_000, intervals: [2_000] }).toBe(start - sold);
+
+  // The stock on screen followed, the catalogue was not read again in full, the cart is untouched.
+  expect(await fullLoads()).toBe(loadsBefore);
+  await expect(pc.getByTestId('pos-cart-lines').locator(':scope > li')).toHaveCount(1);
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 8,500');
+
+  // Two packs scanned at once: both are added, none is dropped.
+  await pc.getByTestId('pos-search-input').focus();
+  await scanLikeAScanner(cdp, '6161100123456');
+  await scanLikeAScanner(cdp, '6161100123470');
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 26,000');
+  await expect(pc.getByTestId('pos-rescan-reminder')).toHaveCount(0);
+  expect(await fullLoads()).toBe(loadsBefore);
   await pair.close();
 });
 

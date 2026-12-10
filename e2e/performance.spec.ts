@@ -57,6 +57,17 @@ declare global {
     }>;
     __perfSearch?: (terms: string[]) => Promise<number[]>;
     __perfArmScan?: () => void;
+    __perfArmLines?: (n: number) => void;
+    __perfLines?: () => Promise<{ at: number[]; rescan: boolean }>;
+    __DAWA_TEST_POS_CATALOGUE__?: {
+      fullLoads: () => number;
+      remoteChange: (change: {
+        opTypes: string[];
+        productIds: string[];
+        batchIds: string[];
+      }) => void;
+      productIdOfBarcode: (code: string) => string | null;
+    };
     __perfScanResult?: () => Promise<ScanTiming>;
   }
 }
@@ -183,6 +194,37 @@ async function installTimers(page: Page): Promise<void> {
               : null,
         };
       });
+    };
+    // R3-M4: the moments the cart gains each of the next `n` lines, from the moment armed.
+    let linesPending: Promise<{ at: number[]; rescan: boolean }> | null = null;
+    window.__perfArmLines = (n) => {
+      const rows = () => document.querySelectorAll('[data-testid="pos-cart-lines"] > li').length;
+      const before = rows();
+      const t0 = performance.now();
+      const at: number[] = [];
+      linesPending = new Promise((resolve) => {
+        const finish = () => {
+          obs.disconnect();
+          clearTimeout(timer);
+          resolve({
+            at,
+            rescan: document.querySelector('[data-testid="pos-rescan-reminder"]') !== null,
+          });
+        };
+        const obs = new MutationObserver(() => {
+          while (rows() - before > at.length) at.push(performance.now() - t0);
+          if (at.length >= n) finish();
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+        const timer = setTimeout(finish, 6_000);
+      });
+    };
+    window.__perfLines = async () => {
+      if (!linesPending) throw new Error('lines not armed');
+      const r = await linesPending;
+      linesPending = null;
+      await idle();
+      return r;
     };
     window.__perfScanResult = async () => {
       if (!pending) throw new Error('scan not armed');
@@ -329,6 +371,41 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
       scans.push(r);
     }
     console.log(`[PERF_SCANS_X${String(rate)}]`, JSON.stringify(scans));
+
+    // ---- another till's sale arrives while this till's cart is open (review R3-M4) ------------
+    // The app's own "other devices' changes" path, as a sync pull calls it, for a sale of three
+    // products; two packs are scanned at once behind it. Before: the whole catalogue was read again
+    // (1.5 to 2 s on this shelf), the first scan waited for it and the second was thrown away.
+    const remoteIds = await page.evaluate(
+      (codes) => codes.map((c) => window.__DAWA_TEST_POS_CATALOGUE__?.productIdOfBarcode(c) ?? ''),
+      probes.slice(30, 33).map((p) => p.barcode),
+    );
+    const loadsBefore = await page.evaluate(() => window.__DAWA_TEST_POS_CATALOGUE__?.fullLoads());
+    await page.evaluate((ids) => {
+      window.__perfArmLines?.(2);
+      window.__DAWA_TEST_POS_CATALOGUE__?.remoteChange({
+        opTypes: ['sale.completed'],
+        productIds: ids,
+        batchIds: [],
+      });
+    }, remoteIds);
+    await scanLikeAScanner(cdp, probes[33]?.barcode ?? '');
+    await scanLikeAScanner(cdp, probes[34]?.barcode ?? '');
+    const lines = await page.evaluate(() => window.__perfLines?.());
+    // A full load can start a moment after the notice: give it the time it would take.
+    await page.waitForTimeout(3_000);
+    const loadsAfter = await page.evaluate(() => window.__DAWA_TEST_POS_CATALOGUE__?.fullLoads());
+    const remoteSale = {
+      firstLineMs: Math.round(lines?.at[0] ?? NaN),
+      secondLineMs: Math.round(lines?.at[1] ?? NaN),
+      linesAdded: lines?.at.length ?? 0,
+      rescanReminder: lines?.rescan ?? null,
+      fullLoads: (loadsAfter ?? NaN) - (loadsBefore ?? NaN),
+    };
+    results[`remoteSaleX${String(rate)}`] = remoteSale;
+    console.log(`[PERF_REMOTE_SALE_X${String(rate)}]`, JSON.stringify(remoteSale));
+    expect(remoteSale.linesAdded, 'both scans behind a remote sale add their line').toBe(2);
+    expect(remoteSale.fullLoads, 'a remote sale reads no whole catalogue').toBe(0);
     const refused = scans.filter((r) => !r.ok);
     const scanTimes = scans.filter((r) => r.ok).map((r) => r.fromFirstKeyMs);
     const row = {
