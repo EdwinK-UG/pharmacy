@@ -1,5 +1,5 @@
-<INIT><CP437><FONT-B><SPACING 20><BOLD>TITANIUM FAMILY MEDICARE</BOLD>
-Masanafu, Sentema Road, Kampala
+<INIT><CP437><FONT-B><SPACING 20><BOLD>SAMPLE RIDGE PHARMACY</BOLD>
+Plot 7, Sample Road, Kampala
 ------------------------------------------
 Patient: Nakato Sarah
 <BOLD>Amoxicillin 500mg</BOLD>

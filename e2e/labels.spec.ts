@@ -73,8 +73,8 @@ test('M09 Labels & receipts: a sale prints a 50x30 dispensing label and the rece
 
   // the label: stock size, identity from the tenant source, shorthand dose, warnings, initials
   expect(label).toContain('@page { size: 50mm 30mm; margin: 0; }');
-  expect(label).toContain('TITANIUM FAMILY MEDICARE');
-  expect(label).toContain('Masanafu, Sentema Road, Kampala');
+  expect(label).toContain('SAMPLE RIDGE PHARMACY');
+  expect(label).toContain('Plot 7, Sample Road, Kampala');
   expect(label).toContain('Amoxyl 500 mg');
   expect(label).toContain('Take 1 capsule 3 times a day for 5 days');
   expect(label).toContain('Nakato Sarah');
@@ -85,8 +85,8 @@ test('M09 Labels & receipts: a sale prints a 50x30 dispensing label and the rece
   expect(label).not.toMatch(/TIN/); // the pilot has no TIN: it is never printed
 
   // the receipt keeps a compact dose list as backup when a label printer prints the labels
-  expect(receipt).toContain('TITANIUM FAMILY MEDICARE');
-  expect(receipt).toContain('Masanafu, Sentema Road, Kampala');
+  expect(receipt).toContain('SAMPLE RIDGE PHARMACY');
+  expect(receipt).toContain('Plot 7, Sample Road, Kampala');
   expect(receipt).toContain('DOSAGE INSTRUCTIONS');
   expect(receipt).not.toContain('tear here');
   expect(receipt).not.toMatch(/TIN/);
@@ -111,7 +111,7 @@ test('M09 Labels & receipts: a sale prints a 50x30 dispensing label and the rece
   expect(second?.html).toContain('data-slip="1"');
   expect(second?.html).toContain('Take 2 tablets 3 times a day for 5 days');
   expect(second?.html).toContain('! Keep out of reach of children');
-  expect(second?.html).toContain('Masanafu, Sentema Road, Kampala');
+  expect(second?.html).toContain('Plot 7, Sample Road, Kampala');
 
   // the device print setup survives a reload
   await page.reload();

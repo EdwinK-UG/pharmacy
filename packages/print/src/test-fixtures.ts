@@ -1,11 +1,11 @@
 import type { LabelDocument } from './label.js';
 import type { ReceiptDocument } from './receipt.js';
 
-/** Titanium pilot identity: no TIN. Mirrors `brand/*.json` (the tenant source until M11). */
+/** A synthetic pharmacy shaped like the pilot: no TIN. Made-up name, licence no. and address. */
 export const PILOT = {
-  tradingName: 'Titanium Family Medicare',
-  legalName: 'TITANIUM FAMILY MEDICARE LIMITED',
-  address: 'Masanafu, Sentema Road, Kampala',
+  tradingName: 'Sample Ridge Pharmacy',
+  legalName: 'SAMPLE RIDGE PHARMACY LIMITED',
+  address: 'Plot 7, Sample Road, Kampala',
   tin: null,
 } as const;
 

@@ -5,7 +5,7 @@
  * Every brand pack (brand/<name>.json) has its OWN update channel:
  *   updates/<brand>/latest.json                       the feed the app checks (Tauri static JSON)
  *   updates/<brand>/<version>/<brand>-<version>-x64-setup.exe   the signed installer the feed points to
- * so a Titanium till only ever finds Titanium-branded builds that trust the real licence keys.
+ * so a client brand's till only ever finds that brand's builds that trust the real licence keys.
  *
  *   list-brands [--only a,b]   JSON array of the brand names to build ("default" first)
  *   prepare --brand B --installer F --out DIR [--notes-dir DIR]

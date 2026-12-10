@@ -2,8 +2,8 @@
 //!
 //! How it fits together:
 //! - Each brand pack has its OWN update feed (`.../updates/<brand>/latest.json`, see
-//!   `apps/desktop/scripts/update-config.mjs`), so a Titanium till only ever hears about
-//!   Titanium-branded builds that trust the real licence keys.
+//!   `apps/desktop/scripts/update-config.mjs`), so a client brand's till only ever hears
+//!   about that brand's builds that trust the real licence keys.
 //! - The updater plugin is registered ONLY when the build carries an `updater` section (a feed
 //!   address and the PUBLIC signing key). A build without it (a dev or test build, or one made
 //!   before the owner has made the update key) simply reports "updates are not set up here".
@@ -392,7 +392,7 @@ mod tests {
         );
         assert!(signed_file_matches("default", "0.3.1", SIG));
         // another brand's file, an older file labelled newer, or garbage: all refused
-        assert!(!signed_file_matches("titanium", "0.3.1", SIG));
+        assert!(!signed_file_matches("pilot2", "0.3.1", SIG));
         assert!(!signed_file_matches("default", "9.9.9", SIG));
         assert!(!signed_file_matches("default", "0.3.1", "not base64 !!"));
         assert!(!signed_file_matches("default", "0.3.1", ""));
@@ -440,9 +440,9 @@ mod tests {
     #[test]
     fn the_channel_comes_from_the_feed_address() {
         assert_eq!(
-            channel_from_endpoint("https://downloads.dawatill.app/updates/titanium/latest.json")
+            channel_from_endpoint("https://downloads.dawatill.app/updates/pilot2/latest.json")
                 .as_deref(),
-            Some("titanium")
+            Some("pilot2")
         );
         assert_eq!(
             channel_from_endpoint("http://127.0.0.1:8099/updates/default/latest.json").as_deref(),

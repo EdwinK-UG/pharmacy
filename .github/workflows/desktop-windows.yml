@@ -54,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A pull request builds the default installer only; the titanium pack is built on push to
+        # A pull request builds the default installer only; the pilot brand pack is built on push to
         # dev/phase-1, on manual runs and on a pull request labelled run-windows.
         brand: ${{ fromJSON(inputs.brand != '' && format('["{0}"]', inputs.brand) || ((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-windows')) && '["default","titanium"]' || '["default"]')) }}
     defaults:

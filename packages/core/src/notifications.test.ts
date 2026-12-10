@@ -30,7 +30,7 @@ import { addProduct, receiveBatch, setupHarness, type TestHarness } from './test
 // 2026-11-28 12:00 in Kampala (09:00Z)
 const T0 = Date.UTC(2026, 10, 28, 9, 0);
 const DAY = 86_400_000;
-const NAME = 'Titanium';
+const NAME = 'Sample Ridge';
 
 const at = (h: TestHarness, nowMs: number) => h.ctx({ nowMs, asOfDateIso: undefined });
 const evaluate = (h: TestHarness, nowMs = T0) =>
@@ -145,7 +145,7 @@ describe('notification preferences and outbox', () => {
 
       const t = new FakeTransport();
       expect((await deliver(h, t, T0 + 1000)).sent).toBe(1);
-      expect(t.sent[0]?.subject).toBe('[Titanium] Alert: 2 batches expiring');
+      expect(t.sent[0]?.subject).toBe('[Sample Ridge] Alert: 2 batches expiring');
       expect(t.sent[0]?.text).toContain('UGX 60,000'); // 300 * UGX 200
       expect(t.sent[0]?.to).toBe('owner@example.ug');
     } finally {
@@ -192,8 +192,8 @@ describe('notification preferences and outbox', () => {
       expect(
         t.sent.map((m) => [m.to, m.subject]).sort((a, b) => (a[0] ?? '').localeCompare(b[0] ?? '')),
       ).toEqual([
-        ['clerk@example.ug', '[Titanium] Alert: 2 batches expiring'],
-        ['owner@example.ug', '[Titanium] Alert: 2 batches expiring'],
+        ['clerk@example.ug', '[Sample Ridge] Alert: 2 batches expiring'],
+        ['owner@example.ug', '[Sample Ridge] Alert: 2 batches expiring'],
       ]);
     } finally {
       h.close();
@@ -242,7 +242,7 @@ describe('notification preferences and outbox', () => {
       const t = new FakeTransport();
       await deliver(h, t, T0 + 1000);
       const byTo = new Map(t.sent.map((m) => [m.to, m.subject]));
-      expect(byTo.get('expiry@example.ug')).toBe('[Titanium] Alert: 2 batches expiring');
+      expect(byTo.get('expiry@example.ug')).toBe('[Sample Ridge] Alert: 2 batches expiring');
       expect(byTo.get('stock@example.ug')).toContain('item');
     } finally {
       h.close();
@@ -355,7 +355,7 @@ describe('notification preferences and outbox', () => {
       // rendered from the open alerts when it is delivered
       const t = new FakeTransport();
       expect((await deliver(h, t, morning + 1000)).sent).toBe(1);
-      expect(t.sent[0]?.subject).toBe('[Titanium] Daily digest: 2 batches expiring');
+      expect(t.sent[0]?.subject).toBe('[Sample Ridge] Daily digest: 2 batches expiring');
 
       // next day's slot queues again
       expect((await digests(morning + DAY)).queued).toBe(1);

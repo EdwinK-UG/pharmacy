@@ -18,7 +18,7 @@ name: Publish public installer
 #                       are limited to that branch), and puts the files in R2 with a PINNED wrangler.
 #
 # IN-APP UPDATES (UPD1). The same run also builds every brand pack in brand/ (the generic "default"
-# one and each client brand, for example titanium) and publishes a signed UPDATE for each to its own
+# one and each client brand, for example pilot2) and publishes a signed UPDATE for each to its own
 # feed, https://downloads.dawatill.app/updates/<brand>/latest.json, which the installed app checks
 # from More, Licence, Updates. Each brand only ever receives its own build. The update files are
 # signed in the Linux upload job with the PRIVATE update key (the environment secrets

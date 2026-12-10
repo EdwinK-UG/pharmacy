@@ -11,9 +11,9 @@ import type { ExportIdentity, ReportDocument } from './model.js';
 
 const NOW = Date.parse('2026-11-28T09:30:00Z');
 const IDENTITY: ExportIdentity = {
-  tradingName: 'Titanium Family Medicare',
-  legalName: 'TITANIUM FAMILY MEDICARE LIMITED',
-  address: 'Masanafu, Sentema Road, Kampala',
+  tradingName: 'Sample Ridge Pharmacy',
+  legalName: 'SAMPLE RIDGE PHARMACY LIMITED',
+  address: 'Plot 7, Sample Road, Kampala',
   tin: null,
 };
 const META: ExportMetadata = {
@@ -115,7 +115,7 @@ describe('Excel export', () => {
     const shared = strFromU8(files['xl/sharedStrings.xml'] ?? new Uint8Array());
     expect(shared).not.toContain(META.watermark.tag);
     expect(shared).toContain('Sales and gross profit');
-    expect(shared).toContain('Titanium Family Medicare');
+    expect(shared).toContain('Sample Ridge Pharmacy');
     // Content types and relationships wire the new parts in.
     expect(strFromU8(files['[Content_Types].xml'] ?? new Uint8Array())).toContain(
       '/docProps/custom.xml',
@@ -159,7 +159,7 @@ describe('PDF export', () => {
     const re = await PDFDocument.load(bytes);
     expect(re.getPageCount()).toBe(1);
     expect(re.getTitle()).toBe('Sales and gross profit');
-    expect(re.getAuthor()).toBe('Titanium Family Medicare');
+    expect(re.getAuthor()).toBe('Sample Ridge Pharmacy');
     expect(re.getKeywords()).toContain('lic_pilot_0001');
     expect(re.getKeywords()).toContain(META.watermark.tag);
     expect(re.getCreationDate()?.toISOString()).toBe(META.exportedAt);
