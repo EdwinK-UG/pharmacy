@@ -177,7 +177,12 @@ export async function authorizeOp(
       .filter((r) => r.k === 'user')
       .map((r) => [
         r.a ?? '',
-        toAuthUser({ id: r.a ?? '', display_name: r.b ?? '', role: r.c ?? '', active: Number(r.d) }),
+        toAuthUser({
+          id: r.a ?? '',
+          display_name: r.b ?? '',
+          role: r.c ?? '',
+          active: Number(r.d),
+        }),
       ]),
   );
 
