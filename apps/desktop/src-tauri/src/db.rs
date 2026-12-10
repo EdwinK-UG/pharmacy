@@ -1,7 +1,8 @@
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{params_from_iter, Connection};
-use serde::Serialize;
-use serde_json::{Map, Value as JsonValue};
+use serde::ser::{SerializeMap, SerializeSeq};
+use serde::{Serialize, Serializer};
+use serde_json::Value as JsonValue;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
 use std::sync::Mutex;
@@ -70,9 +71,101 @@ pub struct PragmaStatus {
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecuteResponse {
-    pub rows: Vec<Map<String, JsonValue>>,
+    pub rows: Rows,
     pub num_affected_rows: usize,
     pub insert_id: Option<i64>,
+}
+
+/// How many prepared statements a connection keeps for reuse. The app sends the same few hundred
+/// statements over and over; rusqlite's default of 16 would mostly miss (R1-P8).
+pub const STATEMENT_CACHE_CAPACITY: usize = 256;
+
+/// One value of a result row. Text that is not valid UTF-8 is read with replacement characters, as
+/// before.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cell {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+impl From<ValueRef<'_>> for Cell {
+    fn from(v: ValueRef<'_>) -> Self {
+        match v {
+            ValueRef::Null => Cell::Null,
+            ValueRef::Integer(i) => Cell::Integer(i),
+            ValueRef::Real(f) => Cell::Real(f),
+            ValueRef::Text(bytes) => Cell::Text(String::from_utf8_lossy(bytes).into_owned()),
+            ValueRef::Blob(bytes) => Cell::Blob(bytes.to_vec()),
+        }
+    }
+}
+
+impl Serialize for Cell {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Cell::Null => s.serialize_unit(),
+            Cell::Integer(i) => s.serialize_i64(*i),
+            // serde_json writes a non-finite number (an overflowed REAL) as null, as before.
+            Cell::Real(f) => s.serialize_f64(*f),
+            Cell::Text(t) => s.serialize_str(t),
+            // An array of byte values, as before.
+            Cell::Blob(b) => s.collect_seq(b.iter()),
+        }
+    }
+}
+
+/// The rows of a result, kept as the column names once and the values row after row. On the wire
+/// they are exactly what they always were, an array of objects keyed by column name (when two
+/// columns share a name the later one wins, as it did), but written straight from here: no map per
+/// row and no copy of every column name for every value (PERF-3; the web side is unchanged).
+#[derive(Debug, Default)]
+pub struct Rows {
+    columns: Vec<String>,
+    cells: Vec<Cell>,
+}
+
+impl Rows {
+    /// The number of rows.
+    fn len(&self) -> usize {
+        if self.columns.is_empty() {
+            0
+        } else {
+            self.cells.len() / self.columns.len()
+        }
+    }
+}
+
+struct RowRef<'a> {
+    columns: &'a [String],
+    cells: &'a [Cell],
+}
+
+impl Serialize for RowRef<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(Some(self.columns.len()))?;
+        for (name, cell) in self.columns.iter().zip(self.cells) {
+            map.serialize_entry(name, cell)?;
+        }
+        map.end()
+    }
+}
+
+impl Serialize for Rows {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(Some(self.len()))?;
+        if !self.columns.is_empty() {
+            for cells in self.cells.chunks(self.columns.len()) {
+                seq.serialize_element(&RowRef {
+                    columns: &self.columns,
+                    cells,
+                })?;
+            }
+        }
+        seq.end()
+    }
 }
 
 fn json_to_sql(v: &JsonValue) -> SqlValue {
@@ -93,23 +186,12 @@ fn json_to_sql(v: &JsonValue) -> SqlValue {
     }
 }
 
-fn sql_to_json(v: ValueRef<'_>) -> JsonValue {
-    match v {
-        ValueRef::Null => JsonValue::Null,
-        ValueRef::Integer(i) => JsonValue::from(i),
-        ValueRef::Real(f) => JsonValue::from(f),
-        ValueRef::Text(bytes) => JsonValue::String(String::from_utf8_lossy(bytes).into_owned()),
-        ValueRef::Blob(bytes) => {
-            JsonValue::Array(bytes.iter().map(|b| JsonValue::from(*b)).collect())
-        }
-    }
-}
-
 pub fn open_connection(path: &Path) -> Result<(Connection, PragmaStatus), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("failed to create db dir: {e}"))?;
     }
     let conn = Connection::open(path).map_err(|e| format!("failed to open sqlite db: {e}"))?;
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
     conn.execute_batch(&format!(
         "PRAGMA busy_timeout = {BUSY_TIMEOUT_MS};
          PRAGMA journal_mode = WAL;
@@ -146,51 +228,47 @@ pub fn run_execute(
     params: &[JsonValue],
 ) -> Result<ExecuteResponse, String> {
     let sql_params: Vec<SqlValue> = params.iter().map(json_to_sql).collect();
-    let trimmed = sql.trim_start().to_ascii_uppercase();
-    let returns_rows = trimmed.starts_with("SELECT")
-        || trimmed.starts_with("PRAGMA")
-        || trimmed.starts_with("WITH")
-        || trimmed.contains(" RETURNING ");
-
-    if returns_rows {
-        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-        let col_names: Vec<String> = stmt
+    // Cached: compiled once, reused for every later call with the same SQL (R1-P8).
+    let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
+    // A statement returns rows when SQLite says it has result columns, however it is spelt: an
+    // INSERT ... RETURNING after a line break, a VALUES list, an indented SELECT (R6-N1).
+    let width = stmt.column_count();
+    if width > 0 {
+        let columns: Vec<String> = stmt
             .column_names()
             .into_iter()
-            .map(|s| s.to_string())
+            .map(str::to_string)
             .collect();
-        let mut rows_out = Vec::new();
+        let mut cells = Vec::new();
         let mut rows = stmt
             .query(params_from_iter(sql_params.iter()))
             .map_err(|e| e.to_string())?;
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-            let mut obj = Map::with_capacity(col_names.len());
-            for (idx, name) in col_names.iter().enumerate() {
-                let val = row.get_ref(idx).map_err(|e| e.to_string())?;
-                obj.insert(name.clone(), sql_to_json(val));
+            for idx in 0..width {
+                cells.push(Cell::from(row.get_ref(idx).map_err(|e| e.to_string())?));
             }
-            rows_out.push(obj);
         }
-        Ok(ExecuteResponse {
-            rows: rows_out,
+        return Ok(ExecuteResponse {
+            rows: Rows { columns, cells },
             num_affected_rows: 0,
             insert_id: None,
-        })
-    } else {
-        let affected = conn
-            .execute(sql, params_from_iter(sql_params.iter()))
-            .map_err(|e| e.to_string())?;
-        let insert_id = if trimmed.starts_with("INSERT") {
-            Some(conn.last_insert_rowid())
-        } else {
-            None
-        };
-        Ok(ExecuteResponse {
-            rows: Vec::new(),
-            num_affected_rows: affected,
-            insert_id,
-        })
+        });
     }
+    let before = conn.last_insert_rowid();
+    let affected = stmt
+        .execute(params_from_iter(sql_params.iter()))
+        .map_err(|e| e.to_string())?;
+    // Only a statement that made a new rowid has one to report. SQLite leaves last_insert_rowid()
+    // as it was after an insert into a WITHOUT ROWID table, an insert that inserted nothing, or
+    // anything that is not an insert, so it would be the previous insert's (R6-N2). (An insert
+    // that reuses the very rowid of the previous one reports none: no caller needs it.)
+    let after = conn.last_insert_rowid();
+    let insert_id = (affected > 0 && after != before).then_some(after);
+    Ok(ExecuteResponse {
+        rows: Rows::default(),
+        num_affected_rows: affected,
+        insert_id,
+    })
 }
 
 pub fn validate_db_name(db_name: &str) -> Result<&str, String> {
@@ -328,7 +406,7 @@ mod tests {
 
         let res = run_execute(&conn, "SELECT key, value FROM spike_kv", &[]).expect("select");
         assert_eq!(res.rows.len(), 1);
-        assert_eq!(res.rows[0].get("key"), Some(&json!("k1")));
+        assert_eq!(wire(&res)["rows"][0]["key"], json!("k1"));
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
@@ -400,6 +478,74 @@ mod tests {
     /// The response exactly as it crosses to the web side (Tauri serialises it with serde_json).
     fn wire(res: &ExecuteResponse) -> JsonValue {
         serde_json::from_slice(&serde_json::to_vec(res).expect("serialise")).expect("parse")
+    }
+
+    #[test]
+    fn a_statement_that_returns_rows_is_found_by_its_columns_not_its_spelling() {
+        // R6-N1: a RETURNING after a line break (how a formatter writes it) used to make `execute`
+        // fail with "Execute returned results"; so did any other row-returning statement whose
+        // first word is not SELECT, PRAGMA or WITH.
+        let conn = memory();
+        run_execute(
+            &conn,
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)",
+            &[],
+        )
+        .expect("create");
+        let res = run_execute(
+            &conn,
+            "INSERT INTO t (name) VALUES (?)\nRETURNING id, name",
+            &[json!("Amoxicillin 250")],
+        )
+        .expect("insert ... returning");
+        assert_eq!(
+            wire(&res)["rows"],
+            json!([{ "id": 1, "name": "Amoxicillin 250" }])
+        );
+        let res = run_execute(&conn, "  values (1, 'a'), (2, 'b')", &[]).expect("values");
+        assert_eq!(res.rows.len(), 2);
+        let res = run_execute(&conn, "\n\tselect name from t", &[]).expect("indented select");
+        assert_eq!(wire(&res)["rows"], json!([{ "name": "Amoxicillin 250" }]));
+        // A statement with no result columns still reports what it changed.
+        let res = run_execute(&conn, "UPDATE t SET name = ? WHERE id = 1", &[json!("x")])
+            .expect("update");
+        assert_eq!(res.num_affected_rows, 1);
+        assert_eq!(res.insert_id, None);
+    }
+
+    #[test]
+    fn insert_id_is_only_given_when_the_insert_made_a_new_rowid() {
+        // R6-N2: last_insert_rowid() is not reset by an insert into a WITHOUT ROWID table, or by an
+        // insert that inserted nothing, so it used to come back stale.
+        let conn = memory();
+        run_execute(
+            &conn,
+            "CREATE TABLE r (id INTEGER PRIMARY KEY, v TEXT)",
+            &[],
+        )
+        .expect("create r");
+        run_execute(
+            &conn,
+            "CREATE TABLE w (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID",
+            &[],
+        )
+        .expect("create w");
+        let a = run_execute(&conn, "INSERT INTO r (v) VALUES ('a')", &[]).expect("insert r");
+        assert_eq!(a.insert_id, Some(1));
+        let w =
+            run_execute(&conn, "INSERT INTO w (k, v) VALUES ('k1', 'v')", &[]).expect("insert w");
+        assert_eq!(w.num_affected_rows, 1);
+        assert_eq!(w.insert_id, None, "no rowid was made");
+        let none = run_execute(
+            &conn,
+            "INSERT OR IGNORE INTO w (k, v) VALUES ('k1', 'v')",
+            &[],
+        )
+        .expect("insert or ignore");
+        assert_eq!(none.num_affected_rows, 0);
+        assert_eq!(none.insert_id, None, "nothing was inserted");
+        let b = run_execute(&conn, "INSERT INTO r (v) VALUES ('b')", &[]).expect("insert r 2");
+        assert_eq!(b.insert_id, Some(2));
     }
 
     #[test]
