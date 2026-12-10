@@ -4,8 +4,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /**
  * `pnpm check:dist`: the built web app must not reach any host that was not reviewed (offline-first,
- * no third-party runtime services, PLAN §3 and REVIEW_GUIDE §2). This is an ALLOWLIST: every
- * `http(s)://` host found in a text asset of `apps/web/dist` must be listed below, with the reason.
+ * no third-party runtime services, PLAN §3 and REVIEW_GUIDE §2). This is an ALLOWLIST: every host
+ * of an `http(s)://`, `ws(s)://` or protocol-relative `//host` address found in a text asset of
+ * `apps/web/dist` must be listed below, with the reason.
  * A new host (a CDN, a font service, a model download, an analytics call) fails the build until a
  * reviewer has read it and added it here on purpose. A blocklist cannot do that: it only knows
  * yesterday's bad hosts.
@@ -76,13 +77,19 @@ const RUNTIME_HOSTS = new Map([
 export const ALLOWED_HOSTS = new Map([...NAMESPACE_AND_DOC_HOSTS, ...RUNTIME_HOSTS]);
 
 const TEXT_EXTS = new Set(['.js', '.mjs', '.html', '.css', '.json', '.webmanifest']);
-const URL_RE = /https?:\/\/([^\s"'`)/\\<>:?#]+)(?::\d+)?([^\s"'`)]*)/gi;
+// http, https and the WebSocket schemes (a socket reaches a host just as a fetch does).
+const URL_RE = /(?:https?|wss?):\/\/([^\s"'`)/\\<>:?#]+)(?::\d+)?([^\s"'`)]*)/gi;
+// A protocol-relative address (`src="//cdn.example.net/x.js"`, `url(//host/font)`): it takes the
+// page's scheme, so it reaches the host too. Only right after a quote, `(` or `=`, and only a
+// dotted host name or localhost, so `// a comment` and `"//"` are not taken for one.
+const PROTOCOL_RELATIVE_RE =
+  /(?<=["'`(=])\/\/((?:[a-z0-9-]+\.)+[a-z]{2,}|localhost)(?::\d+)?((?:[/?#][^\s"'`)]*)?)/gi;
 const DOWNLOADABLE_RE = /\.(?:tar|onnx|wasm)(?:\?|$)/i;
 
 /** The hosts/URLs in one text asset that are not allowed. */
 export function findViolations(text, allowed = ALLOWED_HOSTS) {
   const out = [];
-  for (const m of text.matchAll(URL_RE)) {
+  for (const m of [...text.matchAll(URL_RE), ...text.matchAll(PROTOCOL_RELATIVE_RE)]) {
     const host = (m[1] ?? '').toLowerCase().replace(/\.$/, '');
     // `http://${host}` and `http://[${ip}]` are built at run time from user input (library code).
     if (host === '' || /[${}[\]]/.test(host)) continue;
@@ -165,16 +172,33 @@ export function checkDeployment({ files, info, expectEnv }) {
       problems.push(`${f.path} is ${String(f.size)} bytes: Pages allows at most 25 MiB per file`);
     }
   }
-  if (!info) {
-    problems.push('dawa-build.json is missing or unreadable');
-  } else if (expectEnv && info.env !== expectEnv) {
+  const infoProblem = buildInfoProblem(info);
+  if (info && expectEnv && info.env !== expectEnv) {
     problems.push(`this build is "${String(info.env)}" but "${expectEnv}" was expected`);
-  } else if (info.testMode !== (info.env !== 'production')) {
-    problems.push(
-      `dawa-build.json is inconsistent (env ${String(info.env)}, testMode ${String(info.testMode)})`,
-    );
+  } else if (infoProblem) {
+    problems.push(infoProblem);
   }
   return problems;
+}
+
+/**
+ * `dawa-build.json` decides whether the production checks run, so it must be there and agree with
+ * itself, in every mode: without it a production build would skip the test-mode scan and pass.
+ * Returns the problem, or null.
+ */
+export function buildInfoProblem(info) {
+  if (!info || typeof info !== 'object') {
+    return 'dawa-build.json is missing or unreadable: the build cannot show it is not a production build, so its test-mode scan cannot be skipped';
+  }
+  if (typeof info.testMode !== 'boolean' || info.testMode !== (info.env !== 'production')) {
+    return `dawa-build.json is inconsistent (env ${String(info.env)}, testMode ${String(info.testMode)})`;
+  }
+  return null;
+}
+
+/** The scan for test-mode code runs unless the build says, consistently, that it is a test build. */
+export function needsProductionScan(info) {
+  return buildInfoProblem(info) !== null || info.testMode !== true;
 }
 
 function walk(dir, out = []) {
@@ -189,16 +213,20 @@ function walk(dir, out = []) {
 
 /**
  *   node scripts/check-dist-no-external-urls.mjs                    the allowlist check (CI); also fails a
- *       PRODUCTION build (dawa-build.json testMode false) that contains test-mode code
+ *       PRODUCTION build (dawa-build.json testMode false) that contains test-mode code, and any
+ *       build whose dawa-build.json is missing or inconsistent (it would skip that scan)
  *   node scripts/check-dist-no-external-urls.mjs --deploy [--expect production|staging|preview]
  *       also checks the Cloudflare Pages output (`cf:build` runs this): required files, size and
  *       file-count limits, that dawa-build.json says the expected environment, and, for a
  *       production build, that no test-mode code or marker is in it (ADR-016).
+ *   --dir <path>  checks that folder instead of apps/web/dist (the script's own tests).
  */
 function main() {
   const __dirname = resolve(fileURLToPath(import.meta.url), '..');
-  const distDir = resolve(__dirname, '../apps/web/dist');
   const args = process.argv.slice(2);
+  const dirIdx = args.indexOf('--dir');
+  const distDir =
+    dirIdx >= 0 ? resolve(String(args[dirIdx + 1])) : resolve(__dirname, '../apps/web/dist');
   const deploy = args.includes('--deploy');
   const expectIdx = args.indexOf('--expect');
   const expectEnv = expectIdx >= 0 ? args[expectIdx + 1] : null;
@@ -214,15 +242,21 @@ function main() {
   }
   // dawa-build.json says which environment this output is. A PRODUCTION build (testMode false)
   // must contain no test-mode code: CI and the Windows installer workflow both run this check,
-  // as does `pnpm cf:build` on Cloudflare.
+  // as does `pnpm cf:build` on Cloudflare. A missing or inconsistent file fails (it cannot be
+  // trusted to skip the scan), and the scan runs too.
   let info = null;
   try {
     info = JSON.parse(readFileSync(join(distDir, 'dawa-build.json'), 'utf8'));
   } catch {
     info = null;
   }
+  const infoProblem = buildInfoProblem(info);
+  if (!deploy && infoProblem) {
+    console.error(`ERROR: ${infoProblem}.`);
+    console.error('  The web build writes it (apps/web/vite.config.ts, buildInfoPlugin).');
+  }
   const leaks = [];
-  if (info && info.testMode === false) {
+  if (needsProductionScan(info)) {
     for (const file of files) {
       for (const leak of findProductionLeaks(readFileSync(file, 'utf8'))) {
         leaks.push(`${file}: a PRODUCTION build contains "${leak.needle}" (${leak.what})`);
@@ -232,8 +266,8 @@ function main() {
   if (!deploy && leaks.length > 0) {
     console.error('ERROR: a production build contains test-mode code (ADR-016):');
     for (const l of leaks) console.error(`  - ${l}`);
-    process.exit(1);
   }
+  if (!deploy && (infoProblem || leaks.length > 0)) process.exit(1);
   if (deploy) {
     const problems = [...checkDeployment({ files: listFiles(distDir), info, expectEnv }), ...leaks];
     if (problems.length > 0) {
