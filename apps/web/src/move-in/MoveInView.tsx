@@ -41,6 +41,7 @@ import { useTenantIdentity } from '../tenant.js';
 import { Button, Input, Modal } from '../ui/components.js';
 import {
   applyGuardRefusals,
+  backupGateView,
   buildMoveInPlanInput,
   canProceedPastBackupGate,
   clearMoveInProgressNote,
@@ -57,7 +58,6 @@ import {
   effectiveProductBrandName,
   effectiveProductSellPrice,
   evaluateReview,
-  hasRecentFileBackup,
   isLiveRunComplete,
   isoToLocalDateTimeInput,
   loadMoveInProgressNote,
@@ -226,7 +226,8 @@ export function MoveInSection({
   );
 }
 
-function MoveInWizard({
+/** Exported for tests; the app opens it from `MoveInSection`. */
+export function MoveInWizard({
   onClose,
   onChanged,
   onOpenProducts,
@@ -301,7 +302,10 @@ function MoveInWizard({
       .then((b) => {
         if (active) setLastBackups(b);
       })
-      .catch(() => undefined);
+      // Could not read it: treat as no recent backup (the user can still back up now).
+      .catch(() => {
+        if (active) setLastBackups({ file: null, gdrive: null });
+      });
     return () => {
       active = false;
       workerRef.current?.terminate();
@@ -310,6 +314,12 @@ function MoveInWizard({
     };
   }, []);
 
+  const gateView = backupGateView({
+    lastBackupsRead: lastBackups !== null,
+    lastFileBackupAt: lastBackups?.file?.at,
+    backedUpNow,
+    keysReady,
+  });
   const canProceedBefore = canProceedPastBackupGate({
     isOwner: auth.user?.role === 'owner',
     canManageSettings: auth.can('settings.manage'),
@@ -762,12 +772,16 @@ function MoveInWizard({
                   ? 'Before bringing in data, we advise saving a backup file. On this test licence you can also continue without one.'
                   : 'Before bringing in data, save a backup file (made within the last hour) so you can always go back.'}
               </p>
-              {hasRecentFileBackup(lastBackups?.file?.at) || backedUpNow ? (
+              {gateView === 'checking' ? (
+                <p className="text-fg-2" data-testid="move-in-backup-checking">
+                  Checking your last backup…
+                </p>
+              ) : gateView === 'recent_backup' ? (
                 <p className="font-medium text-emerald-800" data-testid="move-in-backup-ok">
                   Recent backup ready
                   {lastBackups?.file?.at ? ` (${formatWhen(lastBackups.file.at)})` : ''}.
                 </p>
-              ) : keysReady ? (
+              ) : gateView === 'back_up_now' ? (
                 <Button
                   disabled={busy}
                   data-testid="move-in-backup-now"

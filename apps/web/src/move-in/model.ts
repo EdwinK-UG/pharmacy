@@ -58,6 +58,28 @@ export function canProceedPastBackupGate(input: MoveInGateInput): boolean {
   return input.backedUpNow || hasRecentFileBackup(input.lastFileBackupAt, input.nowMs);
 }
 
+/** What the backup box on the first step shows. */
+export type BackupGateView = 'checking' | 'recent_backup' | 'back_up_now' | 'set_up_keys';
+
+/**
+ * Until the last backup time has been read, the box only says it is checking: offering "Back up
+ * now" (or key setup) for that moment would ask for a backup that may already exist, and the
+ * button would vanish under the user's finger once the read lands.
+ */
+export function backupGateView(input: {
+  lastBackupsRead: boolean;
+  lastFileBackupAt: string | null | undefined;
+  backedUpNow: boolean;
+  keysReady: boolean;
+  nowMs?: number;
+}): BackupGateView {
+  if (!input.lastBackupsRead) return 'checking';
+  if (input.backedUpNow || hasRecentFileBackup(input.lastFileBackupAt, input.nowMs)) {
+    return 'recent_backup';
+  }
+  return input.keysReady ? 'back_up_now' : 'set_up_keys';
+}
+
 // ---------------------------------------------------------------------------------------------
 // Local column-mapping memory (header signature -> column indices only; zero file data)
 // ---------------------------------------------------------------------------------------------
