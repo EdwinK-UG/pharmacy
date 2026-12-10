@@ -1513,7 +1513,13 @@ function AppShell() {
                     auth.user && auth.can('backup.manage') ? (
                       <BackupView
                         key={auth.user.id}
-                        onChanged={onStockChanged}
+                        // A move-in writes products, prices and stock: the till's catalogue must be
+                        // read again, as for every other catalogue writer (review R3-M5).
+                        onChanged={() => {
+                          getPosCatalogue().markStale();
+                          setCatalogVersion((v) => v + 1);
+                          onStockChanged();
+                        }}
                         onOpenProducts={() => setDesk('products')}
                       />
                     ) : (
