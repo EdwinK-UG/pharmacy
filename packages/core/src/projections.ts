@@ -1,5 +1,5 @@
 import type { LedgerDatabase } from '@dawa/db';
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import {
   sha256Hex,
   verifyHashChain,
@@ -347,7 +347,7 @@ async function recordSaleReversalCash(
 
 const SALE_REVERSAL_TYPES = ['sale.voided', 'sale.refunded'] as const;
 
-interface StoredReversal {
+interface StoredOp {
   id: string;
   hlc: string;
   type: string;
@@ -355,17 +355,11 @@ interface StoredReversal {
 }
 
 /** Every void and refund of `saleId` in the ledger, in (hlc, id) order. */
-async function saleReversalOps(trx: DbOrTrx, saleId: string): Promise<StoredReversal[]> {
-  const rows = await trx
-    .selectFrom('ops')
-    .select(['id', 'hlc', 'type', 'payload'])
-    .where('type', 'in', SALE_REVERSAL_TYPES)
-    .where(sql<boolean>`json_extract(payload, '$.originalSaleId') = ${saleId}`)
-    .execute();
-  return rows.sort(compareOpOrder);
+function saleReversalOps(trx: DbOrTrx, saleId: string): Promise<StoredOp[]> {
+  return storedOpsAbout(trx, SALE_REVERSAL_TYPES, 'originalSaleId', saleId);
 }
 
-function reversalId(row: StoredReversal): string | undefined {
+function reversalId(row: StoredOp): string | undefined {
   const p = JSON.parse(row.payload) as { voidId?: unknown; refundId?: unknown };
   const id = row.type === 'sale.voided' ? p.voidId : p.refundId;
   return typeof id === 'string' ? id : undefined;
@@ -403,6 +397,132 @@ async function recordSecondSaleReversal(
       winner_id: winnerId,
       winner_product_id: null,
       loser_id: loserReversalId,
+      loser_product_id: null,
+      device_id: op.deviceId,
+      at_hlc: op.hlc,
+    })
+    .onConflict((oc) => oc.column('op_id').doNothing())
+    .execute();
+}
+
+type ReturnPayload = LedgerOpPayloadMap['wholesale.return_posted'];
+
+/** A return line with the invoice line and batch it takes back (lines with neither are skipped). */
+interface ResolvedReturnLine {
+  line: ReturnPayload['lines'][number];
+  original: Selectable<LedgerDatabase['sale_lines']> & { batch_id: string };
+  origBatch: Selectable<LedgerDatabase['batches']>;
+}
+
+/** Base units of `originalLineId` that the credit notes `notes` took back (all others if null). */
+async function takenBack(
+  trx: DbOrTrx,
+  originalLineId: string,
+  creditNoteId: string,
+  notes: readonly string[] | null,
+): Promise<number> {
+  if (notes?.length === 0) return 0;
+  let q = trx
+    .selectFrom('credit_note_lines')
+    .select(sql<number>`COALESCE(SUM(qty_base), 0)`.as('total'))
+    .where('original_line_id', '=', originalLineId)
+    .where('document_id', '!=', creditNoteId);
+  if (notes) q = q.where('document_id', 'in', notes);
+  return Number((await q.executeTakeFirst())?.total ?? 0);
+}
+
+/** The first line of `lines` that goes over what is still returnable, given `notes` (see above). */
+async function firstLineOver(
+  trx: DbOrTrx,
+  creditNoteId: string,
+  lines: readonly ResolvedReturnLine[],
+  notes: readonly string[] | null,
+): Promise<string | null> {
+  const taken = new Map<string, number>();
+  for (const { line, original } of lines) {
+    const already =
+      (taken.get(line.originalLineId) ??
+        (await takenBack(trx, line.originalLineId, creditNoteId, notes))) + line.qtyBase;
+    taken.set(line.originalLineId, already);
+    if (already > original.qty_base) return line.originalLineId;
+  }
+  return null;
+}
+
+/**
+ * Whether this return takes back more of an invoice line than is still returnable (ADR-031): sold,
+ * minus what the returns before it in ledger order took back, minus its own earlier lines. The same
+ * rule as the bus's check (`listReturnableLines`), so a return written on one desk is never over:
+ * only two desks taking back the same goods offline get here. The quick check counts every other
+ * credit note applied so far (in ledger order that is exactly the earlier ones); only when it finds
+ * one over is the answer confirmed against the returns that really sort before this op, so applying
+ * a return again, even after later ones, gives the same answer. Returns the invoice line that went
+ * over and the earlier returns of the invoice, or null.
+ */
+async function overReturn(
+  trx: DbOrTrx,
+  op: Op,
+  p: ReturnPayload,
+  lines: readonly ResolvedReturnLine[],
+): Promise<{ lineId: string; earlier: ReturnPayload[] } | null> {
+  if ((await firstLineOver(trx, p.creditNoteId, lines, null)) === null) return null;
+  const earlier = (
+    await storedOpsAbout(
+      trx,
+      ['wholesale.return_posted'],
+      'originalDocumentId',
+      p.originalDocumentId,
+    )
+  )
+    .filter((r) => r.id !== op.id && compareOpOrder(r, op) < 0)
+    .map((r) => JSON.parse(r.payload) as ReturnPayload);
+  const lineId = await firstLineOver(
+    trx,
+    p.creditNoteId,
+    lines,
+    earlier.map((r) => r.creditNoteId),
+  );
+  return lineId === null ? null : { lineId, earlier };
+}
+
+/** Every stored op of `types` whose payload has `value` at `$.<field>`, in (hlc, id) order. */
+async function storedOpsAbout(
+  trx: DbOrTrx,
+  types: readonly LedgerOpType[],
+  field: string,
+  value: string,
+): Promise<StoredOp[]> {
+  const rows = await trx
+    .selectFrom('ops')
+    .select(['id', 'hlc', 'type', 'payload'])
+    .where('type', 'in', types)
+    .where(sql<boolean>`json_extract(payload, ${`$.${field}`}) = ${value}`)
+    .execute();
+  return rows.sort(compareOpOrder);
+}
+
+/**
+ * A return that went over (ADR-031) is recorded for the owner (`sync_conflicts`, kind
+ * `wholesale_return`): the contested "code" is the invoice, the winner the first earlier return
+ * that took back goods of the same invoice line (the return itself if none did: it went over on
+ * its own), the loser this credit note. The money it did not count is read from its op.
+ */
+async function recordConcurrentReturn(
+  trx: DbOrTrx,
+  op: Op,
+  p: ReturnPayload,
+  over: { lineId: string; earlier: readonly ReturnPayload[] },
+): Promise<void> {
+  const first = over.earlier.find((r) => r.lines.some((l) => l.originalLineId === over.lineId));
+  await trx
+    .insertInto('sync_conflicts')
+    .values({
+      op_id: op.id,
+      kind: 'wholesale_return',
+      code: p.originalDocumentId,
+      winner_id: first?.creditNoteId ?? p.creditNoteId,
+      winner_product_id: null,
+      loser_id: p.creditNoteId,
       loser_product_id: null,
       device_id: op.deviceId,
       at_hlc: op.hlc,
@@ -1978,7 +2098,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .executeTakeFirst();
       if (!doc?.sale_id) return;
 
-      let totalCredit = 0;
+      const resolved: ResolvedReturnLine[] = [];
       for (const line of p.lines) {
         const original = await trx
           .selectFrom('sale_lines')
@@ -1992,8 +2112,16 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           .where('id', '=', original.batch_id)
           .executeTakeFirst();
         if (!origBatch) continue;
+        resolved.push({ line, original: { ...original, batch_id: original.batch_id }, origBatch });
+      }
+      // ADR-031: two desks can take back the same goods while offline. The goods always come
+      // back (below); the money only when no line goes over what is still returnable.
+      const over = await overReturn(trx, op, p, resolved);
+      const credited = over === null;
 
-        const lineCredit = line.creditUgx;
+      let totalCredit = 0;
+      for (const { line, original, origBatch } of resolved) {
+        const lineCredit = credited ? line.creditUgx : 0;
         totalCredit += lineCredit;
 
         // Returned goods are received into a NEW quarantined batch (same product, batch number
@@ -2070,6 +2198,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         })
         .onConflict((oc) => oc.column('id').doNothing())
         .execute();
+
+      if (over) {
+        // No invoice credit, no customer account rows, no cash refund: recorded for the owner.
+        await recordConcurrentReturn(trx, op, p, over);
+        return;
+      }
 
       // The credit reduces what the customer still owes on the original invoice.
       // `appliedToInvoiceUgx` is carried in the payload (order independent); ops written before
@@ -3115,8 +3249,11 @@ export const PROJECTION_TABLES = [
  * stamped with another version is never used (other rules built it).
  *  - 2: a void applies only to a completed sale, and a second reversal is a `sale_reversal` clash
  *    (R1-M1). Only ledgers where two tills reversed one sale project differently.
+ *  - 3: a wholesale return that takes back more than is still returnable keeps its goods but not
+ *    its money, and is a `wholesale_return` clash (ADR-031). Only ledgers where two desks
+ *    returned the same goods project differently.
  */
-export const PROJECTION_VERSION = 2;
+export const PROJECTION_VERSION = 3;
 
 const CHECKPOINT_KEY = 'projection_checkpoint';
 
@@ -3655,7 +3792,8 @@ export function parsePendingScrub(value: string): { deviceId: string; hash: stri
 /**
  * Clashes sync resolved by rule that still matter (ADR-025): a barcode whose losing product has
  * not been given another code of its own, a shelf still carrying its id instead of a code, a sale
- * voided or refunded on two tills (always listed: the owner settles that till's cash). Newest
+ * voided or refunded on two tills, the same goods of an invoice taken back on two desks (these
+ * two always listed: the owner settles the cash that was paid out). Newest
  * first. The owner fixes barcodes and shelves on the Products / shelves screens; a fix makes the
  * row drop out.
  */
@@ -3667,8 +3805,8 @@ export async function listSyncConflicts(db: DbOrTrx): Promise<LedgerDatabase['sy
     .execute();
   const open: LedgerDatabase['sync_conflicts'][] = [];
   for (const r of rows) {
-    if (r.kind === 'sale_reversal') {
-      // Nothing in the ledger settles it: the owner checks the second till's cash.
+    if (r.kind === 'sale_reversal' || r.kind === 'wholesale_return') {
+      // Nothing in the ledger settles these: the owner checks the cash that desk paid out.
       open.push(r);
     } else if (r.kind === 'barcode_code') {
       // Keyed by the losing PRODUCT, not the losing barcode id (which never got a row): it is
@@ -3731,12 +3869,56 @@ export async function saleReversalConflictDetails(
     .where('id', '=', conflict.code)
     .executeTakeFirst();
   const reversals = await saleReversalOps(db, conflict.code);
-  const kindOf = (pick: (r: StoredReversal) => boolean): 'void' | 'refund' =>
+  const kindOf = (pick: (r: StoredOp) => boolean): 'void' | 'refund' =>
     reversals.find(pick)?.type === 'sale.voided' ? 'void' : 'refund';
   return {
     saleNumber: sale?.number ?? conflict.code,
     first: kindOf((r) => reversalId(r) === conflict.winner_id),
     second: kindOf((r) => r.id === conflict.op_id),
     uncountedCashUgx: await saleNetCashUgx(db, conflict.code),
+  };
+}
+
+export interface WholesaleReturnConflictDetails {
+  invoiceNumber: string;
+  /** The credit note that counts. */
+  firstCreditNoteNumber: string;
+  /** The later one: its goods are in quarantine, its money is not in the books. */
+  laterCreditNoteNumber: string;
+  /** What the later desk paid back to the customer, which no shift or account counts. */
+  paidBackUgx: number;
+  /** How it was paid back (null when nothing was). */
+  paidBackBy: NonNullable<ReturnPayload['refundMethod']> | null;
+  /** The later return's whole credit, which was not given (ADR-031). */
+  notCreditedUgx: number;
+}
+
+/** What the owner needs to settle a `wholesale_return` clash (ADR-031). */
+export async function wholesaleReturnConflictDetails(
+  db: DbOrTrx,
+  conflict: LedgerDatabase['sync_conflicts'],
+): Promise<WholesaleReturnConflictDetails> {
+  const number = async (id: string) =>
+    (
+      await db
+        .selectFrom('sales_documents')
+        .select('number')
+        .where('id', '=', id)
+        .executeTakeFirst()
+    )?.number ?? id;
+  const row = await db
+    .selectFrom('ops')
+    .select('payload')
+    .where('id', '=', conflict.op_id)
+    .executeTakeFirst();
+  const p = (row ? JSON.parse(row.payload) : {}) as Partial<ReturnPayload>;
+  const paidBackUgx = p.cashRefundUgx ?? 0;
+  return {
+    invoiceNumber: await number(conflict.code),
+    firstCreditNoteNumber: await number(conflict.winner_id),
+    laterCreditNoteNumber: await number(conflict.loser_id),
+    paidBackUgx,
+    paidBackBy: paidBackUgx > 0 ? (p.refundMethod ?? 'cash') : null,
+    notCreditedUgx: (p.lines ?? []).reduce((a, l) => a + l.creditUgx, 0),
   };
 }
