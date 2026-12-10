@@ -503,9 +503,12 @@ async function storedOpsAbout(
 
 /**
  * A return that went over (ADR-031) is recorded for the owner (`sync_conflicts`, kind
- * `wholesale_return`): the contested "code" is the invoice, the winner the first earlier return
- * that took back goods of the same invoice line (the return itself if none did: it went over on
- * its own), the loser this credit note. The money it did not count is read from its op.
+ * `wholesale_return`): the contested "code" is the invoice, the loser this credit note, and the
+ * winner the return it clashed with: the latest earlier return that took back goods of the same
+ * invoice line and counts in the books (is not itself a loser of such a clash). Earlier returns are
+ * applied first in canonical order, so this is the same on every device and in a rebuild. When
+ * none qualifies, the first earlier return on the line; the return itself when none did (it went
+ * over on its own). The money it did not count is read from its op.
  */
 async function recordConcurrentReturn(
   trx: DbOrTrx,
@@ -513,7 +516,18 @@ async function recordConcurrentReturn(
   p: ReturnPayload,
   over: { lineId: string; earlier: readonly ReturnPayload[] },
 ): Promise<void> {
-  const first = over.earlier.find((r) => r.lines.some((l) => l.originalLineId === over.lineId));
+  const onLine = over.earlier.filter((r) => r.lines.some((l) => l.originalLineId === over.lineId));
+  const losers = new Set(
+    (
+      await trx
+        .selectFrom('sync_conflicts')
+        .select('loser_id')
+        .where('kind', '=', 'wholesale_return')
+        .where('code', '=', p.originalDocumentId)
+        .execute()
+    ).map((r) => r.loser_id),
+  );
+  const first = [...onLine].reverse().find((r) => !losers.has(r.creditNoteId)) ?? onLine[0];
   await trx
     .insertInto('sync_conflicts')
     .values({
