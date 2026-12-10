@@ -64,6 +64,7 @@ import {
   loadSavedColumnMapping,
   localDateTimeInputToIso,
   mergeReviewStateAfterReclean,
+  readProblemsText,
   saveColumnMapping,
   saveMoveInProgressNote,
   setIncludeInactiveProducts,
@@ -1064,6 +1065,11 @@ function MoveInWizard({
                   </span>
                 )}
               </div>
+              {readProblemsText(cleaned.summary) && (
+                <div data-testid="move-in-unreadable-rows" className="font-semibold text-red-700">
+                  {readProblemsText(cleaned.summary)}
+                </div>
+              )}
               <div>
                 <strong>Suppliers:</strong> {String(evaluated.suppliersToBring)}
                 {cleaned.summary.negativeStockRows > 0 && (
@@ -1450,7 +1456,10 @@ function MoveInWizard({
                                   />
                                   <span>
                                     <strong>{l.productName || '(Unlinked batch)'}</strong> · Batch{' '}
-                                    {l.batchNo ?? 'Auto'} · Qty {String(l.quantity)}
+                                    {l.batchNo ?? 'Auto'} ·{' '}
+                                    {l.unreadableQuantity
+                                      ? `Qty in the file: "${l.quantityRaw ?? ''}"`
+                                      : `Qty ${String(l.quantity)}`}
                                     {l.expiryRaw ? ` · Old expiry: ${l.expiryRaw}` : ''}
                                   </span>
                                 </label>
@@ -1511,8 +1520,10 @@ function MoveInWizard({
                                     </select>
                                   )}
 
-                                  {group.key === 'fractional_quantity' && (
+                                  {(group.key === 'fractional_quantity' ||
+                                    group.key === 'unreadable_quantity') && (
                                     <input
+                                      data-testid={`move-in-fix-qty-${lk}`}
                                       type="number"
                                       min={1}
                                       step={1}

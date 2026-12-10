@@ -274,6 +274,7 @@ export type NeedsAttentionGroupKey =
   | 'ambiguous_existing_match'
   | 'barcode_conflict'
   | 'fractional_quantity'
+  | 'unreadable_quantity'
   | 'guard_refused';
 
 export interface NeedsAttentionGroup {
@@ -294,6 +295,7 @@ export const NEEDS_ATTENTION_LABELS: Record<NeedsAttentionGroupKey, string> = {
   ambiguous_existing_match: 'Matches existing product — check',
   barcode_conflict: 'Duplicate barcode',
   fractional_quantity: 'Quantity is not a whole number',
+  unreadable_quantity: 'Quantity could not be read',
   guard_refused: 'Refused during check run',
 };
 
@@ -359,7 +361,20 @@ export function effectiveLotExpiry(l: CleanedLot, state: MoveInReviewState): str
 export function effectiveLotQuantity(l: CleanedLot, state: MoveInReviewState): number | null {
   const edit = state.lotEdits[l.lotKey];
   if (edit && edit.quantity !== undefined) return edit.quantity;
-  return l.fractionalQuantity ? null : l.quantity;
+  // A quantity that is not a whole number, or could not be read at all, waits for the owner.
+  return l.fractionalQuantity || l.unreadableQuantity ? null : l.quantity;
+}
+
+/**
+ * The review summary's plain-words line for stock rows whose quantity could not be read
+ * (review R5-M1), or null when there are none.
+ */
+export function readProblemsText(summary: { unreadableQuantityRows: number }): string | null {
+  const n = summary.unreadableQuantityRows;
+  if (n <= 0) return null;
+  return n === 1
+    ? '1 row could not be read: type the quantity, or leave it out.'
+    : `${String(n)} rows could not be read: type the quantity, or leave them out.`;
 }
 
 function isValidIsoExpiry(raw: string | null | undefined): boolean {
@@ -562,7 +577,11 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
 
     const qty = effectiveLotQuantity(l, state);
     if (qty === null || !Number.isInteger(qty) || qty <= 0) {
-      addLotIssue(l.lotKey, 'fractional_quantity');
+      const typed = state.lotEdits[l.lotKey]?.quantity !== undefined;
+      addLotIssue(
+        l.lotKey,
+        l.unreadableQuantity && !typed ? 'unreadable_quantity' : 'fractional_quantity',
+      );
     }
 
     const prodKind = prod ? effectiveProductKind(prod, state) : l.productKind;
@@ -602,6 +621,7 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
     'ambiguous_existing_match',
     'barcode_conflict',
     'fractional_quantity',
+    'unreadable_quantity',
   ];
 
   const groups: NeedsAttentionGroup[] = [];
@@ -823,7 +843,10 @@ export function describeLotSoftNote(note: string): string {
     case 'expired_already':
       return 'Already expired';
     case 'qty_stocked_lt_available':
+    case 'qty_stocked_less_than_available':
       return 'Stocked qty was smaller than available';
+    case 'quantity_had_unit':
+      return 'Quantity had a word after it (like "12 tabs") — check it';
     case 'excel_error_cell':
       return 'Spreadsheet had an error cell';
     case 'already_has_stock':
