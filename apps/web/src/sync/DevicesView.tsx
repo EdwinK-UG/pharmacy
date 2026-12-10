@@ -23,6 +23,7 @@ import { Banner, Button, Modal } from '../ui/components.js';
 import { LocalNetworkCard } from './lan/LocalNetworkCard.js';
 import { isHistoryProgress } from './history-status.js';
 import { licenceIncludesSync } from './relay.js';
+import { wholesaleReturnConflictText } from './conflict-text.js';
 import { canChangeSyncKey } from './remove-device.js';
 import { ChangeKeyModal, RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
 import { CancelRemovalModal } from './RemovalRequestBanner.js';
@@ -73,15 +74,6 @@ async function lastSeenByDevice(): Promise<Map<string, number>> {
   }
 }
 
-/** How a wholesale return was paid back, in the words of the Returns screen. */
-const PAID_BY: Record<'cash' | 'momo_mtn' | 'momo_airtel' | 'card' | 'insurance', string> = {
-  cash: 'cash',
-  momo_mtn: 'MTN MoMo',
-  momo_airtel: 'Airtel Money',
-  card: 'card',
-  insurance: 'insurance',
-};
-
 /** Open clashes in plain words (ADR-025 §2). */
 async function describeConflicts(): Promise<string[]> {
   const { db } = await getAppLedger();
@@ -114,19 +106,9 @@ async function describeConflicts(): Promise<string[]> {
         `Sale ${d.saleNumber} was ${how} while they were offline. Only the first counts. If device ${c.device_id} also paid the customer ${formatUgx(ugx(d.uncountedCashUgx))}, its cash will be short by that much.`,
       );
     } else if (c.kind === 'wholesale_return') {
-      // The same goods of an invoice taken back on two desks (ADR-031): goods kept, money once.
-      const d = await wholesaleReturnConflictDetails(db, c);
-      const amount = formatUgx(ugx(d.paidBackUgx > 0 ? d.paidBackUgx : d.notCreditedUgx));
-      const money =
-        d.paidBackUgx === 0
-          ? `It gave the customer no credit (${amount}).`
-          : d.paidBackBy === 'cash'
-            ? `${amount} was paid out twice (device ${c.device_id} paid it in cash): check the cash.`
-            : `${amount} was paid back twice (device ${c.device_id} paid it by ${PAID_BY[d.paidBackBy ?? 'card']}): check the payment.`;
+      // The same goods of an invoice taken back on two devices (ADR-031): goods kept, money once.
       out.push(
-        d.firstCreditNoteNumber === d.laterCreditNoteNumber
-          ? `Credit note ${d.laterCreditNoteNumber} takes back more of invoice ${d.invoiceNumber} than was sold. Its goods are in quarantine, but it does not count in the books. ${money}`
-          : `Two desks took back the same goods of invoice ${d.invoiceNumber} while offline (${d.firstCreditNoteNumber} and ${d.laterCreditNoteNumber}). The goods of both are in quarantine, but only ${d.firstCreditNoteNumber} counts in the books. ${money}`,
+        wholesaleReturnConflictText(await wholesaleReturnConflictDetails(db, c), c.device_id),
       );
     } else {
       out.push(
