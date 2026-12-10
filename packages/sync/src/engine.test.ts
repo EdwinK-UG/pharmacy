@@ -90,6 +90,18 @@ async function seedShop(d: Device): Promise<void> {
       type: 'product.upserted',
       payload: { productId: p, fields: { brandName: `Sim ${p}`, regClass: 'OTC' } },
     });
+    // The unit `sell` uses (the bus checks qty x unit size = qtyBase since R1-S1).
+    await run(d, {
+      type: 'product_unit.upserted',
+      payload: {
+        productId: p,
+        level: 'tab',
+        name: 'Tablet',
+        baseQty: 1,
+        sellPriceUgx: 500,
+        splittable: false,
+      },
+    });
     await run(d, {
       type: 'batch.received',
       payload: {
@@ -468,9 +480,10 @@ describe('SyncEngine (ADR-025)', () => {
     const phone = await device('dev-phone', relay, T0 + 333);
     await seedShop(pc);
     await openShift(pc);
-    expect((await pc.engine.syncOnce()).pushed).toBe(5);
+    // The seed's 6 ops (2 products, their units and batches) and the shift.
+    expect((await pc.engine.syncOnce()).pushed).toBe(7);
     const first = await phone.engine.syncOnce();
-    expect(first).toMatchObject({ pulled: 5, inserted: 5, blocked: null });
+    expect(first).toMatchObject({ pulled: 7, inserted: 7, blocked: null });
     await openShift(phone);
 
     relay.offline = true;
@@ -582,7 +595,7 @@ describe('SyncEngine (ADR-025)', () => {
     relay.log.push({ ...last, id: 'op-future', seq: last.seq + 1, type: 'future.thing' });
     const rep = await phone.engine.syncOnce();
     expect(rep.blocked).toMatchObject({ reason: 'update_app', opId: 'op-future' });
-    expect(rep.inserted).toBe(4);
+    expect(rep.inserted).toBe(6);
     expect((await phone.engine.position()).pullCursor).toBeNull();
     // Again: the same stop, nothing new, nothing skipped.
     const again = await phone.engine.syncOnce();
@@ -646,7 +659,7 @@ describe('SyncEngine (ADR-025)', () => {
     await expect(pc.engine.syncOnce()).rejects.toThrow(/reset/);
     expect((await pc.engine.position()).pushedSeq).toBe(5);
     await pc.engine.syncOnce();
-    expect(relay.log.map((o) => o.seq)).toEqual(Array.from({ length: 13 }, (_, i) => i + 1));
+    expect(relay.log.map((o) => o.seq)).toEqual(Array.from({ length: 15 }, (_, i) => i + 1));
     expect(await pc.engine.pendingCount()).toBe(0);
   });
 
@@ -666,13 +679,13 @@ describe('SyncEngine (ADR-025)', () => {
     );
     const rep = await back.engine.syncOnce();
     expect(rep.blocked).toBeNull();
-    expect(rep.inserted).toBe(4);
-    // Its next op continues the chain the relay holds (seq 7), it does not fork it.
+    expect(rep.inserted).toBe(6);
+    // Its next op continues the chain the relay holds (seq 9), it does not fork it.
     const next = await run(back, {
       type: 'product.upserted',
       payload: { productId: 'prod-a', fields: { dosageForm: 'tablet' } },
     });
-    expect(next.seq).toBe(7);
+    expect(next.seq).toBe(9);
     const after = await back.engine.syncOnce();
     expect(after).toMatchObject({ pushed: 1, blocked: null });
     expect(relay.log[relay.log.length - 1]?.id).toBe(next.id);
@@ -691,7 +704,7 @@ describe('SyncEngine (ADR-025)', () => {
     const rep = await twin.engine.syncOnce();
     expect(rep.blocked?.reason).toBe('fork');
     // Nothing of the twin's was accepted by the relay.
-    expect(relay.log.filter((o) => o.deviceId === 'dev-pc')).toHaveLength(4);
+    expect(relay.log.filter((o) => o.deviceId === 'dev-pc')).toHaveLength(6);
   });
 
   it('a restored device whose credential ops are placeholders does not resend what the relay holds', async () => {
@@ -712,8 +725,8 @@ describe('SyncEngine (ADR-025)', () => {
       .execute();
     const rep = await pc.engine.syncOnce();
     expect(rep.blocked).toBeNull();
-    expect((await pc.engine.position()).pushedSeq).toBe(4);
-    expect(relay.log).toHaveLength(4);
+    expect((await pc.engine.position()).pushedSeq).toBe(6);
+    expect(relay.log).toHaveLength(6);
   });
 
   it('a placeholder op the relay never received blocks the push (it cannot be verified elsewhere)', async () => {
@@ -799,7 +812,7 @@ describe('SyncEngine (ADR-025)', () => {
     relay.log.splice(2, 0, relay.log[1] as ChainedSyncOp);
     const rep = await phone.engine.syncOnce();
     expect(rep.blocked).toBeNull();
-    expect(rep.inserted).toBe(4);
+    expect(rep.inserted).toBe(6);
   });
 
   it('a relay that takes part of a push (a size cap) is not reported as a fork', async () => {
@@ -810,7 +823,7 @@ describe('SyncEngine (ADR-025)', () => {
     relay.push = (deviceId, ops) => real(deviceId, ops.slice(0, 2));
     const rep = await pc.engine.syncOnce();
     expect(rep.blocked).toBeNull();
-    expect(relay.log).toHaveLength(4);
+    expect(relay.log).toHaveLength(6);
   });
 });
 
@@ -842,7 +855,7 @@ describe('relay rebuilt or lost data (ADR-026 reset and gap)', () => {
     const phone = await device('dev-phone', relay);
     await seedShop(pc);
     await pc.engine.syncOnce();
-    expect((await pc.engine.position()).pushedSeq).toBe(4);
+    expect((await pc.engine.position()).pushedSeq).toBe(6);
     // The relay comes back from its own backup holding only the PC's first two ops.
     relay.rebuild((o) => o.seq <= 2);
     await run(pc, {
@@ -851,7 +864,7 @@ describe('relay rebuilt or lost data (ADR-026 reset and gap)', () => {
     });
     const rep = await pc.engine.syncOnce();
     expect(rep.blocked).toBeNull();
-    expect(relay.log.map((o) => o.seq)).toEqual([1, 2, 3, 4, 5]);
+    expect(relay.log.map((o) => o.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect((await phone.engine.syncOnce()).blocked).toBeNull();
     expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
   });
