@@ -57,7 +57,10 @@ describe('@dawa/search PharmacySearchIndex (20k products)', () => {
 
   it('a sample stalled by the scheduler does not decide the timing', () => {
     // Two of the 40 queries each lose one sample to a 60 ms stall (another suite took the CPU), on
-    // whichever run it lands: with one cold pass that is the p95 and the test fails.
+    // whichever run it lands: with one cold pass that is the p95 and the test fails. This checks the
+    // MEASURING (the 20k index is timed above), so a small index keeps its three passes well inside
+    // the runner's time limit on a loaded CI machine (5.5 s on the 20k index there).
+    const index = new PharmacySearchIndex(generateSyntheticProducts(2_000));
     const stalled = new Set(SYNTHETIC_BENCHMARK_QUERIES.slice(0, 2));
     for (const stallOnRun of [1, 2, 5]) {
       const runs = new Map<string, number>();
