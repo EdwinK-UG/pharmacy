@@ -29,6 +29,12 @@ Windows-1252 and `utf8`/`utf8mb4` as UTF-8, handles escapes and comments across 
 skips irrelevant table `INSERT` bodies while streaming, and records a parse warning instead of
 stopping the whole file on a bad statement.
 
+The spreadsheet readers (an Excel or CSV export, and the DawaTill template) read row by row. A
+stock row whose quantity cannot be read is not dropped: it is listed on the review screen, and the
+import stays blocked until the owner types the quantity or leaves the row out (review item R5-M1).
+Before that fix such rows were dropped with no warning, which the parse warning above did not
+cover.
+
 ### 2. Privacy and offline-only processing
 
 - The imported file is processed **only on the device** (in a Web Worker in `apps/web`). It is
