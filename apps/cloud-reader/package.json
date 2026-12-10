@@ -14,5 +14,9 @@
     "@dawa/cloud-reading": "workspace:*",
     "@dawa/licensing": "workspace:*",
     "@dawa/sync": "workspace:*"
+  },
+  "devDependencies": {
+    "@dawa/core": "workspace:*",
+    "@dawa/db": "workspace:*"
   }
 }

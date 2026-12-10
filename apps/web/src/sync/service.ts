@@ -18,9 +18,13 @@ import {
   type CommandBus,
 } from '@dawa/core';
 import {
+  ERASE_COMPACT_RETRY_MS,
   POLL_QUIET_AFTER_MS,
   POLL_QUIET_MS,
   SyncEngine,
+  erasureCompacted,
+  erasureCompactionDeferred,
+  erasureCompactionDue,
   type HeadFinding,
   type OpRelay,
   type PairingStatus,
@@ -165,6 +169,11 @@ export interface LiveRelay extends OpRelay {
   noticesDatedAhead?(): number;
   /** Changes the pharmacy's sync key and hands it to the other remaining devices. */
   rekey?(): Promise<void>;
+  /**
+   * Compacts the relay with the ledger's scrub, purging the originals of erased patient data
+   * (R2-M2, ADR-026). Run by `compactIfDue`.
+   */
+  compactErased?(): Promise<void>;
   /** A newer device asks to remove an older one: removed after 24 hours unless cancelled. */
   requestRemoval?(
     target: { deviceId: string; pubKey: string },
@@ -395,6 +404,8 @@ export class SyncService {
   private headsCheckedAt: number | null = null;
   /** When the last round started (the timer skips rounds on an unattended device, R2-P7). */
   private roundStartedAt: number | null = null;
+  /** An erasure's compaction is running (one at a time). */
+  private compacting = false;
 
   constructor(private readonly deps: SyncServiceDeps) {
     this.engine = new SyncEngine(deps.db, deps.bus, deps.deviceId, deps.relay, {
@@ -421,7 +432,9 @@ export class SyncService {
       // A failure here (a busy database, a closed tab) is retried 5 s later: never unhandled.
       void this.replayIfIdle()
         .then((ran) => (ran ? undefined : this.checkpointIfIdle()))
-        .catch(() => undefined);
+        .catch(() => undefined)
+        // An erasure's compaction, when one is owed: it runs on its own (it takes a while).
+        .then(() => void this.compactIfDue().catch(() => undefined));
     }, 5_000);
     this.stopFns.push(() => clearInterval(replayTimer));
     const onOnline = () => void this.run();
@@ -780,6 +793,41 @@ export class SyncService {
       // Still pending if it did not run (another caller ran it meanwhile, or it failed).
       const pending = ran ? false : await this.deps.bus.replayDue().catch(() => due);
       publish({ replaying: false, replayPending: pending, replayProgress: null });
+    }
+  }
+
+  /**
+   * Purges erased patient data from the relay (R2-M2, ADR-026): once a `patient.erased` has been
+   * written here or ingested, and nothing more has been erased for a couple of minutes, compacts the
+   * relay with the ledger's scrub at an idle moment. One at a time; past the relay's daily budget
+   * it waits for tomorrow (UTC, as the relay counts), after any other failure a quarter of an hour.
+   * True when it compacted.
+   */
+  async compactIfDue(): Promise<boolean> {
+    const relay = this.deps.relay;
+    if (this.stopped || this.compacting || !relay.compactErased) return false;
+    if (!(this.deps.isIdle ?? tillIsIdle)()) return false;
+    const now = (this.deps.now ?? Date.now)();
+    const due = await erasureCompactionDue(this.deps.db, now);
+    if (due === null) return false;
+    this.compacting = true;
+    try {
+      await relay.compactErased();
+      await erasureCompacted(this.deps.db, due);
+      return true;
+    } catch (err) {
+      const until =
+        httpRefusal(err)?.code === 'daily_limit'
+          ? Date.UTC(
+              new Date(now).getUTCFullYear(),
+              new Date(now).getUTCMonth(),
+              new Date(now).getUTCDate() + 1,
+            )
+          : now + ERASE_COMPACT_RETRY_MS;
+      await erasureCompactionDeferred(this.deps.db, until).catch(() => undefined);
+      return false;
+    } finally {
+      this.compacting = false;
     }
   }
 

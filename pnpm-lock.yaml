@@ -235,6 +235,13 @@ importers:
       '@dawa/sync':
         specifier: workspace:*
         version: link:../../packages/sync
+    devDependencies:
+      '@dawa/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@dawa/db':
+        specifier: workspace:*
+        version: link:../../packages/db
 
   apps/desktop:
     devDependencies:

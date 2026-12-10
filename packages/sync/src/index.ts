@@ -266,3 +266,13 @@ export { servePeers, type PeerEvent, type PeerLink, type PeerServer } from './la
 export { bufferedHubStore, memoryKvBackend, type KvBackend } from './lan/kv-store.js';
 export { LAN_PROXY_PREFIX, type CloudProxyOptions } from './lan/proxy.js';
 export { NotProxiedError, lanProxyFetch } from './lan/proxy-client.js';
+export {
+  ERASE_COMPACTION_KEY,
+  ERASE_COMPACT_DEBOUNCE_MS,
+  ERASE_COMPACT_RETRY_MS,
+  erasureCompactionDeferred,
+  erasureCompacted,
+  erasureCompactionDue,
+  ledgerScrub,
+  newestErasure,
+} from './erasure-compaction.js';
