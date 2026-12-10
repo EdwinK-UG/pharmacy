@@ -823,13 +823,17 @@ export interface SyncLocalTable {
 export interface SyncConflictsTable {
   /** The op that lost. */
   op_id: string;
-  kind: 'barcode_code' | 'shelf_code';
-  /** The contested value (the barcode, the shelf code). */
+  /** `sale_reversal`: one sale voided or refunded on two tills (R1-M1); the first one counts. */
+  kind: 'barcode_code' | 'shelf_code' | 'sale_reversal';
+  /** The contested value (the barcode, the shelf code, the reversed sale's id). */
   code: string;
-  /** The row that keeps the code (barcode id, location id) and its product, if any. */
+  /**
+   * The row that keeps the code (barcode id, location id) and its product, if any. For a sale
+   * reversal: the `voidId` / `refundId` that counts.
+   */
   winner_id: string;
   winner_product_id: string | null;
-  /** The row that did not get it. */
+  /** The row that did not get it (for a sale reversal: the later `voidId` / `refundId`). */
   loser_id: string;
   loser_product_id: string | null;
   device_id: string;
