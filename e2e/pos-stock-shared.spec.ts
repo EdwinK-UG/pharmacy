@@ -221,7 +221,7 @@ async function scanBarcode(page: Page, code: string): Promise<void> {
   }, code);
 }
 
-test('a pending scan keeps checkout and parking on the same cart and leaves a rescan reminder', async ({
+test('pending scans keep checkout and parking on the same cart, and none is dropped (R3-M4)', async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -273,10 +273,11 @@ test('a pending scan keeps checkout and parking on the same cart and leaves a re
     )
     .toBe(true);
 
+  // Two scans while the catalogue is read again: both wait for it, in order. The second used to be
+  // thrown away with a rescan reminder (review R3-M4).
   await scanBarcode(page, barcode);
   await scanBarcode(page, barcode);
   const reminder = page.getByTestId('pos-rescan-reminder');
-  await expect(reminder).toBeVisible();
   for (const key of ['F9', 'F4']) {
     await page.keyboard.press(key);
     await expect(page.getByTestId('pos-status-banner')).toContainText('An item is waiting');
@@ -285,11 +286,7 @@ test('a pending scan keeps checkout and parking on the same cart and leaves a re
   await page.evaluate(() => {
     (window as Window & { releasePosBuild?: () => void }).releasePosBuild?.();
   });
-  await expect(cart).toHaveText('UGX 5,000');
-  await expect(reminder).toBeVisible();
-  await scanBarcode(page, barcode);
   await expect(cart).toHaveText('UGX 7,500');
-  await reminder.getByRole('button', { name: 'Dismiss rescan reminder' }).click();
   await expect(reminder).toHaveCount(0);
 
   await page.keyboard.press('F4');
