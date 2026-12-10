@@ -275,6 +275,42 @@ describe('stock that moves outside the POS (wholesale desk, returns)', () => {
   });
 });
 
+describe("other devices' changes (review R3-M4)", () => {
+  it('a remote sale re-reads only the products it names, by product or by batch, with no full load', async () => {
+    const { l, search, store } = await setup();
+    await store.ensureLoaded();
+    expect(store.fullLoads).toBe(1);
+    await l.sell('p-pcm', 'b-pcm', 30);
+    await l.sell('p-amx', 'b-amx', 50);
+    await store.refreshStock({ productIds: ['p-pcm'], batchIds: ['b-amx'] });
+    expect(store.fullLoads).toBe(1);
+    expect(search.builds).toBe(1);
+    expect(store.snapshot().productsById.get('p-pcm')?.totalSellableBase).toBe(70);
+    expect(store.snapshot().productsById.get('p-amx')?.totalSellableBase).toBe(0);
+    // Still current: a scan goes ahead at once, from the refreshed snapshot.
+    expect(store.isCurrent(0)).toBe(true);
+  });
+
+  it('a remote catalogue edit is owed, not loaded: the till keeps selling until it applies it', async () => {
+    const { l, store } = await setup();
+    await store.ensureLoaded();
+    await l.addProduct('p-new', 'Newly Added', '6161100888888');
+    store.markRemoteEdit();
+    expect(store.remoteEditOwed).toBe(true);
+    expect(store.isCurrent(0)).toBe(true);
+    expect(store.snapshot().productsById.has('p-new')).toBe(false);
+
+    // The cart is empty: the owed load is made.
+    store.applyRemoteEdit();
+    expect(store.remoteEditOwed).toBe(false);
+    expect(store.isCurrent(0)).toBe(false);
+    await store.ensureCurrent(0);
+    expect(store.fullLoads).toBe(2);
+    expect(store.snapshot().productsById.has('p-new')).toBe(true);
+    expect(store.snapshot().barcodeToProductId.get('6161100888888')).toBe('p-new');
+  });
+});
+
 describe('discontinued products at the till (P1c)', () => {
   it('a discontinued product leaves the catalogue and search; its barcode is answered as discontinued', async () => {
     const { l, store, search } = await setup();

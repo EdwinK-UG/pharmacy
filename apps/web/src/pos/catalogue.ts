@@ -253,6 +253,10 @@ export class PosCatalogueStore {
   private loadedRevision = 0;
   private search_: SearchPort | null = null;
   private chain: Promise<unknown> = Promise.resolve();
+  /** Full loads made in this session (tests and measurements: a remote sale must not cause one). */
+  private fullLoadCount = 0;
+  /** Another device edited the catalogue: a full load is owed, at a moment with no cart open. */
+  private remoteEdit = false;
 
   constructor(
     private readonly deps: {
@@ -323,6 +327,7 @@ export class PosCatalogueStore {
       throw error;
     }
     perfMark('index-built');
+    this.fullLoadCount += 1;
     this.fullFor = version;
     this.loadedRevision = revision;
     this.set(catalogue);
@@ -366,6 +371,56 @@ export class PosCatalogueStore {
 
   get isStale(): boolean {
     return this.revision !== this.loadedRevision;
+  }
+
+  /** How many full loads this session has made. */
+  get fullLoads(): number {
+    return this.fullLoadCount;
+  }
+
+  /**
+   * Another device edited the catalogue (a product, a unit or price, a barcode, a generic). The
+   * snapshot stays in use, so a cart in progress keeps selling (the command bus checks stock and
+   * the product again when the sale is written); the full load is owed until `applyRemoteEdit`,
+   * which the Sell screen calls when its cart is empty (review R3-M4).
+   */
+  markRemoteEdit(): void {
+    this.remoteEdit = true;
+  }
+
+  get remoteEditOwed(): boolean {
+    return this.remoteEdit;
+  }
+
+  /** Makes the owed full load due now: the next `ensureCurrent` reads everything again. */
+  applyRemoteEdit(): void {
+    if (!this.remoteEdit) return;
+    this.remoteEdit = false;
+    this.markStale();
+  }
+
+  /**
+   * Another device moved stock (a sale, a receipt, a count, a status change): only the products it
+   * names, and the products of the batches it names, are read again. A full load of a 20,000-product
+   * shelf took 1.5 to 2 s and held up every scan (review R3-M4); this is one query per 400 products.
+   */
+  async refreshStock(change: {
+    productIds: readonly string[];
+    batchIds: readonly string[];
+  }): Promise<PosCatalogue> {
+    const ids = new Set(change.productIds);
+    if (change.batchIds.length > 0) {
+      const db = await this.deps.getDb();
+      for (const batch of chunk([...new Set(change.batchIds)], ID_CHUNK)) {
+        const rows = await db
+          .selectFrom('batches')
+          .select('product_id')
+          .where('id', 'in', batch)
+          .execute();
+        for (const r of rows) ids.add(r.product_id);
+      }
+    }
+    return this.refreshProducts([...ids]);
   }
 
   /** Reads everything again (after a catalogue edit, a void or a refund). */
@@ -449,6 +504,7 @@ export class PosCatalogueStore {
     this.search_ = null;
     this.loading = null;
     this.fullFor = -1;
+    this.remoteEdit = false;
     this.loadedRevision = this.revision;
     this.current = EMPTY;
   }

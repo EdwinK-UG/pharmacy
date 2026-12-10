@@ -215,7 +215,13 @@ async function insertParkedCart(
 }
 
 export interface RetailPosProps {
+  /** Catalogue edits made on this device (other devices' changes are not counted here). */
   catalogVersion: number;
+  /**
+   * Catalogue edits that arrived from other devices so far: each one is loaded once the cart is
+   * empty, never in the middle of a customer (review R3-M4).
+   */
+  remoteCatalogueEdits?: number;
   onCartActiveChange: (active: boolean) => void;
   onCatalogMutated: () => void;
   /** Opens the add-product dialog ("No match? Add product"), optionally filled from the NDA register. */
@@ -226,6 +232,7 @@ export interface RetailPosProps {
 
 export function RetailPos({
   catalogVersion,
+  remoteCatalogueEdits = 0,
   onCartActiveChange,
   onCatalogMutated,
   onAddProduct,
@@ -308,31 +315,52 @@ export function RetailPos({
       mounted.current = false;
     };
   }, []);
+  /**
+   * Scans and searches that arrived while the catalogue was being read, in order. They all run once
+   * it is current: a second scan during a reload is queued, never thrown away (review R3-M4). Each
+   * keeps its cart: one that would land in another cart (the sale was paid, the cart parked) or for
+   * another user is not added, and the cashier is reminded to scan it again.
+   */
+  const catalogueQueue = useRef<
+    { action: () => void | Promise<void>; generation: number; user: unknown }[]
+  >([]);
+  // The newest catalogue version: the queue waits for it, never for an older one it started with
+  // (a queued scan checks the newest one, and would otherwise queue itself again).
+  const catalogVersionRef = useRef(catalogVersion);
+  useLayoutEffect(() => {
+    catalogVersionRef.current = catalogVersion;
+  }, [catalogVersion]);
   const afterCatalogueRefresh = useCallback(
     (action: () => void | Promise<void>) => {
-      if (catalogueActionPending.current || cartChanging.current) {
+      if (cartChanging.current) {
         setRescanRequired(true);
         return;
       }
       const user = getCurrentUser();
       if (!user) return;
-      const generation = cartGeneration.current;
+      catalogueQueue.current.push({ action, generation: cartGeneration.current, user });
+      // Already waiting for the catalogue: this one runs after the ones before it.
+      if (catalogueActionPending.current) return;
       catalogueActionPending.current = true;
       setSafetyAlert(null);
       setStatusBanner('Updating the catalogue…');
       void (async () => {
         try {
-          do {
-            await catalogue.ensureCurrent(catalogVersion);
-          } while (!catalogue.isCurrent(catalogVersion));
-          if (!mounted.current) return;
-          setStatusBanner(null);
-          if (getCurrentUser() === user && cartGeneration.current === generation) {
-            await action();
-          } else {
-            setRescanRequired(true);
+          for (let next = catalogueQueue.current.shift(); next; ) {
+            do {
+              await catalogue.ensureCurrent(catalogVersionRef.current);
+            } while (!catalogue.isCurrent(catalogVersionRef.current));
+            if (!mounted.current) return;
+            if (getCurrentUser() === next.user && cartGeneration.current === next.generation) {
+              await next.action();
+            } else {
+              setRescanRequired(true);
+            }
+            next = catalogueQueue.current.shift();
           }
+          if (mounted.current) setStatusBanner(null);
         } catch {
+          catalogueQueue.current = [];
           if (mounted.current) {
             setStatusBanner(null);
             setSafetyAlert('Could not update the catalogue. Scan or search again.');
@@ -342,7 +370,7 @@ export function RetailPos({
         }
       })();
     },
-    [catalogue, catalogVersion],
+    [catalogue],
   );
 
   const canChangeCart = useCallback(() => {
@@ -602,6 +630,17 @@ export function RetailPos({
     await catalogue.reloadAll();
     await loadPosView();
   }, [catalogue, loadPosView]);
+
+  // A catalogue edit from another device (a new product, a price) is loaded when the cart is empty,
+  // never in the middle of a customer: a full read of a big shelf holds up every scan for 1.5 to 2 s
+  // (review R3-M4). Until then the till sells from what it has; the command bus checks each sale when
+  // it is written. Declared before the mount effect, so a reload owed at mount is part of it.
+  const cartEmpty = cart.length === 0;
+  useEffect(() => {
+    if (!cartEmpty || !catalogue.remoteEditOwed) return;
+    catalogue.applyRemoteEdit();
+    void catalogue.ensureCurrent(catalogVersion).catch(() => undefined);
+  }, [cartEmpty, remoteCatalogueEdits, catalogue, catalogVersion]);
 
   // On mount and when the catalogue was edited: make sure the app-level catalogue is current. When
   // it was loaded at start-up (behind the PIN screen) and nothing was edited, this is instant.

@@ -33,6 +33,7 @@ import { actorId, actorIdOr } from './auth/session.js';
 import { hashCosts } from './auth/storage.js';
 import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
+import { remoteCatalogueEffect } from './pos/remote-change.js';
 import { isTauriRuntime, useServiceWorker } from './pwa.js';
 import { prefetchQuickAddSoon, prefetchScreensLater } from './screens-prefetch.js';
 import { BrandMark } from './brand/BrandMark.js';
@@ -271,12 +272,27 @@ function AppShell() {
   // The expiry warning on every screen (EX1): read from the projections when stock or the
   // catalogue changes and when the date does, never on render.
   const expiry = useExpiryBanner(catalogVersion + stockVersion, auth.user !== null);
-  // Other devices' changes arrived (ADR-025): refresh stock, the catalogue and the till's index.
+  // Other devices' changes arrived (ADR-025). The other screens refresh as before. The Sell screen
+  // never reloads the whole catalogue mid-cart for them (review R3-M4): a stock change re-reads only
+  // the products it names, and a catalogue edit is loaded once the till's cart is empty. So the
+  // version the Sell screen follows leaves these remote bumps out (`remoteCatalog.bumps`).
+  const [remoteCatalog, setRemoteCatalog] = useState({ bumps: 0, edits: 0 });
   useEffect(
     () =>
-      onRemoteChanges(() => {
+      onRemoteChanges((change) => {
+        const effect = remoteCatalogueEffect(change);
+        const pos = getPosCatalogue();
+        if (effect === 'stock' && change) {
+          // If the few rows cannot be read, the next scan reads everything instead.
+          void pos.refreshStock(change).catch(() => pos.markStale());
+        } else if (effect === 'catalogue') {
+          pos.markRemoteEdit();
+        }
+        setRemoteCatalog((r) => ({
+          bumps: r.bumps + 1,
+          edits: r.edits + (effect === 'catalogue' ? 1 : 0),
+        }));
         setCatalogVersion((v) => v + 1);
-        getPosCatalogue().markStale();
         onStockChanged();
       }),
     [onStockChanged],
@@ -1409,7 +1425,8 @@ function AppShell() {
                 {!showSpikeHarness &&
                   (desk === 'retail_pos' ? (
                     <RetailPos
-                      catalogVersion={catalogVersion}
+                      catalogVersion={catalogVersion - remoteCatalog.bumps}
+                      remoteCatalogueEdits={remoteCatalog.edits}
                       onCartActiveChange={setPosActive}
                       onAddProduct={(prefill) => openQuickAdd(prefill)}
                       canAddProduct={auth.can('catalogue.edit')}
@@ -1532,7 +1549,8 @@ function AppShell() {
                     />
                   ) : (
                     <WholesaleDesk
-                      catalogVersion={catalogVersion}
+                      catalogVersion={catalogVersion - remoteCatalog.bumps + remoteCatalog.edits}
+                      stockVersion={stockVersion}
                       onActiveChange={setPosActive}
                       onCatalogMutated={() => {
                         // wholesale and retail share one stock pool: the POS must read it again
