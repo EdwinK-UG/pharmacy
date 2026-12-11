@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { brandPackHash, parseBrandPack } from '@dawa/licensing';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, type Rollup } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { isPagesBuild, resolveBuildEnv } from '../../scripts/build-env.mjs';
 import { ortCpuOnlyPlugin } from '../../scripts/lib/ort-cpu-only-plugin.mjs';
@@ -237,6 +237,58 @@ function spikeHarnessGatePlugin(): Plugin {
   };
 }
 
+/**
+ * The app's code (App, the database client and their imports) is fetched by a dynamic import that
+ * runs only once the entry script has loaded and run. A `modulepreload` hint for each of those files
+ * lets the browser fetch and compile them alongside the entry instead of after it (review R3-P7).
+ */
+function appModulePreloadPlugin(): Plugin {
+  let base = '/';
+  const startModules = ['/src/App.tsx', '/src/db/client.ts'];
+  return {
+    name: 'dawa-app-modulepreload',
+    apply: 'build',
+    configResolved(config) {
+      base = config.base;
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(_html, ctx) {
+        const bundle = ctx.bundle;
+        if (!bundle) return;
+        const chunks = Object.values(bundle).filter(
+          (o): o is Rollup.OutputChunk => o.type === 'chunk',
+        );
+        const byFile = new Map(chunks.map((c) => [c.fileName, c]));
+        const closure = (roots: Rollup.OutputChunk[]): Set<string> => {
+          const seen = new Set<string>();
+          const walk = (c: Rollup.OutputChunk | undefined) => {
+            if (!c || seen.has(c.fileName)) return;
+            seen.add(c.fileName);
+            for (const f of c.imports) walk(byFile.get(f));
+          };
+          roots.forEach(walk);
+          return seen;
+        };
+        const entry = closure(chunks.filter((c) => c.isEntry));
+        const roots = startModules.map((m) =>
+          chunks.find((c) => c.moduleIds.some((id) => id.replace(/\\/g, '/').endsWith(m))),
+        );
+        if (roots.some((c) => !c)) {
+          throw new Error(`dawa-app-modulepreload: no chunk holds ${startModules.join(' or ')}`);
+        }
+        return [...closure(roots as Rollup.OutputChunk[])]
+          .filter((f) => !entry.has(f))
+          .map((f) => ({
+            tag: 'link',
+            attrs: { rel: 'modulepreload', crossorigin: true, href: `${base}${f}` },
+            injectTo: 'head' as const,
+          }));
+      },
+    },
+  };
+}
+
 export default defineConfig({
   define: {
     __DAWA_BRAND__: JSON.stringify(brand),
@@ -282,6 +334,7 @@ export default defineConfig({
     countManifestPlugin(),
     linkManifestPlugin(),
     rewriteExternalOcrUrlsPlugin(),
+    appModulePreloadPlugin(),
     {
       name: 'dawa-brand-html',
       transformIndexHtml(html) {
@@ -322,6 +375,10 @@ export default defineConfig({
           '**/assets/ort*.wasm',
           'ocr-models/**',
           'ort/**',
+          // Never loaded: the app opens SQLite through oo1 on the SAH pool, not through Worker1, and
+          // without COOP/COEP the "opfs" VFS (and its proxy worker) is never installed (review R3-P8).
+          '**/assets/sqlite3-worker1-*.js',
+          '**/assets/sqlite3-opfs-async-proxy-*.js',
         ],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         navigateFallback: 'index.html',

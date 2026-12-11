@@ -3,6 +3,7 @@ import { setCartOpen } from '../sync/activity.js';
 import { getSyncService } from '../sync/service.js';
 import { isContestedBarcode, isContestedScan } from '../sync/contested.js';
 import {
+  batchNosEqual,
   calculateTenderSummary,
   checkBatchSellable,
   computeShiftZReport,
@@ -48,7 +49,6 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { batchNosEqual } from '@dawa/ingest';
 import { getAppLedger } from '../db/client.js';
 import { isWholesaleDraftId } from '../db/draft-ids.js';
 import { useClearApproverOnUserChange, usableCarriedApprover } from '../auth/approver.js';
@@ -98,7 +98,6 @@ import { getLicenceStatus } from '../licence/store.js';
 import { useTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
 import { getPosCatalogue } from './catalogue-app.js';
-import { decodeBarcodeFromBlob } from './zxing-scanner.js';
 import { guideModeFor } from '../guided-sale/flag.js';
 import {
   claimGuidedDraft,
@@ -1825,6 +1824,8 @@ export function RetailPos({
     if (!file) return;
     setSafetyAlert(null);
     try {
+      // The barcode reader loads only when a photo is picked, not before sign-in (review R3-P7).
+      const { decodeBarcodeFromBlob } = await import('./zxing-scanner.js');
       const decoded = await decodeBarcodeFromBlob(file);
       if (!decoded) {
         setSafetyAlert('No DataMatrix or barcode detected in image.');
