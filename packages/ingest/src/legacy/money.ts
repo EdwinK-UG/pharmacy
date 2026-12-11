@@ -1,4 +1,4 @@
-import type { SellPriceIssue } from './bundle.js';
+import type { LegacyLot, ParseWarning, SellPriceIssue } from './bundle.js';
 
 /**
  * Money and quantity normalisers for legacy move-in imports.
@@ -49,11 +49,12 @@ export function parseMoneyUgx(raw: unknown): ParsedMoney {
     if (isExcelErrorText(trimmed)) {
       return { value: null, exact: null, issue: 'non_numeric' };
     }
-    // Strip currency labels (UGX, USh, Shs), trailing /= or /-, commas, and spaces.
+    // Strip currency labels (UGX, USh, Shs, each with or without a dot: "USh. 1000" is 1000, not
+    // 0.1, review R5-N2), trailing /= or /- (or /=-), commas, and spaces.
     const cleaned = trimmed
-      .replace(/^(?:UGX|USH|SHS?\.?)\s*/i, '')
-      .replace(/\s*(?:UGX|USH|SHS?\.?)$/i, '')
-      .replace(/\s*\/[=-]\s*$/, '')
+      .replace(/^(?:UGX|USH|SHS?)\.?\s*/i, '')
+      .replace(/\s*(?:UGX|USH|SHS?)\.?$/i, '')
+      .replace(/\s*\/[=-]+\s*$/, '')
       .replace(/[,\s]/g, '');
 
     if (cleaned.length === 0) {
@@ -135,31 +136,59 @@ export interface ParsedQuantity {
   exact: number | null;
   /** True when the parsed number was not an integer (e.g. `0.5`, `2.5`). */
   fractional: boolean;
+  /** True when the cell was empty: there is no quantity at all. */
+  blank: boolean;
+  /**
+   * True when the cell held something that is not a quantity ("1O", "#VALUE!", "twelve"). Such a
+   * row is never dropped or counted as zero: the owner types the quantity (review R5-M1).
+   */
+  unreadable: boolean;
+  /** The unit word after the number ("12 tabs" is 12, word "tabs"), lower-case; null for a bare number. */
+  unitWord: string | null;
 }
 
 /**
+ * Unit words an owner types after a stock count. Only a number followed by one of these is read
+ * ("12 pcs", "2 boxes", "10 (tabs)"); anything else around a number makes the cell unreadable.
+ */
+const QTY_UNIT_WORDS =
+  'pcs?|pieces?|tabs?|tablets?|caps?|capsules?|box(?:es)?|btls?|bottles?|packs?|pkts?|strips?|units?|nos?|sachets?|vials?|amps?|ampoules?|tubes?|ctns?|cartons?';
+const QTY_WITH_UNIT = new RegExp(
+  `^([+-]?(?:\\d+\\.?\\d*|\\.\\d+))\\(?(${QTY_UNIT_WORDS})\\)?\\.?$`,
+  'i',
+);
+const NO_QUANTITY = { value: null, exact: null, fractional: false, unitWord: null } as const;
+
+/**
  * Parses a signed quantity and explicitly reports whether it was fractional, so callers never
- * silently turn `0.5` into `1` or silently drop `0.4` into zero-stock.
+ * silently turn `0.5` into `1` or silently drop `0.4` into zero-stock. A blank cell and a cell
+ * that could not be read are told apart (`blank` / `unreadable`); a unit word after the number is
+ * read and reported (`unitWord`).
  */
 export function parseQuantity(raw: unknown): ParsedQuantity {
-  if (raw === null || raw === undefined) return { value: null, exact: null, fractional: false };
+  if (raw === null || raw === undefined) return { ...NO_QUANTITY, blank: true, unreadable: false };
   let num: number;
+  let unitWord: string | null = null;
   if (typeof raw === 'number') {
-    if (!Number.isFinite(raw)) return { value: null, exact: null, fractional: false };
+    if (!Number.isFinite(raw)) return { ...NO_QUANTITY, blank: false, unreadable: true };
     num = raw;
   } else if (typeof raw === 'string') {
     const trimmed = raw.trim();
-    if (trimmed.length === 0 || isExcelErrorText(trimmed)) {
-      return { value: null, exact: null, fractional: false };
-    }
+    if (trimmed.length === 0) return { ...NO_QUANTITY, blank: true, unreadable: false };
     const cleaned = trimmed.replace(/[,\s]/g, '');
-    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(cleaned)) {
-      return { value: null, exact: null, fractional: false };
+    if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(cleaned)) {
+      num = Number(cleaned);
+    } else {
+      const withUnit = QTY_WITH_UNIT.exec(cleaned);
+      if (!withUnit?.[1] || !withUnit[2]) {
+        return { ...NO_QUANTITY, blank: false, unreadable: true };
+      }
+      num = Number(withUnit[1]);
+      unitWord = withUnit[2].toLowerCase();
     }
-    num = Number(cleaned);
-    if (!Number.isFinite(num)) return { value: null, exact: null, fractional: false };
+    if (!Number.isFinite(num)) return { ...NO_QUANTITY, blank: false, unreadable: true };
   } else {
-    return { value: null, exact: null, fractional: false };
+    return { ...NO_QUANTITY, blank: false, unreadable: true };
   }
 
   const fractional = !Number.isInteger(num);
@@ -167,7 +196,37 @@ export function parseQuantity(raw: unknown): ParsedQuantity {
     value: fractional ? Math.trunc(num) : num,
     exact: num,
     fractional,
+    blank: false,
+    unreadable: false,
+    unitWord,
   };
+}
+
+/** The warning for a quantity cell that could not be read (review R5-M1), in plain words. */
+export function unreadableQuantityWarning(
+  row: number,
+  field: string,
+  raw: string,
+  table?: string,
+): ParseWarning {
+  return {
+    code: 'quantity_unreadable',
+    message: `Row ${String(row)}: the quantity "${raw}" could not be read. Type the quantity in the review, or leave the row out.`,
+    row,
+    field,
+    raw,
+    ...(table ? { table } : {}),
+  };
+}
+
+/** What a lot records about a quantity cell that was not a bare number. */
+export function quantityNote(
+  q: ParsedQuantity,
+  raw: string,
+): Pick<LegacyLot, 'quantityUnreadable' | 'quantityRaw'> {
+  if (q.unreadable) return { quantityUnreadable: true, quantityRaw: raw };
+  if (q.unitWord) return { quantityRaw: raw };
+  return {};
 }
 
 /**
