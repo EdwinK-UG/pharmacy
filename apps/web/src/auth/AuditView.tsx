@@ -190,7 +190,7 @@ export function AuditView() {
             Worth a look: {integrity.businessWarnings.length} record(s) do not add up.
           </p>
           <p className="text-xs">
-            They were written before today&apos;s checks or came from another device. Nothing is
+            They were written before these checks existed, or came from another till. Nothing is
             blocked and the records stay as they are.
           </p>
           <ul className="mt-1 list-disc space-y-0.5 pl-5">

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { LedgerCommand } from './command-bus.js';
 import type { LedgerOpPayloadMap, Op } from './ops.js';
 import { applyOpToProjections } from './projections.js';
-import { SaleValidationError } from './sale-guards.js';
+import { guardRetailSale, SaleValidationError } from './sale-guards.js';
 import {
   addProduct,
   openTestShift,
@@ -25,8 +25,8 @@ let h: TestHarness;
 beforeEach(async () => {
   h = await setupHarness();
   // TEST_UNITS: tablet (1 base unit, UGX 400) and box (100 base units, UGX 30,000).
-  await addProduct(h, 'p1');
-  await addProduct(h, 'p2');
+  await addProduct(h, 'p1', { brandName: 'Sim Tabs 500' });
+  await addProduct(h, 'p2', { brandName: 'Cough Mix 100ml' });
   for (const [batchId, productId] of [
     ['b1', 'p1'],
     ['b1x', 'p1'],
@@ -113,7 +113,11 @@ describe('R1-S1: a retail sale agrees with itself and the catalogue', () => {
   });
 
   it("(b) a p1 line sold from p2's batch is refused", async () => {
-    await refused(sale([line({ batchId: 'b2' })]), /batch b2 is not a batch of this product/);
+    // Messages name the batch number and the product, not internal ids (review #163).
+    await refused(
+      sale([line({ batchId: 'b2' })]),
+      /Line 1: batch B2 is not a batch of Sim Tabs 500/,
+    );
     expect(await level('b2')).toBe(1_000);
     const b2 = await h.db
       .selectFrom('stock_levels')
@@ -128,8 +132,25 @@ describe('R1-S1: a retail sale agrees with itself and the catalogue', () => {
       sale([line({ unitLevel: 'box', qty: 1, qtyBase: 1, unitPriceUgx: 9_000 })]),
       /1 box is 100 base units, not 1/,
     );
-    await refused(sale([line({ unitLevel: 'carton', qty: 1, qtyBase: 1 })]), /no "carton" unit/);
+    // Adding the item again would build the same line, so the message says what fixes it.
+    await refused(
+      sale([line({ unitLevel: 'carton', qty: 1, qtyBase: 1 })]),
+      /Sim Tabs 500 has no "carton" selling unit: set up its selling units in Products first/,
+    );
     expect(await level('b1')).toBe(1_000);
+  });
+
+  it('selling more than a batch holds names the batch number and the product', async () => {
+    // The guard as dispatch calls it for an actor without the negative-stock permission.
+    const cmd = sale([line({ qty: 600, qtyBase: 600 }), line({ qty: 401, qtyBase: 401 })]);
+    const err = await h.db
+      .transaction()
+      .execute((trx) => guardRetailSale(trx, cmd.payload, h.ctx().deviceId, false))
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SaleValidationError);
+    expect((err as Error).message).toMatch(
+      /Batch B1 of Sim Tabs 500 has 1000 in stock but the sale takes 1001/,
+    );
   });
 
   it('what the till sends is accepted: packs, discounts, FEFO over two batches, a no-stock line', async () => {
@@ -211,7 +232,7 @@ describe('R1-S1: a void or refund puts back only what the sale took', () => {
       const saleId = await sold();
       await refused(
         reversal(type, saleId, [{ batchId: 'b1', productId: 'p1', qtyBase: 90 }]),
-        /puts back 90 of batch b1, but the sale took 1/,
+        /puts back 90 of Sim Tabs 500 from batch B1, but the sale took 1 of it/,
       );
       expect(await level('b1')).toBe(999);
     });
@@ -220,7 +241,7 @@ describe('R1-S1: a void or refund puts back only what the sale took', () => {
       const saleId = await sold();
       await refused(
         reversal(type, saleId, [{ batchId: 'b1x', productId: 'p1', qtyBase: 1 }]),
-        /puts back 1 of batch b1x, but the sale took 0/,
+        /puts back 1 of Sim Tabs 500 from batch B1X, but the sale took 0/,
       );
       await refused(
         reversal(type, saleId, [{ batchId: 'b1', productId: 'p2', qtyBase: 1 }]),
@@ -232,7 +253,7 @@ describe('R1-S1: a void or refund puts back only what the sale took', () => {
           { batchId: 'b2', productId: 'p2', qtyBase: 2 },
           { batchId: 'b2', productId: 'p2', qtyBase: 1 },
         ]),
-        /puts back 3 of batch b2, but the sale took 2/,
+        /puts back 3 of Cough Mix 100ml from batch B2, but the sale took 2/,
       );
       expect(await level('b1x')).toBe(1_000);
     });
@@ -289,7 +310,17 @@ describe('R1-S1: a void or refund puts back only what the sale took', () => {
         productId: 'p1',
         qtyBase: 4,
       }),
-      /another product/,
+      /A void line of Sim Tabs 500 points at the sale's Cough Mix 100ml line: it must be the same product/,
+    );
+    await refused(
+      voidCmd({
+        movementId: 'mv-nv-5',
+        originalMovementId: 'mv-not-in-this-sale',
+        batchId: null,
+        productId: 'p2',
+        qtyBase: 1,
+      }),
+      /A void line of Cough Mix 100ml does not match any item of this sale/,
     );
     await dispatch(
       voidCmd({
