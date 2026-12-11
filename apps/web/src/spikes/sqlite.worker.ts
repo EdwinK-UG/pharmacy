@@ -5,6 +5,8 @@ import {
   type WorkerResponse,
 } from '@dawa/db';
 import sqlite3InitModule, { type Database, type Sqlite3Static } from '@sqlite.org/sqlite-wasm';
+import { serialRequests } from './worker-queue.js';
+import { runStatement } from './worker-sql.js';
 
 let sqlite3Promise: Promise<Sqlite3Static> | null = null;
 let db: Database | null = null;
@@ -75,33 +77,18 @@ async function handleRequest(req: WorkerRequest): Promise<unknown> {
 
     case 'execute': {
       if (!db) throw new Error('Database not open');
-      const trimmed = req.sql.trimStart().toUpperCase();
-      const returnsRows =
-        trimmed.startsWith('SELECT') ||
-        trimmed.startsWith('PRAGMA') ||
-        trimmed.startsWith('WITH') ||
-        /\bRETURNING\b/i.test(req.sql);
+      return runStatement(db, req.sql, req.parameters);
+    }
 
-      const bind = req.parameters.length > 0 ? [...req.parameters] : undefined;
-      if (returnsRows) {
-        const rows = db.exec({
-          sql: req.sql,
-          bind: bind as never,
-          rowMode: 'object',
-          returnValue: 'resultRows',
-        });
-        return { rows, numAffectedRows: 0, insertId: null };
-      }
-
-      db.exec({
-        sql: req.sql,
-        bind: bind as never,
+    case 'replay': {
+      if (!db) throw new Error('Database not open');
+      // Loaded on first use: core's replay code is not on the worker's start-up path.
+      const { replayInWorker } = await import('./worker-replay.js');
+      const id = req.id;
+      return replayInWorker(db, req.fromCheckpoint, (done, total) => {
+        const progress: WorkerResponse = { id, progress: { done, total } };
+        self.postMessage(progress);
       });
-      const numAffectedRows = db.changes();
-      const insertId = trimmed.startsWith('INSERT')
-        ? Number(db.selectValue('SELECT last_insert_rowid()'))
-        : null;
-      return { rows: [], numAffectedRows, insertId };
     }
 
     case 'begin': {
@@ -141,16 +128,8 @@ async function handleRequest(req: WorkerRequest): Promise<unknown> {
   }
 }
 
+const onRequest = serialRequests(handleRequest, (resp) => self.postMessage(resp));
+
 self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
-  const req = event.data;
-  void handleRequest(req)
-    .then((data) => {
-      const resp: WorkerResponse = { id: req.id, ok: true, data };
-      self.postMessage(resp);
-    })
-    .catch((err: unknown) => {
-      const message = err instanceof Error ? err.message : String(err);
-      const resp: WorkerResponse = { id: req.id, ok: false, error: message };
-      self.postMessage(resp);
-    });
+  void onRequest(event.data);
 });

@@ -387,6 +387,9 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
       const p = payload as LedgerOpPayloadMap['wholesale.invoice_issued'];
       const out = [need('wholesale.invoice', 'Issue a wholesale invoice')];
       if (p.discountUgx > 0) out.push(need('sale.discount', 'Discount on this invoice'));
+      // A unit price below the usual price or the minimum margin needs `sale.discount` too. That
+      // needs the ledger (price list, unit prices, batch cost), so `authorizeOp` adds it
+      // (refineWholesalePriceRequirements, review R4-M1).
       return out;
     },
     'wholesale.payment_received': () => [need('wholesale.payment', 'Record a payment')],

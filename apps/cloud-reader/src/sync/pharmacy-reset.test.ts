@@ -27,6 +27,9 @@ async function fixture() {
   const phoneOps = await chain('dev-2', 1, 1);
   await owner.push(oldOps);
   await phone.push(phoneOps);
+  // Every till has asked for the heads once (saying which envelopes it reads), as a syncing till
+  // does: the relay state compared below is then theirs alone.
+  await tablet.heads();
   const heads = await owner.heads();
   const reset = signPharmacyReset(
     {

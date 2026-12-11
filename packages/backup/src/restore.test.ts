@@ -516,6 +516,24 @@ describe('restoring an older backup into a newer schema', () => {
       .executeTakeFirstOrThrow();
     expect(Number(n.n)).toBe(Number(m.n));
   });
+
+  it('the rebuild goes to the replay runner when one is given (the PWA worker, review #164)', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const snap = parseSnapshot((await openBackup(taken.bytes, { passphrase: PASS })).plaintext);
+    for (const t of ['backup_status', 'ledger_restores', 'redacted_ops']) snap.tables.delete(t);
+    const target = await freshInstall();
+    const calls: Array<{ fromCheckpoint: boolean }> = [];
+    // A runner that refuses: the rebuild must have handed the replay to it, not run it here.
+    const runner = (options: { fromCheckpoint: boolean }) => {
+      calls.push({ fromCheckpoint: options.fromCheckpoint });
+      return Promise.reject(new Error('replayed in the worker'));
+    };
+    await expect(
+      replaceDatabase(target.db, snap, undefined, { replayRunner: runner }),
+    ).rejects.toThrow('replayed in the worker');
+    expect(calls).toEqual([{ fromCheckpoint: false }]);
+  });
 });
 
 describe('restoring over a database that already has data (in-place restore)', () => {
