@@ -133,15 +133,29 @@ async function salesPerProduct(
   const since = new Date(
     Date.parse(`${todayIso}T00:00:00.000Z`) - SALES_FREQ_DAYS * 86_400_000,
   ).toISOString();
-  let q = db
-    .selectFrom('sale_lines as l')
-    .innerJoin('sales as s', 's.id', 'l.sale_id')
-    .select((eb) => ['l.product_id', eb.fn.count<number>('l.sale_id').distinct().as('n')])
-    .where('s.created_at', '>=', since)
-    .where('s.status', '!=', 'voided')
-    .groupBy('l.product_id');
-  if (productIds) q = q.where('l.product_id', 'in', productIds);
-  const rows = await q.execute();
+  const rows = productIds
+    ? // A few products (the refresh after a sale): from their lines (indexed by product).
+      await db
+        .selectFrom('sale_lines as l')
+        .innerJoin('sales as s', 's.id', 'l.sale_id')
+        .select((eb) => ['l.product_id', eb.fn.count<number>('l.sale_id').distinct().as('n')])
+        .where('l.product_id', 'in', productIds)
+        .where('s.created_at', '>=', since)
+        .where('s.status', '!=', 'voided')
+        .groupBy('l.product_id')
+        .execute()
+    : // Every product (the full load): from the last 90 days of sales (indexed by date), then
+      // their lines. A CROSS JOIN keeps SQLite from starting at every line ever sold instead:
+      // 15 ms rather than 210 ms on two years at 100 sales a day (measured in the PR).
+      await db
+        .selectFrom('sales as s')
+        .crossJoin('sale_lines as l')
+        .whereRef('l.sale_id', '=', 's.id')
+        .select((eb) => ['l.product_id', eb.fn.count<number>('l.sale_id').distinct().as('n')])
+        .where('s.created_at', '>=', since)
+        .where('s.status', '!=', 'voided')
+        .groupBy('l.product_id')
+        .execute();
   return new Map(rows.map((r) => [r.product_id, Number(r.n)]));
 }
 
