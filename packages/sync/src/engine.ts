@@ -21,7 +21,7 @@ import {
 } from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
-import type { ChainedSyncOp, OpRelay } from './index.js';
+import type { ChainedSyncOp, OpRelay, RelayPullResult } from './index.js';
 
 /** What a pulled page of other devices' ops changed, for screens that refresh only that. */
 export interface RemoteOpsSummary {
@@ -184,6 +184,55 @@ export interface SyncPosition {
 }
 
 const KNOWN_TYPES: ReadonlySet<string> = new Set(Object.keys(OP_PAYLOAD_SCHEMAS));
+
+/** Ops applied in one transaction while a big page is applied in steps (R2-P3). */
+export const INGEST_STEP_OPS = 500;
+
+/**
+ * A page cut into steps of at most `INGEST_STEP_OPS` ops (whole batches; one bigger batch is a
+ * step of its own), each with the cursor of its last batch; the last step takes the page's own
+ * cursor, which may lie past its last batch (batches the relay left out). A page without `parts`,
+ * or whose parts do not add up, is one step.
+ */
+export function ingestSteps(
+  page: Pick<RelayPullResult, 'ops' | 'parts'>,
+  pageCursor: string,
+): Array<{ ops: ChainedSyncOp[]; cursor: string }> {
+  const parts = page.parts;
+  if (
+    !parts ||
+    page.ops.length <= INGEST_STEP_OPS ||
+    parts.reduce((n, p) => n + p.ops, 0) !== page.ops.length
+  ) {
+    return [{ ops: page.ops, cursor: pageCursor }];
+  }
+  const steps: Array<{ ops: ChainedSyncOp[]; cursor: string }> = [];
+  let start = 0;
+  let count = 0;
+  let cursor = pageCursor;
+  for (const part of parts) {
+    if (count > 0 && count + part.ops > INGEST_STEP_OPS) {
+      steps.push({ ops: page.ops.slice(start, start + count), cursor });
+      start += count;
+      count = 0;
+    }
+    count += part.ops;
+    cursor = part.cursor;
+  }
+  steps.push({ ops: page.ops.slice(start), cursor: pageCursor });
+  return steps;
+}
+
+/** Ops cut into steps of at most `INGEST_STEP_OPS`, none of which moves the cursor. */
+function stepsWithoutCursor(
+  ops: readonly ChainedSyncOp[],
+): Array<{ ops: ChainedSyncOp[]; cursor: null }> {
+  const steps: Array<{ ops: ChainedSyncOp[]; cursor: null }> = [];
+  for (let i = 0; i < ops.length; i += INGEST_STEP_OPS) {
+    steps.push({ ops: ops.slice(i, i + INGEST_STEP_OPS), cursor: null });
+  }
+  return steps;
+}
 
 export class SyncEngine {
   private readonly pageSize: number;
@@ -496,6 +545,8 @@ export class SyncEngine {
     let checkpoint: string | undefined;
     let historyIssue: SyncBlock | null = null;
     const deferredHistory = new Set<string>();
+    // A join, or a page that said there is more: ask for a big page (R2-P3).
+    let catchingUp = pullCursor === null;
     for (;;) {
       // Own ops come back only past what this ledger holds (normally none).
       const ownRow = await this.db
@@ -503,10 +554,14 @@ export class SyncEngine {
         .select((eb) => eb.fn.max<number>('seq').as('seq'))
         .where('device_id', '=', this.deviceId)
         .executeTakeFirst();
-      const page = await this.live.pull(pullCursor, this.pageSize, {
+      const catchUp = this.relay.catchUpPageSize;
+      const size =
+        catchingUp && catchUp !== undefined ? Math.max(this.pageSize, catchUp) : this.pageSize;
+      const page = await this.live.pull(pullCursor, size, {
         includeOwnAfterSeq: Number(ownRow?.seq ?? 0),
         deferredHistory,
       });
+      catchingUp = page.more;
       if (page.reset) checkpoint = undefined;
       checkpoint ??= page.checkpoint;
       if (page.historyIssue) {
@@ -537,50 +592,21 @@ export class SyncEngine {
       }
       const { accept, block } = await this.admit(page.ops);
       if (block && page.atomic) return block;
-      // Own ops coming back from the relay are already there: no need to send them again.
-      const ownSeen = accept.reduce(
-        (m, o) => (o.deviceId === this.deviceId ? Math.max(m, o.seq) : m),
-        0,
-      );
       if (accept.length > 0) {
-        try {
-          // The cursor moves in the SAME transaction as the ops, and only past a whole page.
-          const res = await this.bus.ingestRemoteOps(accept.map(toOp), this.now(), {
-            replay: this.replay,
-            maxAheadMs: MAX_AHEAD_MS,
-            pendingScrubs: true,
-            ...(block
-              ? {}
-              : {
-                  afterApply: async (trx) => {
-                    await upsertPosition(trx, this.deviceId, this.relay, {
-                      pullCursor: commitCursor === '0' ? null : commitCursor,
-                    });
-                  },
-                }),
-          });
-          if (res.inserted > 0 && !res.replayDue) {
-            // A replay rebuilt every projection: what changed is not only this page's ops.
-            this.onProjectionsCommitted?.(res.replayed ? null : summariseRemoteOps(accept));
-          }
-          report.inserted += res.inserted;
-          if (res.replayDue) report.replayDue = true;
-          if (ownSeen > 0) await this.raisePushed(ownSeen);
-          if (res.replayed) report.replays += 1;
-          // Nothing new to insert means the ingest returned before `afterApply`.
-          if (res.inserted === 0 && !block)
-            await this.savePosition({ pullCursor: commitCursor === '0' ? null : commitCursor });
-        } catch (err) {
-          const blocked = classifyIngestError(err);
-          // This device's own chain on the relay does not continue the one here: a second history.
-          if (blocked.reason === 'chain' && accept.some((o) => o.deviceId === this.deviceId)) {
-            return {
-              reason: 'fork',
-              message: 'Two different histories exist for this device. Contact support.',
-              deviceId: this.deviceId,
-            };
-          }
-          return blocked;
+        // The cursor moves in the SAME transaction as the ops, and only past whole batches: a
+        // whole page, or (a plain page, all of it admitted) a step of about a batch at a time
+        // (R2-P3), so the till waits for one step, not a 5,000-op page. Not past a block: the
+        // admitted part of a page with a refused op is kept in steps of at most INGEST_STEP_OPS,
+        // and the cursor stays, so the page comes again (review #160). An atomic page is applied
+        // whole; the relay keeps such pages small (`catchUpPageSize`).
+        const steps = block
+          ? stepsWithoutCursor(accept)
+          : !page.atomic && checkpoint === undefined && accept.length === page.ops.length
+            ? ingestSteps(page, commitCursor)
+            : [{ ops: accept, cursor: commitCursor }];
+        for (const step of steps) {
+          const failed = await this.ingestStep(step.ops, step.cursor, report);
+          if (failed) return failed;
         }
       } else if (!block) {
         await this.savePosition({ pullCursor: commitCursor === '0' ? null : commitCursor });
@@ -589,6 +615,60 @@ export class SyncEngine {
       if (block) return block;
       if (!page.more) return historyIssue;
       pullCursor = page.cursor;
+    }
+  }
+
+  /**
+   * Ingests `ops` in one transaction; with a `cursor`, the position moves to it in that same
+   * transaction (null: it stays, the ops are kept but the page comes again). A refusal comes back
+   * as the block it causes.
+   */
+  private async ingestStep(
+    ops: readonly ChainedSyncOp[],
+    cursor: string | null,
+    report: SyncReport,
+  ): Promise<SyncBlock | null> {
+    const position = cursor === null ? null : cursor === '0' ? null : cursor;
+    // Own ops coming back from the relay are already there: no need to send them again.
+    const ownSeen = ops.reduce(
+      (m, o) => (o.deviceId === this.deviceId ? Math.max(m, o.seq) : m),
+      0,
+    );
+    try {
+      const res = await this.bus.ingestRemoteOps(ops.map(toOp), this.now(), {
+        replay: this.replay,
+        maxAheadMs: MAX_AHEAD_MS,
+        pendingScrubs: true,
+        ...(cursor === null
+          ? {}
+          : {
+              afterApply: async (trx) => {
+                await upsertPosition(trx, this.deviceId, this.relay, { pullCursor: position });
+              },
+            }),
+      });
+      if (res.inserted > 0 && !res.replayDue) {
+        // A replay rebuilt every projection: what changed is not only this page's ops.
+        this.onProjectionsCommitted?.(res.replayed ? null : summariseRemoteOps(ops));
+      }
+      report.inserted += res.inserted;
+      if (res.replayDue) report.replayDue = true;
+      if (ownSeen > 0) await this.raisePushed(ownSeen);
+      if (res.replayed) report.replays += 1;
+      // Nothing new to insert means the ingest returned before `afterApply`.
+      if (res.inserted === 0 && cursor !== null) await this.savePosition({ pullCursor: position });
+      return null;
+    } catch (err) {
+      const blocked = classifyIngestError(err);
+      // This device's own chain on the relay does not continue the one here: a second history.
+      if (blocked.reason === 'chain' && ops.some((o) => o.deviceId === this.deviceId)) {
+        return {
+          reason: 'fork',
+          message: 'Two different histories exist for this device. Contact support.',
+          deviceId: this.deviceId,
+        };
+      }
+      return blocked;
     }
   }
 

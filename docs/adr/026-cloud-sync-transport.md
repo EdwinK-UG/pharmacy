@@ -96,6 +96,14 @@ header = { v:1, kind:"ops", t:<licenceId>, d:<deviceId>, f:<fromSeq>, to:<toSeq>
   one till cannot forge another's ops. The receiver checks it against the device's public key in the
   licence (plus keys of earlier revisions the app kept, so a since-removed till's history still
   verifies). The signature's time stamp is not checked for freshness: batches are read long after.
+- **Envelope version 2** (R2-P2): an op batch whose header says `v:2, z:1` carries the same
+  plaintext compressed with deflate-raw (the header, with `z`, is still the additional data). A
+  reader caps what it inflates at `SYNC_LIMITS.maxBatchPlainBytes`, the same limit a writer seals
+  to. Each till says which version it reads (`heads?rv=2`), and a till writes version 2 only once
+  every device on the licence has said it reads it (checked at most every 10 minutes); the LAN hub
+  stays on version 1. **Going back to an older app is not supported for cloud sync** once any till
+  writes version 2: the older app cannot read the version 2 batches already on the relay, and other
+  tills may go on writing version 2 for up to 10 minutes after it reports version 1.
 - **Blobs** (snapshots) are signed the same way (purpose `dawa-sync-blob-v1`, over tenant, device,
   name, version and the content's hash), so a reader knows which till wrote one and which version it
   is. The server keeps a blob owned by the device that first wrote it, lets `snapshot/<d>` be written

@@ -27,6 +27,7 @@ import {
   type SyncTransport,
 } from '../index.js';
 import {
+  BatchTooLargeError,
   SyncCryptoError,
   deriveSyncKeys,
   deviceKeysFrom,
@@ -34,6 +35,7 @@ import {
   openBlob,
   sealBatch,
   sealBlob,
+  sealFitting,
   sealSegment,
   type Attestation,
   type DeviceKeyLookup,
@@ -79,8 +81,12 @@ import {
   SYNC_PROOF_PURPOSE,
   beaconKeyFor,
   cursorAfter,
+  decodePullBody,
+  ENVELOPE_COMPRESSED,
   fromB64u,
   parseCursor,
+  PULL_BINARY_TYPE,
+  SYNC_READER_VERSION,
   readCapped,
   ResponseTooLargeError,
   pairingMac,
@@ -205,7 +211,9 @@ export class CompactionTooSlowError extends Error {
 const HISTORY_PAGES_PER_PULL = 16;
 const HISTORY_BATCH_BYTES = Math.ceil(SYNC_LIMITS.maxBatchBytes / 3) * 4;
 
-type PullWire = PullResponse & { licence?: unknown };
+/** A pulled batch as it came: base64url in a JSON page, raw bytes in a binary one (R2-P4). */
+type WireBatch = Omit<PulledBatch, 'data'> & { data?: string; bytes?: Uint8Array };
+type PullWire = Omit<PullResponse, 'batches'> & { batches: WireBatch[]; licence?: unknown };
 type HistoryBudget = { pages: number; signal?: AbortSignal };
 interface HistoryScan {
   after: string;
@@ -356,8 +364,23 @@ export class SyncBatchError extends Error {
 
 const utf8 = new TextEncoder();
 
-/** Plaintext budget per batch, leaving room for JSON, signature, header and tag under 1 MB. */
-const BATCH_PLAINTEXT_BUDGET = SYNC_LIMITS.maxBatchBytes - 64 * 1024;
+/**
+ * Plaintext budget per batch, as estimated from its ops: under the limit a batch is sealed to
+ * (`SYNC_LIMITS.maxBatchPlainBytes`), leaving room for the JSON around them and the signature.
+ * Sealing checks the exact size; a run over it is split.
+ */
+const BATCH_PLAINTEXT_BUDGET = SYNC_LIMITS.maxBatchPlainBytes - 64 * 1024;
+/**
+ * Ops per pull page while a device catches up (R2-P3): about 10 batches a request instead of one.
+ * The engine still applies them about a batch at a time (`RelayPullResult.parts`).
+ */
+export const CATCH_UP_PAGE_OPS = 5_000;
+
+/** How long a till trusts its last look at which envelope version the tills read (R2-P2). */
+export const COMPRESSION_CHECK_MS = 10 * 60_000;
+/** After the reader check failed (a dropped line, a proxy that refuses heads): ask again after this. */
+export const READER_CHECK_RETRY_MS = 60_000;
+
 /** Polling (no WebSocket): how often to ask when nothing is new. */
 export const POLL_IDLE_MS = 60_000;
 /**
@@ -448,6 +471,8 @@ export interface PullPage {
   atomic?: true;
   historyIssue?: SyncBlock;
   checkpoint?: string;
+  /** Where each batch of `ops` ends (see `RelayPullResult.parts`). */
+  parts: Array<{ cursor: string; ops: number }>;
 }
 
 interface OpenedPulled {
@@ -562,6 +587,11 @@ export class CloudSyncTransport implements SyncTransport {
   private clockOffset = 0;
   /** When this till last wrote its beacon (kept in the state store: survives a restart). */
   private lastBeaconAt: { at: number; epoch: string } | null = null;
+  /** Whether every till reads compressed batches, and when that was last asked (R2-P2). */
+  private compression: { at: number; ok: boolean; failed?: true } | null = null;
+  /** Removed devices (history keys) whose whole history this ledger holds (review #160). */
+  private readonly historyHeld = new Set<string>();
+  private historyCheck: Promise<void> | null = null;
   private beaconLoaded = false;
 
   constructor(private readonly opts: CloudTransportOptions) {
@@ -1004,6 +1034,30 @@ export class CloudSyncTransport implements SyncTransport {
     return this.ready;
   }
 
+  /**
+   * Whether this ledger already holds the whole history of every removed device the licence
+   * lists. Until it does, a pulled page can be atomic (applied in one transaction), so the engine
+   * asks for normal pages, not catch-up ones, and such a transaction stays small (review #160).
+   * Answers from what is known now, and checks the rest in the background for the next ask.
+   */
+  removedHistoryHeld(): boolean {
+    const r = this.ready;
+    if (!r) return false;
+    const pending = [...r.historyBounds].filter(([key]) => !this.historyHeld.has(key));
+    if (pending.length === 0) return true;
+    this.historyCheck ??= (async () => {
+      for (const [key, bound] of pending) {
+        const held = await r
+          .hasHistoryBound?.(bound.deviceId, bound.lastSeq, bound.lastHash)
+          .catch(() => false);
+        if (held) this.historyHeld.add(key);
+      }
+    })().finally(() => {
+      this.historyCheck = null;
+    });
+    return false;
+  }
+
   private key(name: 'pullCursor' | 'ackedSeq' | 'beaconAt'): string {
     return `cloud.${this.r.relayId}.${name}.v2`;
   }
@@ -1028,6 +1082,7 @@ export class CloudSyncTransport implements SyncTransport {
     pathAndQuery: string,
     body?: Uint8Array,
     signal?: AbortSignal,
+    accept?: string,
   ): Promise<Response> {
     const { signer, licenceHeader, keys } = this.r;
     const payload = body ?? new Uint8Array(0);
@@ -1041,6 +1096,7 @@ export class CloudSyncTransport implements SyncTransport {
       [SYNC_KID_HEADER]: keys.kid,
     };
     if (body) headers['content-type'] = 'application/octet-stream';
+    if (accept) headers['accept'] = accept;
     let res: Response;
     try {
       const init: RequestInit = { method, headers };
@@ -1088,10 +1144,11 @@ export class CloudSyncTransport implements SyncTransport {
     pathAndQuery: string,
     body?: Uint8Array,
     attempts = this.maxAttempts,
+    accept?: string,
   ): Promise<Response> {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.once(method, pathAndQuery, body);
+        return await this.once(method, pathAndQuery, body, undefined, accept);
       } catch (e) {
         if (!(e instanceof SyncHttpError) || !e.retryable || attempt + 1 >= attempts) throw e;
         if (this.closed) throw e;
@@ -1110,17 +1167,21 @@ export class CloudSyncTransport implements SyncTransport {
 
   /** Seals and sends one contiguous run. Returns the server's high mark for this device. */
   private async sendChunk(chunk: readonly ChainedSyncOp[], attempts: number): Promise<number> {
-    const sealed = await sealBatch(
-      this.r.keys,
-      this.r.deviceId,
-      chunk,
-      this.r.signer,
-      this.r.isScrubbed,
+    const compress = await this.compressWrites();
+    // Normally one batch; a run over the sealing limit goes as two or more, in order.
+    const parts = await sealFitting(chunk, (run) =>
+      sealBatch(this.r.keys, this.r.deviceId, run, this.r.signer, this.r.isScrubbed, {
+        compress,
+      }),
     );
-    const res = (await (
-      await this.send('POST', SYNC_PATHS.push, sealed, attempts)
-    ).json()) as PushResponse;
-    return res.high;
+    let high = 0;
+    for (const part of parts) {
+      const res = (await (
+        await this.send('POST', SYNC_PATHS.push, part.sealed, attempts)
+      ).json()) as PushResponse;
+      high = res.high;
+    }
+    return high;
   }
 
   /**
@@ -1364,6 +1425,7 @@ export class CloudSyncTransport implements SyncTransport {
     const page = await this.verifiedBatches(cursor, options, options.deferredHistory !== undefined);
     return {
       ops: page.batches.flatMap((b) => b.ops),
+      parts: page.batches.map((b) => ({ cursor: b.cursor, ops: b.ops.length })),
       cursor: page.next,
       more: page.more,
       head: page.head,
@@ -1833,11 +1895,13 @@ export class CloudSyncTransport implements SyncTransport {
       const authors = this.historyAuthors();
       let atomic = false;
       for (const batch of page.batches) {
-        const bound = this.r.historyBounds.get(historyKey(this.r.keys.tenant, batch.device));
-        if (
-          bound &&
-          !(await this.r.hasHistoryBound?.(batch.device, bound.lastSeq, bound.lastHash))
-        ) {
+        const key = historyKey(this.r.keys.tenant, batch.device);
+        const bound = this.r.historyBounds.get(key);
+        const boundHeld =
+          bound !== undefined &&
+          (await this.r.hasHistoryBound?.(batch.device, bound.lastSeq, bound.lastHash)) === true;
+        if (boundHeld) this.historyHeld.add(key);
+        if (bound && !boundHeld) {
           failedCursor = batch.cursor;
           const scan = held?.scan ?? { after: page.next, head: page.head };
           held = { after, device: batch.device, batchCursor: batch.cursor, scan };
@@ -1903,8 +1967,9 @@ export class CloudSyncTransport implements SyncTransport {
     }
   }
 
-  private async openPullBatch(batch: PulledBatch, keys: SyncKeys): Promise<OpenedPulled> {
-    const opened = await openBatch(keys, fromB64u(batch.data), this.r.deviceKey);
+  private async openPullBatch(batch: WireBatch, keys: SyncKeys): Promise<OpenedPulled> {
+    const bytes = batch.bytes ?? fromB64u(typeof batch.data === 'string' ? batch.data : '');
+    const opened = await openBatch(keys, bytes, this.r.deviceKey);
     if (opened.header.d !== batch.device) {
       throw new SyncCryptoError('bad_batch', 'The server mislabelled a batch');
     }
@@ -1925,7 +1990,7 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   private async openPullBatches(
-    wire: readonly PulledBatch[],
+    wire: readonly WireBatch[],
     after: string,
     keys: SyncKeys,
   ): Promise<OpenedPulled[]> {
@@ -1959,15 +2024,21 @@ export class CloudSyncTransport implements SyncTransport {
       q += `&own=${String(Math.max(0, Math.floor(options.includeOwnAfterSeq)))}`;
     }
     if (options.onlyOwn) q += '&only=own';
+    // A binary page where the relay has one (R2-P4); JSON otherwise.
     const response = signal
-      ? await this.once('GET', q, undefined, signal)
-      : await this.send('GET', q);
+      ? await this.once('GET', q, undefined, signal, PULL_BINARY_TYPE)
+      : await this.send('GET', q, undefined, this.maxAttempts, PULL_BINARY_TYPE);
     let res: PullWire;
     try {
       const pageBytes = Math.ceil(SYNC_LIMITS.pullPageBytes / 3) * 4 + 1024 * 1024;
-      res = JSON.parse(
-        new TextDecoder().decode(await readCapped(response, pageBytes)),
-      ) as typeof res;
+      const raw = await readCapped(response, pageBytes);
+      if ((response.headers.get('content-type') ?? '').startsWith(PULL_BINARY_TYPE)) {
+        const page = decodePullBody(raw);
+        if (!page) throw new Error('The sync server sent an unreadable page');
+        res = { ...(page.page as Omit<PullWire, 'batches'>), batches: page.batches };
+      } else {
+        res = JSON.parse(new TextDecoder().decode(raw)) as typeof res;
+      }
       if (res.batches.length > SYNC_LIMITS.pullPageBatches) throw new ResponseTooLargeError();
     } catch (err) {
       if (err instanceof ResponseTooLargeError) {
@@ -2304,17 +2375,21 @@ export class CloudSyncTransport implements SyncTransport {
     let spooled = 0;
     let id: string | null = null;
     let beganAt: number | null = null;
+    // The base is compressed when every till reads that (R2-P2), like any batch.
+    const compress = await this.compressWrites();
     try {
       const flush = async (device: string) => {
         const buf = buffers.get(device);
         if (!buf || buf.ops.length === 0) return;
         const sealOf = (ops: readonly ChainedSyncOp[], atts: readonly Attestation[]) =>
-          sealSegment(target, device, ops, atts, (op) => buf.scrubbed.has(op.id));
-        let parts = [await sealOf(buf.ops, buf.atts)];
-        const first = parts[0] as Uint8Array;
-        if (first.length > SYNC_LIMITS.maxBatchBytes && buf.atts.length > 1) {
+          sealSegment(target, device, ops, atts, (op) => buf.scrubbed.has(op.id), { compress });
+        let parts: Uint8Array[];
+        try {
+          parts = [await sealOf(buf.ops, buf.atts)];
+        } catch (e) {
           // Sizes are estimated from each batch's own plaintext; one written in an unusual form
           // (numbers as 1e9) comes out bigger. Seal one signed range at a time instead.
+          if (!(e instanceof BatchTooLargeError) || buf.atts.length < 2) throw e;
           parts = [];
           for (const a of buf.atts) {
             parts.push(
@@ -2667,8 +2742,46 @@ export class CloudSyncTransport implements SyncTransport {
     await this.opts.state.set(this.key('pullCursor'), cursor);
   }
 
-  async heads(): Promise<HeadsResponse> {
-    return (await (await this.send('GET', SYNC_PATHS.heads)).json()) as HeadsResponse;
+  /** The relay's heads. Says which envelope version this device reads (`rv`, R2-P2). */
+  async heads(attempts = this.maxAttempts): Promise<HeadsResponse> {
+    return (await (
+      await this.send(
+        'GET',
+        `${SYNC_PATHS.heads}?rv=${String(SYNC_READER_VERSION)}`,
+        undefined,
+        attempts,
+      )
+    ).json()) as HeadsResponse;
+  }
+
+  /**
+   * Whether this device may write compressed (version 2) batches: only once every till on the
+   * licence has said it reads them (R2-P2). Asked of the relay at most every
+   * `COMPRESSION_CHECK_MS`; when it cannot be asked, or a relay does not keep readers, version 1.
+   */
+  private async compressWrites(): Promise<boolean> {
+    const now = this.now();
+    const valid = this.compression?.failed ? READER_CHECK_RETRY_MS : COMPRESSION_CHECK_MS;
+    if (this.compression && now - this.compression.at < valid) {
+      return this.compression.ok;
+    }
+    let readers: Record<string, number> | undefined;
+    try {
+      // Asked once: a push must not wait for retries of a question it can do without.
+      readers = (await this.heads(1)).readers;
+    } catch {
+      // Not asked again for a minute (each ask is a signed request that may fail again): version 1
+      // until then (review #160).
+      this.compression = { at: now, ok: false, failed: true };
+      return false;
+    }
+    const devices = this.r.licence.devices;
+    const ok =
+      readers !== undefined &&
+      devices.length > 0 &&
+      devices.every((d) => (readers[d.deviceId] ?? 0) >= ENVELOPE_COMPRESSED);
+    this.compression = { at: now, ok };
+    return ok;
   }
 
   // ---------------------------------------------------------------- pairing
@@ -3034,6 +3147,11 @@ export interface CloudOpRelay {
   readonly kind: 'cloud';
   /** Key the engine's sync state by this (see `CloudSyncTransport.relayId`). */
   readonly relayId: string;
+  /**
+   * See `OpRelay.catchUpPageSize`. Undefined until this ledger holds every removed device's
+   * history, so an atomic page is never a catch-up page (review #160).
+   */
+  readonly catchUpPageSize: number | undefined;
   /** See `RelayPushResult`: branch on `conflict`. */
   push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<RelayPushResult>;
   /**
@@ -3057,6 +3175,9 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
     kind: 'cloud',
     get relayId() {
       return transport.relayId;
+    },
+    get catchUpPageSize() {
+      return transport.removedHistoryHeld() ? CATCH_UP_PAGE_OPS : undefined;
     },
     subscribe: (onNew) => transport.subscribe(onNew, { after: () => pulledTo }),
     push: (deviceId, ops) => {
@@ -3087,6 +3208,7 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
         ops: page.ops,
         cursor: page.cursor,
         more: page.more,
+        parts: page.parts,
         ...(reset ? { reset: true as const } : {}),
         ...(page.atomic ? { atomic: true as const } : {}),
         ...(page.historyIssue ? { historyIssue: page.historyIssue } : {}),
