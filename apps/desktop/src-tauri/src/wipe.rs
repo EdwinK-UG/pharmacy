@@ -13,7 +13,7 @@ use std::io::Write;
 use std::path::Path;
 use tauri::{AppHandle, Manager, State};
 
-use crate::db::DbState;
+use crate::db::{DbState, LedgerLock};
 use crate::lan::{close_for_wipe, LanState};
 
 const DATABASES: [&str; 2] = ["dawa-ledger.sqlite3", "lan-hub.sqlite"];
@@ -114,23 +114,35 @@ pub fn wipe_dir(dir: &Path) -> Vec<String> {
     left
 }
 
+/// Takes this process's ledger lock (kept for the life of the process), then wipes. While another
+/// DawaTill holds the lock nothing is touched and the answer is `ALREADY_OPEN`.
+fn wipe_locked(lock: &LedgerLock, dir: &Path) -> Result<Vec<String>, String> {
+    crate::db::hold_ledger_lock(lock, dir)?;
+    Ok(wipe_dir(dir))
+}
+
 /// Closes the database and the local network hub, then wipes their files. Returns what is left
-/// (empty when the wipe is complete).
+/// (empty when the wipe is complete). At start-up this runs before the ledger is opened, so it takes
+/// the ledger lock itself first (PR #169 review): a second DawaTill gets "already open" and the page
+/// shows that another window still has the data open.
 #[tauri::command(async)]
 pub fn device_wipe(
     app: AppHandle,
     db: State<'_, DbState>,
     lan: State<'_, LanState>,
+    lock: State<'_, LedgerLock>,
 ) -> Result<Vec<String>, String> {
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("failed to resolve app_data_dir: {e}"))?;
+    // Before anything is closed or deleted.
+    crate::db::hold_ledger_lock(&lock, &dir)?;
     // Both stay closed (their locks held) while the files go, so nothing reopens them meanwhile.
     let mut ledger = db.0.lock().map_err(|e| e.to_string())?;
     *ledger = None;
     let _store = close_for_wipe(&lan)?;
-    Ok(wipe_dir(&dir))
+    wipe_locked(&lock, &dir)
 }
 
 #[cfg(test)]
@@ -212,6 +224,36 @@ mod tests {
             crate::db::ALREADY_OPEN
         );
         drop(lock);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn set_up_as_a_new_device_refuses_while_another_dawatill_holds_the_lock() {
+        // At start-up "Set up as a new device" runs before this process has opened the ledger, so
+        // it must take the lock itself: a second DawaTill that got past the single-instance check
+        // must not delete files the first one is using (PR #169 review).
+        let d = dir("other-holds");
+        let other = crate::db::acquire_ledger_lock(&d).expect("lock");
+        std::fs::write(d.join("lan-hub-identity.txt"), "x").expect("write");
+        std::fs::write(d.join("dawa-ledger.sqlite3"), "x").expect("write");
+        let mine = crate::db::LedgerLock(std::sync::Mutex::new(None));
+        assert_eq!(
+            wipe_locked(&mine, &d).expect_err("refused"),
+            crate::db::ALREADY_OPEN
+        );
+        assert_eq!(
+            names(&d),
+            vec![
+                "dawa-ledger.sqlite3",
+                crate::db::LOCK_FILE,
+                "lan-hub-identity.txt"
+            ]
+        );
+        // Once the other one has gone, the wipe takes the lock, keeps it, and wipes.
+        drop(other);
+        assert!(wipe_locked(&mine, &d).expect("wiped").is_empty());
+        assert_eq!(names(&d), vec![crate::db::LOCK_FILE]);
+        assert!(mine.0.lock().expect("mutex").is_some());
         let _ = std::fs::remove_dir_all(&d);
     }
 
