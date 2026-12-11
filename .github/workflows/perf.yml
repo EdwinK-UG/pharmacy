@@ -92,6 +92,30 @@ jobs:
             playwright-report
           if-no-files-found: ignore
 
+  # The core timing gates, each alone on its own runner (scripts/run-core-perf.mjs): every core test
+  # titled "perf: ..." (patients search today), and the move-in benchmark (R5-S9: 700 products + 700
+  # lots, then 6,500 + 700), whose budgets are about 3x a local 4-CPU run (not yet measured on a
+  # runner) and only ever tightened.
+  core:
+    name: Core timing gates (patients search, move-in import)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build @dawa/core and the packages it uses
+        run: pnpm -r --filter "@dawa/core..." run build
+      - name: Core perf gates (every "perf:" test)
+        run: node scripts/run-core-perf.mjs
+      - name: Move-in benchmark (budgets about 3x a local 4-CPU run)
+        run: node scripts/run-core-perf.mjs --move-in
+
   reports:
     name: Reports benchmark (20k products, 2 years of sales)
     runs-on: ubuntu-24.04
