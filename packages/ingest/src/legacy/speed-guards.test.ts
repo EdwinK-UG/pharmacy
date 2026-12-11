@@ -9,7 +9,7 @@ import { readDumpEntries } from './sql-dump.js';
  */
 
 /** A dump of `rows` short rows in one table, in INSERTs of 500 rows. */
-function bigDump(rows: number): Uint8Array {
+function bigDump(rows: number): Uint8Array<ArrayBuffer> {
   const parts: string[] = ['CREATE TABLE `t1` (`a` int, `b` varchar(20));\n'];
   for (let start = 0; start < rows; start += 500) {
     const values: string[] = [];
