@@ -1,3 +1,4 @@
+import { guardGuidedSaleRecorded } from './guided-sale/guard.js';
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import {
@@ -473,6 +474,12 @@ export class CommandBus {
         await guardUserOp(trx, cmd.type, validatedPayload, auth, ctx.actorUserId);
       } else if (cmd.type === 'duty.started' || cmd.type === 'duty.ended') {
         await guardDutyOp(trx, cmd.type, validatedPayload, auth, await loadSettings(trx));
+      } else if (cmd.type === 'guided_sale.recorded') {
+        await guardGuidedSaleRecorded(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['guided_sale.recorded'],
+          ctx.actorUserId,
+        );
       } else if (cmd.type === 'shift.closed') {
         await guardShiftClosed(
           trx,

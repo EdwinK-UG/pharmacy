@@ -36,6 +36,8 @@ import {
 } from '@dawa/print';
 import type { SearchHit } from '@dawa/search';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -92,6 +94,12 @@ import { useTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
 import { getPosCatalogue } from './catalogue-app.js';
 import { decodeBarcodeFromBlob } from './zxing-scanner.js';
+import { guideModeFor } from '../guided-sale/flag.js';
+import { takeGuidedDraft } from '../guided-sale/draft-store.js';
+
+// Experimental guided sale (docs/design/guided-sale/PLAN.md): loaded only when the owner has
+// switched it on and the person at the till has a guide, so the till pays nothing while it is off.
+const GuidedSalePanel = lazy(() => import('../guided-sale/GuidedSalePanel.js'));
 
 export interface PosUnitOption {
   level: string;
@@ -328,7 +336,17 @@ export function RetailPos({
 
   // Overrides (negative stock, discounts, voids, refunds) go through the shared approval dialog:
   // no PIN is asked of someone who holds the permission; otherwise a second person approves.
-  const { requestApproval, approvalOpen, service: authService, user: signedInUser } = useAuth();
+  const {
+    requestApproval,
+    approvalOpen,
+    service: authService,
+    user: signedInUser,
+    guidedSale,
+  } = useAuth();
+  const guideMode = useMemo(
+    () => guideModeFor(guidedSale, signedInUser?.id),
+    [guidedSale, signedInUser?.id],
+  );
   const cartApproverRef = useRef<string | null>(null);
   // A manager's approval belongs to one person's session: a user switch or lock drops it.
   useClearApproverOnUserChange(signedInUser?.id ?? null, () => {
@@ -691,6 +709,10 @@ export function RetailPos({
       }
     },
     [catalogue, catalogVersion, afterCatalogueRefresh, updateCart, askApproval],
+  );
+  const addGuidedProduct = useCallback(
+    (productId: string) => addProductToCart(productId),
+    [addProductToCart],
   );
 
   const handleBarcodeOrGs1Scan = useCallback(
@@ -1070,6 +1092,21 @@ export function RetailPos({
           printNote = ` · Printing could not start: ${err instanceof Error ? err.message : String(err)}`;
         }
 
+        if (guideMode !== 'off') {
+          // Guided sale notes go into the ledger after the sale, off the checkout path; a failure
+          // here never touches the sale.
+          const guidedDraft = takeGuidedDraft();
+          void import('../guided-sale/record-sale.js')
+            .then((m) =>
+              m.recordGuidedSale({
+                draft: guidedDraft,
+                saleId,
+                mode: guideMode,
+                actorUserId: cashier.id,
+              }),
+            )
+            .catch(() => undefined);
+        }
         setCart([]);
         await persistActiveDraft([]);
         setPayments([]);
@@ -1153,6 +1190,7 @@ export function RetailPos({
       requestApproval,
       authService,
       ensureShiftOpen,
+      guideMode,
     ],
   );
 
@@ -2018,6 +2056,20 @@ export function RetailPos({
           catalogue={{ search: (q, n) => catalogue.search(q, n), products: productsById }}
           onAddToCart={(matches, id) => void addRxItems(matches, id)}
         />
+      )}
+      {guideMode !== 'off' && signedInUser && (
+        <Suspense fallback={null}>
+          <GuidedSalePanel
+            mode={guideMode}
+            userId={signedInUser.id}
+            cart={cart}
+            productsById={productsById}
+            catalogVersion={catalogVersion}
+            ruleLibraryJson={guidedSale?.ruleLibraryJson ?? ''}
+            onAddProduct={addGuidedProduct}
+            requestApproval={requestApproval}
+          />
+        </Suspense>
       )}
 
       {/* Alerts */}

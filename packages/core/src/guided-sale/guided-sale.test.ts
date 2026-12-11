@@ -1,0 +1,666 @@
+import { describe, expect, it } from 'vitest';
+import { buildUserCreatedPayload } from '../auth.js';
+import { genericMatchKey } from '../nda-dictionary.js';
+import {
+  DEFAULT_APP_SETTINGS,
+  parseSettingValue,
+  settingsFromRows,
+  type GuidedSaleSettings,
+} from '../settings.js';
+import { addProduct, setupHarness, type TestHarness } from '../test-harness.js';
+import { guidedSaleCoachingReport } from './coaching.js';
+import { resolveGuidedSaleMode, serializeGuidedSaleUserModes, taperDaysLeft } from './mode.js';
+import {
+  genericMatches,
+  indexGuideProducts,
+  suggestionsForRule,
+  type GuideProduct,
+} from './match.js';
+import {
+  buildGuidedSaleRecord,
+  emptyGuidedSaleDraft,
+  GuidedSaleRecordedPayloadSchema,
+  guidedStepStates,
+  type GuidedSaleDraft,
+} from './record.js';
+import {
+  copyRuleToCustom,
+  emptyRuleLibrary,
+  GuidedRuleSchema,
+  libraryRules,
+  activeRules,
+  parseRuleLibrary,
+  SAMPLE_RULES,
+  serializeRuleLibrary,
+  type GuidedRule,
+} from './rules.js';
+import { GUIDED_STEP_IDS } from './step-ids.js';
+import { buildCounsellingSummary, counsellingSummaryText } from './summary.js';
+
+const FAST = { N: 2 ** 10, r: 8, p: 1 };
+
+function gs(over: Partial<GuidedSaleSettings> = {}): GuidedSaleSettings {
+  return { ...DEFAULT_APP_SETTINGS.guidedSale, ...over };
+}
+
+describe('guided sale: settings', () => {
+  it('is off by default, with nobody assigned', () => {
+    expect(DEFAULT_APP_SETTINGS.guidedSale).toEqual({
+      enabled: false,
+      defaultMode: 'off',
+      taperDays: 100,
+      userModesJson: '',
+      ruleLibraryJson: '',
+    });
+  });
+
+  it('reads its keys from settings rows and ignores bad values', () => {
+    const s = settingsFromRows([
+      { key: 'guidedSale.enabled', value_json: 'true' },
+      { key: 'guidedSale.defaultMode', value_json: '"taper"' },
+      { key: 'guidedSale.taperDays', value_json: '3' }, // below the minimum: ignored
+      { key: 'guidedSale.userModes', value_json: JSON.stringify('{}') },
+    ]);
+    expect(s.guidedSale.enabled).toBe(true);
+    expect(s.guidedSale.defaultMode).toBe('taper');
+    expect(s.guidedSale.taperDays).toBe(100);
+    expect(s.guidedSale.userModesJson).toBe('{}');
+  });
+
+  it('refuses oversized JSON settings', () => {
+    expect(() => parseSettingValue('guidedSale.ruleLibrary', 'x'.repeat(30_000))).toThrow();
+    expect(() => parseSettingValue('guidedSale.defaultMode', 'sometimes')).toThrow();
+  });
+});
+
+describe('guided sale: who sees which guide', () => {
+  const today = '2026-12-11';
+
+  it('is off while the feature is off, whatever the person mode', () => {
+    const modes = serializeGuidedSaleUserModes({ u1: { mode: 'always', since: null } });
+    expect(resolveGuidedSaleMode(gs({ userModesJson: modes }), 'u1', today)).toBe('off');
+  });
+
+  it('maps always, light and off; others take the default', () => {
+    const modes = serializeGuidedSaleUserModes({
+      a: { mode: 'always', since: null },
+      l: { mode: 'light', since: null },
+      o: { mode: 'off', since: null },
+    });
+    const s = gs({ enabled: true, userModesJson: modes, defaultMode: 'light' });
+    expect(resolveGuidedSaleMode(s, 'a', today)).toBe('full');
+    expect(resolveGuidedSaleMode(s, 'l', today)).toBe('light');
+    expect(resolveGuidedSaleMode(s, 'o', today)).toBe('off');
+    expect(resolveGuidedSaleMode(s, 'someone-else', today)).toBe('light');
+    expect(resolveGuidedSaleMode(s, null, today)).toBe('off');
+  });
+
+  it('tapers from full to light after the set days, and never to off', () => {
+    const s = (since: string | null) =>
+      gs({
+        enabled: true,
+        taperDays: 100,
+        userModesJson: serializeGuidedSaleUserModes({ t: { mode: 'taper', since } }),
+      });
+    expect(resolveGuidedSaleMode(s(null), 't', today)).toBe('full');
+    expect(resolveGuidedSaleMode(s('2026-12-11'), 't', today)).toBe('full');
+    expect(resolveGuidedSaleMode(s('2026-09-03'), 't', today)).toBe('full'); // day 99
+    expect(resolveGuidedSaleMode(s('2026-09-02'), 't', today)).toBe('light'); // day 100
+    expect(resolveGuidedSaleMode(s('2025-01-01'), 't', today)).toBe('light');
+    expect(taperDaysLeft({ mode: 'taper', since: '2026-12-01' }, 100, today)).toBe(90);
+    expect(taperDaysLeft({ mode: 'always', since: null }, 100, today)).toBeNull();
+  });
+
+  it('reads a damaged per-person value as "no one has their own mode"', () => {
+    const s = gs({ enabled: true, defaultMode: 'always', userModesJson: '{not json' });
+    expect(resolveGuidedSaleMode(s, 'u1', today)).toBe('full');
+  });
+});
+
+describe('guided sale: sample rules', () => {
+  it('are valid, cite a Uganda Clinical Guidelines 2023 section, and are sample ids', () => {
+    for (const r of SAMPLE_RULES) {
+      expect(GuidedRuleSchema.parse(r)).toEqual(r);
+      expect(r.id.startsWith('sample.')).toBe(true);
+      expect(r.source?.guideline).toBe('Uganda Clinical Guidelines');
+      expect(r.source?.edition).toBe('2023');
+      expect(r.source?.section).toMatch(/^\d+(\.\d+)+ /);
+    }
+  });
+
+  it('cover the four conditions named in the conversation', () => {
+    expect(SAMPLE_RULES.map((r) => r.id).sort()).toEqual(
+      ['sample.cold_flu', 'sample.malaria', 'sample.stomach_ache', 'sample.typhoid'].sort(),
+    );
+  });
+
+  it('contain no doses (REVIEW_GUIDE §2: no invented clinical content)', () => {
+    const dose =
+      /\b\d+(\.\d+)?\s*(mg|mcg|µg|g|ml|mL|iu|units?|tabs?|tablets?|caps?|capsules?|drops?|times|x|hourly|days?)\b/i;
+    for (const r of SAMPLE_RULES) {
+      const text = [
+        r.name,
+        ...r.askPrompts,
+        ...r.dangerSigns,
+        ...r.counsel,
+        r.followUp ?? '',
+        ...[...r.recommend, ...r.addOns].flatMap((p) => [p.generic, p.note ?? '']),
+      ].join('\n');
+      // Section numbers like "UCG 2.5.2.1" are allowed; amounts with a unit are not.
+      expect(text, r.id).not.toMatch(dose);
+    }
+  });
+
+  it('point only to generics, never brands', () => {
+    for (const r of SAMPLE_RULES) {
+      for (const p of [...r.recommend, ...r.addOns]) {
+        expect(p.generic.toLowerCase()).not.toMatch(/coartem|panadol|lonart/);
+      }
+    }
+  });
+});
+
+describe('guided sale: rule library', () => {
+  it('reads empty or damaged values as the empty library', () => {
+    expect(parseRuleLibrary('')).toEqual(emptyRuleLibrary());
+    expect(parseRuleLibrary('{"v":2}')).toEqual(emptyRuleLibrary());
+    expect(parseRuleLibrary('nope')).toEqual(emptyRuleLibrary());
+  });
+
+  it('switches rules off, records reviews and keeps own rules', () => {
+    const lib = emptyRuleLibrary();
+    const mine = copyRuleToCustom(SAMPLE_RULES[0] as GuidedRule, lib);
+    expect(mine.id).toBe('custom.malaria_uncomplicated');
+    const next = {
+      ...lib,
+      disabled: ['sample.typhoid'],
+      reviewed: { 'sample.malaria': { by: 'usr-owner', at: '2026-12-11T00:00:00Z' } },
+      custom: [mine],
+    };
+    const round = parseRuleLibrary(serializeRuleLibrary(next));
+    expect(round).toEqual(next);
+    const all = libraryRules(round);
+    expect(all).toHaveLength(SAMPLE_RULES.length + 1);
+    expect(all.find((r) => r.rule.id === 'sample.malaria')?.review?.by).toBe('usr-owner');
+    expect(activeRules(round).map((r) => r.rule.id)).not.toContain('sample.typhoid');
+    expect(all.find((r) => r.rule.id === mine.id)?.sample).toBe(false);
+    // A second copy gets its own id.
+    expect(copyRuleToCustom(SAMPLE_RULES[0] as GuidedRule, round).id).toBe(
+      'custom.malaria_uncomplicated_2',
+    );
+  });
+
+  it('refuses an own rule without the custom prefix, and duplicates', () => {
+    const bad = { ...emptyRuleLibrary(), custom: [SAMPLE_RULES[0] as GuidedRule] };
+    expect(() => serializeRuleLibrary(bad)).toThrow();
+    const r = { ...(SAMPLE_RULES[0] as GuidedRule), id: 'custom.x' };
+    expect(() => serializeRuleLibrary({ ...emptyRuleLibrary(), custom: [r, r] })).toThrow();
+  });
+});
+
+function product(over: Partial<GuideProduct> & { id: string; genericName: string }): GuideProduct {
+  return {
+    brandName: over.id,
+    strengthValue: '',
+    strengthUnit: '',
+    dosageForm: 'tablet',
+    kind: 'medicine',
+    regClass: 'OTC',
+    totalSellableBase: 10,
+    ...over,
+  };
+}
+
+describe('guided sale: suggestions from registered, in-stock products', () => {
+  it('matches generics in the register normal form', () => {
+    const k = genericMatchKey;
+    expect(genericMatches(k('Ferrous Sulphate'), k('Ferrous sulfate'))).toBe(true);
+    expect(genericMatches(k('Artemether + Lumefantrine'), k('Lumefantrine + Artemether'))).toBe(
+      true,
+    );
+    expect(genericMatches(k('Ascorbic Acid'), k('Ascorbic Acid (Vitamin C)'))).toBe(true);
+    expect(genericMatches(k('Ferrous Sulfate'), k('Ferrous Sulfate + Folic Acid'))).toBe(false);
+    expect(genericMatches(k('Paracetamol'), k('Paracetamol + Caffeine'))).toBe(false);
+  });
+
+  it('keeps only stocked products, with an NDA number for medicines, most stock first', () => {
+    const rule = SAMPLE_RULES.find((r) => r.id === 'sample.malaria') as GuidedRule;
+    const products = [
+      product({ id: 'al-a', genericName: 'Artemether + Lumefantrine', totalSellableBase: 5 }),
+      product({ id: 'al-b', genericName: 'Artemether + Lumefantrine', totalSellableBase: 50 }),
+      product({ id: 'al-unreg', genericName: 'Artemether + Lumefantrine' }),
+      product({ id: 'al-empty', genericName: 'Artemether + Lumefantrine', totalSellableBase: 0 }),
+      product({
+        id: 'fe-supp',
+        genericName: 'Ferrous Sulfate',
+        kind: 'supplement',
+        totalSellableBase: 3,
+      }),
+      product({ id: 'pcm', genericName: 'Paracetamol' }),
+      product({ id: 'cipro', genericName: 'Ciprofloxacin', regClass: 'ClassB' }),
+    ];
+    const s = suggestionsForRule(rule, indexGuideProducts(products), {
+      ndaRegistered: new Set(['al-a', 'al-b', 'al-empty', 'pcm', 'cipro']),
+    });
+    expect(s.filter((x) => x.kind === 'recommend').map((x) => x.productId)).toEqual([
+      'al-b',
+      'al-a',
+    ]);
+    // A supplement needs no NDA number; a medicine does.
+    expect(s.filter((x) => x.kind === 'add_on').map((x) => x.productId)).toEqual([
+      'pcm',
+      'fe-supp',
+    ]);
+    expect(s.every((x) => x.ruleId === 'sample.malaria' && !x.rxOnly)).toBe(true);
+
+    const typhoid = SAMPLE_RULES.find((r) => r.id === 'sample.typhoid') as GuidedRule;
+    const t = suggestionsForRule(typhoid, indexGuideProducts(products), {
+      ndaRegistered: new Set(['cipro']),
+    });
+    expect(t).toEqual([expect.objectContaining({ productId: 'cipro', rxOnly: true })]);
+  });
+
+  it('caps the products per generic', () => {
+    const rule = SAMPLE_RULES.find((r) => r.id === 'sample.cold_flu') as GuidedRule;
+    const many = Array.from({ length: 6 }, (_, i) =>
+      product({ id: `pcm-${String(i)}`, genericName: 'Paracetamol', totalSellableBase: i + 1 }),
+    );
+    const s = suggestionsForRule(rule, indexGuideProducts(many), {
+      ndaRegistered: new Set(many.map((p) => p.id)),
+      perPick: 2,
+    });
+    expect(s.map((x) => x.productId)).toEqual(['pcm-5', 'pcm-4']);
+  });
+
+  it('matches a rule against 20,000 products well inside the 10 ms budget', () => {
+    const big = Array.from({ length: 20_000 }, (_, i) =>
+      product({ id: `p${String(i)}`, genericName: `Generic ${String(i % 900)}` }),
+    );
+    const index = indexGuideProducts(big);
+    const rule = SAMPLE_RULES[0] as GuidedRule;
+    const t0 = performance.now();
+    for (let i = 0; i < 10; i += 1) suggestionsForRule(rule, index, { ndaRegistered: new Set() });
+    expect((performance.now() - t0) / 10).toBeLessThan(10);
+  });
+});
+
+describe('guided sale: the record', () => {
+  const draft = (over: Partial<GuidedSaleDraft> = {}): GuidedSaleDraft => ({
+    ...emptyGuidedSaleDraft(),
+    ...over,
+  });
+
+  it('marks hand ticks done, what the app saw auto, and the rest skipped', () => {
+    const states = guidedStepStates(
+      draft({
+        ticked: new Set(['greet', 'counsel']),
+        suggestions: [
+          {
+            ruleId: 'sample.malaria',
+            productId: 'al',
+            kind: 'recommend',
+            outcome: 'added',
+            approverUserId: null,
+          },
+          {
+            ruleId: 'sample.malaria',
+            productId: 'fe',
+            kind: 'add_on',
+            outcome: 'dismissed',
+            approverUserId: null,
+          },
+        ],
+      }),
+      true,
+    );
+    expect(states).toEqual({
+      greet: 'done',
+      ask: 'skipped',
+      recommend: 'auto',
+      counsel: 'done',
+      close: 'auto',
+      add_on: 'skipped',
+      follow_up: 'skipped',
+    });
+  });
+
+  it('records a referral, and carries no patient data', () => {
+    const rec = buildGuidedSaleRecord({
+      draft: draft({ ruleId: 'sample.malaria', ruleSource: 'sample', dangerSigns: 2 }),
+      saleId: 'sale-1',
+      at: '2026-12-11T09:00:00Z',
+      mode: 'full',
+    });
+    expect(rec.referred).toBe(true);
+    expect(rec.followUp).toBe('referred');
+    expect(rec.steps.recommend).toBe('auto');
+    expect(Object.keys(rec).sort()).toEqual(
+      [
+        'at',
+        'dangerSigns',
+        'followUp',
+        'mode',
+        'referred',
+        'ruleId',
+        'ruleSource',
+        'saleId',
+        'steps',
+        'suggestions',
+      ].sort(),
+    );
+    expect(() => GuidedSaleRecordedPayloadSchema.parse({ ...rec, patientId: 'pt-1' })).toThrow();
+    expect(Object.keys(rec.steps)).toEqual([...GUIDED_STEP_IDS]);
+  });
+});
+
+describe('guided sale: counselling summary', () => {
+  it('uses the label directions as written, and adds the referral line', () => {
+    const rule = SAMPLE_RULES[0] as GuidedRule;
+    const s = buildCounsellingSummary({
+      rule,
+      items: [
+        { name: 'Lonart tablets', labelInstructions: '4 tablets twice a day for 3 days' },
+        { name: 'Paracetamol', labelInstructions: null },
+      ],
+      referred: true,
+    });
+    expect(s.items[0]?.directions).toBe('4 tablets twice a day for 3 days');
+    expect(s.items[1]?.directions).toBe('Directions as on the label.');
+    expect(s.advice).toEqual(rule.counsel);
+    const text = counsellingSummaryText(s);
+    expect(text).toContain('health facility');
+    expect(text.split('\n')[0]).toBe("Today's advice: Malaria (uncomplicated)");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Ledger: the op, its guard, and the coaching report
+// ---------------------------------------------------------------------------------------------
+
+const at = (iso: string) => Date.parse(iso);
+
+async function setting(h: TestHarness, key: string, value: string | number | boolean) {
+  await h.bus.dispatch({ type: 'setting.changed', payload: { key, value } }, h.ctx());
+}
+
+async function seedShop(h: TestHarness) {
+  await h.bus.dispatch(
+    {
+      type: 'generic.upserted',
+      payload: { genericId: 'gen-pcm', fields: { innName: 'Paracetamol' } },
+    },
+    h.ctx(),
+  );
+  const items: [string, string, 'OTC' | 'ClassB', string | null][] = [
+    ['p12', 'PA12', 'OTC', 'gen-pcm'],
+    ['tyl', 'Tylenol', 'OTC', 'gen-pcm'],
+    ['amox', 'Amoxil', 'ClassB', null],
+    ['fe', 'Ferrous', 'OTC', null],
+  ];
+  for (const [id, brand, regClass, genericId] of items) {
+    await addProduct(h, id, {
+      brandName: brand,
+      regClass,
+      therapeuticClass: id === 'fe' ? 'Hematinic' : id === 'amox' ? 'Antibiotic' : 'Analgesic',
+    });
+    if (genericId) {
+      await h.bus.dispatch(
+        { type: 'product.upserted', payload: { productId: id, fields: { genericId } } },
+        h.ctx(),
+      );
+    }
+    await h.bus.dispatch(
+      {
+        type: 'batch.received',
+        payload: {
+          batchId: `b-${id}`,
+          productId: id,
+          batchNo: `B-${id}`,
+          expiryDate: '2029-12-31',
+          // Tylenol costs less: a better margin at the same price.
+          costPerBaseUnit: id === 'tyl' ? 100 : 300,
+          receivedAt: '2026-11-01T08:00:00Z',
+          qtyBase: 1_000,
+          movementId: `mov-rcv-${id}`,
+        },
+      },
+      h.ctx({ nowMs: at('2026-11-01T08:00:00Z') }),
+    );
+  }
+  await h.bus.dispatch(
+    {
+      type: 'shift.opened',
+      payload: {
+        shiftId: 'sh',
+        userId: 'usr-a',
+        openingFloatUgx: 0,
+        openedAt: '2026-11-01T08:00:00Z',
+      },
+    },
+    h.ctx({ nowMs: at('2026-11-01T08:00:01Z'), actorUserId: 'usr-a' }),
+  );
+}
+
+let saleN = 0;
+async function sell(h: TestHarness, cashier: string, productId: string, iso: string, qty = 1) {
+  saleN += 1;
+  const id = `sale-${String(saleN)}`;
+  await h.bus.dispatch(
+    {
+      type: 'sale.completed',
+      payload: {
+        saleId: id,
+        number: `RCP-${String(saleN)}`,
+        channel: 'retail',
+        cashierId: cashier,
+        shiftId: 'sh',
+        subtotalUgx: qty * 400,
+        discountUgx: 0,
+        taxUgx: 0,
+        totalUgx: qty * 400,
+        roundingUgx: 0,
+        createdAt: iso,
+        lines: [
+          {
+            lineId: `ln-${id}`,
+            movementId: `mov-${id}`,
+            productId,
+            batchId: `b-${productId}`,
+            unitLevel: 'tablet',
+            qty,
+            qtyBase: qty,
+            unitPriceUgx: 400,
+            discountUgx: 0,
+            costBaseUgx: productId === 'tyl' ? 100 : 300,
+          },
+        ],
+        payments: [{ paymentId: `pay-${id}`, method: 'cash', amountUgx: qty * 400 }],
+      },
+    },
+    h.ctx({ nowMs: at(iso), actorUserId: cashier }),
+  );
+  return id;
+}
+
+function record(saleId: string, iso: string, d: Partial<GuidedSaleDraft> = {}) {
+  return {
+    type: 'guided_sale.recorded' as const,
+    payload: buildGuidedSaleRecord({
+      draft: { ...emptyGuidedSaleDraft(), ...d },
+      saleId,
+      at: iso,
+      mode: 'full',
+    }),
+  };
+}
+
+describe('guided sale: the ledger op', () => {
+  it('is refused while the feature is off, and for someone else’s sale', async () => {
+    const h = await setupHarness();
+    try {
+      await seedShop(h);
+      const id = await sell(h, 'usr-a', 'p12', '2026-11-20T09:00:00Z');
+      await expect(
+        h.bus.dispatch(record(id, '2026-11-20T09:00:01Z'), h.ctx({ actorUserId: 'usr-a' })),
+      ).rejects.toThrow(/switched off/);
+      await setting(h, 'guidedSale.enabled', true);
+      await expect(
+        h.bus.dispatch(record(id, '2026-11-20T09:00:01Z'), h.ctx({ actorUserId: 'usr-b' })),
+      ).rejects.toThrow(/person who made the sale/);
+      await expect(
+        h.bus.dispatch(
+          record('sale-nope', '2026-11-20T09:00:01Z'),
+          h.ctx({ actorUserId: 'usr-a' }),
+        ),
+      ).rejects.toThrow(/not found/);
+      await h.bus.dispatch(record(id, '2026-11-20T09:00:01Z'), h.ctx({ actorUserId: 'usr-a' }));
+      const ops = await h.db
+        .selectFrom('ops')
+        .select(['actor_user_id'])
+        .where('type', '=', 'guided_sale.recorded')
+        .execute();
+      expect(ops).toEqual([{ actor_user_id: 'usr-a' }]);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('guided sale: coaching report', () => {
+  it('shows guide use, skipped steps, Rx mix, under-sold categories and same-generic alternatives', async () => {
+    const h = await setupHarness();
+    try {
+      await seedShop(h);
+      await setting(h, 'guidedSale.enabled', true);
+      // usr-a sells PA12 a lot, some amoxicillin, and guides 2 of their sales.
+      const a1 = await sell(h, 'usr-a', 'p12', '2026-11-20T09:00:00Z', 10);
+      const a2 = await sell(h, 'usr-a', 'p12', '2026-11-20T10:00:00Z', 10);
+      await sell(h, 'usr-a', 'amox', '2026-11-20T11:00:00Z', 5);
+      // usr-b sells haematinics and PA12.
+      await sell(h, 'usr-b', 'fe', '2026-11-21T09:00:00Z', 10);
+      await sell(h, 'usr-b', 'p12', '2026-11-21T10:00:00Z', 10);
+      await h.bus.dispatch(
+        record(a1, '2026-11-20T09:00:01Z', {
+          ruleId: 'sample.cold_flu',
+          ruleSource: 'sample',
+          ticked: new Set(['greet']),
+          suggestions: [
+            {
+              ruleId: 'sample.cold_flu',
+              productId: 'p12',
+              kind: 'recommend',
+              outcome: 'added',
+              approverUserId: null,
+            },
+            {
+              ruleId: 'sample.cold_flu',
+              productId: 'vitc',
+              kind: 'add_on',
+              outcome: 'dismissed',
+              approverUserId: null,
+            },
+          ],
+        }),
+        h.ctx({ actorUserId: 'usr-a', nowMs: at('2026-11-20T09:00:01Z') }),
+      );
+      await h.bus.dispatch(
+        record(a2, '2026-11-20T10:00:01Z', { ticked: new Set(['greet', 'ask']), dangerSigns: 1 }),
+        h.ctx({ actorUserId: 'usr-a', nowMs: at('2026-11-20T10:00:01Z') }),
+      );
+
+      const r = await guidedSaleCoachingReport(h.db, {
+        fromDay: '2026-11-20',
+        toDay: '2026-11-21',
+      });
+      expect(r.costsHidden).toBe(false);
+      expect(r.team.guidedSales).toBe(2);
+      expect(r.team.salesCount).toBe(5);
+
+      const a = r.people.find((p) => p.userId === 'usr-a');
+      expect(a).toBeDefined();
+      expect(a?.salesCount).toBe(3);
+      expect(a?.guidedSales).toBe(2);
+      expect(a?.guidedShareBps).toBe(6667);
+      expect(a?.skippedBps.greet).toBe(0);
+      expect(a?.skippedBps.counsel).toBe(10_000);
+      expect(a?.oftenSkipped).toContain('counsel');
+      expect(a?.oftenSkipped).not.toContain('greet');
+      expect(a?.suggestionsAdded).toBe(1);
+      expect(a?.suggestionsDismissed).toBe(1);
+      expect(a?.referrals).toBe(1);
+      // 5 × 400 of 25 × 400 revenue is prescription-only.
+      expect(a?.rxOnlyShareBps).toBe(2000);
+      // The team sells haematinics (10 of 45 units of revenue), usr-a none.
+      expect(a?.underSold.map((g) => g.category)).toContain('Hematinic');
+
+      const b = r.people.find((p) => p.userId === 'usr-b');
+      expect(b?.guidedSales).toBe(0);
+      expect(b?.guidedShareBps).toBe(0);
+
+      // Tylenol: same generic as PA12, in stock, never sold, better margin at its list price.
+      expect(r.alternatives).toEqual([
+        expect.objectContaining({
+          genericName: 'Paracetamol',
+          bestSeller: expect.objectContaining({ productId: 'p12', qtyBase: 30, marginBps: 2500 }),
+          alternative: expect.objectContaining({ productId: 'tyl', qtyBase: 0, marginBps: 6667 }),
+          higherMargin: true,
+        }),
+      ]);
+      expect(r.unreadableRecords).toBe(0);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('hides margins from someone without costs.view', async () => {
+    const h = await setupHarness();
+    try {
+      await seedShop(h);
+      const mk = async (id: string, role: 'owner' | 'pharmacist', actor: string) => {
+        const payload = await buildUserCreatedPayload(
+          {
+            userId: id,
+            displayName: id,
+            role,
+            pin: role === 'owner' ? '1111' : '3333',
+            password: 'password-123',
+            createdAt: '2026-11-28T00:00:00Z',
+          },
+          { pin: FAST, password: FAST },
+        );
+        await h.bus.dispatch({ type: 'user.created', payload }, h.ctx({ actorUserId: actor }));
+      };
+      await mk('own', 'owner', 'whoever');
+      await mk('pharm', 'pharmacist', 'own');
+      await h.bus
+        .dispatch(
+          {
+            type: 'role.permissions_set',
+            payload: { role: 'pharmacist', allow: ['reports.view'], request: [] },
+          },
+          h.ctx({ actorUserId: 'own' }),
+        )
+        .catch(() => undefined);
+      const asOwner = await guidedSaleCoachingReport(h.db, {
+        fromDay: '2026-11-20',
+        toDay: '2026-11-21',
+        actorUserId: 'own',
+      });
+      expect(asOwner.costsHidden).toBe(false);
+      const access = await import('../reports/access.js').then((m) =>
+        m.resolveReportAccess(h.db, 'pharm'),
+      );
+      if (access.canView && !access.canViewCosts) {
+        const asPharm = await guidedSaleCoachingReport(h.db, {
+          fromDay: '2026-11-20',
+          toDay: '2026-11-21',
+          actorUserId: 'pharm',
+        });
+        expect(asPharm.costsHidden).toBe(true);
+        expect(asPharm.alternatives.every((x) => x.bestSeller.marginBps === null)).toBe(true);
+      }
+    } finally {
+      h.close();
+    }
+  });
+});

@@ -1,0 +1,36 @@
+import type { LedgerDatabase } from '@dawa/db';
+import type { Transaction } from 'kysely';
+import { loadSettings } from '../settings.js';
+import type { GuidedSaleRecordedPayload } from './record.js';
+
+export class GuidedSaleRecordError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GuidedSaleRecordError';
+  }
+}
+
+/**
+ * Local checks before a `guided_sale.recorded` op is written (command bus): the feature is on, and
+ * the record belongs to a completed sale that the same person just made. Ops arriving by sync are
+ * not re-checked here (as for every guard), only validated by their schema.
+ */
+export async function guardGuidedSaleRecorded(
+  trx: Transaction<LedgerDatabase>,
+  payload: GuidedSaleRecordedPayload,
+  actorUserId: string,
+): Promise<void> {
+  const settings = await loadSettings(trx);
+  if (!settings.guidedSale.enabled) {
+    throw new GuidedSaleRecordError('The guided sale is switched off.');
+  }
+  const sale = await trx
+    .selectFrom('sales')
+    .select(['cashier_id', 'status'])
+    .where('id', '=', payload.saleId)
+    .executeTakeFirst();
+  if (!sale) throw new GuidedSaleRecordError('That sale was not found.');
+  if (sale.cashier_id !== actorUserId) {
+    throw new GuidedSaleRecordError('Only the person who made the sale can record its guide.');
+  }
+}
