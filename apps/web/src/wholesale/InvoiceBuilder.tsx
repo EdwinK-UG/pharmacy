@@ -1036,7 +1036,7 @@ export function InvoiceBuilder({
           </button>
           {pricePinNeeded && (
             <p data-testid="ws-price-pin-note" className="mt-1 text-xs text-amber-800">
-              A price is below the usual price or the minimum margin: a manager PIN will be asked.
+              A price is below the usual price or the minimum margin: a manager PIN may be asked.
             </p>
           )}
           {blockers.length > 0 && items.length > 0 && (
