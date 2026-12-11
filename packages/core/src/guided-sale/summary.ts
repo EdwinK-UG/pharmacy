@@ -1,11 +1,11 @@
-import type { GuidedRule } from './rules.js';
+import type { CombinedConditions } from './conditions.js';
 
 /**
  * The short counselling summary the dispenser reads to the patient (PLAN §2 item 6; the
  * conversation's "summary which you speak to the patient").
  *
  * It invents nothing: the items and their label directions come from the cart as the dispenser
- * wrote them, and the advice lines come from the rule a pharmacist approved. No expected-effect
+ * wrote them, and the advice lines come from the rules a pharmacist approved. No expected-effect
  * times, side effects or doses unless a pharmacist wrote them into the rule.
  */
 export interface SummaryItem {
@@ -15,7 +15,8 @@ export interface SummaryItem {
 }
 
 export interface CounsellingSummaryInput {
-  rule: GuidedRule | null;
+  /** The conditions picked, combined (`combineConditions`). */
+  conditions: Pick<CombinedConditions, 'name' | 'counsel' | 'followUps'> | null;
   items: readonly SummaryItem[];
   referred: boolean;
 }
@@ -29,15 +30,15 @@ export interface CounsellingSummary {
 }
 
 export function buildCounsellingSummary(input: CounsellingSummaryInput): CounsellingSummary {
-  const { rule, items, referred } = input;
+  const { conditions, items, referred } = input;
   return {
-    heading: rule ? `Today's advice: ${rule.name}` : "Today's advice",
+    heading: conditions ? `Today's advice: ${conditions.name}` : "Today's advice",
     items: items.map((i) => ({
       name: i.name,
       directions: i.labelInstructions?.trim() || 'Directions as on the label.',
     })),
-    advice: rule ? [...rule.counsel] : [],
-    followUp: rule?.followUp ?? null,
+    advice: conditions ? [...conditions.counsel] : [],
+    followUp: conditions && conditions.followUps.length > 0 ? conditions.followUps.join(' ') : null,
     referral: referred
       ? 'A danger sign was found: please go to a health facility today for a check-up.'
       : null,

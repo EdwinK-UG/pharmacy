@@ -26,7 +26,7 @@ export const GUIDED_STEPS: readonly GuidedStepInfo[] = [
   {
     id: 'ask',
     label: 'Ask',
-    hint: 'Ask about the symptoms and history: who it is for, how long, what was taken already.',
+    hint: 'Ask what the problem is, who it is for, how long, and what was taken already. Then pick the condition.',
     auto: false,
   },
   {

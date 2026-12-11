@@ -9,6 +9,8 @@ import { GUIDED_STEP_IDS, type GuidedStepId } from './step-ids.js';
  * Who was guided is the op's own actor.
  */
 export const GUIDED_RECORD_MAX_SUGGESTIONS = 50;
+/** How many conditions the dispenser can pick for one customer. */
+export const GUIDED_MAX_CONDITIONS = 4;
 
 export const GuidedStepStateSchema = z.enum(['done', 'auto', 'skipped']);
 export type GuidedStepState = z.infer<typeof GuidedStepStateSchema>;
@@ -25,8 +27,14 @@ export const GuidedSaleRecordedPayloadSchema = z
     saleId: z.string().min(1).max(80),
     at: z.string().min(1).max(40),
     mode: z.enum(['full', 'light']),
-    ruleId: z.string().min(1).max(64).nullable(),
-    ruleSource: z.enum(['sample', 'custom']).nullable(),
+    /** The conditions the dispenser picked, in the order picked. */
+    conditions: z
+      .array(
+        z
+          .object({ ruleId: z.string().min(1).max(64), source: z.enum(['sample', 'custom']) })
+          .strict(),
+      )
+      .max(GUIDED_MAX_CONDITIONS),
     steps: z.object(stepsShape).strict(),
     /** How many danger signs were ticked (which ones is not kept). */
     dangerSigns: z.number().int().min(0).max(20),
@@ -53,8 +61,9 @@ export type GuidedSaleRecordedPayload = z.infer<typeof GuidedSaleRecordedPayload
 
 /** What the panel collected for the current customer. */
 export interface GuidedSaleDraft {
-  ruleId: string | null;
-  ruleSource: 'sample' | 'custom' | null;
+  conditions: ReadonlyArray<{ ruleId: string; source: 'sample' | 'custom' }>;
+  /** The step the full guide is showing (an index into the steps). Not recorded. */
+  currentStep: number;
   /** Steps the dispenser ticked by hand. */
   ticked: ReadonlySet<GuidedStepId>;
   dangerSigns: number;
@@ -70,8 +79,8 @@ export interface GuidedSaleDraft {
 
 export function emptyGuidedSaleDraft(): GuidedSaleDraft {
   return {
-    ruleId: null,
-    ruleSource: null,
+    conditions: [],
+    currentStep: 0,
     ticked: new Set(),
     dangerSigns: 0,
     suggestions: [],
@@ -122,8 +131,9 @@ export function buildGuidedSaleRecord(input: {
     saleId: input.saleId,
     at: input.at,
     mode: input.mode,
-    ruleId: draft.ruleId,
-    ruleSource: draft.ruleId ? draft.ruleSource : null,
+    conditions: draft.conditions
+      .slice(0, GUIDED_MAX_CONDITIONS)
+      .map((c) => ({ ruleId: c.ruleId, source: c.source })),
     steps: guidedStepStates(draft, true),
     dangerSigns: Math.min(20, Math.max(0, Math.trunc(draft.dangerSigns))),
     referred,

@@ -412,6 +412,7 @@ function RulesTab({ save }: { save: Save }) {
             setEditing({
               id: newCustomRuleId('new rule', lib),
               name: '',
+              complaints: [],
               askPrompts: [],
               dangerSigns: [],
               recommend: [],
@@ -559,6 +560,7 @@ function RuleEditor({
   onSave: (rule: GuidedRule) => void;
 }) {
   const [name, setName] = useState(initial.name);
+  const [complaints, setComplaints] = useState(initial.complaints.join(', '));
   const [ask, setAsk] = useState(initial.askPrompts.join('\n'));
   const [danger, setDanger] = useState(initial.dangerSigns.join('\n'));
   const [recommend, setRecommend] = useState(picksToText(initial.recommend));
@@ -573,6 +575,10 @@ function RuleEditor({
     const parsed = GuidedRuleSchema.safeParse({
       id: initial.id.startsWith(CUSTOM_RULE_PREFIX) ? initial.id : `${CUSTOM_RULE_PREFIX}rule`,
       name: name.trim(),
+      complaints: complaints
+        .split(/[,\n]/)
+        .map((c) => c.trim())
+        .filter(Boolean),
       askPrompts: lines(ask),
       dangerSigns: lines(danger),
       recommend: textToPicks(recommend),
@@ -606,6 +612,11 @@ function RuleEditor({
         <label className="block">
           Name
           <Input value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label className="block">
+          Complaints that point to it, so it can be found at the counter (comma between each), e.g.
+          fever, headache, chills
+          <Input value={complaints} onChange={(e) => setComplaints(e.target.value)} />
         </label>
         <label className="block">
           Guideline section (Uganda Clinical Guidelines 2023), e.g. 2.5.2.1 Uncomplicated malaria

@@ -36,6 +36,12 @@ import {
 } from './rules.js';
 import { GUIDED_STEP_IDS } from './step-ids.js';
 import { buildCounsellingSummary, counsellingSummaryText } from './summary.js';
+import {
+  combineConditions,
+  conditionQueryTokens,
+  findConditions,
+  suggestionsForConditions,
+} from './conditions.js';
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 
@@ -297,6 +303,84 @@ describe('guided sale: suggestions from registered, in-stock products', () => {
   );
 });
 
+describe('guided sale: finding the condition', () => {
+  const lib = activeRules(emptyRuleLibrary());
+  const ids = (q: string) => findConditions(q, lib).map((m) => m.entry.rule.id);
+
+  it('every sample rule lists complaints to search by', () => {
+    for (const r of SAMPLE_RULES) expect(r.complaints.length).toBeGreaterThan(2);
+  });
+
+  it('lists every rule for an empty search, so the dispenser can just pick', () => {
+    expect(ids('')).toEqual(SAMPLE_RULES.map((r) => r.id));
+    expect(ids(' , and ')).toEqual(SAMPLE_RULES.map((r) => r.id));
+  });
+
+  it('finds a condition by name, or by part of a word', () => {
+    expect(ids('malaria')).toEqual(['sample.malaria']);
+    expect(ids('typh')).toEqual(['sample.typhoid']);
+  });
+
+  it('finds conditions by complaints, ranking the one that meets the most words first', () => {
+    expect(ids('fever, chills, headache')[0]).toBe('sample.malaria');
+    expect(ids('fever diarrhoea')[0]).toBe('sample.typhoid');
+    expect(ids('runny nose')).toEqual(['sample.cold_flu']);
+    // Both spellings meet "diarrhoea".
+    expect(ids('diarrhea')).toEqual(['sample.typhoid']);
+    const m = findConditions('fever chills', lib)[0];
+    expect(m?.matchedComplaints).toEqual(['fever', 'chills']);
+  });
+
+  it('ignores filler words and finds nothing for an unknown complaint', () => {
+    expect(conditionQueryTokens('Fever AND the headache')).toEqual(['fever', 'headache']);
+    expect(ids('rash')).toEqual([]);
+  });
+
+  it('a saved own rule without complaints still reads (complaints default to none)', () => {
+    const { complaints: _c, ...old } = copyRuleToCustom(
+      SAMPLE_RULES[0] as GuidedRule,
+      emptyRuleLibrary(),
+    );
+    expect(GuidedRuleSchema.parse(old).complaints).toEqual([]);
+  });
+
+  it('combines the picked conditions, giving repeated lines once', () => {
+    const malaria = SAMPLE_RULES[0] as GuidedRule;
+    const typhoid = SAMPLE_RULES[3] as GuidedRule;
+    const c = combineConditions([malaria, typhoid]);
+    expect(c?.name).toBe('Malaria (uncomplicated) and Typhoid');
+    const finish = c?.counsel.filter((l) => l.startsWith('Finish the whole course')) ?? [];
+    expect(finish).toHaveLength(1);
+    expect(c?.dangerSigns.length).toBe(
+      new Set([...malaria.dangerSigns, ...typhoid.dangerSigns].map((d) => d.toLowerCase())).size,
+    );
+    expect(combineConditions([])).toBeNull();
+    expect(combineConditions([malaria, typhoid, SAMPLE_RULES[1] as GuidedRule])?.name).toBe(
+      'Malaria (uncomplicated), Typhoid and Cold and flu',
+    );
+  });
+
+  it('suggests a product once across conditions, as a recommendation if any condition recommends it', () => {
+    const rules: GuidedRule[] = [
+      {
+        ...(SAMPLE_RULES[0] as GuidedRule),
+        recommend: [],
+        addOns: [{ generic: 'Paracetamol', note: null }],
+      },
+      {
+        ...(SAMPLE_RULES[1] as GuidedRule),
+        recommend: [{ generic: 'Paracetamol', note: null }],
+        addOns: [],
+      },
+    ];
+    const index = indexGuideProducts([product({ id: 'pcm', genericName: 'Paracetamol' })]);
+    const s = suggestionsForConditions(rules, index, { ndaRegistered: new Set(['pcm']) });
+    expect(s.map((x) => [x.productId, x.kind, x.ruleId])).toEqual([
+      ['pcm', 'recommend', 'sample.cold_flu'],
+    ]);
+  });
+});
+
 describe('guided sale: the record', () => {
   const draft = (over: Partial<GuidedSaleDraft> = {}): GuidedSaleDraft => ({
     ...emptyGuidedSaleDraft(),
@@ -339,7 +423,14 @@ describe('guided sale: the record', () => {
 
   it('records a referral, and carries no patient data', () => {
     const rec = buildGuidedSaleRecord({
-      draft: draft({ ruleId: 'sample.malaria', ruleSource: 'sample', dangerSigns: 2 }),
+      draft: draft({
+        conditions: [
+          { ruleId: 'sample.malaria', source: 'sample' },
+          { ruleId: 'sample.typhoid', source: 'sample' },
+        ],
+        currentStep: 3,
+        dangerSigns: 2,
+      }),
       saleId: 'sale-1',
       at: '2026-12-11T09:00:00Z',
       mode: 'full',
@@ -347,15 +438,15 @@ describe('guided sale: the record', () => {
     expect(rec.referred).toBe(true);
     expect(rec.followUp).toBe('referred');
     expect(rec.steps.recommend).toBe('auto');
+    expect(rec.conditions.map((c) => c.ruleId)).toEqual(['sample.malaria', 'sample.typhoid']);
     expect(Object.keys(rec).sort()).toEqual(
       [
         'at',
+        'conditions',
         'dangerSigns',
         'followUp',
         'mode',
         'referred',
-        'ruleId',
-        'ruleSource',
         'saleId',
         'steps',
         'suggestions',
@@ -370,7 +461,7 @@ describe('guided sale: counselling summary', () => {
   it('uses the label directions as written, and adds the referral line', () => {
     const rule = SAMPLE_RULES[0] as GuidedRule;
     const s = buildCounsellingSummary({
-      rule,
+      conditions: combineConditions([rule]),
       items: [
         { name: 'Lonart tablets', labelInstructions: '4 tablets twice a day for 3 days' },
         { name: 'Paracetamol', labelInstructions: null },
@@ -554,8 +645,7 @@ describe('guided sale: coaching report', () => {
       await sell(h, 'usr-b', 'p12', '2026-11-21T10:00:00Z', 10);
       await h.bus.dispatch(
         record(a1, '2026-11-20T09:00:01Z', {
-          ruleId: 'sample.cold_flu',
-          ruleSource: 'sample',
+          conditions: [{ ruleId: 'sample.cold_flu', source: 'sample' }],
           ticked: new Set(['greet']),
           suggestions: [
             {

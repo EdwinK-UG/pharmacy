@@ -22,6 +22,10 @@ const gs = (over: Partial<GuidedSaleSettings> = {}): GuidedSaleSettings => ({
 
 afterEach(() => resetGuidedDraft());
 
+const malaria = { ruleId: 'sample.malaria', source: 'sample' as const };
+const typhoid = { ruleId: 'sample.typhoid', source: 'sample' as const };
+const STEPS = ['greet', 'ask', 'recommend', 'counsel', 'close', 'add_on', 'follow_up'];
+
 describe('guided sale: the always-loaded part', () => {
   it('gives no guide while the owner has not switched it on', () => {
     expect(guideModeFor(undefined, 'usr-1')).toBe('off');
@@ -49,10 +53,11 @@ describe('guided sale: the always-loaded part', () => {
   });
 
   it('hands the draft to the sale once and starts the next customer empty', () => {
-    updateGuidedDraft((d) => ({ ...d, ruleId: 'sample.malaria', ruleSource: 'sample' }));
+    updateGuidedDraft((d) => ({ ...d, conditions: [malaria], currentStep: 3 }));
     const taken = takeGuidedDraft();
-    expect(taken.ruleId).toBe('sample.malaria');
-    expect(getGuidedDraft().ruleId).toBeNull();
+    expect(taken.conditions).toEqual([malaria]);
+    expect(getGuidedDraft().conditions).toEqual([]);
+    expect(getGuidedDraft().currentStep).toBe(0);
   });
 });
 
@@ -73,7 +78,7 @@ describe('guided sale: counter panel', () => {
     totalSellableBase: 24,
   };
   const props = {
-    mode: 'full' as const,
+    mode: 'full' as 'full' | 'light',
     userId: 'usr-1',
     cart: [] as CartLine[],
     productsById: new Map([[product.id, product]]),
@@ -83,36 +88,79 @@ describe('guided sale: counter panel', () => {
     requestApproval: () => Promise.resolve(null),
   };
 
-  it('shows the seven steps and the sample rules, marked as test only', () => {
-    updateGuidedDraft((d) => ({ ...d, ruleId: 'sample.malaria', ruleSource: 'sample' }));
-    const html = renderToStaticMarkup(<GuidedSalePanel {...props} />);
+  const render = (over: Partial<typeof props> = {}) =>
+    renderToStaticMarkup(<GuidedSalePanel {...props} {...over} />);
+  const atStep = (id: string, conditions = [malaria], extra = {}) =>
+    updateGuidedDraft((d) => ({ ...d, conditions, currentStep: STEPS.indexOf(id), ...extra }));
+
+  it('shows one step at a time, starting with Greet, with the seven steps as a progress bar', () => {
+    const html = render();
     expect(html).toContain('data-testid="guided-sale-steps"');
-    for (const step of ['greet', 'ask', 'recommend', 'counsel', 'close', 'add_on', 'follow_up']) {
-      expect(html).toContain(`data-testid="guided-step-${step}"`);
+    for (const step of STEPS) expect(html).toContain(`data-testid="guided-step-${step}"`);
+    expect(html).toContain('data-testid="guided-current-step-greet"');
+    expect(html).toContain('Step 1 of 7');
+    expect(html).not.toContain('data-testid="guided-current-step-ask"');
+    // Greet shows no condition search; that waits for the Ask step.
+    expect(html).not.toContain('data-testid="guided-condition-search"');
+    expect(html).toContain('Done, next');
+  });
+
+  it('asks for the condition or complaints at the Ask step, and lists every condition to pick', () => {
+    atStep('ask', []);
+    const html = render();
+    expect(html).toContain('data-testid="guided-current-step-ask"');
+    expect(html).toContain('data-testid="guided-condition-search"');
+    for (const id of ['malaria', 'cold_flu', 'stomach_ache', 'typhoid']) {
+      expect(html).toContain(`data-testid="guided-rule-sample.${id}"`);
     }
-    expect(html).toContain('data-testid="guided-rule-sample.malaria"');
+  });
+
+  it('after picking conditions, the Ask step shows their questions and danger signs, marked test only', () => {
+    atStep('ask', [malaria, typhoid]);
+    const html = render();
+    expect(html).toContain('data-testid="guided-condition-chosen-sample.malaria"');
+    expect(html).toContain('data-testid="guided-condition-chosen-sample.typhoid"');
+    expect(html).toContain('Malaria (uncomplicated) and Typhoid');
+    expect(html).toContain('Has typhoid been confirmed');
+    expect(html).toContain('Has a malaria test');
     expect(html).toContain('TEST ONLY');
     expect(html).toContain('Uganda Clinical Guidelines 2023, section 2.5.2');
+    expect(html).toContain('Uganda Clinical Guidelines 2023, section 2.1.9');
     expect(html).toContain('Danger signs: refer if any');
-    // No margin, price or cost ever appears at the counter.
     expect(html).not.toMatch(/margin|UGX|cost/i);
   });
 
+  it('later steps follow the conditions picked, and ask for one when none is', () => {
+    atStep('counsel', [malaria]);
+    expect(render()).toContain('Finish the whole course');
+    atStep('follow_up', [malaria]);
+    expect(render()).toContain('go to a health facility at once if a danger sign appears');
+    atStep('recommend', []);
+    const none = render();
+    expect(none).toContain('data-testid="guided-need-condition"');
+    expect(none).not.toContain('data-testid="guided-suggestions"');
+  });
+
   it('shows a referral and no suggestions when a danger sign is ticked', () => {
-    updateGuidedDraft((d) => ({
-      ...d,
-      ruleId: 'sample.malaria',
-      ruleSource: 'sample',
-      dangerSigns: 1,
-    }));
-    const html = renderToStaticMarkup(<GuidedSalePanel {...props} />);
+    atStep('recommend', [malaria], { dangerSigns: 1 });
+    const html = render();
     expect(html).toContain('data-testid="guided-referral"');
     expect(html).not.toContain('data-testid="guided-suggestions"');
   });
 
-  it('shows the light guide without the step list', () => {
-    const html = renderToStaticMarkup(<GuidedSalePanel {...props} mode="light" />);
+  it('marks a step done and ends on Done at the last step', () => {
+    atStep('follow_up', [malaria], { ticked: new Set(['greet', 'ask']) });
+    const html = render();
+    expect(html).toContain('Step 7 of 7');
+    expect(html).toContain('aria-label="1. Greet, done"');
+    expect(html).toContain('aria-label="3. Recommend"');
+    expect(html).not.toContain('data-testid="guided-step-skip"');
+  });
+
+  it('shows the light guide as the condition search, without the steps', () => {
+    const html = render({ mode: 'light' });
     expect(html).toContain('Light guide');
+    expect(html).toContain('data-testid="guided-condition-search"');
     expect(html).not.toContain('data-testid="guided-sale-steps"');
   });
 });

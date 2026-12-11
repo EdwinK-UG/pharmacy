@@ -37,6 +37,11 @@ export const GUIDED_RULE_ID_RE = /^[a-z0-9][a-z0-9_.-]{1,63}$/;
 export const GuidedRuleSchema = /*#__PURE__*/ z.object({
   id: z.string().regex(GUIDED_RULE_ID_RE),
   name: z.string().trim().min(1).max(60),
+  /**
+   * What customers say that points to this condition ("fever", "runny nose"), so the dispenser can
+   * find it by typing the complaint. A search aid only: it never decides the condition.
+   */
+  complaints: z.array(z.string().trim().min(1).max(60)).max(20).default([]),
   askPrompts: z.array(line).max(12),
   dangerSigns: z.array(line).max(12),
   recommend: z.array(GuidedGenericPickSchema).max(8),
@@ -69,6 +74,19 @@ export const SAMPLE_RULES: readonly GuidedRule[] = [
   {
     id: 'sample.malaria',
     name: 'Malaria (uncomplicated)',
+    complaints: [
+      'malaria',
+      'fever',
+      'hot body',
+      'chills',
+      'shivering',
+      'headache',
+      'body pains',
+      'joint pains',
+      'vomiting',
+      'weakness',
+      'no appetite',
+    ],
     askPrompts: [
       'How long has the fever been? Chills, headache, body pains, vomiting?',
       'Has a malaria test (RDT or blood slide) been done? What was the result?',
@@ -114,6 +132,18 @@ export const SAMPLE_RULES: readonly GuidedRule[] = [
   {
     id: 'sample.cold_flu',
     name: 'Cold and flu',
+    complaints: [
+      'cold',
+      'flu',
+      'cough',
+      'runny nose',
+      'blocked nose',
+      'sneezing',
+      'sore throat',
+      'fever',
+      'headache',
+      'body pains',
+    ],
     askPrompts: [
       'How long has it been? Fever, cough, sore throat, runny nose?',
       'Any difficulty breathing or chest pain?',
@@ -145,6 +175,16 @@ export const SAMPLE_RULES: readonly GuidedRule[] = [
   {
     id: 'sample.stomach_ache',
     name: 'Stomach ache (dyspepsia)',
+    complaints: [
+      'stomach ache',
+      'abdominal pain',
+      'heartburn',
+      'indigestion',
+      'ulcers',
+      'gastritis',
+      'bloating',
+      'nausea',
+    ],
     askPrompts: [
       'Where is the pain, how long has it been, and is it linked to meals?',
       'Any vomiting, diarrhoea or fever?',
@@ -171,6 +211,16 @@ export const SAMPLE_RULES: readonly GuidedRule[] = [
   {
     id: 'sample.typhoid',
     name: 'Typhoid',
+    complaints: [
+      'typhoid',
+      'fever',
+      'abdominal pain',
+      'stomach ache',
+      'diarrhoea',
+      'constipation',
+      'headache',
+      'weakness',
+    ],
     askPrompts: [
       'Has typhoid been confirmed by a health facility test? Which test?',
       'How long has the fever been? Belly pain, diarrhoea or constipation?',

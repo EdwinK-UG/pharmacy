@@ -46,12 +46,20 @@ Things the conversation did not settle (open questions, §11): step order, the t
 
 At the counter (Sell screen), when the owner has switched it on for that person:
 
-1. A **guided-sale panel** with the 7 steps as a checklist. Steps tick themselves where the app can
-   tell (an item added from a suggestion ticks *recommend*; an add-on ticks *add-on*; finishing the
-   sale ticks *close*). Nothing in the panel is required to finish a sale.
-2. A **condition picker** (malaria, cold & flu, stomach ache, typhoid, the pharmacy's own rules, or
-   "asked for a product by name"). The rule shows: questions to ask, danger signs, recommended
-   options, add-ons, counselling points, follow-up advice, and its **guideline source**.
+1. A **guided-sale panel** that shows the 7 steps **one at a time** (Ed's review of the first
+   build, 11 Dec: a long list in front of the dispenser is too much). A progress bar shows all 7;
+   "Done, next" ticks the step and shows the next, "Skip" moves on without a tick, "Back" goes back,
+   and a tap on the bar jumps to a step. Steps also tick themselves where the app can tell (an item
+   added from a suggestion ticks *recommend*; an add-on ticks *add-on*; finishing the sale ticks
+   *close*). Nothing in the panel is required to finish a sale.
+2. A **condition search** at the Ask step: the dispenser types the condition ("malaria") or what
+   the customer complains of ("fever, headache"); matching conditions are listed, best match first,
+   with the complaints that matched; the dispenser picks **one or more** (up to 4). An empty search
+   lists every condition. The later steps follow what was picked: the questions, danger signs,
+   counselling and follow-up of all picked conditions (repeated lines shown once), and their
+   suggestions (a product appears once). Each rule carries a short list of **complaints** for this
+   search; it is a search aid and never decides the condition. Each picked condition shows its
+   **guideline source**.
 3. **Danger signs**: ticking any shows "Refer" and hides the product suggestions.
 4. **Suggestions** are only products that are in the pharmacy's catalogue, **in stock**, and — for
    medicines — **registered with NDA** (the product has an NDA number from the register). Each
@@ -60,7 +68,7 @@ At the counter (Sell screen), when the owner has switched it on for that person:
    pharmacist (the `duty.sign_in` permission) — the existing approval prompt; a pharmacist signed in
    is not asked.
 6. **Counselling summary** on screen, to read to the patient.
-7. When the sale completes, a **record** of the guide (steps done/skipped, rule used, suggestions
+7. When the sale completes, a **record** of the guide (steps done/skipped, conditions picked, suggestions
    added/dismissed, referral) is saved as one ledger op. No patient data, no free text.
 
 For the owner (new "Guided sale" screen, owner only):
@@ -130,20 +138,26 @@ stocked products have no NDA number, so they can be fixed in Products.
 ## 4. At the counter
 
 ```
-┌ Guided sale ─────────────────────── 3/7 ─ [hide] ┐
-│ ✓ Greet  ✓ Ask  ● Recommend  ○ Counsel ○ Close …  │
-│ Condition: [Malaria ▾]   TEST ONLY · UCG 2.5.2.1 │
-│ Ask: fever how long? tested (RDT)? pregnant? …    │
-│ Danger signs: □ unable to drink □ convulsions …   │
-│ Options in stock (NDA-registered):                 │
-│   Lonart 20/120 tabs  [Add]   Coartem 80/480 [Add] │
-│ Add-on: Ferrous sulfate 200 mg [Add] [Not now]    │
-│ [Patient summary]                                  │
-└───────────────────────────────────────────────────┘
+┌ Guided sale  Experimental  Step 2 of 7 · Malaria and Typhoid ┐
+│ ▬▬ ▬▬ ── ── ── ── ──                                          │
+│ 2. Ask                                                        │
+│ Ask what the problem is … Then pick the condition.            │
+│ What is it for? [fever, diarrhoea              ]              │
+│   ☑ Typhoid            Matches: fever, diarrhoea              │
+│   ☑ Malaria            Matches: fever                         │
+│ (Malaria ×) (Typhoid ×)   TEST ONLY · UCG 2.5.2 / 2.1.9       │
+│ Ask: how long the fever? tested (RDT)? typhoid confirmed? …   │
+│ Danger signs: □ unable to drink □ convulsions …               │
+│ [Back] [Skip]                                   [Done, next]  │
+└───────────────────────────────────────────────────────────────┘
 ```
 
-- **Modes** (resolved per person and day): `full` shows the panel open; `light` shows a one-line
-  strip that opens on tap and only nudges skipped steps; `off` renders nothing.
+Each later step shows only its own part: Recommend the options in stock (NDA-registered) with
+Add / Not now; Counsel the advice lines and the patient summary; Add-on the add-ons; Follow up the
+follow-up advice and "asked them to come back".
+
+- **Modes** (resolved per person and day): `full` shows the steps one at a time; `light` shows only
+  the condition search, danger signs, suggestions and summary, with no steps; `off` renders nothing.
 - **Taper**: full guide for the first N days (default 100) from the date the owner set the person
   to Taper, then light. It never turns itself off.
 - **Rx gate** uses the shop's existing classes (`ClassA`, `ClassB`, `Controlled` = prescription-only,
@@ -181,7 +195,7 @@ it and never fails because of it).
 
 ```
 { saleId, at, mode: 'full'|'light',
-  ruleId | null, ruleSource: 'sample'|'custom'|null,
+  conditions: [{ ruleId, source: 'sample'|'custom' }] (≤ 4, in the order picked),
   steps: { greet, ask, recommend, counsel, close, add_on, follow_up: 'done'|'auto'|'skipped' },
   dangerSigns: number, referred: boolean,
   suggestions: [{ ruleId, productId, kind: 'recommend'|'add_on', outcome: 'added'|'dismissed'|'shown', approverUserId|null }] (≤ 50),
@@ -256,8 +270,13 @@ The review checks these claims (§10).
   a seeded ledger (skipped steps, OTC/Rx mix, team comparison, same-generic alternatives, costs
   hidden without `costs.view`).
 - **Existing suites**: core (710 tests at branch point), web unit tests, typecheck, lint, format.
-- **Web tests**: panel renders nothing when off; renders and resets when on; Rx gate asks for
-  approval; owner screen saves settings.
+- **Condition search tests**: empty search lists all; name and part-word matches; complaint
+  ranking; British/American spellings meet; filler words ignored; an old own rule without
+  complaints still reads; combining conditions gives repeated lines once; a product is suggested
+  once across conditions.
+- **Web tests**: panel renders nothing when off; one step at a time starting at Greet; the search
+  at Ask; later steps follow the picked conditions or ask for one; referral hides suggestions;
+  light mode has no steps.
 - **Review (after Ed has seen it)**: Opus at extra-high effort, three parts — (1) this plan against
   the conversation, (2) the code against this plan, correctness and repo conventions, including the
   UCG citations and the NDA link, (3) speed, flag off and on.
