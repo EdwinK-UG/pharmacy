@@ -70,6 +70,7 @@ import {
   choiceKey,
   type StaffChoice,
 } from './batch-merge-plan.js';
+import { applyLineEdit } from './line-edit.js';
 import { appendPhotoPageLines, dropLineConfidences, newPageConfidences } from './photo-append.js';
 import { resolveReaderFlags } from './reader-flags.js';
 import {
@@ -1033,14 +1034,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
 
   function updateLine(index: number, patch: Partial<DraftInvoiceLine>) {
     setDraft((prev) => {
-      const lines = prev.lines.map((l, idx) => {
-        if (idx !== index) return l;
-        const updated = { ...l, ...patch };
-        if (patch.invoicedQty !== undefined || patch.unitCostUgx !== undefined) {
-          updated.lineTotalUgx = updated.invoicedQty * updated.unitCostUgx;
-        }
-        return updated;
-      });
+      const lines = prev.lines.map((l, idx) => (idx === index ? applyLineEdit(l, patch) : l));
       const subtotalUgx = lines.reduce((s, l) => s + l.lineTotalUgx, 0);
       return {
         ...prev,
