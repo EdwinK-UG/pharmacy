@@ -49,6 +49,8 @@ export function buildMoveInReportDocument(input: MoveInReportInput): ReportDocum
       ['Products left out (unticked)', String(evaluated.productsLeftOut)],
       ['Negative stock rows left out', String(bundle.negativeStock.length)],
       ['Zero stock rows ignored', String(bundle.zeroStockRowCount)],
+      ['Rows with no quantity (blank)', String(bundle.blankStockRowCount)],
+      ['Rows whose quantity could not be read', String(cleaned.summary.unreadableQuantityRows)],
       ['Items refused during import', String(result.failed.length)],
     ],
   };
