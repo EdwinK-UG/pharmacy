@@ -283,6 +283,14 @@ export interface NeedsAttentionGroup {
   target: 'product' | 'lot' | 'mixed';
   productIds: string[];
   lotKeys: string[];
+  /**
+   * Rows of this group already fixed in this review (a quantity or price typed). They stay in the
+   * list, in place and ticked, so the box being typed in never moves under the cursor: otherwise
+   * the first keystroke ("1") makes the row valid, it leaves, and the next keystroke lands in the
+   * row below (PR #170 review). They do not count and do not hold the move-in.
+   */
+  resolvedIds: string[];
+  /** Rows still to fix. */
   count: number;
 }
 
@@ -413,6 +421,16 @@ export interface EvaluatedReview {
   isBlocked: boolean;
 }
 
+function isUsableSellPrice(price: number | null | undefined): boolean {
+  return (
+    price !== null &&
+    price !== undefined &&
+    Number.isInteger(price) &&
+    price > 0 &&
+    price <= MAX_UNIT_PRICE_UGX
+  );
+}
+
 export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState): EvaluatedReview {
   const productById = new Map<string, CleanedProduct>();
   for (const p of cleaned.products) productById.set(p.productId, p);
@@ -447,8 +465,27 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
   const lotIssues = new Map<string, NeedsAttentionGroupKey[]>();
   const groupBuckets = new Map<
     NeedsAttentionGroupKey,
-    { productIds: string[]; lotKeys: string[] }
+    { productIds: string[]; lotKeys: string[]; resolved: string[] }
   >();
+  const bucketFor = (issue: NeedsAttentionGroupKey) => {
+    let bucket = groupBuckets.get(issue);
+    if (!bucket) {
+      bucket = { productIds: [], lotKeys: [], resolved: [] };
+      groupBuckets.set(issue, bucket);
+    }
+    return bucket;
+  };
+  /** A row fixed in this review keeps its place in the group it came from, ticked. */
+  const addResolvedProduct = (pid: string, issue: NeedsAttentionGroupKey) => {
+    const bucket = bucketFor(issue);
+    if (!bucket.productIds.includes(pid)) bucket.productIds.push(pid);
+    if (!bucket.resolved.includes(pid)) bucket.resolved.push(pid);
+  };
+  const addResolvedLot = (lotKey: string, issue: NeedsAttentionGroupKey) => {
+    const bucket = bucketFor(issue);
+    if (!bucket.lotKeys.includes(lotKey)) bucket.lotKeys.push(lotKey);
+    if (!bucket.resolved.includes(lotKey)) bucket.resolved.push(lotKey);
+  };
 
   const addProductIssue = (pid: string, issue: NeedsAttentionGroupKey) => {
     let list = productIssues.get(pid);
@@ -457,11 +494,7 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
       productIssues.set(pid, list);
     }
     if (!list.includes(issue)) list.push(issue);
-    let bucket = groupBuckets.get(issue);
-    if (!bucket) {
-      bucket = { productIds: [], lotKeys: [] };
-      groupBuckets.set(issue, bucket);
-    }
+    const bucket = bucketFor(issue);
     if (!bucket.productIds.includes(pid)) bucket.productIds.push(pid);
   };
 
@@ -472,11 +505,7 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
       lotIssues.set(lotKey, list);
     }
     if (!list.includes(issue)) list.push(issue);
-    let bucket = groupBuckets.get(issue);
-    if (!bucket) {
-      bucket = { productIds: [], lotKeys: [] };
-      groupBuckets.set(issue, bucket);
-    }
+    const bucket = bucketFor(issue);
     if (!bucket.lotKeys.includes(lotKey)) bucket.lotKeys.push(lotKey);
   };
 
@@ -509,8 +538,10 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
     }
 
     if (willWriteProduct) {
-      if (price === null || !Number.isInteger(price) || price <= 0 || price > MAX_UNIT_PRICE_UGX) {
+      if (!isUsableSellPrice(price)) {
         addProductIssue(p.productId, 'no_selling_price');
+      } else if (!isUsableSellPrice(p.sellPriceUgx)) {
+        addResolvedProduct(p.productId, 'no_selling_price');
       }
       if (!p.alreadyInDawaTill && kind === null) {
         addProductIssue(p.productId, 'category_not_chosen');
@@ -576,12 +607,15 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
     }
 
     const qty = effectiveLotQuantity(l, state);
+    // A row stays in the group it came from (its reason in the file), whatever has been typed so
+    // far, so it never moves while the owner types in it (PR #170 review).
+    const qtyGroup: NeedsAttentionGroupKey = l.unreadableQuantity
+      ? 'unreadable_quantity'
+      : 'fractional_quantity';
     if (qty === null || !Number.isInteger(qty) || qty <= 0) {
-      const typed = state.lotEdits[l.lotKey]?.quantity !== undefined;
-      addLotIssue(
-        l.lotKey,
-        l.unreadableQuantity && !typed ? 'unreadable_quantity' : 'fractional_quantity',
-      );
+      addLotIssue(l.lotKey, qtyGroup);
+    } else if (l.unreadableQuantity || l.fractionalQuantity) {
+      addResolvedLot(l.lotKey, qtyGroup);
     }
 
     const prodKind = prod ? effectiveProductKind(prod, state) : l.productKind;
@@ -628,8 +662,8 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
   for (const key of groupOrder) {
     const b = groupBuckets.get(key);
     if (!b) continue;
-    const count = b.productIds.length + b.lotKeys.length;
-    if (count === 0) continue;
+    if (b.productIds.length + b.lotKeys.length === 0) continue;
+    const count = b.productIds.length + b.lotKeys.length - b.resolved.length;
     const target: 'product' | 'lot' | 'mixed' =
       b.productIds.length > 0 && b.lotKeys.length > 0
         ? 'mixed'
@@ -642,6 +676,7 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
       target,
       productIds: b.productIds,
       lotKeys: b.lotKeys,
+      resolvedIds: b.resolved,
       count,
     });
   }
@@ -676,8 +711,10 @@ export function untickNeedsAttentionGroup(
 
   const selectedProducts = { ...state.selectedProducts };
   const selectedLots = { ...state.selectedLots };
-  for (const pid of group.productIds) selectedProducts[pid] = false;
-  for (const lk of group.lotKeys) selectedLots[lk] = false;
+  // Rows already fixed in this review are kept.
+  const fixed = new Set(group.resolvedIds);
+  for (const pid of group.productIds) if (!fixed.has(pid)) selectedProducts[pid] = false;
+  for (const lk of group.lotKeys) if (!fixed.has(lk)) selectedLots[lk] = false;
 
   return {
     ...state,

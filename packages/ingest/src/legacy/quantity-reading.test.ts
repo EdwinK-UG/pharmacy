@@ -147,3 +147,38 @@ describe('a Layout A Excel export with quantities that are not bare numbers', ()
     expect(cleaned.products.find((p) => p.sno === '2003')?.inactiveGroup).toBe('out_of_stock');
   });
 });
+
+describe('Layout A SQL dump: stock quantities (PR #170 review)', () => {
+  it('reads "12 pcs", keeps "1O" as a row to type, and tells zero and blank apart', async () => {
+    const { readLayoutASqlDump } = await import('./layout-a-sql.js');
+    const dump = `-- Generation Time: Dec 01, 2026 at 06:00 PM
+CREATE TABLE \`medicine_list\` (\`sno\` int, \`trade_name\` varchar(50), \`generic_name\` varchar(50), \`type\` varchar(20), \`sell_price\` varchar(10), \`wsell\` int) DEFAULT CHARSET=latin1;
+CREATE TABLE \`inventory\` (\`pid\` int, \`sno\` int, \`batch\` varchar(20), \`cost_price\` double, \`quantity\` varchar(10), \`expiry_date\` varchar(20)) DEFAULT CHARSET=latin1;
+CREATE TABLE \`supplier\` (\`id\` int, \`name\` varchar(50)) DEFAULT CHARSET=latin1;
+INSERT INTO \`medicine_list\` VALUES (1,'Zentamol 500mg','Paracetamol','Tablets','1000',800),(2,'Aurexol 250mg','Amoxicillin','Capsules','500',400);
+INSERT INTO \`inventory\` VALUES (1,1,'ZM-1',50,'12 pcs','2027-06-30'),(2,2,'AX-1',100,'1O','2027-06-30'),(3,1,'ZM-2',50,NULL,'2027-06-30'),(4,2,'AX-2',100,'0','2027-06-30');
+`;
+    const bundle = await readLayoutASqlDump(new TextEncoder().encode(dump), {
+      fileName: 'qty.sql',
+    });
+    expect(bundle.lots.map((l) => [l.batchNo, l.quantity, l.quantityUnreadable ?? false])).toEqual([
+      ['ZM-1', 12, false],
+      ['AX-1', 0, true],
+    ]);
+    expect(bundle.lots[0]?.flags).toContain('quantity_had_unit');
+    expect(bundle.lots[1]?.quantityRaw).toBe('1O');
+    expect(bundle.zeroStockRowCount).toBe(1);
+    expect(bundle.blankStockRowCount).toBe(1);
+    const w = bundle.warnings.find((x) => x.code === 'quantity_unreadable');
+    expect(w?.row).toBe(2);
+    expect(w?.raw).toBe('1O');
+
+    const cleaned = await cleanMoveInBundle(bundle);
+    expect(cleaned.summary.unreadableQuantityRows).toBe(1);
+    const aurexol = cleaned.products.find((p) => p.brandName === 'Aurexol 250mg');
+    expect(aurexol?.defaultSelected).toBe(true);
+    const lot = cleaned.lots.find((l) => l.batchNo === 'AX-1');
+    expect(lot?.unreadableQuantity).toBe(true);
+    expect(lot?.quantityRaw).toBe('1O');
+  });
+});

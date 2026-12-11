@@ -131,12 +131,15 @@ function VirtualList<T>({
   maxHeight = 420,
   emptyText,
   renderRow,
+  rowKey,
 }: {
   items: readonly T[];
   rowHeight: number;
   maxHeight?: number;
   emptyText: string;
   renderRow: (item: T, index: number) => React.ReactNode;
+  /** A stable key per row, so a row's input keeps its focus when rows around it change. */
+  rowKey?: (item: T, index: number) => string;
 }) {
   const [scrollTop, setScrollTop] = useState(0);
   const totalHeight = items.length * rowHeight;
@@ -166,7 +169,7 @@ function VirtualList<T>({
         >
           {items.slice(startIndex, endIndex).map((item, i) => (
             <div
-              key={startIndex + i}
+              key={rowKey ? rowKey(item, startIndex + i) : startIndex + i}
               style={{ minHeight: rowHeight }}
               className="border-b border-hairline px-3 py-2 last:border-b-0"
             >
@@ -1065,11 +1068,13 @@ function MoveInWizard({
                   </span>
                 )}
               </div>
-              {readProblemsText(cleaned.summary) && (
-                <div data-testid="move-in-unreadable-rows" className="font-semibold text-red-700">
-                  {readProblemsText(cleaned.summary)}
-                </div>
-              )}
+              {/* Only while rows still wait for a quantity (PR #170 review). */}
+              {readProblemsText(cleaned.summary) &&
+                (evaluated.groups.find((g) => g.key === 'unreadable_quantity')?.count ?? 0) > 0 && (
+                  <div data-testid="move-in-unreadable-rows" className="font-semibold text-red-700">
+                    {readProblemsText(cleaned.summary)}
+                  </div>
+                )}
               <div>
                 <strong>Suppliers:</strong> {String(evaluated.suppliersToBring)}
                 {cleaned.summary.negativeStockRows > 0 && (
@@ -1181,7 +1186,8 @@ function MoveInWizard({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <h5 className="font-semibold text-amber-950">
-                          {group.label} ({String(group.count)})
+                          {group.label} (
+                          {group.count === 0 ? 'all done' : `${String(group.count)} left`})
                         </h5>
                         <Button
                           variant="secondary"
@@ -1248,9 +1254,11 @@ function MoveInWizard({
                           rowHeight={72}
                           maxHeight={260}
                           emptyText=""
+                          rowKey={(pid) => pid}
                           renderRow={(pid) => {
                             const p = productById.get(pid);
                             if (!p) return null;
+                            const fixed = group.resolvedIds.includes(pid);
                             const edit = reviewState.productEdits[pid];
                             const price = effectiveProductSellPrice(p, reviewState);
                             const bc = effectiveProductBarcode(p, reviewState);
@@ -1280,6 +1288,14 @@ function MoveInWizard({
                                 </label>
 
                                 <div className="flex flex-wrap items-center gap-2">
+                                  {fixed && (
+                                    <span
+                                      data-testid={`move-in-fixed-${pid}`}
+                                      className="font-semibold text-emerald-700"
+                                    >
+                                      ✓ Done
+                                    </span>
+                                  )}
                                   {group.key === 'no_selling_price' && (
                                     <input
                                       type="number"
@@ -1428,9 +1444,11 @@ function MoveInWizard({
                           rowHeight={76}
                           maxHeight={260}
                           emptyText=""
+                          rowKey={(lk) => lk}
                           renderRow={(lk) => {
                             const l = lotByKey.get(lk);
                             if (!l) return null;
+                            const fixed = group.resolvedIds.includes(lk);
                             const exp = effectiveLotExpiry(l, reviewState);
                             const qty = effectiveLotQuantity(l, reviewState);
                             const linkedPid = effectiveLotProductId(l, reviewState);
@@ -1465,6 +1483,14 @@ function MoveInWizard({
                                 </label>
 
                                 <div className="flex flex-wrap items-center gap-2">
+                                  {fixed && (
+                                    <span
+                                      data-testid={`move-in-fixed-${lk}`}
+                                      className="font-semibold text-emerald-700"
+                                    >
+                                      ✓ Done
+                                    </span>
+                                  )}
                                   {group.key === 'no_expiry_medicine' && (
                                     <input
                                       type="date"
