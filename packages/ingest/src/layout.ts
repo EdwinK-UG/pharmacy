@@ -796,6 +796,8 @@ const QTY_UNIT =
  */
 export function parseQty(raw: string): { qty: number; free: number } {
   const fixed = raw
+    // Thousands separators: "1,200" is 1200, never 1 or 200 (review R5-S3).
+    .replace(/\b\d{1,3}(?:,\d{3})+\b/g, (m) => m.replace(/,/g, ''))
     .replace(/(?<=\d)[Oo](?=\d|\b)|(?<=\b)[Oo](?=\d)/g, '0')
     .replace(/\d+\s*[xX×*]\s*\d+(?:\s*[xX×*]\s*\d+)*/g, ' ');
   const plus = /(\d+)\s*\+\s*(\d+)/.exec(fixed);
