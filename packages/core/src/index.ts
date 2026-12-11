@@ -339,6 +339,7 @@ export {
   rebuildProjections,
   listSyncConflicts,
   saleReversalConflictDetails,
+  wholesaleReturnConflictDetails,
   replayProjections,
   rowToOp,
   verifyLedgerIntegrity,
@@ -346,6 +347,7 @@ export {
   verifyOpChain,
   type LedgerIntegrityReport,
   type SaleReversalConflictDetails,
+  type WholesaleReturnConflictDetails,
 } from './projections.js';
 export { generateUlid, isValidUlid, ulidTimestamp } from './ulid.js';
 export {
