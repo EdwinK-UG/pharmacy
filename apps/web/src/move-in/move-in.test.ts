@@ -19,6 +19,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   applyGuardRefusals,
+  backupGateView,
   buildMoveInPlanInput,
   canProceedPastBackupGate,
   computeMoveInWrittenSummary,
@@ -29,6 +30,7 @@ import {
   isoToKampalaDateTimeInput,
   kampalaDateTimeInputToIso,
   loadSavedColumnMapping,
+  readLastBackupsOrNone,
   saveColumnMapping,
   setIncludeInactiveProducts,
   untickNeedsAttentionGroup,
@@ -65,6 +67,88 @@ async function openTestLedger() {
 }
 
 describe('Move-In access & backup gates', () => {
+  it('says it is checking until it has read when the last backup was made', () => {
+    const now = Date.parse('2026-06-01T12:00:00.000Z');
+    // Not read yet: never offer "Back up now" (or key setup) for a backup that may already exist.
+    expect(
+      backupGateView({
+        lastBackupsRead: false,
+        lastFileBackupAt: null,
+        backedUpNow: false,
+        keysReady: true,
+        nowMs: now,
+      }),
+    ).toBe('checking');
+    expect(
+      backupGateView({
+        lastBackupsRead: false,
+        lastFileBackupAt: null,
+        backedUpNow: false,
+        keysReady: false,
+        nowMs: now,
+      }),
+    ).toBe('checking');
+    // Read: a backup within the hour is ready; otherwise back up now, or set up keys first.
+    expect(
+      backupGateView({
+        lastBackupsRead: true,
+        lastFileBackupAt: '2026-06-01T11:55:00.000Z',
+        backedUpNow: false,
+        keysReady: true,
+        nowMs: now,
+      }),
+    ).toBe('recent_backup');
+    expect(
+      backupGateView({
+        lastBackupsRead: true,
+        lastFileBackupAt: '2026-06-01T09:00:00.000Z',
+        backedUpNow: false,
+        keysReady: true,
+        nowMs: now,
+      }),
+    ).toBe('back_up_now');
+    expect(
+      backupGateView({
+        lastBackupsRead: true,
+        lastFileBackupAt: null,
+        backedUpNow: false,
+        keysReady: false,
+        nowMs: now,
+      }),
+    ).toBe('set_up_keys');
+    // A backup made on this screen counts at once.
+    expect(
+      backupGateView({
+        lastBackupsRead: true,
+        lastFileBackupAt: null,
+        backedUpNow: true,
+        keysReady: true,
+        nowMs: now,
+      }),
+    ).toBe('recent_backup');
+  });
+
+  it('stops checking when the last backup cannot be read, and offers a backup now', async () => {
+    const now = Date.parse('2026-06-01T12:00:00.000Z');
+    const gate = (b: Awaited<ReturnType<typeof readLastBackupsOrNone>>, keysReady: boolean) =>
+      backupGateView({
+        lastBackupsRead: true,
+        lastFileBackupAt: b.file?.at,
+        backedUpNow: false,
+        keysReady,
+        nowMs: now,
+      });
+    const failed = await readLastBackupsOrNone(() => Promise.reject(new Error('database busy')));
+    expect(failed).toEqual({ file: null, gdrive: null });
+    expect(gate(failed, true)).toBe('back_up_now');
+    expect(gate(failed, false)).toBe('set_up_keys');
+    // A read that works is passed on as it is.
+    const recent = { file: { at: '2026-06-01T11:55:00.000Z', bytes: 2048 }, gdrive: null };
+    const read = await readLastBackupsOrNone(() => Promise.resolve(recent));
+    expect(read).toEqual(recent);
+    expect(gate(read, true)).toBe('recent_backup');
+  });
+
   it('detects whether a file backup was made within the last hour', () => {
     const now = Date.parse('2026-06-01T12:00:00.000Z');
     expect(hasRecentFileBackup('2026-06-01T11:30:00.000Z', now)).toBe(true);

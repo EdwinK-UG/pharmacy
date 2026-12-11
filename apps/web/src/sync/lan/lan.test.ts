@@ -550,7 +550,10 @@ describe('LAN sync service (ADR-027)', () => {
     expect(getLanStatus().mode).toBe('hub');
     // A settings change restarts it: the first hub's stop is awaited before the second starts.
     const second = startLanService(ctx({}));
-    await until(() => shell.stops === 1 && getLanStatus().mode === 'hub');
+    // ... and until the second hub has its link (the phone below scans it). Until the second
+    // service starts, the app still shows the first hub's "hub" status, so the stop and the mode
+    // alone can be true while the second hub has no link yet ("Invalid URL" on a busy runner).
+    await until(() => shell.stops === 1 && getLanStatus().mode === 'hub' && !!second.status.link);
     expect(shell.stops).toBe(1);
     expect(getLanStatus().mode).toBe('hub');
     // A late round of the stopped service does not touch what the app shows.
@@ -666,6 +669,7 @@ describe('LAN sync service (ADR-027)', () => {
     // Every write to the hub file, by the service that made it; one write can be held.
     const log: string[] = [];
     let hold: Promise<void> | null = null;
+    let held = false;
     const tagged = (tag: string): DesktopHub => ({
       ...base,
       start: (opts) => {
@@ -675,7 +679,10 @@ describe('LAN sync service (ADR-027)', () => {
       store: {
         ...base.store,
         commit: async (puts, deletes) => {
-          if (hold) await hold;
+          if (hold) {
+            held = true;
+            await hold;
+          }
           log.push(`${tag}:write`);
           return base.store.commit(puts, deletes);
         },
@@ -697,24 +704,32 @@ describe('LAN sync service (ADR-027)', () => {
       secretKeyHex: () => pcKey.secretKeyHex,
       shell: tagged(tag),
     });
+    const startSpy = vi.spyOn(LanSyncService.prototype, 'start');
     try {
       setHubSwitch(true);
+      // Each step waits for what it needs, not for a fixed time: on a busy runner the service's
+      // first write took longer than the 100 ms this used to allow.
+      const settled = { timeout: 10_000, interval: 5 };
       const a = startLanService(ctx('A'));
-      await new Promise((r) => setTimeout(r, 100));
-      expect(log).toContain('A:write');
+      await vi.waitFor(() => expect(log).toContain('A:write'), settled);
       // A change on the PC, and a round that is writing it to the hub file when the restart lands.
       await addProduct(pc, 'prod-mid-round');
       let release: () => void = () => undefined;
       hold = new Promise<void>((r) => (release = r));
       const round = a.run();
-      await new Promise((r) => setTimeout(r, 20));
-      const b = startLanService(ctx('B')); // as a licence installed by the round would
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(held).toBe(true), settled);
+      // As a licence installed by the round would. B starts only once A has stopped, and A stops
+      // only once its round has ended: while A's write is held, B has not started. One turn of
+      // the event loop gives a B that did not wait the chance to start (no time is waited).
+      startSpy.mockClear();
+      const b = startLanService(ctx('B'));
+      await new Promise((r) => setImmediate(r));
+      expect(startSpy).not.toHaveBeenCalled();
       release();
       hold = null;
       await round;
-      await new Promise((r) => setTimeout(r, 300));
-      expect(log).toContain('B:start');
+      await vi.waitFor(() => expect(log).toContain('B:start'), settled);
+      expect(startSpy).toHaveBeenCalledTimes(1);
       const after = log.slice(log.indexOf('B:start'));
       expect(after.filter((e) => e.startsWith('A:'))).toEqual([]);
       // The old service is quiet for good: its upkeep and rounds write nothing.
@@ -732,6 +747,7 @@ describe('LAN sync service (ADR-027)', () => {
       await s2;
       expect(b.hubForTests()).toBeNull();
     } finally {
+      startSpy.mockRestore();
       stopLanService();
       setHubSwitch(false);
     }

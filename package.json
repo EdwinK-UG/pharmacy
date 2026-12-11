@@ -13,7 +13,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "turbo run test",
+    "test": "turbo run test --concurrency=2",
     "test:e2e": "playwright test",
     "test:perf": "node scripts/run-core-perf.mjs",
     "test:desktop-smoke": "playwright test -c playwright.desktop.config.ts",

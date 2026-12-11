@@ -517,6 +517,9 @@ test('the later device can leave only with owner approval and syncs its retireme
   await expect(phone.getByTestId('await-join-screen')).toBeVisible({ timeout: 60_000 });
   await syncUntil(pc, async () => {
     await goTo(pc, 'nav-audit');
+    // The list loads after the view opens, showing "Nothing matches." until then, so wait for its
+    // rows. A failed wait here ends the poll at once, so it gets the same room as the sync above.
+    await expect(pc.getByTestId('audit-row').first()).toBeVisible({ timeout: 30_000 });
     return (
       (await pc.getByTestId('audit-view').textContent())?.includes(
         `Retired this device (${deviceId})`,

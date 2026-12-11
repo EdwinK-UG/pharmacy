@@ -21,6 +21,7 @@ import {
   type MoveInColumnMap,
   type ProductBlockingIssue,
 } from '@dawa/ingest/legacy';
+import type { LastBackups } from '../backup/actions.js';
 
 export const BACKUP_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour
 
@@ -56,6 +57,43 @@ export function canProceedPastBackupGate(input: MoveInGateInput): boolean {
   if (!input.isOwner || !input.canManageSettings) return false;
   if (input.isTestBuild) return true;
   return input.backedUpNow || hasRecentFileBackup(input.lastFileBackupAt, input.nowMs);
+}
+
+/** What the backup box on the first step shows. */
+export type BackupGateView = 'checking' | 'recent_backup' | 'back_up_now' | 'set_up_keys';
+
+/**
+ * Until the last backup time has been read, the box only says it is checking: offering "Back up
+ * now" (or key setup) for that moment would ask for a backup that may already exist, and the
+ * button would vanish under the user's finger once the read lands.
+ */
+export function backupGateView(input: {
+  lastBackupsRead: boolean;
+  lastFileBackupAt: string | null | undefined;
+  backedUpNow: boolean;
+  keysReady: boolean;
+  nowMs?: number;
+}): BackupGateView {
+  if (!input.lastBackupsRead) return 'checking';
+  if (input.backedUpNow || hasRecentFileBackup(input.lastFileBackupAt, input.nowMs)) {
+    return 'recent_backup';
+  }
+  return input.keysReady ? 'back_up_now' : 'set_up_keys';
+}
+
+/**
+ * The last backup times for the gate, or none when they cannot be read. A failed read must still
+ * end "checking": the box would otherwise keep checking, with no "Back up now" and Continue
+ * disabled, and the owner would be stuck. With none, they are offered a backup now.
+ */
+export async function readLastBackupsOrNone(
+  read: () => Promise<LastBackups>,
+): Promise<LastBackups> {
+  try {
+    return await read();
+  } catch {
+    return { file: null, gdrive: null };
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
