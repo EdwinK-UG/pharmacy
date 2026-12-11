@@ -25,13 +25,13 @@ export function getPosCatalogue(): PosCatalogueStore {
 function installTestHooks(store: PosCatalogueStore): void {
   (
     window as unknown as {
-      __DAWA_TEST_POS_CATALOGUE__?: {
+      __DAWA_TEST_POS_STORE__?: {
         fullLoads: () => number;
         remoteChange: (change: RemoteOpsSummary | null) => void;
         productIdOfBarcode: (code: string) => string | null;
       };
     }
-  ).__DAWA_TEST_POS_CATALOGUE__ = {
+  ).__DAWA_TEST_POS_STORE__ = {
     fullLoads: () => store.fullLoads,
     remoteChange: (change) => notifyRemoteChanges(change),
     productIdOfBarcode: (code) => store.snapshot().barcodeToProductId.get(code) ?? null,

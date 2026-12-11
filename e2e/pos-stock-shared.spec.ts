@@ -352,7 +352,7 @@ test('after another device changed something and the opening count was opened, a
   await page.evaluate(() => {
     const hook = (
       window as unknown as {
-        __DAWA_TEST_POS_CATALOGUE__?: {
+        __DAWA_TEST_POS_STORE__?: {
           remoteChange: (c: {
             opTypes: string[];
             productIds: string[];
@@ -360,8 +360,8 @@ test('after another device changed something and the opening count was opened, a
           }) => void;
         };
       }
-    ).__DAWA_TEST_POS_CATALOGUE__;
-    if (!hook) throw new Error('__DAWA_TEST_POS_CATALOGUE__ not available');
+    ).__DAWA_TEST_POS_STORE__;
+    if (!hook) throw new Error('__DAWA_TEST_POS_STORE__ not available');
     hook.remoteChange({ opTypes: ['patient.upserted'], productIds: [], batchIds: [] });
   });
   // The opening count shares the Sell catalogue store and loads it when it opens.

@@ -521,6 +521,11 @@ function MoveInWizard({
     setError(null);
     const controller = new AbortController();
     abortRef.current = controller;
+    // Each batch is saved on its own, so a run that was cancelled, failed or cut short (leaving
+    // Backups stops it) may already have saved products: Sell must then read its catalogue again.
+    let started = false;
+    let written = 0;
+    let threw = false;
 
     try {
       const { db, bus } = await getAppLedger();
@@ -530,10 +535,12 @@ function MoveInWizard({
       const plan = await planMoveIn(planInput, decisions, db);
       setFinalPlan(plan);
 
+      started = true;
       const res = await runMoveIn(plan, bus, ctx, {
         chunkSize: 200,
         signal: controller.signal,
         onProgress: (p) => {
+          written = p.writtenOps;
           setImportProgress(p);
           saveMoveInProgressNote({
             fileSha256: bundle.source.fileSha256,
@@ -543,6 +550,7 @@ function MoveInWizard({
           });
         },
       });
+      written = res.writtenOps;
       setFinalResult(res);
 
       if (res.aborted) {
@@ -560,13 +568,15 @@ function MoveInWizard({
           updatedAt: new Date().toISOString(),
         });
       }
-      onChanged();
       setStep('done');
     } catch (err) {
+      threw = true;
       setError(err instanceof Error ? err.message : String(err));
       setStep('review');
     } finally {
       abortRef.current = null;
+      // A failed run cannot say how much it saved, so it counts as having saved something.
+      if (started && (written > 0 || threw)) onChanged();
     }
   }, [asOfLocal, auth, buildDecisions, bundle, cleaned, onChanged, reviewState]);
 
@@ -737,7 +747,13 @@ function MoveInWizard({
               Your file stays on this device. It is never uploaded.
             </p>
           </div>
-          <Button variant="ghost" size="sm" onClick={onClose} disabled={!canClose}>
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="move-in-close"
+            onClick={onClose}
+            disabled={!canClose}
+          >
             Close
           </Button>
         </div>
