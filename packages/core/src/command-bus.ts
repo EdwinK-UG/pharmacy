@@ -1,3 +1,4 @@
+import { guardGuidedSaleRecorded } from './guided-sale/guard.js';
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import {
@@ -94,6 +95,7 @@ import { generateUlid } from './ulid.js';
 import { baseQty } from './units.js';
 import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
 import {
+  guardRefundHasNoStockLines,
   guardRetailSale,
   guardShiftClosed,
   guardShiftOpened,
@@ -442,27 +444,11 @@ export class CommandBus {
           trx,
           validatedPayload as LedgerOpPayloadMap['stock.moved'],
         )) as typeof validatedPayload;
-        const movement = validatedPayload as LedgerOpPayloadMap['stock.moved'];
-        if (movement.movementType === 'adjust' && !movement.stockCount) {
-          const batch = await trx
-            .selectFrom('batches as b')
-            .leftJoin('stock_levels as s', 's.batch_id', 'b.id')
-            .select(['b.cost_per_base_unit', 's.qty_base'])
-            .where('b.id', '=', movement.batchId)
-            .where('b.product_id', '=', movement.productId)
-            .executeTakeFirst();
-          if (!batch) throw new Error('Choose an existing batch to adjust stock.');
-          const before = batch.qty_base ?? 0;
-          const after = before + movement.qtyBase;
-          if (after < 0) throw new Error('An adjustment cannot take stock below zero.');
-          if (
-            (before > 0 && after === 0) ||
-            BigInt(Math.abs(movement.qtyBase)) * BigInt(batch.cost_per_base_unit) >
-              STOCK_ADJUSTMENT_APPROVAL_UGX
-          ) {
-            requireStockAdjustmentApproval(auth);
-          }
-        }
+        await guardManualStockMove(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['stock.moved'],
+          auth,
+        );
       }
       if (
         cmd.type === 'user.created' ||
@@ -473,6 +459,12 @@ export class CommandBus {
         await guardUserOp(trx, cmd.type, validatedPayload, auth, ctx.actorUserId);
       } else if (cmd.type === 'duty.started' || cmd.type === 'duty.ended') {
         await guardDutyOp(trx, cmd.type, validatedPayload, auth, await loadSettings(trx));
+      } else if (cmd.type === 'guided_sale.recorded') {
+        await guardGuidedSaleRecorded(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['guided_sale.recorded'],
+          ctx.actorUserId,
+        );
       } else if (cmd.type === 'shift.closed') {
         await guardShiftClosed(
           trx,
@@ -603,6 +595,7 @@ export class CommandBus {
           );
         }
         await guardSaleReversal(trx, refundPayload, this.deviceId);
+        await guardRefundHasNoStockLines(trx, refundPayload);
       } else if (cmd.type === 'grn.posted') {
         const grnPayload = validatedPayload as LedgerOpPayloadMap['grn.posted'];
         const asOfDate = ctx.asOfDateIso ?? toKampalaIsoDate(ctx.nowMs ?? Date.now());
@@ -1387,8 +1380,10 @@ async function lateOpsCommute(
   return true;
 }
 
-/** `sync_local` key: projections must be replayed to show ops already stored (ADR-025 §3). */
-function requireStockAdjustmentApproval(auth: AuthorizationResult): void {
+function requireStockAdjustmentApproval(
+  auth: AuthorizationResult,
+  message = 'An owner or pharmacist-in-charge with stock adjustment access must approve a count change over UGX 50,000 at cost or one that empties a batch.',
+): void {
   const approver = auth.approver ?? auth.actor;
   if (
     auth.bootstrap ||
@@ -1400,13 +1395,95 @@ function requireStockAdjustmentApproval(auth: AuthorizationResult): void {
   }
   throw new PermissionDeniedError(
     'approval_required',
-    'An owner or pharmacist-in-charge with stock adjustment access must approve a count change over UGX 50,000 at cost or one that empties a batch.',
+    message,
     'stock.adjust',
     'stock.adjust',
     STOCK_ADJUSTMENT_APPROVAL_ROLES,
   );
 }
 
+type MovementType = LedgerOpPayloadMap['stock.moved']['movementType'];
+
+/**
+ * Movement types that only ever take stock out, each entered by hand from its own screen: a
+ * return to the supplier and an expiry write-off (the expiry review), damage, a disposal after
+ * inspection (wholesale returns).
+ */
+const OUTFLOW_MOVEMENT_TYPES: ReadonlySet<MovementType> = new Set([
+  'return_supplier',
+  'expire_writeoff',
+  'damage',
+  'dispose',
+]);
+
+/**
+ * The checks on a `stock.moved` a person dispatches (R1-M3). PLAN §13 makes the command layer, not
+ * the UI, the trust boundary, so:
+ *  - only `adjust` and the outflow types above may be dispatched. Stock comes in with a delivery
+ *    (`grn.posted`, `batch.received`, an opening count), goes out and back with a sale, a void or
+ *    a refund, and there is no transfer flow: a `receive`, `sale`, `refund` or `transfer_*` typed
+ *    in by hand would create or destroy stock with no delivery, sale or approval behind it;
+ *  - an outflow takes stock out (a negative quantity);
+ *  - every move by hand keeps the batch at zero or above, and needs an owner's or a pharmacist's
+ *    approval when it is worth over UGX 50,000 at cost or empties the batch (as `adjust` always
+ *    did). A counted adjustment (`stockCount`, from `adjustStock`) was approved there as a whole.
+ * Dispatch only: ops already in a ledger replay, and synced ops apply, exactly as before.
+ */
+async function guardManualStockMove(
+  trx: Transaction<LedgerDatabase>,
+  movement: LedgerOpPayloadMap['stock.moved'],
+  auth: AuthorizationResult,
+): Promise<void> {
+  const outflow = OUTFLOW_MOVEMENT_TYPES.has(movement.movementType);
+  if (movement.movementType !== 'adjust' && !outflow) {
+    throw new Error(
+      'This kind of stock change cannot be entered by hand: stock comes in with a delivery, and goes out or back with a sale, a void or a refund.',
+    );
+  }
+  if (movement.stockCount) return;
+  if (outflow && movement.qtyBase > 0) {
+    throw new Error(
+      'A return to the supplier, a write-off, damage or a disposal takes stock out: it cannot add stock.',
+    );
+  }
+  const batch = await trx
+    .selectFrom('batches as b')
+    .leftJoin('stock_levels as s', 's.batch_id', 'b.id')
+    .select(['b.cost_per_base_unit', 's.qty_base'])
+    .where('b.id', '=', movement.batchId)
+    .where('b.product_id', '=', movement.productId)
+    .executeTakeFirst();
+  if (!batch) {
+    throw new Error(
+      outflow
+        ? 'Choose an existing batch of this product.'
+        : 'Choose an existing batch to adjust stock.',
+    );
+  }
+  const before = batch.qty_base ?? 0;
+  const after = before + movement.qtyBase;
+  if (after < 0) {
+    throw new Error(
+      outflow
+        ? `This batch has ${String(Math.max(0, before))} in stock: you cannot take out more, it would go below zero.`
+        : 'An adjustment cannot take stock below zero.',
+    );
+  }
+  if (
+    (before > 0 && after === 0) ||
+    BigInt(Math.abs(movement.qtyBase)) * BigInt(batch.cost_per_base_unit) >
+      STOCK_ADJUSTMENT_APPROVAL_UGX
+  ) {
+    requireStockAdjustmentApproval(
+      auth,
+      outflow
+        ? 'An owner or pharmacist-in-charge must approve taking out stock worth over UGX 50,000 at cost, or a whole batch.'
+        : undefined,
+    );
+  }
+}
+
+/** `sync_local` key: projections must be replayed to show ops already stored (ADR-025 §3). */
 export const REPLAY_DUE_KEY = 'replay_due';
 
 async function isReplayDue(trx: Transaction<LedgerDatabase>): Promise<boolean> {
