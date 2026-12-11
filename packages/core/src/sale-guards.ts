@@ -212,12 +212,12 @@ export async function guardRetailSale(
   }
 
   const facts = await loadSaleLineFacts(trx, payload.lines);
-  const wanted = new Map<string, { qty: number; onHand: number }>();
+  const wanted = new Map<string, { qty: number; onHand: number; label: string }>();
   for (const [i, line] of payload.lines.entries()) {
     const fact = facts[i] as SaleLineFact;
     if (fact.unitBaseQty === null) {
       throw new SaleValidationError(
-        `${fact.productName} has no "${line.unitLevel}" unit: add the item to the sale again`,
+        `${fact.productName} has no "${line.unitLevel}" selling unit: set up its selling units in Products first`,
       );
     }
     if (line.qty * fact.unitBaseQty !== line.qtyBase) {
@@ -228,19 +228,23 @@ export async function guardRetailSale(
     if (!line.batchId) continue;
     if (fact.batch && fact.batch.productId !== line.productId) {
       throw new SaleValidationError(
-        `Line ${String(i + 1)}: batch ${line.batchId} is not a batch of this product (${fact.productName})`,
+        `Line ${String(i + 1)}: batch ${fact.batch.batchNo} is not a batch of ${fact.productName}`,
       );
     }
-    const w = wanted.get(line.batchId) ?? { qty: 0, onHand: fact.batch?.qtyBase ?? 0 };
+    const w = wanted.get(line.batchId) ?? {
+      qty: 0,
+      onHand: fact.batch?.qtyBase ?? 0,
+      label: `${fact.batch?.batchNo || line.batchId} of ${fact.productName}`,
+    };
     w.qty += line.qtyBase;
     wanted.set(line.batchId, w);
   }
 
   if (!negativeStockApproved) {
-    for (const [batchId, { qty, onHand }] of wanted) {
+    for (const { qty, onHand, label } of wanted.values()) {
       if (qty > onHand) {
         throw new SaleValidationError(
-          `Batch ${batchId} has ${String(onHand)} in stock but the sale takes ${String(qty)}: selling more than the batch holds needs a manager's negative-stock approval`,
+          `Batch ${label} has ${String(onHand)} in stock but the sale takes ${String(qty)}: selling more than the batch holds needs a manager's negative-stock approval`,
         );
       }
     }
@@ -281,6 +285,26 @@ export async function guardSaleReversal(
       `Sale ${payload.originalSaleId} belongs to a closed shift: a void or refund must name the open shift it happens in, so the closed Z-report does not change`,
     );
   }
+}
+
+/** A batch's number for messages (its id when the batch is unknown). Read on the refusal path only. */
+async function batchNumber(trx: Trx, batchId: string): Promise<string> {
+  const row = await trx
+    .selectFrom('batches')
+    .select('batch_no')
+    .where('id', '=', batchId)
+    .executeTakeFirst();
+  return row?.batch_no || batchId;
+}
+
+/** A product's name for messages (its id when the product is unknown). Refusal path only. */
+async function productNameOf(trx: Trx, productId: string): Promise<string> {
+  const row = await trx
+    .selectFrom('products')
+    .select('brand_name')
+    .where('id', '=', productId)
+    .executeTakeFirst();
+  return row?.brand_name || productId;
 }
 
 /**
@@ -327,8 +351,12 @@ export async function guardReversalLines(
       back.set(key, total);
       const took = sold.get(key) ?? 0;
       if (total > took) {
+        const [batchNo, productName] = await Promise.all([
+          batchNumber(trx, line.batchId),
+          productNameOf(trx, line.productId),
+        ]);
         throw new SaleValidationError(
-          `This ${kind} puts back ${String(total)} of batch ${line.batchId}, but the sale took ${String(took)} of it for this product`,
+          `This ${kind} puts back ${String(total)} of ${productName} from batch ${batchNo}, but the sale took ${String(took)} of it from that batch`,
         );
       }
       continue;
@@ -342,12 +370,16 @@ export async function guardReversalLines(
     const saleLine = saleLines.find((l) => l.movement_id === movementId && l.batch_id === null);
     if (!saleLine) {
       throw new SaleValidationError(
-        `Void line points at ${movementId}, which is not a no-stock line of sale ${payload.originalSaleId}`,
+        `A void line of ${await productNameOf(trx, line.productId)} does not match any item of this sale that was sold with no stock`,
       );
     }
     if (saleLine.product_id !== line.productId) {
+      const [voided, sold] = await Promise.all([
+        productNameOf(trx, line.productId),
+        productNameOf(trx, saleLine.product_id),
+      ]);
       throw new SaleValidationError(
-        `Void line for ${line.productId} points at a sale line of another product`,
+        `A void line of ${voided} points at the sale's ${sold} line: it must be the same product`,
       );
     }
     const total = (backByMovement.get(movementId) ?? 0) + line.qtyBase;
@@ -375,7 +407,7 @@ export async function guardVoidLinks(
       .executeTakeFirst();
     if (!found) {
       throw new SaleValidationError(
-        `Void line points at ${line.originalMovementId}, which is not a line of sale ${payload.originalSaleId}`,
+        `A void line of ${await productNameOf(trx, line.productId)} does not match any item of this sale`,
       );
     }
   }

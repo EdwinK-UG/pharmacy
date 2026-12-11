@@ -9,6 +9,7 @@ import {
 } from './hash-chain.js';
 import { mergedCostPerBaseUnit } from './batch-merge.js';
 import { parseHlc } from './hlc.js';
+import { formatUgx, ugx } from './money.js';
 import { canonicalJson } from './canonical.js';
 import {
   ERASED_NAME,
@@ -3849,7 +3850,7 @@ async function businessWarnings(db: Kysely<LedgerDatabase>): Promise<BusinessWar
     out.push({
       kind: 'sale_subtotal',
       ref: r.id,
-      detail: `Sale ${r.number}: its lines add up to ${formatAmount(r.worth)}, but it was recorded as ${formatAmount(r.subtotal)}.`,
+      detail: `Sale ${r.number}: its lines add up to ${formatUgx(ugx(Number(r.worth)))}, but it was recorded as ${formatUgx(ugx(Number(r.subtotal)))}.`,
     });
   }
   const wrongProduct = await sql<{
@@ -3891,11 +3892,15 @@ async function businessWarnings(db: Kysely<LedgerDatabase>): Promise<BusinessWar
       GROUP BY 1, 2
     ),
     took AS (
+      -- Only the reversed sales are compared, so only their lines are summed. A reconcile
+      -- movement points at a no-stock line, so the join can use idx_sale_lines_movement.
       SELECT sale_id, batch_id, SUM(qty) AS qty FROM (
-        SELECT sale_id, batch_id, qty_base AS qty FROM sale_lines WHERE batch_id IS NOT NULL
+        SELECT sale_id, batch_id, qty_base AS qty FROM sale_lines
+        WHERE batch_id IS NOT NULL AND sale_id IN (SELECT sale_id FROM rev)
         UNION ALL
         SELECT l.sale_id AS sale_id, m.batch_id AS batch_id, -m.qty_base AS qty
-        FROM stock_movements m JOIN sale_lines l ON l.movement_id = m.ref_id
+        FROM stock_movements m
+        JOIN sale_lines l ON l.movement_id = m.ref_id AND l.batch_id IS NULL
         WHERE m.ref_type = 'negative_reconcile'
       ) GROUP BY sale_id, batch_id
     )
@@ -3917,10 +3922,6 @@ async function businessWarnings(db: Kysely<LedgerDatabase>): Promise<BusinessWar
     });
   }
   return out;
-}
-
-function formatAmount(ugxAmount: number): string {
-  return `UGX ${Number(ugxAmount).toLocaleString('en-UG')}`;
 }
 
 /** The hash-chain half of the integrity check (ops only; no projections are read). */

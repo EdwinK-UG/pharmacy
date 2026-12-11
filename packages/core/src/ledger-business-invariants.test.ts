@@ -12,7 +12,7 @@ import type { LedgerCommand } from './command-bus.js';
 import { computeOpHash, GENESIS_HASH } from './hash-chain.js';
 import { formatHlc } from './hlc.js';
 import type { LedgerOpType, Op } from './ops.js';
-import { verifyLedgerIntegrity } from './projections.js';
+import { applyOpToProjections, verifyLedgerIntegrity } from './projections.js';
 import {
   addProduct,
   openTestShift,
@@ -196,5 +196,68 @@ describe('R1-T5: business invariants, reported but never blocking', () => {
 
     // The till still sells.
     await h.bus.dispatch(sale('s-after', [line('a1')]), h.ctx());
+  });
+});
+
+// R2-P5: a stock level moves only by the movements an op actually inserted (RETURNING). Review #163
+// asked for a direct test of that filter.
+describe('R2-P5: stock moves once per movement, whatever is applied again', () => {
+  const asOp = (cmd: LedgerCommand<'sale.completed'>, id: string): Op<'sale.completed'> => ({
+    id,
+    tenantId: 'ten-pilot',
+    branchId: 'br-main',
+    deviceId: 'dev-old',
+    seq: 1,
+    hlc: formatHlc(TEST_NOW + 60_000, 0, 'dev-old'),
+    actorUserId: 'usr-clerk',
+    approverUserId: null,
+    type: 'sale.completed',
+    schemaVersion: 1,
+    payload: cmd.payload,
+    prevHash: GENESIS_HASH,
+    hash: 'x',
+  });
+  const apply = (op: Op) => h.db.transaction().execute((trx) => applyOpToProjections(trx, op));
+  const levelOf = async (batchId: string) =>
+    (
+      await h.db
+        .selectFrom('stock_levels')
+        .select('qty_base')
+        .where('batch_id', '=', batchId)
+        .executeTakeFirstOrThrow()
+    ).qty_base;
+
+  it('applying the same sale op twice takes the stock once', async () => {
+    const op = asOp(
+      sale('s-twice', [
+        line('t1', { qty: 3, qtyBase: 3 }),
+        line('t2', { batchId: 'b2', productId: 'p2' }),
+      ]),
+      'op-twice',
+    );
+    await apply(op);
+    await apply(op);
+    expect(await levelOf('b1')).toBe(97);
+    expect(await levelOf('b2')).toBe(99);
+    expect((await verifyLedgerIntegrity(h.db)).stockMismatches).toEqual([]);
+  });
+
+  it('two lines of one op that share a movement id take the stock once', async () => {
+    const op = asOp(
+      sale('s-shared', [
+        line('s1', { qty: 2, qtyBase: 2, movementId: 'mv-shared' }),
+        line('s2', { qty: 3, qtyBase: 3, movementId: 'mv-shared' }),
+      ]),
+      'op-shared',
+    );
+    await apply(op);
+    const moved = await h.db
+      .selectFrom('stock_movements')
+      .select('qty_base')
+      .where('id', '=', 'mv-shared')
+      .execute();
+    expect(moved).toEqual([{ qty_base: -2 }]);
+    expect(await levelOf('b1')).toBe(98);
+    expect((await verifyLedgerIntegrity(h.db)).stockMismatches).toEqual([]);
   });
 });
