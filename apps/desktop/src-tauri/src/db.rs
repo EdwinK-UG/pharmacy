@@ -361,7 +361,7 @@ pub fn db_close(state: State<'_, DbState>) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -422,8 +422,9 @@ mod tests {
 
     /// Starting a process duplicates this one's open files until the child runs (fork, then
     /// exec), and an OS file lock lasts while any duplicate is open. So a test that releases the
-    /// ledger lock and takes it again must not overlap the kill test's spawning: they take turns.
-    static PROCESS_TESTS: Mutex<()> = Mutex::new(());
+    /// ledger lock and takes it again must not overlap the kill test's spawning: they take turns
+    /// (wipe.rs's lock test too).
+    pub(crate) static PROCESS_TESTS: Mutex<()> = Mutex::new(());
 
     #[test]
     fn a_second_dawatill_cannot_open_the_ledger_and_is_told_why() {

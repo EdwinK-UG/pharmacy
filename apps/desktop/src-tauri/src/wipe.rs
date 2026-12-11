@@ -232,6 +232,9 @@ mod tests {
         // At start-up "Set up as a new device" runs before this process has opened the ledger, so
         // it must take the lock itself: a second DawaTill that got past the single-instance check
         // must not delete files the first one is using (PR #169 review).
+        let _turn = crate::db::tests::PROCESS_TESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let d = dir("other-holds");
         let other = crate::db::acquire_ledger_lock(&d).expect("lock");
         std::fs::write(d.join("lan-hub-identity.txt"), "x").expect("write");
