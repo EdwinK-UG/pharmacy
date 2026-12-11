@@ -192,6 +192,9 @@ pub enum Event {
 
 enum Cmd {
     Send(u64, Vec<u8>),
+    /// One whole message, in order: queued together, so no other command can come between its
+    /// frames (R6-S1).
+    SendMany(u64, Vec<Vec<u8>>),
     Close(u64),
     Stop,
 }
@@ -312,6 +315,16 @@ impl Hub {
     /// Queues one message to a till (dropped if the till is gone) and wakes the hub's thread.
     pub fn send(&self, peer: u64, data: Vec<u8>) {
         let _ = self.tx.send(Cmd::Send(peer, data));
+        self.wake();
+    }
+
+    /// Queues several messages to one till, in this order, as one command: nothing sent from
+    /// another thread can land between them (the frames of one answer, R6-S1).
+    pub fn send_many(&self, peer: u64, data: Vec<Vec<u8>>) {
+        if data.is_empty() {
+            return;
+        }
+        let _ = self.tx.send(Cmd::SendMany(peer, data));
         self.wake();
     }
 
@@ -470,6 +483,11 @@ impl Runner {
             loop {
                 match self.rx.try_recv() {
                     Ok(Cmd::Send(id, data)) => self.enqueue(id, data),
+                    Ok(Cmd::SendMany(id, frames)) => {
+                        for data in frames {
+                            self.enqueue(id, data);
+                        }
+                    }
                     Ok(Cmd::Close(id)) => self.mark_dead(id),
                     Ok(Cmd::Stop) | Err(TryRecvError::Disconnected) => {
                         for p in self.peers.values_mut() {
@@ -912,9 +930,11 @@ pub fn stun_username(b: &[u8]) -> Option<String> {
 }
 
 /// This PC's private IPv4 addresses (Wi-Fi, Ethernet, a hotspot it hosts): what the QR lists.
-/// At most four; loopback and link-local are left out.
+/// At most four; loopback and link-local are left out. The address of the interface with the
+/// default route comes first (R6-N6): a PC with Hyper-V, WSL or VirtualBox adapters (10.x, 172.x)
+/// has more private addresses than the QR keeps, and the real Wi-Fi one must not be the one cut.
 pub fn lan_addresses() -> Vec<IpAddr> {
-    let mut out: Vec<IpAddr> = if_addrs::get_if_addrs()
+    let all: Vec<IpAddr> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
         .filter_map(|i| match i.ip() {
@@ -922,10 +942,34 @@ pub fn lan_addresses() -> Vec<IpAddr> {
             _ => None,
         })
         .collect();
-    out.sort();
-    out.dedup();
-    out.truncate(4);
-    out
+    order_addresses(all, default_route_v4())
+}
+
+/// The addresses the QR lists: `preferred` (the default route's) first when it is one of them,
+/// then the rest in order, at most four.
+pub fn order_addresses(mut all: Vec<IpAddr>, preferred: Option<IpAddr>) -> Vec<IpAddr> {
+    all.sort();
+    all.dedup();
+    if let Some(p) = preferred {
+        if let Some(i) = all.iter().position(|a| *a == p) {
+            let first = all.remove(i);
+            all.insert(0, first);
+        }
+    }
+    all.truncate(4);
+    all
+}
+
+/// The local address the PC would use for the internet (its default route): a UDP socket
+/// "connected" to an address from a documentation range. UDP connect only looks the route up, so
+/// nothing is sent. None without a default route (offline, no gateway).
+pub fn default_route_v4() -> Option<IpAddr> {
+    let socket = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0))).ok()?;
+    socket
+        .connect(SocketAddr::from(([203, 0, 113, 1], 9)))
+        .ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_unspecified()).then_some(ip)
 }
 
 #[cfg(test)]
@@ -1061,5 +1105,30 @@ mod tests {
                 assert!(r.is_none(), "a changed check was accepted (byte {i})");
             }
         }
+    }
+
+    #[test]
+    fn the_default_routes_address_is_listed_first_and_never_cut() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        // Hyper-V, WSL and VirtualBox adapters sort before the real Wi-Fi address.
+        let all = vec![
+            ip("192.168.88.20"),
+            ip("172.17.0.1"),
+            ip("10.0.75.1"),
+            ip("172.24.160.1"),
+            ip("192.168.56.1"),
+            ip("10.0.75.1"),
+        ];
+        let without = order_addresses(all.clone(), None);
+        assert_eq!(without.len(), 4);
+        assert!(
+            !without.contains(&ip("192.168.88.20")),
+            "cut without the route"
+        );
+        let with = order_addresses(all.clone(), Some(ip("192.168.88.20")));
+        assert_eq!(with[0], ip("192.168.88.20"));
+        assert_eq!(with.len(), 4);
+        // A default route on an address the QR would not list (a public one) changes nothing.
+        assert_eq!(order_addresses(all, Some(ip("8.8.4.4"))), without);
     }
 }

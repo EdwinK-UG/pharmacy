@@ -95,8 +95,8 @@ import { generateUlid } from './ulid.js';
 import { baseQty } from './units.js';
 import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
 import {
-  guardRefundHasNoStockLines,
   guardRetailSale,
+  guardReversalLines,
   guardShiftClosed,
   guardShiftOpened,
   guardSaleReversal,
@@ -138,6 +138,8 @@ export class CommandBus {
   private seeded = false;
   /** Highest PHYSICAL clock reading this device wrote an op at (not raised by other devices). */
   private physicalHighMs = 0;
+  /** The `clock_high` value last written to `sync_local` (or read from it when the bus opened). */
+  private persistedHighMs = 0;
   private accessVersion = 0;
   private readonly accessListeners = new Set<() => void>();
 
@@ -221,7 +223,8 @@ export class CommandBus {
       .where('key', '=', `clock_high:${this.deviceId}`)
       .executeTakeFirst();
     if (physical) {
-      this.physicalHighMs = Math.max(this.physicalHighMs, Number(physical.value) || 0);
+      this.persistedHighMs = Number(physical.value) || 0;
+      this.physicalHighMs = Math.max(this.physicalHighMs, this.persistedHighMs);
     } else {
       // A ledger from before this was recorded: this device's own newest op.
       const own = await executor
@@ -501,7 +504,7 @@ export class CommandBus {
 
         const asOfDate = ctx.asOfDateIso ?? toKampalaIsoDate(salePayload.createdAt);
 
-        await guardRetailSale(
+        const lineFacts = await guardRetailSale(
           trx,
           salePayload,
           this.deviceId,
@@ -521,34 +524,26 @@ export class CommandBus {
           saleSettings,
         ) as typeof validatedPayload;
 
-        for (const line of salePayload.lines) {
+        // The batch rows and stock levels guardRetailSale read, in the same transaction (R1-P5).
+        for (const [i, line] of salePayload.lines.entries()) {
           if (!line.batchId) continue;
-          const batch = await trx
-            .selectFrom('batches')
-            .select(['id', 'batch_no', 'expiry_date', 'status'])
-            .where('id', '=', line.batchId)
-            .executeTakeFirst();
+          const batch = lineFacts[i]?.batch;
           if (!batch) {
             throw new Error(`Cannot sell from unknown batch: ${line.batchId}`);
           }
-          const level = await trx
-            .selectFrom('stock_levels')
-            .select('qty_base')
-            .where('batch_id', '=', line.batchId)
-            .executeTakeFirst();
           const check = checkBatchSellable(
             {
               status: batch.status as BatchStatus,
-              expiryDate: batch.expiry_date,
-              qtyBase: baseQty(level?.qty_base ?? 0),
+              expiryDate: batch.expiryDate,
+              qtyBase: baseQty(batch.qtyBase),
             },
             asOfDate,
           );
           if (!check.sellable && check.reason !== 'empty') {
             throw new SafetyBlockError(
               check.reason,
-              batch.id,
-              `Blocked sale of batch ${batch.batch_no}: batch is ${check.reason}`,
+              line.batchId,
+              `Blocked sale of batch ${batch.batchNo}: batch is ${check.reason}`,
             );
           }
         }
@@ -574,6 +569,7 @@ export class CommandBus {
         }
         await guardSaleReversal(trx, voidPayload, this.deviceId);
         await guardVoidLinks(trx, voidPayload);
+        await guardReversalLines(trx, 'void', voidPayload);
       } else if (cmd.type === 'sale.refunded') {
         const refundPayload = validatedPayload as LedgerOpPayloadMap['sale.refunded'];
         const target = await trx
@@ -595,7 +591,7 @@ export class CommandBus {
           );
         }
         await guardSaleReversal(trx, refundPayload, this.deviceId);
-        await guardRefundHasNoStockLines(trx, refundPayload);
+        await guardReversalLines(trx, 'refund', refundPayload);
       } else if (cmd.type === 'grn.posted') {
         const grnPayload = validatedPayload as LedgerOpPayloadMap['grn.posted'];
         const asOfDate = ctx.asOfDateIso ?? toKampalaIsoDate(ctx.nowMs ?? Date.now());
@@ -769,39 +765,43 @@ export class CommandBus {
         );
       }
 
-      const lastOp = await trx
-        .selectFrom('ops')
-        .select(['seq', 'hash'])
-        .where('device_id', '=', this.deviceId)
-        .orderBy('seq', 'desc')
-        .limit(1)
-        .executeTakeFirst();
+      // This device's chain head and the newest op of any device, in one round trip (R1-P5).
+      const { rows: headRows } = await sql<{
+        seq: number | null;
+        hash: string | null;
+        frontier: string | null;
+      }>`
+        SELECT
+          (SELECT seq FROM ops WHERE device_id = ${this.deviceId} ORDER BY seq DESC LIMIT 1) AS seq,
+          (SELECT hash FROM ops WHERE device_id = ${this.deviceId} ORDER BY seq DESC LIMIT 1) AS hash,
+          (SELECT hlc FROM ops ORDER BY hlc DESC LIMIT 1) AS frontier
+      `.execute(trx);
+      const head = headRows[0];
 
-      const seq = (lastOp?.seq ?? 0) + 1;
-      const prevHash = lastOp?.hash ?? GENESIS_HASH;
+      const seq = (head?.seq ?? 0) + 1;
+      const prevHash = head?.hash ?? GENESIS_HASH;
       const nowMs = ctx.nowMs ?? Date.now();
       const id = generateUlid(nowMs);
       let hlc = this.clock.tick(nowMs);
       // A local op must sort after everything stored (it is never "late"): a second bus on the same
       // file, or a restore under this one, could otherwise slip one in without the commutation
       // check (review #84). Re-seed and tick again if not.
-      const frontier = await trx
-        .selectFrom('ops')
-        .select('hlc')
-        .orderBy('hlc', 'desc')
-        .limit(1)
-        .executeTakeFirst();
-      if (frontier && frontier.hlc >= hlc) {
-        this.clock.seed(frontier.hlc);
+      if (head?.frontier && head.frontier >= hlc) {
+        this.clock.seed(head.frontier);
         hlc = this.clock.tick(nowMs);
       }
       if (nowMs > this.physicalHighMs) {
-        await trx
-          .insertInto('sync_local')
-          .values({ key: `clock_high:${this.deviceId}`, value: String(nowMs) })
-          .onConflict((oc) => oc.column('key').doUpdateSet({ value: String(nowMs) }))
-          .execute();
         this.physicalHighMs = nowMs;
+        // Kept in memory for every op; written down at most once a minute (R1-P5). It is read
+        // only after a restart, to warn when the clock is more than a day behind.
+        if (nowMs - this.persistedHighMs >= CLOCK_HIGH_PERSIST_MS) {
+          await trx
+            .insertInto('sync_local')
+            .values({ key: `clock_high:${this.deviceId}`, value: String(nowMs) })
+            .onConflict((oc) => oc.column('key').doUpdateSet({ value: String(nowMs) }))
+            .execute();
+          this.persistedHighMs = nowMs;
+        }
       }
       // Older version 1 readers keep the signed payload but ignore these review-only fields.
       if (recordsStockActivity(cmd.type, validatedPayload)) {
@@ -1380,24 +1380,31 @@ async function lateOpsCommute(
   return true;
 }
 
+/**
+ * A large stock change (over UGX 50,000 at cost, or emptying a batch) needs an owner or a
+ * pharmacist-in-charge who holds the permission for that kind of change: `stock.adjust` for an
+ * adjustment or a count, `stock.writeoff` for a write-off, damage, disposal or return to the
+ * supplier.
+ */
 function requireStockAdjustmentApproval(
   auth: AuthorizationResult,
   message = 'An owner or pharmacist-in-charge with stock adjustment access must approve a count change over UGX 50,000 at cost or one that empties a batch.',
+  permission: 'stock.adjust' | 'stock.writeoff' = 'stock.adjust',
 ): void {
   const approver = auth.approver ?? auth.actor;
   if (
     auth.bootstrap ||
     (approver &&
       STOCK_ADJUSTMENT_APPROVAL_ROLES.includes(approver.role) &&
-      roleCan(auth.table, approver.role, 'stock.adjust'))
+      roleCan(auth.table, approver.role, permission))
   ) {
     return;
   }
   throw new PermissionDeniedError(
     'approval_required',
     message,
-    'stock.adjust',
-    'stock.adjust',
+    permission,
+    permission,
     STOCK_ADJUSTMENT_APPROVAL_ROLES,
   );
 }
@@ -1474,17 +1481,27 @@ async function guardManualStockMove(
     BigInt(Math.abs(movement.qtyBase)) * BigInt(batch.cost_per_base_unit) >
       STOCK_ADJUSTMENT_APPROVAL_UGX
   ) {
-    requireStockAdjustmentApproval(
-      auth,
-      outflow
-        ? 'An owner or pharmacist-in-charge must approve taking out stock worth over UGX 50,000 at cost, or a whole batch.'
-        : undefined,
-    );
+    if (outflow) {
+      requireStockAdjustmentApproval(
+        auth,
+        'An owner or pharmacist-in-charge who may write off stock must approve taking out stock worth over UGX 50,000 at cost, or a whole batch.',
+        'stock.writeoff',
+      );
+    } else {
+      requireStockAdjustmentApproval(auth);
+    }
   }
 }
 
 /** `sync_local` key: projections must be replayed to show ops already stored (ADR-025 §3). */
 export const REPLAY_DUE_KEY = 'replay_due';
+
+/**
+ * How often, at most, the physical clock high-water mark is written to `sync_local` (R1-P5). The
+ * bus keeps it exactly in memory; the stored copy only has to survive a restart for the "clock is
+ * more than a day behind" warning, so a minute is far finer than needed.
+ */
+const CLOCK_HIGH_PERSIST_MS = 60_000;
 
 async function isReplayDue(trx: Transaction<LedgerDatabase>): Promise<boolean> {
   const row = await trx

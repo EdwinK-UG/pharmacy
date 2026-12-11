@@ -149,6 +149,11 @@ export interface CloudTransportOptions {
   fetch?: (request: Request) => Promise<Response>;
   /** Opens a WebSocket; leave out to poll only. */
   webSocket?: (url: string) => WebSocketLike;
+  /**
+   * How long the device has been unattended (ms; 0 while someone uses it). Polling `wait` slows
+   * to every `POLL_QUIET_MS` once it has been unattended `POLL_QUIET_AFTER_MS` (R2-P7).
+   */
+  quietMs?: () => number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** 0..1, for backoff jitter. */
@@ -349,10 +354,19 @@ export class SyncBatchError extends Error {
   }
 }
 
+const utf8 = new TextEncoder();
+
 /** Plaintext budget per batch, leaving room for JSON, signature, header and tag under 1 MB. */
 const BATCH_PLAINTEXT_BUDGET = SYNC_LIMITS.maxBatchBytes - 64 * 1024;
 /** Polling (no WebSocket): how often to ask when nothing is new. */
 export const POLL_IDLE_MS = 60_000;
+/**
+ * Polling on a device nobody has used for `POLL_QUIET_AFTER_MS`: ask only this often (every
+ * request costs the relay row writes, R2-P7). It is checked each `POLL_IDLE_MS`, so it speeds up
+ * again within a minute of someone using the device.
+ */
+export const POLL_QUIET_MS = 5 * 60_000;
+export const POLL_QUIET_AFTER_MS = 10 * 60_000;
 
 interface Ready {
   keys: SyncKeys;
@@ -443,6 +457,8 @@ interface OpenedPulled {
   atts: Attestation[];
   /** Ids of the ops its header lists as scrubbed. */
   scrubbed: Set<string>;
+  /** Its plaintext size without its signatures: bounds its ops' JSON (no second serialisation). */
+  opsBytes: number;
 }
 
 interface OpenedPage {
@@ -1904,6 +1920,7 @@ export class CloudSyncTransport implements SyncTransport {
       ops: opened.ops,
       atts: opened.atts,
       scrubbed,
+      opsBytes: opened.opsBytes,
     };
   }
 
@@ -2291,36 +2308,65 @@ export class CloudSyncTransport implements SyncTransport {
       const flush = async (device: string) => {
         const buf = buffers.get(device);
         if (!buf || buf.ops.length === 0) return;
-        const sealed = await sealSegment(target, device, buf.ops, buf.atts, (op) =>
-          buf.scrubbed.has(op.id),
-        );
-        if (id === null) await spool.put(spooled++, sealed);
-        else await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
+        const sealOf = (ops: readonly ChainedSyncOp[], atts: readonly Attestation[]) =>
+          sealSegment(target, device, ops, atts, (op) => buf.scrubbed.has(op.id));
+        let parts = [await sealOf(buf.ops, buf.atts)];
+        const first = parts[0] as Uint8Array;
+        if (first.length > SYNC_LIMITS.maxBatchBytes && buf.atts.length > 1) {
+          // Sizes are estimated from each batch's own plaintext; one written in an unusual form
+          // (numbers as 1e9) comes out bigger. Seal one signed range at a time instead.
+          parts = [];
+          for (const a of buf.atts) {
+            parts.push(
+              await sealOf(
+                buf.ops.filter((op) => op.seq >= a.f && op.seq <= a.to),
+                [a],
+              ),
+            );
+          }
+        }
+        for (const sealed of parts) {
+          if (id === null) await spool.put(spooled++, sealed);
+          else await this.send('POST', `${SYNC_PATHS.compact}part?id=${id}`, sealed);
+        }
         buffers.set(device, empty());
       };
       const take = async (b: OpenedPulled) => {
         const ops: ChainedSyncOp[] = [];
         const scrubbedHere = new Set<string>();
+        /** Bytes a scrubbed payload grew by (a scrub normally shrinks it). */
+        let grown = 0;
         for (const op of b.ops) {
           const kept = scrub ? await scrub(op) : op;
-          if (
-            kept.id !== op.id ||
-            kept.seq !== op.seq ||
-            kept.deviceId !== op.deviceId ||
-            kept.tenantId !== op.tenantId ||
-            kept.prevHash !== op.prevHash ||
-            kept.hash !== op.hash
-          ) {
-            throw new Error('scrub may change an op payload only, never its id, place or hash');
+          let changed = false;
+          // The same op given back is unchanged: nothing to check or compare.
+          if (kept !== op) {
+            if (
+              kept.id !== op.id ||
+              kept.seq !== op.seq ||
+              kept.deviceId !== op.deviceId ||
+              kept.tenantId !== op.tenantId ||
+              kept.prevHash !== op.prevHash ||
+              kept.hash !== op.hash
+            ) {
+              throw new Error('scrub may change an op payload only, never its id, place or hash');
+            }
+            const before = JSON.stringify(op.payload);
+            const after = JSON.stringify(kept.payload);
+            changed = after !== before;
+            if (changed)
+              grown += Math.max(0, utf8.encode(after).length - utf8.encode(before).length);
           }
-          const changed = JSON.stringify(kept.payload) !== JSON.stringify(op.payload);
           if (changed) erased.push({ d: op.deviceId, s: op.seq });
           if (changed || b.scrubbed.has(op.id) || this.r.isScrubbed?.(kept)) {
             scrubbedHere.add(op.id);
           }
           ops.push(kept);
         }
-        const size = new TextEncoder().encode(JSON.stringify({ ops, atts: b.atts })).length;
+        // The batch's own plaintext (less its signatures) bounds its ops; add the attestations it
+        // brings, once, and anything a scrub added: no second serialisation of every op just to
+        // size it (R2-P8; review #159).
+        const size = b.opsBytes + JSON.stringify(b.atts).length + grown;
         const buf = buffers.get(b.device) ?? empty();
         if (
           buf.ops.length > 0 &&
@@ -2743,8 +2789,16 @@ export class CloudSyncTransport implements SyncTransport {
     };
     const poll = async () => {
       let attempt = 0;
+      let askedAt: number | null = null;
       while (!stopped && !this.closed) {
+        // Unattended for a while: ask less often (a minute's sleep, then look again).
+        const quiet = (this.opts.quietMs?.() ?? 0) >= POLL_QUIET_AFTER_MS;
+        if (quiet && askedAt !== null && this.now() - askedAt < POLL_QUIET_MS) {
+          await this.sleep(POLL_IDLE_MS);
+          continue;
+        }
         try {
+          askedAt = this.now();
           const res = (await (
             await this.once('GET', `${SYNC_PATHS.wait}?after=${floor() ?? '0'}`)
           ).json()) as { head: string };

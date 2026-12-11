@@ -24,7 +24,6 @@ import {
   REMOVAL_QUEUE_MS,
   TEST_KEY_ID,
   verifyDeviceProof,
-  verifyLicence,
   mayRemoveDevice,
   verifyRemovalAsk,
   verifyRemovalNotice,
@@ -45,6 +44,7 @@ import {
   type SyncStorage,
 } from './core.js';
 import { signTicket, ticketSecret, verifyTicket } from './ticket.js';
+import { verifyLicenceOnce } from '../licence-check.js';
 
 /** Set by the Worker on the way in (a Durable Object is reachable only through the Worker). */
 export const TENANT_HEADER = 'x-dawa-sync-tenant';
@@ -898,7 +898,7 @@ export class TenantSync {
 
     if (byLicence) {
       // A till whose copy is older: its own copy authenticates it.
-      const held = verifyLicence(req.current as string, settings.licenceKeys, {
+      const held = verifyLicenceOnce(req.current as string, settings.licenceKeys, {
         allowTestLicence: settings.allowTestLicence,
       });
       if (!held.ok || held.licence.licenceId !== core.tenant) return notFound();
@@ -913,7 +913,7 @@ export class TenantSync {
       if ((await usage.incr(`nonce:${core.tenant}:${proof.nonce}`, 600)) > 1) return notFound();
       const json = await core.newestLicence();
       if (!json) return notFound();
-      const v = verifyLicence(json, settings.licenceKeys, {
+      const v = verifyLicenceOnce(json, settings.licenceKeys, {
         allowTestLicence: settings.allowTestLicence,
       });
       if (!v.ok || !v.licence.devices.some((d) => d.deviceId === deviceId)) return notFound();
@@ -951,7 +951,7 @@ export class TenantSync {
     const { row } = claim;
     const json = await core.newestLicence();
     if (!json) return notFound();
-    const v = verifyLicence(json, settings.licenceKeys, {
+    const v = verifyLicenceOnce(json, settings.licenceKeys, {
       allowTestLicence: settings.allowTestLicence,
     });
     // Not listed yet (the vendor has not added it), or listed with another key: 404, the claim
@@ -1013,7 +1013,7 @@ export class TenantSync {
     if (!body) return refuse(413, 'too_large', 'The request is too large');
     const json = new TextDecoder().decode(body);
     const settings = readSettings(this.env);
-    const v = verifyLicence(json, settings.licenceKeys, {
+    const v = verifyLicenceOnce(json, settings.licenceKeys, {
       allowTestLicence: settings.allowTestLicence,
     });
     if (!v.ok || v.licence.licenceId !== core.tenant) {

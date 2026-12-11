@@ -149,6 +149,8 @@ export {
   CompactionTooSlowError,
   RekeyRefusedError,
   POLL_IDLE_MS,
+  POLL_QUIET_AFTER_MS,
+  POLL_QUIET_MS,
   relayIdOf,
   SyncBatchError,
   LanDeviceRefusedError,
