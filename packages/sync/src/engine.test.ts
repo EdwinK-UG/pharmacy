@@ -474,7 +474,7 @@ describe('SyncEngine (ADR-025)', () => {
     await phone.engine.syncOnce();
     await pc.engine.syncOnce();
 
-    const seen: RemoteOpsSummary[] = [];
+    const seen: (RemoteOpsSummary | null)[] = [];
     const listening = new SyncEngine(pc.db, pc.bus, pc.id, relay.view(pc.id), {
       pageSize: 7,
       now: () => pc.clockMs,
@@ -819,6 +819,45 @@ describe('SyncEngine (ADR-025)', () => {
     const before = await snapshot(pc.db);
     await rebuildProjections(pc.db);
     expect(await snapshot(pc.db)).toEqual(before);
+  });
+
+  it('a page that made a replay rebuild everything is reported as "anything may have changed" (review of #185)', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 100);
+    await seedShop(pc);
+    await openShift(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await openShift(phone);
+    relay.offline = true;
+    await sell(phone, 'prod-a', 3, null);
+    pc.clockMs += 60_000;
+    await tryRun(pc, {
+      type: 'batch.received',
+      payload: {
+        batchId: 'b-late',
+        productId: 'prod-a',
+        batchNo: 'BN-LATE',
+        expiryDate: '2029-01-31',
+        costPerBaseUnit: 100,
+        receivedAt: new Date(pc.clockMs).toISOString(),
+        qtyBase: 10,
+        movementId: 'm-late',
+      },
+    });
+    relay.offline = false;
+    await phone.engine.syncOnce();
+    const seen: (RemoteOpsSummary | null)[] = [];
+    const now = new SyncEngine(pc.db, pc.bus, pc.id, relay.view(pc.id), {
+      pageSize: 7,
+      now: () => pc.clockMs,
+      replay: 'now',
+      onProjectionsCommitted: (change) => seen.push(change),
+    });
+    const rep = await now.syncOnce();
+    expect(rep.replays).toBeGreaterThan(0);
+    expect(seen).toContain(null);
   });
 
   it('an op dated more than a day ahead stops the pull with a clock block naming the device', async () => {
