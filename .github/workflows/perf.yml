@@ -94,7 +94,8 @@ jobs:
 
   # The core timing gates, each alone on its own runner (scripts/run-core-perf.mjs): every core test
   # titled "perf: ..." (patients search today), and the move-in benchmark (R5-S9: 700 products + 700
-  # lots, then 6,500 + 700), whose budgets are about 3x its CI time and only ever tightened.
+  # lots, then 6,500 + 700), whose budgets are about 3x a local 4-CPU run (not yet measured on a
+  # runner) and only ever tightened.
   core:
     name: Core timing gates (patients search, move-in import)
     runs-on: ubuntu-24.04
@@ -112,7 +113,7 @@ jobs:
         run: pnpm -r --filter "@dawa/core..." run build
       - name: Core perf gates (every "perf:" test)
         run: node scripts/run-core-perf.mjs
-      - name: Move-in benchmark (budgets about 3x CI time)
+      - name: Move-in benchmark (budgets about 3x a local 4-CPU run)
         run: node scripts/run-core-perf.mjs --move-in
 
   reports:

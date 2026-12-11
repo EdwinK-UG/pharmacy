@@ -98,6 +98,8 @@ test('WebSocket and protocol-relative addresses are checked against the allowlis
     ['<script src="//cdn.some-cdn.io/lib.js"></script>', 'cdn.some-cdn.io'],
     ['@import url(//fonts.gstatic.com/s/inter.woff2);', 'fonts.gstatic.com'],
     ['<img src=//tracker.example.org/p.gif>', 'tracker.example.org'],
+    ['<img srcset="a.png 1x, //cdn.other-cdn.net/b.png 2x">', 'cdn.other-cdn.net'],
+    ['.x { background: url( //img.other-cdn.net/f.png) }', 'img.other-cdn.net'],
   ]) {
     const v = findViolations(text);
     assert.equal(v.length, 1, text);
@@ -114,6 +116,8 @@ test('WebSocket and protocol-relative addresses are checked against the allowlis
     ),
     [],
   );
+  // A scheme only counts where a word starts: `news://` is not a WebSocket address.
+  assert.deepEqual(findViolations('const feed = "news://group.example.org/x"'), []);
   // A model fetched over a protocol-relative address is still a download.
   assert.match(findViolations('fetch("//localhost/ocr.onnx")')[0].reason, /served from the app/);
 });

@@ -264,8 +264,8 @@ ran the installer, and keeps its records in that user's own folder. If someone s
 with another account on the same PC, DawaTill there starts empty, and activating it takes another
 licence seat (§12). Use one Windows account for the shop, every day.
 
-**Where the records are kept.** Everything (products, stock, sales, users, settings) is in one
-folder on this PC:
+**Where the records are kept.** The records (products, stock, sales, users) are in this folder on
+this PC:
 
 `%APPDATA%\ug.dawa.pharmacy.pos\`
 
@@ -273,15 +273,24 @@ folder on this PC:
 `dawa-ledger.sqlite3`; the files beside it with the same name and `-wal` or `-shm` at the end are
 part of it, and the `lan-hub` files belong to the local network (§16).
 
-- **Never delete, move or rename this folder or its files.** That is the pharmacy's whole record.
+DawaTill also keeps this PC's keys (its licence, sync and backup keys) and some settings (printing,
+the screen, the local network switch) in a second folder:
+
+`%LOCALAPPDATA%\ug.dawa.pharmacy.pos\`
+
+Never delete that folder either: it is not a cache. Without it the PC must be activated again
+(which takes another licence seat) and loses its sync and backup keys.
+
+- **Never delete, move or rename these folders or their files.** They are the pharmacy's whole
+  record.
 - **Antivirus:** if the antivirus slows DawaTill down or blocks its files, ask your computer helper
-  to leave this folder out of scanning (an exclusion). Do not turn the antivirus off.
+  to leave both folders out of scanning (an exclusion). Do not turn the antivirus off.
 - **Backups are made with Back up now (§9), not by copying files.** Only if DawaTill will not open
-  at all and the vendor asks for it: close DawaTill, then copy the **whole folder** to a USB stick.
+  at all and the vendor asks for it: close DawaTill, then copy **both folders** to a USB stick.
 
 **Uninstalling.** You normally never need to: a new installer goes over the old one and keeps the
 records. If DawaTill is ever uninstalled, Windows shows a box **"Delete the application data"**.
-**Never tick it.** It deletes the folder above, with every record in it.
+**Never tick it.** It deletes both folders above, with every record and key in them.
 
 ---
 
@@ -1527,19 +1536,22 @@ from the owner device after the reset.
 3. **Check "Export date and time"** (the stock is counted "as of" this time). The screen fills it
    from the file. A phpMyAdmin export often carries the clock of a server set to another time
    zone, so the time shown can be a few hours off (often **2 hours earlier** than the real time).
-   Make it the real time you exported, in Kampala time.
+   Make it the real time you exported, in Kampala time (check that the PC's clock is on Kampala
+   time). On the same screen, note the number of **positive stock rows** for step 5.
 4. Sort out **Needs attention** (missing prices, missing medicine expiries, unlinked stock,
    unchosen categories, and rows whose quantity could not be read: type the quantity from the
    shelf, or leave the row out).
 5. **Before you press Import, check the numbers** on the summary:
    - **Value at cost** (the **Stock** line) should be close to the old system's stock valuation
      report from step 1. A big difference: stop and call the vendor before importing.
-   - The stock rows in the old export should add up to: **batches** to bring + **negative stock
-     rows** left out + rows with **zero stock** + rows **left out because the quantity could not
-     be read**. The zero-stock rows are not on this screen: count them in the export (in Excel,
-     filter the quantity column for 0), or ask your computer helper.
-6. Enter your owner PIN and import. Save the **report** it offers (it lists what came in, what was
-   left out and the zero-stock rows).
+   - The **positive stock rows** you noted in step 3 should match the rows in the old export with
+     stock above 0 (in Excel: filter the quantity column for more than 0; for a database file, ask
+     your computer helper). Rows whose quantity could not be read are counted there too, and wait
+     for you in Needs attention. The summary's **batches** can be fewer than the rows: rows of the
+     same batch are joined into one, and products that are unticked or already have stock in
+     DawaTill are not brought.
+6. Enter your owner PIN and import. Save the **report** it offers (it lists what came in and what
+   was left out, and says how many rows had zero stock).
 7. Next morning, before opening: spot-check 20 fast movers on the shelf and fix any differences
    with a stock adjustment.
 8. Keep the old system's export file somewhere safe and private (it contains customer and staff

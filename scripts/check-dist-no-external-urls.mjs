@@ -77,13 +77,15 @@ const RUNTIME_HOSTS = new Map([
 export const ALLOWED_HOSTS = new Map([...NAMESPACE_AND_DOC_HOSTS, ...RUNTIME_HOSTS]);
 
 const TEXT_EXTS = new Set(['.js', '.mjs', '.html', '.css', '.json', '.webmanifest']);
-// http, https and the WebSocket schemes (a socket reaches a host just as a fetch does).
-const URL_RE = /(?:https?|wss?):\/\/([^\s"'`)/\\<>:?#]+)(?::\d+)?([^\s"'`)]*)/gi;
-// A protocol-relative address (`src="//cdn.example.net/x.js"`, `url(//host/font)`): it takes the
-// page's scheme, so it reaches the host too. Only right after a quote, `(` or `=`, and only a
-// dotted host name or localhost, so `// a comment` and `"//"` are not taken for one.
+// http, https and the WebSocket schemes (a socket reaches a host just as a fetch does). The scheme
+// starts a word, so `news://` is not read as `ws://`.
+const URL_RE = /\b(?:https?|wss?):\/\/([^\s"'`)/\\<>:?#]+)(?::\d+)?([^\s"'`)]*)/gi;
+// A protocol-relative address (`src="//cdn.example.net/x.js"`, `url(//host/font)`, a `srcset`
+// entry after a comma): it takes the page's scheme, so it reaches the host too. Only right after a
+// quote, `(`, `=`, a comma or a space, and only a dotted host name or localhost, so `// a comment`
+// and `"//"` are not taken for one.
 const PROTOCOL_RELATIVE_RE =
-  /(?<=["'`(=])\/\/((?:[a-z0-9-]+\.)+[a-z]{2,}|localhost)(?::\d+)?((?:[/?#][^\s"'`)]*)?)/gi;
+  /(?<=["'`(=,\s])\/\/((?:[a-z0-9-]+\.)+[a-z]{2,}|localhost)(?::\d+)?((?:[/?#][^\s"'`)]*)?)/gi;
 const DOWNLOADABLE_RE = /\.(?:tar|onnx|wasm)(?:\?|$)/i;
 
 /** The hosts/URLs in one text asset that are not allowed. */
