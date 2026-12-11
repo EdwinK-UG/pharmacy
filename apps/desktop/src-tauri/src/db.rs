@@ -26,10 +26,12 @@ pub const ALREADY_OPEN: &str =
 /// short one wait, not fail.
 pub const BUSY_TIMEOUT_MS: u32 = 15_000;
 
-/// The exclusive OS lock on `dawa.lock`, taken before the ledger is first opened and held for the
+/// The exclusive OS lock on `dawa.lock`, taken before the ledger is first opened or the device's
+/// files are wiped ("Set up as a new device" runs before the ledger is opened), and held for the
 /// life of this process (closing or wiping the ledger keeps it: this process still owns the
 /// device's files). The single-instance plugin stops a second launch first (lib.rs); this is the
-/// guard behind it, so two processes can never run on the same ledger, hub store and sync loop.
+/// guard behind it, so two processes can never run on, or wipe, the same ledger, hub store and
+/// sync loop.
 pub struct LedgerLock(pub Mutex<Option<File>>);
 
 /// Takes the exclusive lock on `dir/dawa.lock`, or says plainly that another DawaTill holds it.
@@ -368,15 +370,17 @@ mod tests {
         assert_eq!(timeout, i64::from(BUSY_TIMEOUT_MS));
         a.execute_batch("CREATE TABLE t (x INTEGER); BEGIN IMMEDIATE; INSERT INTO t VALUES (1);")
             .expect("a writes");
+        // Timed from before the thread starts: `b` cannot finish before `a` commits, at least
+        // 300 ms later, however slowly the thread starts (PR #169 review), so the check is exact.
+        let started = std::time::Instant::now();
         let waiter = std::thread::spawn(move || {
-            let started = std::time::Instant::now();
             b.execute_batch("BEGIN IMMEDIATE; INSERT INTO t VALUES (2); COMMIT;")
                 .map(|()| started.elapsed())
         });
         std::thread::sleep(std::time::Duration::from_millis(300));
         a.execute_batch("COMMIT").expect("a commits");
         let waited = waiter.join().expect("join").expect("b waited, then wrote");
-        assert!(waited >= std::time::Duration::from_millis(250));
+        assert!(waited >= std::time::Duration::from_millis(300));
         drop(a);
         let _ = std::fs::remove_dir_all(&dir);
     }
