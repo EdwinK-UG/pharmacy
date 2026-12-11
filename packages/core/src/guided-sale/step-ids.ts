@@ -6,10 +6,10 @@ export const GUIDED_STEP_IDS = [
   'greet',
   'ask',
   'recommend',
-  'counsel',
-  'close',
   'add_on',
+  'counsel',
   'follow_up',
+  'close',
 ] as const;
 
 export type GuidedStepId = (typeof GUIDED_STEP_IDS)[number];

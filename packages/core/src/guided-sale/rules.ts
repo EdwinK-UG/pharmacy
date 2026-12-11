@@ -330,6 +330,19 @@ export function parseRuleLibrary(json: string): RuleLibraryState {
   }
 }
 
+/**
+ * Is the saved library unreadable (damaged, or written by a newer version)? The owner screen then
+ * refuses to save over it, so the pharmacy's own rules are not lost.
+ */
+export function ruleLibraryUnreadable(json: string): boolean {
+  if (!json.trim()) return false;
+  try {
+    return !RuleLibraryStateSchema.safeParse(JSON.parse(json) as unknown).success;
+  } catch {
+    return true;
+  }
+}
+
 /** The JSON text to save; throws a readable error when the library is invalid. */
 export function serializeRuleLibrary(lib: RuleLibraryState): string {
   return JSON.stringify(RuleLibraryStateSchema.parse(lib));

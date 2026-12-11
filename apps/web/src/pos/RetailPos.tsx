@@ -96,6 +96,7 @@ import { getPosCatalogue } from './catalogue-app.js';
 import { decodeBarcodeFromBlob } from './zxing-scanner.js';
 import { guideModeFor } from '../guided-sale/flag.js';
 import {
+  claimGuidedDraft,
   parkGuidedDraft,
   resumeGuidedDraft,
   takeGuidedDraft,
@@ -382,6 +383,11 @@ export function RetailPos({
     () => guideModeFor(guidedSale, signedInUser?.id),
     [guidedSale, signedInUser?.id],
   );
+  // A different person at the till clears the guide notes, even when they have no guide
+  // themselves (in-memory only: nothing runs on the sale path).
+  useEffect(() => {
+    if (signedInUser?.id) claimGuidedDraft(signedInUser.id);
+  }, [signedInUser?.id]);
   const cartApproverRef = useRef<string | null>(null);
   /**
    * Asks for approval, then runs the approved action. Whatever the action throws (the core refuses

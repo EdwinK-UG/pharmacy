@@ -16,6 +16,12 @@ export class GuidedSaleRecordError extends Error {
  * yet. Ops arriving by sync are
  * not re-checked here (as for every guard), only validated by their schema.
  */
+function sinceHlc(createdAt: string): string {
+  const ms = Date.parse(createdAt);
+  if (!Number.isFinite(ms)) return '';
+  return String(Math.max(0, ms - 86_400_000)).padStart(13, '0');
+}
+
 export async function guardGuidedSaleRecorded(
   trx: Transaction<LedgerDatabase>,
   payload: GuidedSaleRecordedPayload,
@@ -27,7 +33,7 @@ export async function guardGuidedSaleRecorded(
   }
   const sale = await trx
     .selectFrom('sales')
-    .select(['cashier_id', 'status'])
+    .select(['cashier_id', 'status', 'created_at'])
     .where('id', '=', payload.saleId)
     .executeTakeFirst();
   if (!sale) throw new GuidedSaleRecordError('That sale was not found.');
@@ -41,6 +47,9 @@ export async function guardGuidedSaleRecorded(
     .selectFrom('ops')
     .select('hlc')
     .where('type', '=', 'guided_sale.recorded')
+    // Only records written since the sale (a day earlier, for clocks that are off) are scanned,
+    // through the (type, hlc) index, not every guided record ever written.
+    .where('hlc', '>=', sinceHlc(sale.created_at))
     .where(sql<boolean>`json_extract(payload, '$.saleId') = ${payload.saleId}`)
     .limit(1)
     .executeTakeFirst();

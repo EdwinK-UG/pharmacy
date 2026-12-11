@@ -19,6 +19,7 @@ import {
 } from './draft-store.js';
 import { guidedSaleExperimentOn, guideModeFor, kampalaToday } from './flag.js';
 import GuidedSalePanel from './GuidedSalePanel.js';
+import { picksToText, switchOnNeedsDefault, textToPicks } from './settings-text.js';
 
 const gs = (over: Partial<GuidedSaleSettings> = {}): GuidedSaleSettings => ({
   ...DEFAULT_APP_SETTINGS.guidedSale,
@@ -242,5 +243,32 @@ describe('guided sale: the notes follow the cart', () => {
     const before = getGuidedState().generation;
     takeGuidedDraft();
     expect(getGuidedState().generation).toBe(before + 1);
+  });
+});
+
+describe('guided sale: owner screen helpers', () => {
+  it('switching on with nobody given a guide starts everyone on the full guide', () => {
+    expect(switchOnNeedsDefault('off', ['u1', 'u2'], {})).toBe(true);
+    expect(switchOnNeedsDefault('off', ['u1'], { u1: { mode: 'off', since: null } })).toBe(true);
+    expect(switchOnNeedsDefault('off', ['u1'], { u1: { mode: 'always', since: null } })).toBe(
+      false,
+    );
+    expect(switchOnNeedsDefault('light', ['u1'], {})).toBe(false);
+  });
+
+  it('writes and reads suggestion lines with a note and dosage forms', () => {
+    const picks = textToPicks(
+      'Paracetamol\nCiprofloxacin | for the eye only | eye\nZinc oxide |  | topical, rectal_vaginal',
+    );
+    expect(picks).toEqual([
+      { generic: 'Paracetamol', note: null },
+      { generic: 'Ciprofloxacin', note: 'for the eye only', forms: ['eye'] },
+      { generic: 'Zinc oxide', note: null, forms: ['topical', 'rectal_vaginal'] },
+    ]);
+    expect(textToPicks(picksToText(picks))).toEqual(picks);
+    expect(picksToText([{ generic: 'Paracetamol', note: null, forms: ['oral'] }])).toBe(
+      'Paracetamol',
+    );
+    expect(() => textToPicks('Ciprofloxacin | | eyes')).toThrow(/not a form/);
   });
 });

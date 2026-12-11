@@ -68,7 +68,8 @@ At the counter (Sell screen), when the owner has switched it on for that person:
    medicines — **registered with NDA** (the product has an NDA number from the register), in the
    **dosage forms** the rule names (oral by default, so ciprofloxacin eye drops are never offered
    for typhoid). Each suggestion shows the rule's note, "Rx only" where it applies, and the rule's
-   source, marked TEST ONLY while it is an unreviewed sample. A suggestion counts as added only once
+   source, marked TEST ONLY while it is an unreviewed sample. Own rules name forms on each line
+   (`generic | note | eye, ear`), and the owner's NDA check counts products the same way. A suggestion counts as added only once
    the item is really in the cart.
 5. **Prescription-only gate**: adding a Class A, Class B or Controlled item from a suggestion needs a
    pharmacist (the `duty.sign_in` permission) — the existing approval prompt; a pharmacist signed in
@@ -86,7 +87,8 @@ For the owner (new "Guided sale" screen, owner only):
    pharmacist; write the pharmacy's own rules; copy a sample rule to edit it.
 10. **NDA check** per rule: which registered products match each recommended generic, which are in
     stock, and stocked products that have no NDA number.
-11. **Coaching report** (owner only: `settings.manage` and `reports.view`) for a date range: per dispenser — guided sales, steps most often skipped,
+11. **Coaching report** (owner only: the screen needs `settings.manage` and `reports.view`; the core
+    report itself checks `reports.view`, like the other reports) for a date range: per dispenser — guided sales, steps most often skipped,
     suggestions added vs dismissed, referrals; OTC vs prescription-only mix; categories sold less
     than the team; same-generic products in stock that are rarely sold (with margin for people who
     may see costs).
@@ -174,7 +176,9 @@ follow-up advice and "asked them to come back".
   the condition search, danger signs, suggestions and summary, with no steps; `off` renders nothing.
 - **Taper**: full guide for the first N days (default 100) from the date the owner set the person
   to Taper, then light. It never turns itself off. People on the default follow it too: when the
-  owner saves Taper as the default, the date is stamped under the key `*` in `userModes`.
+  owner saves Taper as the default, the date is stamped under the key `*` in `userModes`. That date
+  is the pharmacy's, so someone added long after it starts on the light guide: give a new person
+  Taper of their own to give them the full N days.
 - **Rx gate** uses the shop's existing classes (`ClassA`, `ClassB`, `Controlled` = prescription-only,
   as `isPomRegClass` with scope A+B). The pharmacist-on-duty rule and the sale itself are untouched.
 - The panel resets after each sale, when the cart is emptied without a sale, on New customer, and

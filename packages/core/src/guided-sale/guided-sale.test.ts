@@ -666,14 +666,19 @@ async function sell(h: TestHarness, cashier: string, productId: string, iso: str
   return id;
 }
 
-function record(saleId: string, iso: string, d: Partial<GuidedSaleDraft> = {}) {
+function record(
+  saleId: string,
+  iso: string,
+  d: Partial<GuidedSaleDraft> = {},
+  mode: 'full' | 'light' = 'full',
+) {
   return {
     type: 'guided_sale.recorded' as const,
     payload: buildGuidedSaleRecord({
       draft: { ...emptyGuidedSaleDraft(), ...d },
       saleId,
       at: iso,
-      mode: 'full',
+      mode,
     }),
   };
 }
@@ -793,6 +798,38 @@ describe('guided sale: coaching report', () => {
         }),
       ]);
       expect(r.unreadableRecords).toBe(0);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('counts skipped steps over full-guide sales only (the light guide has no steps)', async () => {
+    const h = await setupHarness();
+    try {
+      await seedShop(h);
+      await setting(h, 'guidedSale.enabled', true);
+      const s1 = await sell(h, 'usr-a', 'p12', '2026-11-20T09:00:00Z');
+      const s2 = await sell(h, 'usr-a', 'p12', '2026-11-20T10:00:00Z');
+      await h.bus.dispatch(
+        record(s1, '2026-11-20T09:00:01Z', {}, 'light'),
+        h.ctx({ actorUserId: 'usr-a', nowMs: at('2026-11-20T09:00:01Z') }),
+      );
+      let r = await guidedSaleCoachingReport(h.db, { fromDay: '2026-11-20', toDay: '2026-11-20' });
+      let a = r.people.find((p) => p.userId === 'usr-a');
+      expect(a?.guidedSales).toBe(1);
+      expect(a?.fullGuideSales).toBe(0);
+      expect(a?.skippedBps.greet).toBeNull();
+      expect(a?.oftenSkipped).toEqual([]);
+
+      await h.bus.dispatch(
+        record(s2, '2026-11-20T10:00:01Z', { ticked: new Set(['greet']) }),
+        h.ctx({ actorUserId: 'usr-a', nowMs: at('2026-11-20T10:00:01Z') }),
+      );
+      r = await guidedSaleCoachingReport(h.db, { fromDay: '2026-11-20', toDay: '2026-11-20' });
+      a = r.people.find((p) => p.userId === 'usr-a');
+      expect(a?.fullGuideSales).toBe(1);
+      expect(a?.skippedBps.greet).toBe(0);
+      expect(a?.skippedBps.counsel).toBe(10_000);
     } finally {
       h.close();
     }

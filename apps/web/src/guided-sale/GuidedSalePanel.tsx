@@ -280,6 +280,10 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
     [onAddProduct, requestApproval],
   );
 
+  // Runs before the cart check below: another customer's pending adds never count for this one.
+  useEffect(() => {
+    pendingAdds.current.clear();
+  }, [generation]);
   useEffect(() => {
     const pending = pendingAdds.current;
     if (pending.size === 0) return;
@@ -292,9 +296,6 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
       landed.reduce((acc, p) => setOutcome(acc, p.suggestion, 'added', p.approver), d),
     );
   }, [cart]);
-  useEffect(() => {
-    pendingAdds.current.clear();
-  }, [generation]);
 
   const summary = useMemo(
     () =>
@@ -437,7 +438,9 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
           <p className="text-fg-3">{empty}</p>
         ) : (
           <ul className="divide-y divide-[var(--hairline)]">
-            {list.map((s) => {
+            {list.map((s, i) => {
+              // A rule's note is about the generic: show it on the first product of that generic.
+              const firstOfGeneric = list.findIndex((x) => x.generic === s.generic) === i;
               const answer = draft.suggestions.find(
                 (x) => x.ruleId === s.ruleId && x.productId === s.productId,
               )?.outcome;
@@ -461,7 +464,9 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
                         Rx only: a pharmacist approves
                       </span>
                     )}
-                    {s.note && <span className="block text-xs text-fg-2">{s.note}</span>}
+                    {s.note && firstOfGeneric && (
+                      <span className="block text-xs text-fg-2">{s.note}</span>
+                    )}
                   </span>
                   {added ? (
                     <span className="flex items-center gap-1 text-xs text-st-ok-ink">
@@ -711,7 +716,7 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
               {summaryButton}
             </>
           )}
-          {sourceNote}
+          {!(combined && !referred && ndaIds !== null && suggestions.length > 0) && sourceNote}
         </div>
       )}
 

@@ -39,6 +39,8 @@ export interface CoachingPerson {
   /** Completed retail sales in the range. */
   salesCount: number;
   guidedSales: number;
+  /** Guided sales with the full guide: skipped steps are counted over these only. */
+  fullGuideSales: number;
   /** Guided sales / sales, basis points. */
   guidedShareBps: number | null;
   /** Per step: share of guided sales where it was skipped, basis points. */
@@ -239,6 +241,7 @@ export async function guidedSaleCoachingReport(
       name: nameOf.get(userId) ?? userId,
       salesCount: Number(sales?.sales_count ?? 0),
       guidedSales: mine.length,
+      fullGuideSales: fullRecords.length,
       guidedShareBps: ratioBps(mine.length, Number(sales?.sales_count ?? 0)),
       skippedBps,
       oftenSkipped,

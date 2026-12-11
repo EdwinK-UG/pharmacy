@@ -20,11 +20,13 @@ import {
   GUIDED_STEP_LABELS,
   GUIDED_STEPS,
   GuidedRuleSchema,
+  guideFormGroup,
   guidedSaleCoachingReport,
   libraryRules,
   newCustomRuleId,
   parseGuidedSaleUserModes,
   parseRuleLibrary,
+  ruleLibraryUnreadable,
   serializeGuidedSaleUserModes,
   serializeRuleLibrary,
   taperDaysLeft,
@@ -50,6 +52,7 @@ import {
   Table,
 } from '../ui/components.js';
 import { kampalaToday } from './flag.js';
+import { picksToText, switchOnNeedsDefault, textToPicks } from './settings-text.js';
 
 type Tab = 'settings' | 'rules' | 'coaching';
 
@@ -226,7 +229,7 @@ function SettingsTab({ save }: { save: Save }) {
             setEnabled(on);
             // Switching on with nobody given a guide would show it to no one: start from the full
             // guide for everyone, which the owner can change before saving.
-            if (on && defaultMode === 'off' && !people.some((id) => modes[id]?.mode !== 'off')) {
+            if (on && switchOnNeedsDefault(defaultMode, people, modes)) {
               setDefaultMode('always');
               setEnabledNote(true);
             }
@@ -354,6 +357,7 @@ async function checkRuleAgainstRegister(rule: GuidedRule): Promise<NdaCheck[]> {
     .select((eb) => [
       'products.id as id',
       'generics.inn_name as generic',
+      'products.dosage_form as dosageForm',
       eb
         .selectFrom('stock_levels as sl')
         .innerJoin('batches as b', 'b.id', 'sl.batch_id')
@@ -373,6 +377,7 @@ async function checkRuleAgainstRegister(rule: GuidedRule): Promise<NdaCheck[]> {
   }));
   const productKeys = products.map((p) => ({
     key: genericMatchKey(p.generic ?? ''),
+    form: guideFormGroup(p.dosageForm ?? ''),
     qty: Number(p.qty ?? 0),
   }));
   return [...rule.recommend, ...rule.addOns].map((pick) => {
@@ -382,7 +387,10 @@ async function checkRuleAgainstRegister(rule: GuidedRule): Promise<NdaCheck[]> {
       generic: pick.generic,
       inRegister: hits.length,
       current: hits.filter((e) => e.current).length,
-      inStock: productKeys.filter((p) => p.qty > 0 && genericMatches(k, p.key)).length,
+      // Counted as the counter offers them: only in the forms the pick names (oral by default).
+      inStock: productKeys.filter(
+        (p) => p.qty > 0 && (pick.forms ?? ['oral']).includes(p.form) && genericMatches(k, p.key),
+      ).length,
     };
   });
 }
@@ -404,7 +412,10 @@ function RulesTab({ save }: { save: Save }) {
   const [checks, setChecks] = useState<Record<string, NdaCheck[] | 'loading' | string>>({});
   const [editing, setEditing] = useState<GuidedRule | null>(null);
 
+  const unreadable = ruleLibraryUnreadable(guidedSale?.ruleLibraryJson ?? '');
   const store = (label: string, next: RuleLibraryState) => {
+    // Saving over a library this version cannot read would lose the pharmacy's own rules.
+    if (unreadable) return;
     let json: string;
     try {
       json = serializeRuleLibrary(next);
@@ -450,6 +461,13 @@ function RulesTab({ save }: { save: Save }) {
 
   return (
     <div className="space-y-3" data-testid="guided-rules">
+      {unreadable && (
+        <Banner tone="expired" data-testid="guided-rules-unreadable">
+          The saved rules could not be read: they may be damaged, or saved by a newer version of the
+          app. Every sample rule is off at the counter, and changes here are not saved. Update this
+          device first.
+        </Banner>
+      )}
       <Banner tone="low">
         The sample rules are placeholders for testing, written from the Uganda Clinical Guidelines
         2023 section headings. They give no doses. Check each one against the guideline before using
@@ -588,17 +606,6 @@ function RulesTab({ save }: { save: Save }) {
   );
 }
 
-function picksToText(picks: GuidedRule['recommend']): string {
-  return picks.map((p) => (p.note ? `${p.generic} | ${p.note}` : p.generic)).join('\n');
-}
-
-function textToPicks(text: string): GuidedRule['recommend'] {
-  return lines(text).map((l) => {
-    const [generic = '', ...note] = l.split('|');
-    return { generic: generic.trim(), note: note.join('|').trim() || null };
-  });
-}
-
 function RuleEditor({
   initial,
   onCancel,
@@ -621,6 +628,15 @@ function RuleEditor({
   const area = 'w-full rounded border border-slate-300 px-2 py-1 font-mono text-xs';
 
   const submit = () => {
+    let recommendPicks: GuidedRule['recommend'];
+    let addOnPicks: GuidedRule['addOns'];
+    try {
+      recommendPicks = textToPicks(recommend);
+      addOnPicks = textToPicks(addOns);
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : String(err));
+      return;
+    }
     const parsed = GuidedRuleSchema.safeParse({
       id: initial.id.startsWith(CUSTOM_RULE_PREFIX) ? initial.id : `${CUSTOM_RULE_PREFIX}rule`,
       name: name.trim(),
@@ -630,8 +646,8 @@ function RuleEditor({
         .filter(Boolean),
       askPrompts: lines(ask),
       dangerSigns: lines(danger),
-      recommend: textToPicks(recommend),
-      addOns: textToPicks(addOns),
+      recommend: recommendPicks,
+      addOns: addOnPicks,
       counsel: lines(counsel),
       followUp: followUp.trim() || null,
       source: section.trim()
@@ -690,7 +706,7 @@ function RuleEditor({
           />
         </label>
         <label className="block">
-          Generics to suggest (one per line, as in the NDA register; add a note after |)
+          Generics to suggest (one per line, as in the NDA register; then | a note | forms, e.g. eye, ear. Forms default to oral)
           <textarea
             className={area}
             rows={2}
@@ -699,7 +715,7 @@ function RuleEditor({
           />
         </label>
         <label className="block">
-          Add-on generics (one per line)
+          Add-on generics (one per line, written the same way)
           <textarea
             className={area}
             rows={2}
@@ -812,7 +828,7 @@ function CoachingTab() {
                   </td>
                   <td>
                     {p.oftenSkipped.map((s) => GUIDED_STEP_LABELS[s]).join(', ') ||
-                      (p.guidedSales > 0 ? 'None' : '–')}
+                      (p.fullGuideSales > 0 ? 'None' : '–')}
                   </td>
                   <td className="ds-right ds-num">
                     {p.suggestionsAdded} / {p.suggestionsDismissed}
