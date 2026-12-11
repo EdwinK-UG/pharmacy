@@ -125,9 +125,15 @@ export class RestDriveApi implements DriveApi {
         }
         throw new DriveApiError(res.status, 'Google Drive refused the request');
       }
-      if ((res.status === 429 || res.status >= 500) && attempt < 3) {
-        await this.sleep(400 * 2 ** attempt);
-        continue;
+      if (res.status === 429 || res.status >= 500) {
+        if (attempt < 3) {
+          await this.sleep(400 * 2 ** attempt);
+          continue;
+        }
+        throw new DriveApiError(
+          res.status,
+          `Google Drive is busy or not working right now (error ${String(res.status)})`,
+        );
       }
       if (!res.ok) throw new DriveApiError(res.status, `Google Drive error ${String(res.status)}`);
       return res;
@@ -340,6 +346,16 @@ export class GDriveTransport implements SyncTransport {
   private async folder(): Promise<string> {
     this.folderId ??= await this.api.ensureFolder(this.options.folderName ?? DRIVE_FOLDER_NAME);
     return this.folderId;
+  }
+
+  /**
+   * A cheap check, made before any heavy work, that Google can be reached and the sign-in still
+   * works: it gets an access token and looks the backup folder up. It fails exactly as an upload
+   * would (`DriveNetworkError` offline, `DriveAuthError` when the owner must connect again), so a
+   * pass that cannot upload stops before it reads the database or seals anything.
+   */
+  async probe(): Promise<void> {
+    this.folderId = await this.api.ensureFolder(this.options.folderName ?? DRIVE_FOLDER_NAME);
   }
 
   /** Uploads already-sealed bytes under `name`. */

@@ -335,12 +335,14 @@ export {
   takeCheckpoint,
   rebuildProjections,
   listSyncConflicts,
+  saleReversalConflictDetails,
   replayProjections,
   rowToOp,
   verifyLedgerIntegrity,
   unfinishedRestoreIds,
   verifyOpChain,
   type LedgerIntegrityReport,
+  type SaleReversalConflictDetails,
 } from './projections.js';
 export { generateUlid, isValidUlid, ulidTimestamp } from './ulid.js';
 export {

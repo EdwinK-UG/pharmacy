@@ -345,6 +345,72 @@ async function recordSaleReversalCash(
     .execute();
 }
 
+const SALE_REVERSAL_TYPES = ['sale.voided', 'sale.refunded'] as const;
+
+interface StoredReversal {
+  id: string;
+  hlc: string;
+  type: string;
+  payload: string;
+}
+
+/** Every void and refund of `saleId` in the ledger, in (hlc, id) order. */
+async function saleReversalOps(trx: DbOrTrx, saleId: string): Promise<StoredReversal[]> {
+  const rows = await trx
+    .selectFrom('ops')
+    .select(['id', 'hlc', 'type', 'payload'])
+    .where('type', 'in', SALE_REVERSAL_TYPES)
+    .where(sql<boolean>`json_extract(payload, '$.originalSaleId') = ${saleId}`)
+    .execute();
+  return rows.sort(compareOpOrder);
+}
+
+function reversalId(row: StoredReversal): string | undefined {
+  const p = JSON.parse(row.payload) as { voidId?: unknown; refundId?: unknown };
+  const id = row.type === 'sale.voided' ? p.voidId : p.refundId;
+  return typeof id === 'string' ? id : undefined;
+}
+
+/**
+ * A sale is reversed (voided or refunded) once. Two tills can each reverse the same sale while
+ * offline; after sync the first reversal in (hlc, id) order is the one that counts on every device,
+ * and this later one changes neither stock nor the shift's cash (R1-M1). Its till still paid the
+ * customer, so the clash is recorded for the owner (`sync_conflicts`, kind `sale_reversal`): the
+ * contested "code" is the sale, the winner and loser are the reversal ids (`voidId` / `refundId`).
+ *
+ * Reversals of one sale never commute (footprint `reversal:S` is `rw`), so they are always applied
+ * in (hlc, id) order and the one that set the status is the first stored reversal that sorts before
+ * this op. Applying that first reversal again finds none before it and records nothing. One till's
+ * own ledger never gets here: the command bus refuses a second void or refund of a sale.
+ */
+async function recordSecondSaleReversal(
+  trx: DbOrTrx,
+  op: Op,
+  saleId: string,
+  loserReversalId: string,
+): Promise<void> {
+  const first = (await saleReversalOps(trx, saleId)).find(
+    (r) => r.id !== op.id && compareOpOrder(r, op) < 0,
+  );
+  const winnerId = first ? reversalId(first) : undefined;
+  if (!winnerId) return;
+  await trx
+    .insertInto('sync_conflicts')
+    .values({
+      op_id: op.id,
+      kind: 'sale_reversal',
+      code: saleId,
+      winner_id: winnerId,
+      winner_product_id: null,
+      loser_id: loserReversalId,
+      loser_product_id: null,
+      device_id: op.deviceId,
+      at_hlc: op.hlc,
+    })
+    .onConflict((oc) => oc.column('op_id').doNothing())
+    .execute();
+}
+
 /**
  * Voids one no-stock sale line (Q06). The line is found by `sale_lines.movement_id`, not by
  * quantity. Every `negative_reconcile` movement a delivery already booked against it is
@@ -1181,7 +1247,9 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .select(['id', 'status'])
         .where('id', '=', p.originalSaleId)
         .executeTakeFirst();
+      // Reversed once: a later void or refund of the same sale (another till, offline) is a clash.
       if (existingSale && existingSale.status !== 'completed') {
+        await recordSecondSaleReversal(trx, op, p.originalSaleId, p.refundId);
         return;
       }
 
@@ -1222,7 +1290,11 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .select(['id', 'status'])
         .where('id', '=', p.originalSaleId)
         .executeTakeFirst();
-      if (existingSale?.status === 'voided') {
+      // Same rule as a refund (R1-M1): only a completed sale is voided. A void that sorts after a
+      // refund of the same sale (two tills, offline) used to apply too: stock came back twice and
+      // both drawers paid out.
+      if (existingSale && existingSale.status !== 'completed') {
+        await recordSecondSaleReversal(trx, op, p.originalSaleId, p.voidId);
         return;
       }
 
@@ -3041,8 +3113,10 @@ export const PROJECTION_TABLES = [
 /**
  * The version of the projection rules. Bump it whenever how an op is applied changes: a checkpoint
  * stamped with another version is never used (other rules built it).
+ *  - 2: a void applies only to a completed sale, and a second reversal is a `sale_reversal` clash
+ *    (R1-M1). Only ledgers where two tills reversed one sale project differently.
  */
-export const PROJECTION_VERSION = 1;
+export const PROJECTION_VERSION = 2;
 
 const CHECKPOINT_KEY = 'projection_checkpoint';
 
@@ -3580,8 +3654,10 @@ export function parsePendingScrub(value: string): { deviceId: string; hash: stri
 
 /**
  * Clashes sync resolved by rule that still matter (ADR-025): a barcode whose losing product has
- * not been given another code of its own, a shelf still carrying its id instead of a code. Newest
- * first. The owner fixes them on the Products / shelves screens; a fix makes the row drop out.
+ * not been given another code of its own, a shelf still carrying its id instead of a code, a sale
+ * voided or refunded on two tills (always listed: the owner settles that till's cash). Newest
+ * first. The owner fixes barcodes and shelves on the Products / shelves screens; a fix makes the
+ * row drop out.
  */
 export async function listSyncConflicts(db: DbOrTrx): Promise<LedgerDatabase['sync_conflicts'][]> {
   const rows = await db
@@ -3591,7 +3667,10 @@ export async function listSyncConflicts(db: DbOrTrx): Promise<LedgerDatabase['sy
     .execute();
   const open: LedgerDatabase['sync_conflicts'][] = [];
   for (const r of rows) {
-    if (r.kind === 'barcode_code') {
+    if (r.kind === 'sale_reversal') {
+      // Nothing in the ledger settles it: the owner checks the second till's cash.
+      open.push(r);
+    } else if (r.kind === 'barcode_code') {
       // Keyed by the losing PRODUCT, not the losing barcode id (which never got a row): it is
       // fixed once that product holds a barcode written after the clash (a new one, the losing
       // barcode re-pointed to another code, or the winner's moved to it), or is removed.
@@ -3625,4 +3704,39 @@ export async function listSyncConflicts(db: DbOrTrx): Promise<LedgerDatabase['sy
     }
   }
   return open;
+}
+
+export interface SaleReversalConflictDetails {
+  /** The receipt number, as the till printed it. */
+  saleNumber: string;
+  /** The reversal that counts everywhere. */
+  first: 'void' | 'refund';
+  /** The later one, which changed nothing in the books. */
+  second: 'void' | 'refund';
+  /**
+   * Cash the second till handed back that no shift counts (the sale's cash less change): what its
+   * drawer is short by, if the cashier really paid it out.
+   */
+  uncountedCashUgx: number;
+}
+
+/** What the owner needs to settle a `sale_reversal` clash (R1-M1). */
+export async function saleReversalConflictDetails(
+  db: DbOrTrx,
+  conflict: LedgerDatabase['sync_conflicts'],
+): Promise<SaleReversalConflictDetails> {
+  const sale = await db
+    .selectFrom('sales')
+    .select('number')
+    .where('id', '=', conflict.code)
+    .executeTakeFirst();
+  const reversals = await saleReversalOps(db, conflict.code);
+  const kindOf = (pick: (r: StoredReversal) => boolean): 'void' | 'refund' =>
+    reversals.find(pick)?.type === 'sale.voided' ? 'void' : 'refund';
+  return {
+    saleNumber: sale?.number ?? conflict.code,
+    first: kindOf((r) => reversalId(r) === conflict.winner_id),
+    second: kindOf((r) => r.id === conflict.op_id),
+    uncountedCashUgx: await saleNetCashUgx(db, conflict.code),
+  };
 }
