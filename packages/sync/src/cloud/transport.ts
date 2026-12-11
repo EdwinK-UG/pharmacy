@@ -457,8 +457,8 @@ interface OpenedPulled {
   atts: Attestation[];
   /** Ids of the ops its header lists as scrubbed. */
   scrubbed: Set<string>;
-  /** Its plaintext size: bounds its ops' JSON, so a compaction need not serialise them again. */
-  plainBytes: number;
+  /** Its plaintext size without its signatures: bounds its ops' JSON (no second serialisation). */
+  opsBytes: number;
 }
 
 interface OpenedPage {
@@ -1920,7 +1920,7 @@ export class CloudSyncTransport implements SyncTransport {
       ops: opened.ops,
       atts: opened.atts,
       scrubbed,
-      plainBytes: opened.plainBytes,
+      opsBytes: opened.opsBytes,
     };
   }
 
@@ -2363,9 +2363,10 @@ export class CloudSyncTransport implements SyncTransport {
           }
           ops.push(kept);
         }
-        // The batch's own plaintext bounds its ops, plus the attestations it brings and anything a
-        // scrub added: no second serialisation of every op just to size it (R2-P8).
-        const size = b.plainBytes + JSON.stringify(b.atts).length + grown;
+        // The batch's own plaintext (less its signatures) bounds its ops; add the attestations it
+        // brings, once, and anything a scrub added: no second serialisation of every op just to
+        // size it (R2-P8; review #159).
+        const size = b.opsBytes + JSON.stringify(b.atts).length + grown;
         const buf = buffers.get(b.device) ?? empty();
         if (
           buf.ops.length > 0 &&
