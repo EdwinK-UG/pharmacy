@@ -155,6 +155,48 @@ async function expectEqualsRebuild(d: SimDevice): Promise<void> {
   expect(firstDifference(before, await projectionSnapshot(d.db))).toBeNull();
 }
 
+/**
+ * `sale-1` (5 from `b1`, 50 received, UGX 2,500 cash) was reversed on two devices at once: it is
+ * reversed exactly once (stock back once, cash out once) and the second reversal is a conflict.
+ */
+async function expectReversedOnce(
+  d: SimDevice,
+  want: {
+    status: 'voided' | 'refunded';
+    stockBack: string;
+    cash: { id: string; kind: 'sale_void' | 'sale_refund'; shift_id: string };
+    loser: string;
+  },
+): Promise<void> {
+  const sale = await d.db
+    .selectFrom('sales')
+    .select('status')
+    .where('id', '=', 'sale-1')
+    .executeTakeFirst();
+  expect(sale?.status).toBe(want.status);
+  const lvl = await d.db
+    .selectFrom('stock_levels')
+    .select('qty_base')
+    .where('batch_id', '=', 'b1')
+    .executeTakeFirst();
+  expect(lvl?.qty_base).toBe(50);
+  const back = await d.db
+    .selectFrom('stock_movements')
+    .select('id')
+    .where('type', '=', 'refund')
+    .execute();
+  expect(back.map((m) => m.id)).toEqual([want.stockBack]);
+  const cash = await d.db
+    .selectFrom('shift_cash_events')
+    .select(['id', 'kind', 'shift_id', 'amount_ugx'])
+    .execute();
+  expect(cash).toEqual([{ ...want.cash, amount_ugx: 2_500 }]);
+  const clash = await listSyncConflicts(d.db);
+  expect(clash.map((c) => [c.kind, c.code, c.winner_id, c.loser_id])).toEqual([
+    ['sale_reversal', 'sale-1', want.cash.id, want.loser],
+  ]);
+}
+
 async function setup(n: number): Promise<SimDevice[]> {
   const ds: SimDevice[] = [];
   for (let i = 0; i < n; i += 1) ds.push(await newSimDevice(`dev${String(i)}`, T0 + i * 7));
@@ -258,13 +300,16 @@ for (const refundFirst of [false, true]) {
       ).toBeNull();
       await expectEqualsRebuild(phone);
       await expectEqualsRebuild(pc);
-      const sale = await phone.db
-        .selectFrom('sales')
-        .select('status')
-        .where('id', '=', 'sale-1')
-        .executeTakeFirst();
-      // Today's rule: a refund only applies to a completed sale, a void applies after a refund too.
-      expect(sale?.status).toBe('voided');
+      // Either reversal applies only to a completed sale: the earlier one (in (hlc, id) order) is the
+      // reversal everywhere, and the later one is recorded as a conflict for the owner (R1-M1).
+      await expectReversedOnce(phone, {
+        status: refundFirst ? 'refunded' : 'voided',
+        stockBack: refundFirst ? 'mv-ref' : 'mv-void',
+        cash: refundFirst
+          ? { id: 'ref-phone', kind: 'sale_refund', shift_id: 'shift-phone' }
+          : { id: 'void-pc', kind: 'sale_void', shift_id: pc.shiftId },
+        loser: refundFirst ? 'void-pc' : 'ref-phone',
+      });
     } finally {
       await Promise.all([pc, phone].map((d) => d.db.destroy()));
     }
@@ -447,13 +492,57 @@ it('the same sale refunded on two devices at once: the earlier refund wins every
       firstDifference(await projectionSnapshot(pc.db), await projectionSnapshot(phone.db)),
     ).toBeNull();
     await expectEqualsRebuild(pc);
-    // Only the phone's (earlier) refund put stock back.
-    const back = await pc.db
-      .selectFrom('stock_movements')
-      .select('id')
-      .where('ref_type', '=', 'sale_refund')
-      .execute();
-    expect(back.map((m) => m.id)).toEqual(['mv-ref-phone']);
+    // Only the phone's (earlier) refund put stock back and paid cash out in the books.
+    await expectReversedOnce(pc, {
+      status: 'refunded',
+      stockBack: 'mv-ref-phone',
+      cash: { id: 'ref-phone', kind: 'sale_refund', shift_id: 'shift-phone' },
+      loser: 'ref-pc',
+    });
+  } finally {
+    await Promise.all([pc, phone].map((d) => d.db.destroy()));
+  }
+});
+
+it('the same sale voided on two devices at once: the earlier void wins everywhere', async () => {
+  const [pc, phone] = await setup(2);
+  if (!pc || !phone) throw new Error('setup');
+  try {
+    await product(pc);
+    await receive(pc, 'b1', 50);
+    await shift(pc);
+    await sell(pc, 'sale-1', 5, 'b1');
+    await simIngest(phone, await missing(phone, pc), phone.clockMs);
+    phone.shiftId = 'shift-phone';
+    await shift(phone);
+    const voidIt = (d: SimDevice, id: string) =>
+      simDispatch(d, {
+        type: 'sale.voided',
+        payload: {
+          voidId: id,
+          originalSaleId: 'sale-1',
+          reason: 'Wrong item',
+          voidedAt: new Date(d.clockMs).toISOString(),
+          shiftId: d.shiftId,
+          lines: [{ movementId: `mv-${id}`, batchId: 'b1', productId: 'prod-x', qtyBase: 5 }],
+        },
+      });
+    pc.clockMs += 5_000;
+    expect(await voidIt(pc, 'void-pc')).not.toBeNull();
+    phone.clockMs += 60_000;
+    expect(await voidIt(phone, 'void-phone')).not.toBeNull();
+    await simIngest(phone, await missing(phone, pc), phone.clockMs);
+    await simIngest(pc, await missing(pc, phone), pc.clockMs);
+    expect(
+      firstDifference(await projectionSnapshot(pc.db), await projectionSnapshot(phone.db)),
+    ).toBeNull();
+    await expectEqualsRebuild(phone);
+    await expectReversedOnce(phone, {
+      status: 'voided',
+      stockBack: 'mv-void-pc',
+      cash: { id: 'void-pc', kind: 'sale_void', shift_id: pc.shiftId },
+      loser: 'void-phone',
+    });
   } finally {
     await Promise.all([pc, phone].map((d) => d.db.destroy()));
   }
