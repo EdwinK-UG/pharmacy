@@ -313,6 +313,30 @@ but the relay still held the original ciphertext. A **compaction** replaces the 
 5. Every till hears the new head (WebSocket) or sees it on its next pull: its cursor is from the old
    epoch, so it gets `cursor_ahead` and starts over (`reset` for the engine); ingest skips what it has.
 
+**When the app compacts (R2-M2).** Every compaction and every rekey passes each op through the
+ledger's scrub. After an erasure, the till that **wrote** it compacts at an idle moment, once nothing
+more has been erased for two minutes. An erasure synced in from another till is that till's to
+compact: it is covered once the relay moves to a newer epoch, or when it came in while this till
+downloaded the relay's history from the start: a join, or a start-over on a newer epoch after it was
+off or offline while another till compacted. The sync engine records which ledger rows such a
+download took in (from its first page, a pull from no position or with `reset`, until a pull ends
+caught up), kept on disk per relay, so this holds however the checks fall between its pages and
+across a restart. Two edges each cost at most one extra fallback compaction, or skip one. A pull
+that stops on a refused op leaves the record open until a later pull catches up, so another till's
+erasure that comes in meanwhile counts as covered, even one pushed after the start-over. Only the
+latest download is kept, so if a second start-over begins before an idle check has run, erasures
+from the first wait for the fallback. Only if none of these happens within a day does this till
+compact for it.
+Erasures are tracked in the order the ledger received them, not by HLC, so one synced in late is
+still owed. **A compaction never
+crowds out a key change:** none runs while a key change is owed or while the device is offline; a
+refusal for the day's allowance (`daily_limit`, 429 `quota_exceeded`) or a line too slow to finish
+waits for the next UTC day; other failures back off (a quarter of an hour, doubling, at most a day);
+and each till begins at most two erasure compactions a day. A key change refused because the day's
+base bytes are used up, or because this till's own compaction holds the lock, is tried again and not
+counted toward giving it up. A line too slow to finish it is tried again the next UTC day and
+counted, so a line that stays slow ends in the owner being told (see Giving up).
+
 **How a device's chain stays verifiable after compaction.** Scrubbing changes no id, seq, prevHash or
 hash, so the original signature of every original batch, over
 `(tenant, device, from, to, firstPrevHash, lastHash)`, still verifies, and the reader checks that the
@@ -865,7 +889,8 @@ from a switch or a pairing code, only removals this till itself holds as removed
 doubling, at most an hour); a dropped line, a server error, another till compacting or too many
 requests this minute is not counted. The day's key changes (or compactions) used up is a
 `429 daily_limit`: tried again only after midnight UTC, when the relay's day turns, and counted. A
-till asks the relay first with `compact/begin` `{ check: true }`, which runs the day's counts and
+line too slow to finish the key change is the same: tried again after midnight UTC, and counted
+(review #183). A till asks the relay first with `compact/begin` `{ check: true }`, which runs the day's counts and
 the "another till compacting" check and begins nothing, so a refusal costs one small request,
 not a read of the whole history (a relay without the check begins for real; the till then reads
 after that begin, as before). Failing for a day, it is given up

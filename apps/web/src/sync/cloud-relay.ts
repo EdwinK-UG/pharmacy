@@ -20,6 +20,8 @@ import {
   asOpRelay,
   createCloudTransport,
   deriveSyncKeys,
+  compactWithLedgerScrub,
+  rekeyWithLedgerScrub,
   fetchLicenceForDevice,
   lanProxyFetch,
   memoryStateStore,
@@ -311,9 +313,10 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     followRekey: () => transport.followRekey(),
     keyRemovals: () => transport.keyRemovals(),
     keyId: () => transport.kid,
-    rekey: async () => {
-      await transport.rekey(newSyncKey());
-    },
+    // A rekey is a compaction under a new key: every op goes through the ledger's scrub, so an
+    // erased patient's original is never re-sealed and the relay records it as erased (R2-M2).
+    rekey: () => rekeyWithLedgerScrub(db, transport, newSyncKey()),
+    compactErased: () => compactWithLedgerScrub(db, transport),
     // Signed here (owner PIN taken in the dialog), bound to the licence, dated by the relay's
     // clock; the relay keeps it, and the notice that finishes it carries it.
     requestRemoval: (target, reason) =>
