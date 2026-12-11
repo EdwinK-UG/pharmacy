@@ -18,7 +18,7 @@ import {
   type LinkPcItem,
   type LinkPhoneStatus,
 } from '@dawa/cloud-reading';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { NOW, signed, vendor } from '../test-helpers.js';
 import { CHUNK_BYTES } from './core.js';
 import { createRequest, joinPhone, openSession, pcGet, rig, sendItem } from './test-link.js';
@@ -263,9 +263,14 @@ describe('a phone joins and sends encrypted items; the PC collects and acknowled
     const id = newItemId();
     const first = (await sendItem(r, pc, phone, {}, undefined, undefined, id)).res;
     expect(first.status).toBe(200);
+    // The retry is told the same place, without the relay reading the item back (R2-P8): no
+    // read of any stored item row (review #159).
+    const storage = r.links.states.get(pc.sessionId)!.storage;
+    const reads = vi.spyOn(storage, 'get');
     const again = (await sendItem(r, pc, phone, {}, undefined, undefined, id)).res;
     expect(again.status).toBe(200);
-    // The retry is told the same place, without the relay reading the item back (R2-P8).
+    expect(reads.mock.calls.filter(([k]) => String(k).startsWith('i:'))).toEqual([]);
+    reads.mockRestore();
     expect(await again.json()).toEqual(await first.json());
     expect(
       ((await (await pcGet(r, pc, 'items')).json()) as { items: unknown[] }).items,
