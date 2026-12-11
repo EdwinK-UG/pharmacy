@@ -106,6 +106,7 @@ test('rows whose quantity could not be read are shown, and wait for the owner to
   await boxes.nth(1).pressSequentially('4');
   await expect(boxes.nth(1)).toHaveValue('4');
   await expect(group).toContainText('all done');
+  await expect(page.getByTestId('move-in-attention-ready')).toBeVisible();
   // nothing is left waiting: the red line is gone, and the stock value counts the typed 10 and 4
   // (12 x 50 + 10 x 100 + 4 x 200)
   await expect(page.getByTestId('move-in-unreadable-rows')).toHaveCount(0);

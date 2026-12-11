@@ -1173,140 +1173,170 @@ function MoveInWizard({
             {/* NEEDS ATTENTION TAB */}
             {tab === 'attention' && (
               <div className="space-y-4" data-testid="move-in-attention-panel">
-                {evaluated.groups.length === 0 ? (
-                  <p className="rounded-lg bg-emerald-50 px-3 py-3 text-sm text-emerald-800">
+                {/* Also once every row is fixed: the fixed rows stay listed, ticked (PR #170 review). */}
+                {evaluated.groups.every((g) => g.count === 0) && (
+                  <p
+                    data-testid="move-in-attention-ready"
+                    className="rounded-lg bg-emerald-50 px-3 py-3 text-sm text-emerald-800"
+                  >
                     Everything ticked is ready to check and import.
                   </p>
-                ) : (
-                  evaluated.groups.map((group) => (
-                    <div
-                      key={group.key}
-                      data-testid={`move-in-group-${group.key}`}
-                      className="rounded-xl border border-amber-200 bg-amber-50/40 p-3 space-y-2"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h5 className="font-semibold text-amber-950">
-                          {group.label} (
-                          {group.count === 0 ? 'all done' : `${String(group.count)} left`})
-                        </h5>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          data-testid={`move-in-untick-${group.key}`}
-                          onClick={() =>
-                            setReviewState((prev) =>
-                              prev ? untickNeedsAttentionGroup(cleaned, prev, group.key) : prev,
-                            )
-                          }
-                        >
-                          Untick all in this group
-                        </Button>
-                      </div>
+                )}
+                {evaluated.groups.map((group) => (
+                  <div
+                    key={group.key}
+                    data-testid={`move-in-group-${group.key}`}
+                    className="rounded-xl border border-amber-200 bg-amber-50/40 p-3 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h5 className="font-semibold text-amber-950">
+                        {group.label} (
+                        {group.count === 0 ? 'all done' : `${String(group.count)} left`})
+                      </h5>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        data-testid={`move-in-untick-${group.key}`}
+                        onClick={() =>
+                          setReviewState((prev) =>
+                            prev ? untickNeedsAttentionGroup(cleaned, prev, group.key) : prev,
+                          )
+                        }
+                      >
+                        Untick all in this group
+                      </Button>
+                    </div>
 
-                      {/* Category not chosen: quick big buttons per category */}
-                      {group.key === 'category_not_chosen' && (
-                        <div className="space-y-2">
-                          {cleaned.categories
-                            .filter((c) => c.needsChoice)
-                            .map((cat) => (
-                              <div
-                                key={cat.key}
-                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white p-2 text-xs border border-slate-200"
-                              >
-                                <span>
-                                  <strong>{cat.rawCategory || '(Blank)'}</strong> (
-                                  {String(cat.productCount)} products)
-                                </span>
-                                <div className="flex flex-wrap gap-2">
-                                  <Button
-                                    size="sm"
-                                    data-testid={`move-in-cat-med-${cat.key}`}
-                                    onClick={() =>
-                                      void updateCategoryOverride(cat.rawCategory, {
-                                        kind: 'medicine',
-                                      })
-                                    }
-                                  >
-                                    Medicine
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="secondary"
-                                    data-testid={`move-in-cat-other-${cat.key}`}
-                                    onClick={() =>
-                                      void updateCategoryOverride(cat.rawCategory, {
-                                        kind: 'other',
-                                      })
-                                    }
-                                  >
-                                    Other
-                                  </Button>
-                                </div>
+                    {/* Category not chosen: quick big buttons per category */}
+                    {group.key === 'category_not_chosen' && (
+                      <div className="space-y-2">
+                        {cleaned.categories
+                          .filter((c) => c.needsChoice)
+                          .map((cat) => (
+                            <div
+                              key={cat.key}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white p-2 text-xs border border-slate-200"
+                            >
+                              <span>
+                                <strong>{cat.rawCategory || '(Blank)'}</strong> (
+                                {String(cat.productCount)} products)
+                              </span>
+                              <div className="flex flex-wrap gap-2">
+                                <Button
+                                  size="sm"
+                                  data-testid={`move-in-cat-med-${cat.key}`}
+                                  onClick={() =>
+                                    void updateCategoryOverride(cat.rawCategory, {
+                                      kind: 'medicine',
+                                    })
+                                  }
+                                >
+                                  Medicine
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  data-testid={`move-in-cat-other-${cat.key}`}
+                                  onClick={() =>
+                                    void updateCategoryOverride(cat.rawCategory, {
+                                      kind: 'other',
+                                    })
+                                  }
+                                >
+                                  Other
+                                </Button>
                               </div>
-                            ))}
-                        </div>
-                      )}
+                            </div>
+                          ))}
+                      </div>
+                    )}
 
-                      {/* Product rows in this group */}
-                      {group.key !== 'category_not_chosen' && group.productIds.length > 0 && (
-                        <VirtualList
-                          items={group.productIds}
-                          rowHeight={72}
-                          maxHeight={260}
-                          emptyText=""
-                          rowKey={(pid) => pid}
-                          renderRow={(pid) => {
-                            const p = productById.get(pid);
-                            if (!p) return null;
-                            const fixed = group.resolvedIds.includes(pid);
-                            const edit = reviewState.productEdits[pid];
-                            const price = effectiveProductSellPrice(p, reviewState);
-                            const bc = effectiveProductBarcode(p, reviewState);
-                            return (
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                                <label className="flex items-center gap-2">
+                    {/* Product rows in this group */}
+                    {group.key !== 'category_not_chosen' && group.productIds.length > 0 && (
+                      <VirtualList
+                        items={group.productIds}
+                        rowHeight={72}
+                        maxHeight={260}
+                        emptyText=""
+                        rowKey={(pid) => pid}
+                        renderRow={(pid) => {
+                          const p = productById.get(pid);
+                          if (!p) return null;
+                          const fixed = group.resolvedIds.includes(pid);
+                          const edit = reviewState.productEdits[pid];
+                          const price = effectiveProductSellPrice(p, reviewState);
+                          const bc = effectiveProductBarcode(p, reviewState);
+                          return (
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <label className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(reviewState.selectedProducts[pid])}
+                                  onChange={(e) =>
+                                    setReviewState((prev) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            selectedProducts: {
+                                              ...prev.selectedProducts,
+                                              [pid]: e.target.checked,
+                                            },
+                                          }
+                                        : prev,
+                                    )
+                                  }
+                                />
+                                <span className="font-medium">
+                                  {effectiveProductBrandName(p, reviewState)}
+                                </span>
+                              </label>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                {fixed && (
+                                  <span
+                                    data-testid={`move-in-fixed-${pid}`}
+                                    className="font-semibold text-emerald-700"
+                                  >
+                                    ✓ Done
+                                  </span>
+                                )}
+                                {group.key === 'no_selling_price' && (
                                   <input
-                                    type="checkbox"
-                                    checked={Boolean(reviewState.selectedProducts[pid])}
-                                    onChange={(e) =>
+                                    type="number"
+                                    min={1}
+                                    max={MAX_UNIT_PRICE_UGX}
+                                    placeholder="Sell price UGX"
+                                    data-testid={`move-in-fix-price-${pid}`}
+                                    value={price ?? ''}
+                                    onChange={(e) => {
+                                      const v = e.target.value.trim();
+                                      const n = v === '' ? null : Math.round(Number(v));
                                       setReviewState((prev) =>
                                         prev
                                           ? {
                                               ...prev,
-                                              selectedProducts: {
-                                                ...prev.selectedProducts,
-                                                [pid]: e.target.checked,
+                                              productEdits: {
+                                                ...prev.productEdits,
+                                                [pid]: {
+                                                  ...prev.productEdits[pid],
+                                                  sellPriceUgx: Number.isFinite(n) ? n : null,
+                                                },
                                               },
                                             }
                                           : prev,
-                                      )
-                                    }
+                                      );
+                                    }}
+                                    className="w-32 rounded border border-slate-300 px-2 py-1 text-xs"
                                   />
-                                  <span className="font-medium">
-                                    {effectiveProductBrandName(p, reviewState)}
-                                  </span>
-                                </label>
+                                )}
 
-                                <div className="flex flex-wrap items-center gap-2">
-                                  {fixed && (
-                                    <span
-                                      data-testid={`move-in-fixed-${pid}`}
-                                      className="font-semibold text-emerald-700"
-                                    >
-                                      ✓ Done
-                                    </span>
-                                  )}
-                                  {group.key === 'no_selling_price' && (
+                                {(group.key === 'same_name_different_price' ||
+                                  group.key === 'ambiguous_existing_match') && (
+                                  <>
                                     <input
-                                      type="number"
-                                      min={1}
-                                      max={MAX_UNIT_PRICE_UGX}
-                                      placeholder="Sell price UGX"
-                                      data-testid={`move-in-fix-price-${pid}`}
-                                      value={price ?? ''}
-                                      onChange={(e) => {
-                                        const v = e.target.value.trim();
-                                        const n = v === '' ? null : Math.round(Number(v));
+                                      type="text"
+                                      value={edit?.brandName ?? p.suggestedName ?? p.brandName}
+                                      onChange={(e) =>
                                         setReviewState((prev) =>
                                           prev
                                             ? {
@@ -1315,282 +1345,255 @@ function MoveInWizard({
                                                   ...prev.productEdits,
                                                   [pid]: {
                                                     ...prev.productEdits[pid],
-                                                    sellPriceUgx: Number.isFinite(n) ? n : null,
+                                                    brandName: e.target.value,
+                                                    acknowledgedDuplicate: true,
                                                   },
                                                 },
                                               }
                                             : prev,
-                                        );
-                                      }}
-                                      className="w-32 rounded border border-slate-300 px-2 py-1 text-xs"
+                                        )
+                                      }
+                                      className="w-44 rounded border border-slate-300 px-2 py-1 text-xs"
                                     />
-                                  )}
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      onClick={() =>
+                                        setReviewState((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                productEdits: {
+                                                  ...prev.productEdits,
+                                                  [pid]: {
+                                                    ...prev.productEdits[pid],
+                                                    acknowledgedDuplicate: true,
+                                                  },
+                                                },
+                                              }
+                                            : prev,
+                                        )
+                                      }
+                                    >
+                                      Keep as {p.suggestedName ?? p.brandName}
+                                    </Button>
+                                  </>
+                                )}
 
-                                  {(group.key === 'same_name_different_price' ||
-                                    group.key === 'ambiguous_existing_match') && (
-                                    <>
-                                      <input
-                                        type="text"
-                                        value={edit?.brandName ?? p.suggestedName ?? p.brandName}
-                                        onChange={(e) =>
-                                          setReviewState((prev) =>
-                                            prev
-                                              ? {
-                                                  ...prev,
-                                                  productEdits: {
-                                                    ...prev.productEdits,
-                                                    [pid]: {
-                                                      ...prev.productEdits[pid],
-                                                      brandName: e.target.value,
-                                                      acknowledgedDuplicate: true,
-                                                    },
+                                {group.key === 'barcode_conflict' && (
+                                  <>
+                                    <input
+                                      type="text"
+                                      value={bc ?? ''}
+                                      placeholder="Barcode"
+                                      onChange={(e) =>
+                                        setReviewState((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                productEdits: {
+                                                  ...prev.productEdits,
+                                                  [pid]: {
+                                                    ...prev.productEdits[pid],
+                                                    barcode: e.target.value,
                                                   },
-                                                }
-                                              : prev,
-                                          )
-                                        }
-                                        className="w-44 rounded border border-slate-300 px-2 py-1 text-xs"
-                                      />
-                                      <Button
-                                        size="sm"
-                                        variant="secondary"
-                                        onClick={() =>
-                                          setReviewState((prev) =>
-                                            prev
-                                              ? {
-                                                  ...prev,
-                                                  productEdits: {
-                                                    ...prev.productEdits,
-                                                    [pid]: {
-                                                      ...prev.productEdits[pid],
-                                                      acknowledgedDuplicate: true,
-                                                    },
+                                                },
+                                              }
+                                            : prev,
+                                        )
+                                      }
+                                      className="w-36 rounded border border-slate-300 px-2 py-1 text-xs"
+                                    />
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      onClick={() =>
+                                        setReviewState((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                productEdits: {
+                                                  ...prev.productEdits,
+                                                  [pid]: {
+                                                    ...prev.productEdits[pid],
+                                                    barcode: null,
                                                   },
-                                                }
-                                              : prev,
-                                          )
-                                        }
-                                      >
-                                        Keep as {p.suggestedName ?? p.brandName}
-                                      </Button>
-                                    </>
-                                  )}
+                                                },
+                                              }
+                                            : prev,
+                                        )
+                                      }
+                                    >
+                                      Clear barcode
+                                    </Button>
+                                  </>
+                                )}
 
-                                  {group.key === 'barcode_conflict' && (
-                                    <>
-                                      <input
-                                        type="text"
-                                        value={bc ?? ''}
-                                        placeholder="Barcode"
-                                        onChange={(e) =>
-                                          setReviewState((prev) =>
-                                            prev
-                                              ? {
-                                                  ...prev,
-                                                  productEdits: {
-                                                    ...prev.productEdits,
-                                                    [pid]: {
-                                                      ...prev.productEdits[pid],
-                                                      barcode: e.target.value,
-                                                    },
-                                                  },
-                                                }
-                                              : prev,
-                                          )
-                                        }
-                                        className="w-36 rounded border border-slate-300 px-2 py-1 text-xs"
-                                      />
-                                      <Button
-                                        size="sm"
-                                        variant="secondary"
-                                        onClick={() =>
-                                          setReviewState((prev) =>
-                                            prev
-                                              ? {
-                                                  ...prev,
-                                                  productEdits: {
-                                                    ...prev.productEdits,
-                                                    [pid]: {
-                                                      ...prev.productEdits[pid],
-                                                      barcode: null,
-                                                    },
-                                                  },
-                                                }
-                                              : prev,
-                                          )
-                                        }
-                                      >
-                                        Clear barcode
-                                      </Button>
-                                    </>
-                                  )}
-
-                                  {group.key === 'guard_refused' && (
-                                    <span className="text-red-700">
-                                      {reviewState.guardRefusals[pid]}
-                                    </span>
-                                  )}
-                                </div>
+                                {group.key === 'guard_refused' && (
+                                  <span className="text-red-700">
+                                    {reviewState.guardRefusals[pid]}
+                                  </span>
+                                )}
                               </div>
-                            );
-                          }}
-                        />
-                      )}
+                            </div>
+                          );
+                        }}
+                      />
+                    )}
 
-                      {/* Lot rows in this group */}
-                      {group.lotKeys.length > 0 && (
-                        <VirtualList
-                          items={group.lotKeys}
-                          rowHeight={76}
-                          maxHeight={260}
-                          emptyText=""
-                          rowKey={(lk) => lk}
-                          renderRow={(lk) => {
-                            const l = lotByKey.get(lk);
-                            if (!l) return null;
-                            const fixed = group.resolvedIds.includes(lk);
-                            const exp = effectiveLotExpiry(l, reviewState);
-                            const qty = effectiveLotQuantity(l, reviewState);
-                            const linkedPid = effectiveLotProductId(l, reviewState);
-                            return (
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                                <label className="flex items-center gap-2">
+                    {/* Lot rows in this group */}
+                    {group.lotKeys.length > 0 && (
+                      <VirtualList
+                        items={group.lotKeys}
+                        rowHeight={76}
+                        maxHeight={260}
+                        emptyText=""
+                        rowKey={(lk) => lk}
+                        renderRow={(lk) => {
+                          const l = lotByKey.get(lk);
+                          if (!l) return null;
+                          const fixed = group.resolvedIds.includes(lk);
+                          const exp = effectiveLotExpiry(l, reviewState);
+                          const qty = effectiveLotQuantity(l, reviewState);
+                          const linkedPid = effectiveLotProductId(l, reviewState);
+                          return (
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <label className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(reviewState.selectedLots[lk])}
+                                  onChange={(e) =>
+                                    setReviewState((prev) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            selectedLots: {
+                                              ...prev.selectedLots,
+                                              [lk]: e.target.checked,
+                                            },
+                                          }
+                                        : prev,
+                                    )
+                                  }
+                                />
+                                <span>
+                                  <strong>{l.productName || '(Unlinked batch)'}</strong> · Batch{' '}
+                                  {l.batchNo ?? 'Auto'} ·{' '}
+                                  {l.unreadableQuantity
+                                    ? `Qty in the file: "${l.quantityRaw ?? ''}"`
+                                    : `Qty ${String(l.quantity)}`}
+                                  {l.expiryRaw ? ` · Old expiry: ${l.expiryRaw}` : ''}
+                                </span>
+                              </label>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                {fixed && (
+                                  <span
+                                    data-testid={`move-in-fixed-${lk}`}
+                                    className="font-semibold text-emerald-700"
+                                  >
+                                    ✓ Done
+                                  </span>
+                                )}
+                                {group.key === 'no_expiry_medicine' && (
                                   <input
-                                    type="checkbox"
-                                    checked={Boolean(reviewState.selectedLots[lk])}
+                                    type="date"
+                                    data-testid={`move-in-fix-expiry-${lk}`}
+                                    value={exp ?? ''}
                                     onChange={(e) =>
                                       setReviewState((prev) =>
                                         prev
                                           ? {
                                               ...prev,
-                                              selectedLots: {
-                                                ...prev.selectedLots,
-                                                [lk]: e.target.checked,
+                                              lotEdits: {
+                                                ...prev.lotEdits,
+                                                [lk]: {
+                                                  ...prev.lotEdits[lk],
+                                                  expiryDate: e.target.value || null,
+                                                },
                                               },
                                             }
                                           : prev,
                                       )
                                     }
+                                    className="rounded border border-slate-300 px-2 py-1 text-xs"
                                   />
-                                  <span>
-                                    <strong>{l.productName || '(Unlinked batch)'}</strong> · Batch{' '}
-                                    {l.batchNo ?? 'Auto'} ·{' '}
-                                    {l.unreadableQuantity
-                                      ? `Qty in the file: "${l.quantityRaw ?? ''}"`
-                                      : `Qty ${String(l.quantity)}`}
-                                    {l.expiryRaw ? ` · Old expiry: ${l.expiryRaw}` : ''}
+                                )}
+
+                                {group.key === 'unlinked_stock' && (
+                                  <select
+                                    value={linkedPid ?? ''}
+                                    onChange={(e) =>
+                                      setReviewState((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              lotEdits: {
+                                                ...prev.lotEdits,
+                                                [lk]: {
+                                                  ...prev.lotEdits[lk],
+                                                  productId: e.target.value || null,
+                                                },
+                                              },
+                                            }
+                                          : prev,
+                                      )
+                                    }
+                                    className="max-w-[220px] rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                                  >
+                                    <option value="">— Pick product —</option>
+                                    {cleaned.products.slice(0, 500).map((p) => (
+                                      <option key={p.productId} value={p.productId}>
+                                        {p.brandName}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+
+                                {(group.key === 'fractional_quantity' ||
+                                  group.key === 'unreadable_quantity') && (
+                                  <input
+                                    data-testid={`move-in-fix-qty-${lk}`}
+                                    type="number"
+                                    min={1}
+                                    step={1}
+                                    placeholder="Whole qty"
+                                    value={qty ?? ''}
+                                    onChange={(e) => {
+                                      const v = e.target.value.trim();
+                                      const n = v === '' ? null : Math.round(Number(v));
+                                      setReviewState((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              lotEdits: {
+                                                ...prev.lotEdits,
+                                                [lk]: {
+                                                  ...prev.lotEdits[lk],
+                                                  quantity: Number.isFinite(n) ? n : null,
+                                                },
+                                              },
+                                            }
+                                          : prev,
+                                      );
+                                    }}
+                                    className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
+                                  />
+                                )}
+
+                                {group.key === 'guard_refused' && (
+                                  <span className="text-red-700">
+                                    {reviewState.guardRefusals[lk]}
                                   </span>
-                                </label>
-
-                                <div className="flex flex-wrap items-center gap-2">
-                                  {fixed && (
-                                    <span
-                                      data-testid={`move-in-fixed-${lk}`}
-                                      className="font-semibold text-emerald-700"
-                                    >
-                                      ✓ Done
-                                    </span>
-                                  )}
-                                  {group.key === 'no_expiry_medicine' && (
-                                    <input
-                                      type="date"
-                                      data-testid={`move-in-fix-expiry-${lk}`}
-                                      value={exp ?? ''}
-                                      onChange={(e) =>
-                                        setReviewState((prev) =>
-                                          prev
-                                            ? {
-                                                ...prev,
-                                                lotEdits: {
-                                                  ...prev.lotEdits,
-                                                  [lk]: {
-                                                    ...prev.lotEdits[lk],
-                                                    expiryDate: e.target.value || null,
-                                                  },
-                                                },
-                                              }
-                                            : prev,
-                                        )
-                                      }
-                                      className="rounded border border-slate-300 px-2 py-1 text-xs"
-                                    />
-                                  )}
-
-                                  {group.key === 'unlinked_stock' && (
-                                    <select
-                                      value={linkedPid ?? ''}
-                                      onChange={(e) =>
-                                        setReviewState((prev) =>
-                                          prev
-                                            ? {
-                                                ...prev,
-                                                lotEdits: {
-                                                  ...prev.lotEdits,
-                                                  [lk]: {
-                                                    ...prev.lotEdits[lk],
-                                                    productId: e.target.value || null,
-                                                  },
-                                                },
-                                              }
-                                            : prev,
-                                        )
-                                      }
-                                      className="max-w-[220px] rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                                    >
-                                      <option value="">— Pick product —</option>
-                                      {cleaned.products.slice(0, 500).map((p) => (
-                                        <option key={p.productId} value={p.productId}>
-                                          {p.brandName}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  )}
-
-                                  {(group.key === 'fractional_quantity' ||
-                                    group.key === 'unreadable_quantity') && (
-                                    <input
-                                      data-testid={`move-in-fix-qty-${lk}`}
-                                      type="number"
-                                      min={1}
-                                      step={1}
-                                      placeholder="Whole qty"
-                                      value={qty ?? ''}
-                                      onChange={(e) => {
-                                        const v = e.target.value.trim();
-                                        const n = v === '' ? null : Math.round(Number(v));
-                                        setReviewState((prev) =>
-                                          prev
-                                            ? {
-                                                ...prev,
-                                                lotEdits: {
-                                                  ...prev.lotEdits,
-                                                  [lk]: {
-                                                    ...prev.lotEdits[lk],
-                                                    quantity: Number.isFinite(n) ? n : null,
-                                                  },
-                                                },
-                                              }
-                                            : prev,
-                                        );
-                                      }}
-                                      className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
-                                    />
-                                  )}
-
-                                  {group.key === 'guard_refused' && (
-                                    <span className="text-red-700">
-                                      {reviewState.guardRefusals[lk]}
-                                    </span>
-                                  )}
-                                </div>
+                                )}
                               </div>
-                            );
-                          }}
-                        />
-                      )}
-                    </div>
-                  ))
-                )}
+                            </div>
+                          );
+                        }}
+                      />
+                    )}
+                  </div>
+                ))}
               </div>
             )}
 
