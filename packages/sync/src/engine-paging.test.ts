@@ -94,7 +94,10 @@ async function fill2(
   await engine.syncOnce();
 }
 
-describe('catching up in big pages, applied in steps (R2-P3)', () => {
+// These tests build and sync a 1,100-op ledger: about 1 s alone, but over vitest's 5 s default on a
+// loaded CI runner (every package's suite at once). A run-time limit only, as #158 sets for other
+// packages; nothing here measures speed.
+describe('catching up in big pages, applied in steps (R2-P3)', { timeout: 30_000 }, () => {
   it('cuts a page at batch ends, about INGEST_STEP_OPS a step; the last step takes the page cursor', async () => {
     const ops = Array.from(
       { length: 1_150 },
