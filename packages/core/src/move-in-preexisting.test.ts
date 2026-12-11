@@ -1,4 +1,12 @@
-import { sql } from 'kysely';
+import {
+  sql,
+  type KyselyPlugin,
+  type PluginTransformQueryArgs,
+  type PluginTransformResultArgs,
+  type QueryResult,
+  type RootOperationNode,
+  type UnknownRow,
+} from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { moveInSectionIdFromHash, planMoveIn, type MoveInPlanInput } from './move-in.js';
 import { addProduct, setupHarness } from './test-harness.js';
@@ -74,5 +82,44 @@ describe('stock already in DawaTill, as the move-in plan sees it (R1-P10)', () =
     for (const [pid, , already] of cases) {
       expect(skipped.has(`lot-${pid}`), pid).toBe(already);
     }
+  });
+
+  it('reads one row per product, not every movement (PR #193 review)', async () => {
+    const h = await setupHarness();
+    // 20,000 synthetic movements over 500 products, written straight to the table.
+    await sql`
+      WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 19999)
+      INSERT INTO stock_movements (id, op_id, batch_id, product_id, qty_base, type, ref_type, ref_id)
+      SELECT 'mv-' || i, 'op-' || i, 'b-' || (i % 500), 'p-' || (i % 500), 1, 'adjust', 'grn',
+        'g-' || i
+      FROM n
+    `.execute(h.db);
+    /** Counts every row any query gives back to the planner. */
+    let rowsRead = 0;
+    const counting: KyselyPlugin = {
+      transformQuery: (args: PluginTransformQueryArgs): RootOperationNode => args.node,
+      transformResult: (args: PluginTransformResultArgs): Promise<QueryResult<UnknownRow>> => {
+        rowsRead += args.result.rows.length;
+        return Promise.resolve(args.result);
+      },
+    };
+    const lots: MoveInPlanInput['lots'] = [
+      {
+        lotKey: 'lot-p-1',
+        productId: 'p-1',
+        batchNo: 'B-1',
+        expiryDate: '2028-06-30',
+        quantity: 7,
+        costPerBaseUnitUgx: 100,
+      },
+    ];
+    await planMoveIn(
+      { fileSha256: FILE_HASH, asOf: AS_OF, products: [], lots, suppliers: [] },
+      { branchId: h.ctx().branchId, nowMs: NOW },
+      h.db.withPlugin(counting),
+    );
+    // 500 sums plus the small tables; reading every movement would be 20,000 rows.
+    expect(rowsRead).toBeGreaterThanOrEqual(500);
+    expect(rowsRead).toBeLessThan(2_000);
   });
 });
