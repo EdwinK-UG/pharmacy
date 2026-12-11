@@ -259,3 +259,74 @@ describe('PR #170 review: prices with 3+ decimals, unreadable free goods and pri
     expect(c.errors.map((e) => e.code)).toContain('ARITHMETIC_LINE_MISMATCH');
   });
 });
+
+describe('PR #170 review round 2: dashes, currency text, odd commas', () => {
+  const base = {
+    matchedProductId: 'prod-1',
+    batchNo: 'B1',
+    expiryDate: '2028-06-30',
+    verified: true,
+  };
+
+  it('a lone dash in Free, Price or Qty means none (Excel Accounting zero), never a hold', () => {
+    const d = read([
+      ['Zentamol 500mg', '12', '-', '1000', '12,000'],
+      ['Bexacil 250mg', '12', ' - ', '1000', '12,000'],
+      ['Aurexol', '10', '–', '1,000', ''],
+      ['Kovarin sample', '-', '2', '-', '-'],
+      ['Nuvacort', '5', '—', '1000', ''],
+    ]);
+    expect(d.lines.map((l) => [l.invoicedQty, l.freeQty, l.unitCostUgx, l.lineTotalUgx])).toEqual([
+      [12, 0, 1000, 12_000],
+      [12, 0, 1000, 12_000],
+      [10, 0, 1000, 10_000],
+      [0, 2, 0, 0],
+      [5, 0, 1000, 5000],
+    ]);
+    expect(
+      d.lines.every((l) => !l.qtyIssue && !l.freeQtyIssue && !l.costIssue && !l.amountIssue),
+    ).toBe(true);
+    const v = validate(d.lines.map((l) => ({ ...l, ...base, receivedQty: l.invoicedQty })));
+    expect(v.errors.map((e) => e.code)).not.toContain('QTY_NOT_READ');
+    expect(v.errors.map((e) => e.code)).not.toContain('PRICE_NOT_READ');
+    // "1O" and "2.5" are still held.
+    const held = read([
+      ['Zentamol 500mg', '12', '1O', '1000', ''],
+      ['Bexacil', '2.5', '', '1000', ''],
+    ]);
+    expect(held.lines.map((l) => [l.freeQtyIssue?.reason, l.qtyIssue?.reason])).toEqual([
+      ['unreadable', undefined],
+      [undefined, 'not_whole'],
+    ]);
+  });
+
+  it('reads currency text before or after the number, with or without a dot', () => {
+    const d = read([
+      ['A', '1', '', 'USh. 1000', ''],
+      ['B', '1', '', 'UGX. 750', ''],
+      ['C', '1', '', '1000 UGX', ''],
+      ['D', '1', '', '1,000 USh', ''],
+      ['E', '1', '', 'UShs 2,500', ''],
+      ['F', '1', '', 'Shs. 5,000/-', ''],
+      ['G', '1', '', '500/= UGX', ''],
+      ['H', '1', '', '1,250.50 Ushs.', ''],
+    ]);
+    expect(d.lines.map((l) => l.unitCostUgx)).toEqual([
+      1000, 750, 1000, 1000, 2500, 5000, 500, 1251,
+    ]);
+    expect(d.lines.every((l) => !l.costIssue)).toBe(true);
+  });
+
+  it('a single comma followed by 3+ digits that are not thousands is held, never 1 UGX', () => {
+    const d = read([['Zentamol 500mg', '2', '', '1,2500', '']]);
+    expect(d.lines[0]?.unitCostUgx).toBe(0);
+    expect(d.lines[0]?.costIssue).toEqual({ raw: '1,2500', parsedAs: 0 });
+    // thousands and short decimals are unchanged
+    const ok = read([
+      ['A', '1', '', '1,250', ''],
+      ['B', '1', '', '18,5', ''],
+      ['C', '1', '', '12,345', ''],
+    ]);
+    expect(ok.lines.map((l) => l.unitCostUgx)).toEqual([1250, 19, 12_345]);
+  });
+});
