@@ -1401,24 +1401,31 @@ async function lateOpsCommute(
   return true;
 }
 
+/**
+ * A large stock change (over UGX 50,000 at cost, or emptying a batch) needs an owner or a
+ * pharmacist-in-charge who holds the permission for that kind of change: `stock.adjust` for an
+ * adjustment or a count, `stock.writeoff` for a write-off, damage, disposal or return to the
+ * supplier.
+ */
 function requireStockAdjustmentApproval(
   auth: AuthorizationResult,
   message = 'An owner or pharmacist-in-charge with stock adjustment access must approve a count change over UGX 50,000 at cost or one that empties a batch.',
+  permission: 'stock.adjust' | 'stock.writeoff' = 'stock.adjust',
 ): void {
   const approver = auth.approver ?? auth.actor;
   if (
     auth.bootstrap ||
     (approver &&
       STOCK_ADJUSTMENT_APPROVAL_ROLES.includes(approver.role) &&
-      roleCan(auth.table, approver.role, 'stock.adjust'))
+      roleCan(auth.table, approver.role, permission))
   ) {
     return;
   }
   throw new PermissionDeniedError(
     'approval_required',
     message,
-    'stock.adjust',
-    'stock.adjust',
+    permission,
+    permission,
     STOCK_ADJUSTMENT_APPROVAL_ROLES,
   );
 }
@@ -1495,12 +1502,15 @@ async function guardManualStockMove(
     BigInt(Math.abs(movement.qtyBase)) * BigInt(batch.cost_per_base_unit) >
       STOCK_ADJUSTMENT_APPROVAL_UGX
   ) {
-    requireStockAdjustmentApproval(
-      auth,
-      outflow
-        ? 'An owner or pharmacist-in-charge must approve taking out stock worth over UGX 50,000 at cost, or a whole batch.'
-        : undefined,
-    );
+    if (outflow) {
+      requireStockAdjustmentApproval(
+        auth,
+        'An owner or pharmacist-in-charge who may write off stock must approve taking out stock worth over UGX 50,000 at cost, or a whole batch.',
+        'stock.writeoff',
+      );
+    } else {
+      requireStockAdjustmentApproval(auth);
+    }
   }
 }
 

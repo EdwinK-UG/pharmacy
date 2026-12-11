@@ -91,7 +91,8 @@ export function LoginScreen({
       data-testid={overlay ? 'lock-screen' : 'login-screen'}
       // The app behind must not see key presses meant for the PIN box (F9 must not tender).
       onKeyDown={(e) => e.stopPropagation()}
-      className="ds-fullscreen text-fg-1"
+      // Never on paper: a locked till prints a blank page (index.css, @media print).
+      className="ds-fullscreen print-never text-fg-1"
     >
       <GlassPanel level={3} className="w-full max-w-md space-y-5 p-6">
         <div className="flex items-center gap-3">
