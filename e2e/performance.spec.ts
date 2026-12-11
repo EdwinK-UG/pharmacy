@@ -37,6 +37,7 @@ declare global {
       products: number;
       days: number;
       salesPerDay: number;
+      soldOutBatches?: number;
     }) => Promise<{ name: string; barcode: string }[]>;
     __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{
       ops: number;
@@ -90,6 +91,11 @@ const COLD_SIGN_IN_BUDGET_MS = 1_800;
 const COLD_READY_BUDGET_MS = 4_000;
 const THROTTLE = Number(process.env['DAWA_PERF_THROTTLE'] ?? 4);
 const PRODUCTS = Number(process.env['DAWA_PERF_PRODUCTS'] ?? 20_000);
+/**
+ * Older deliveries per product, long sold out: a pharmacy trading for years holds them, and the
+ * till must not read them at start (review R3 T2, R3-P6).
+ */
+const SOLD_OUT_BATCHES = Number(process.env['DAWA_PERF_SOLD_OUT_BATCHES'] ?? 2);
 
 const p95 = (xs: number[]): number => {
   const s = [...xs].sort((a, b) => a - b);
@@ -263,12 +269,28 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
 
   // ---- the reference pharmacy ------------------------------------------------------------
   const t0 = Date.now();
-  const probes = await page.evaluate((n) => {
-    if (!window.__DAWA_TEST_SEED_20K__) throw new Error('perf seed hook missing');
-    return window.__DAWA_TEST_SEED_20K__({ products: n, days: 730, salesPerDay: 5 });
-  }, PRODUCTS);
+  const probes = await page.evaluate(
+    ({ n, soldOut }) => {
+      if (!window.__DAWA_TEST_SEED_20K__) throw new Error('perf seed hook missing');
+      return window.__DAWA_TEST_SEED_20K__({
+        products: n,
+        days: 730,
+        salesPerDay: 5,
+        soldOutBatches: soldOut,
+      });
+    },
+    { n: PRODUCTS, soldOut: SOLD_OUT_BATCHES },
+  );
   const seedMs = Date.now() - t0;
-  console.log('[PERF_SEED]', JSON.stringify({ products: PRODUCTS, seedMs, probes: probes.length }));
+  console.log(
+    '[PERF_SEED]',
+    JSON.stringify({
+      products: PRODUCTS,
+      soldOutBatches: SOLD_OUT_BATCHES,
+      seedMs,
+      probes: probes.length,
+    }),
+  );
   expect(probes.length).toBeGreaterThanOrEqual(40);
 
   // Sync (ADR-025, SY4): a late op from another device that does not commute replays every
