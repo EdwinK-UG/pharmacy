@@ -15,7 +15,7 @@ import {
   type QuickAddProductInput,
 } from '@dawa/core';
 import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ScreenBoundary } from './components/ScreenBoundary.js';
 import type { QuickAddPrefill } from './components/QuickAddProductModal.js';
 import { savedFromQuickAdd, type QuickAddSaved } from './receiving/quick-add-prefill.js';
@@ -275,6 +275,22 @@ function AppShell() {
   // counter (sale, void, refund, wholesale invoice or return).
   const { alerts, stockVersion, onStockChanged, reportCatalogVersion } = useBackground();
   useEffect(() => reportCatalogVersion(catalogVersion), [catalogVersion, reportCatalogVersion]);
+  // Test builds: the catalogue version (each bump makes Sell read its whole catalogue again) and
+  // whether Sell's catalogue is loaded for it, so a browser test can tell what reloads it. Set
+  // before paint: current as soon as the screen is.
+  useLayoutEffect(() => {
+    if (!__DAWA_ENABLE_SPIKES__) return;
+    const win = window as unknown as {
+      __DAWA_TEST_POS_CATALOGUE__?: () => { version: number; current: boolean };
+    };
+    win.__DAWA_TEST_POS_CATALOGUE__ = () => ({
+      version: catalogVersion,
+      current: getPosCatalogue().isCurrent(catalogVersion),
+    });
+    return () => {
+      delete win.__DAWA_TEST_POS_CATALOGUE__;
+    };
+  }, [catalogVersion]);
   // The expiry warning on every screen (EX1): read from the projections when stock or the
   // catalogue changes and when the date does, never on render.
   const expiry = useExpiryBanner(catalogVersion + stockVersion, auth.user !== null);
@@ -1541,7 +1557,16 @@ function AppShell() {
                     auth.user && auth.can('backup.manage') ? (
                       <BackupView
                         key={auth.user.id}
+                        // A backup changes no product: Sell's catalogue is left alone, so a sale in
+                        // progress is never held up by a reload.
                         onChanged={onStockChanged}
+                        // A move-in writes products, prices and stock: the till's catalogue must be
+                        // read again, as for every other catalogue writer (review R3-M5).
+                        onMovedIn={() => {
+                          getPosCatalogue().markStale();
+                          setCatalogVersion((v) => v + 1);
+                          onStockChanged();
+                        }}
                         onOpenProducts={() => setDesk('products')}
                       />
                     ) : (
