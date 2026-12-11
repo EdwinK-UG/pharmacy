@@ -1001,6 +1001,21 @@ describe('cloud transport against an in-memory server', () => {
               },
               local,
             );
+            // The unit the sales below use (the bus checks it since R1-S1).
+            await a.dispatch(
+              {
+                type: 'product_unit.upserted',
+                payload: {
+                  productId: 'p-a',
+                  level: 'tab',
+                  name: 'Tablet',
+                  baseQty: 1,
+                  sellPriceUgx: 500,
+                  splittable: false,
+                },
+              },
+              local,
+            );
             await a.dispatch(
               {
                 type: 'shift.opened',
