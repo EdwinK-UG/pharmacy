@@ -2695,6 +2695,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'guided_sale.recorded': {
+      // Read straight from `ops` by the coaching report (guided-sale/coaching.ts). No projection.
+      validateOpPayload('guided_sale.recorded', op.payload);
+      return;
+    }
+
     case 'patient.contacted': {
       const p = validateOpPayload('patient.contacted', op.payload);
       // A contact from another device that sorts after the erase is not linked to the record.
@@ -4188,6 +4194,12 @@ export interface WholesaleReturnConflictDetails {
   paidBackBy: NonNullable<ReturnPayload['refundMethod']> | null;
   /** The later return's whole credit, which was not given (ADR-031). */
   notCreditedUgx: number;
+  /**
+   * Whether the first credit note counts in the books. False when it is itself the later one of an
+   * earlier clash on the same invoice (three returns split across lines): then neither counts
+   * (review #162).
+   */
+  firstCounts: boolean;
 }
 
 /** What the owner needs to settle a `wholesale_return` clash (ADR-031). */
@@ -4210,6 +4222,13 @@ export async function wholesaleReturnConflictDetails(
     .executeTakeFirst();
   const p = (row ? JSON.parse(row.payload) : {}) as Partial<ReturnPayload>;
   const paidBackUgx = p.cashRefundUgx ?? 0;
+  const firstLost = await db
+    .selectFrom('sync_conflicts')
+    .select('loser_id')
+    .where('kind', '=', 'wholesale_return')
+    .where('code', '=', conflict.code)
+    .where('loser_id', '=', conflict.winner_id)
+    .executeTakeFirst();
   return {
     invoiceNumber: await number(conflict.code),
     firstCreditNoteNumber: await number(conflict.winner_id),
@@ -4217,5 +4236,6 @@ export async function wholesaleReturnConflictDetails(
     paidBackUgx,
     paidBackBy: paidBackUgx > 0 ? (p.refundMethod ?? 'cash') : null,
     notCreditedUgx: (p.lines ?? []).reduce((a, l) => a + l.creditUgx, 0),
+    firstCounts: firstLost === undefined,
   };
 }

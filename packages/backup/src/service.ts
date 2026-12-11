@@ -73,10 +73,16 @@ export interface TakenBackup {
   meta: SnapshotMeta;
 }
 
+interface SealedSnapshot extends TakenBackup {
+  backupId: string;
+  takenAtMs: number;
+}
+
+/** Dumps the whole database (one transaction: it holds the connection) and seals it. */
 async function takeSnapshot(
   env: BackupEnv,
   destination: 'file' | 'gdrive',
-): Promise<TakenBackup & { recorded: () => Promise<void> }> {
+): Promise<SealedSnapshot> {
   const nowMs = env.nowMs ?? Date.now();
   const backupId = `bk-${generateUlid(nowMs)}`;
   const snap = await createSnapshot(env.db, {
@@ -99,32 +105,38 @@ async function takeSnapshot(
     destination === 'gdrive'
       ? snapshotFileName(stamp, backupId, Boolean(env.testStamp))
       : `${testPrefix}dawa-backup-${stamp.slice(0, 10)}-${stamp.slice(11, 16).replace(':', '')}.dawabak`;
-  return {
-    bytes,
-    fileName,
-    meta: snap.meta,
-    recorded: async () => {
-      await env.bus.dispatch(
-        {
-          type: 'backup.completed',
-          payload: {
-            backupId,
-            destination,
-            at: snap.meta.createdAt,
-            bytes: bytes.length,
-            opCount: snap.meta.opCount,
-            contentDigest: snap.meta.contentDigest as `sha256:${string}`,
-          },
-        },
-        {
-          ...ids(env),
-          deviceId: env.deviceId,
-          actorUserId: env.actorUserId,
-          nowMs: nowMs + 1,
-        },
-      );
+  return { bytes, fileName, meta: snap.meta, backupId, takenAtMs: nowMs };
+}
+
+/**
+ * Records `backup.completed` for a snapshot. Its time is the snapshot's own (the data the backup
+ * holds), so "last backup" and the overdue alert never claim more than the file contains.
+ */
+async function recordBackup(
+  env: BackupEnv,
+  destination: 'file' | 'gdrive',
+  taken: SealedSnapshot,
+  nowMs: number,
+): Promise<void> {
+  await env.bus.dispatch(
+    {
+      type: 'backup.completed',
+      payload: {
+        backupId: taken.backupId,
+        destination,
+        at: taken.meta.createdAt,
+        bytes: taken.bytes.length,
+        opCount: taken.meta.opCount,
+        contentDigest: taken.meta.contentDigest as `sha256:${string}`,
+      },
     },
-  };
+    {
+      ...ids(env),
+      deviceId: env.deviceId,
+      actorUserId: env.actorUserId,
+      nowMs: Math.max(nowMs, taken.takenAtMs) + 1,
+    },
+  );
 }
 
 /**
@@ -134,7 +146,7 @@ async function takeSnapshot(
  */
 export async function createFileBackup(env: BackupEnv): Promise<TakenBackup> {
   const taken = await takeSnapshot(env, 'file');
-  await taken.recorded();
+  await recordBackup(env, 'file', taken, taken.takenAtMs);
   return { bytes: taken.bytes, fileName: taken.fileName, meta: taken.meta };
 }
 
@@ -276,7 +288,14 @@ export interface DriveState {
   uploadedSeq: number;
   lastSegmentAtMs: number | null;
   lastOkAtMs: number | null;
+  /** What went wrong last, in plain words; kept while a snapshot is still owed. */
   lastError: string | null;
+  /** Snapshot attempts that failed in a row (0 once one is in Drive). */
+  snapshotFailures: number;
+  /** After a failed snapshot, no new attempt before this time (5 minutes, doubling to 2 hours). */
+  snapshotRetryAtMs: number | null;
+  /** The backup id of a sealed snapshot whose upload failed, kept (in memory) to be sent again. */
+  pendingSnapshotId: string | null;
 }
 
 export const EMPTY_DRIVE_STATE: DriveState = {
@@ -285,6 +304,9 @@ export const EMPTY_DRIVE_STATE: DriveState = {
   lastSegmentAtMs: null,
   lastOkAtMs: null,
   lastError: null,
+  snapshotFailures: 0,
+  snapshotRetryAtMs: null,
+  pendingSnapshotId: null,
 };
 
 /**
@@ -298,16 +320,60 @@ export function driveStateAfterRestore(meta: SnapshotMeta, deviceId: string): Dr
   return driveStateAtHead(head?.seq ?? 0);
 }
 
-/** Drive bookkeeping that starts a new timeline from this device's current head. */
+/**
+ * Drive bookkeeping that starts a new timeline from this device's current head. It forgets any
+ * held snapshot and back-off: a snapshot taken before is never sent for the new timeline.
+ */
 export function driveStateAtHead(headSeq: number): DriveState {
   return { ...EMPTY_DRIVE_STATE, uploadedSeq: headSeq, lastSnapshotAtMs: null };
+}
+
+const SNAPSHOT_RETRY_FIRST_MS = 5 * 60_000;
+const SNAPSHOT_RETRY_MAX_MS = 2 * 3_600_000;
+
+/** How long to wait after the n-th failed snapshot in a row: 5 minutes, doubling, at most 2 hours. */
+export function snapshotRetryDelayMs(failures: number): number {
+  if (failures <= 0) return 0;
+  return Math.min(SNAPSHOT_RETRY_MAX_MS, SNAPSHOT_RETRY_FIRST_MS * 2 ** Math.min(failures - 1, 16));
+}
+
+/**
+ * A sealed snapshot whose upload failed. The next attempt sends these same bytes instead of
+ * reading the whole database again (the dump holds the only database connection for seconds).
+ */
+export interface HeldSnapshot {
+  backupId: string;
+  deviceId: string;
+  /** The public parts of the keys that sealed it: it is never sent once the keys have changed. */
+  sealedWith: string;
+  takenAtMs: number;
+  fileName: string;
+  bytes: Uint8Array;
+  meta: SnapshotMeta;
+}
+
+/** Where the caller keeps a held snapshot between passes. In memory: it is never written to disk. */
+export interface SnapshotHold {
+  current: HeldSnapshot | null;
+}
+
+/** Identifies the keys a container is sealed under, from what its header shows anyway. */
+function keysMark(keyset: BackupKeyset): string {
+  return `${keyset.rkid}:${keyset.wraps.passphrase.ct}:${keyset.wraps.recovery.ct}`;
 }
 
 export interface DriveCycleOptions {
   segmentMinutes: number;
   snapshotHours: number;
-  /** Take a snapshot / push a segment now, whatever the schedule says. */
+  /** Take a snapshot / push a segment now, whatever the schedule (or the back-off) says. */
   force?: 'snapshot' | 'segment';
+  /** Keeps the sealed snapshot of a failed upload so the next attempt only re-sends it. */
+  hold?: SnapshotHold;
+  /**
+   * Called with the state each time it moves on (after each upload, and with the back-off before
+   * a failure is thrown), so what did go up and the back-off survive a pass that fails.
+   */
+  onState?: (state: DriveState) => void;
 }
 
 export interface DriveCycleResult {
@@ -327,11 +393,29 @@ async function headSeq(db: Runner, deviceId: string): Promise<number> {
   return Number(r?.m ?? 0);
 }
 
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** Offline or signed out: nothing else can go up in this pass either. */
+const isUnreachable = (err: unknown): boolean =>
+  err instanceof Error && (err.name === 'DriveNetworkError' || err.name === 'DriveAuthError');
+
 /**
- * One pass of Drive backup: a daily snapshot when due, otherwise an encrypted segment of the
- * ops written since the last upload. Safe to call at any time; offline it throws
- * `DriveNetworkError` and leaves the state untouched, so the same work is simply done on the
- * next pass (uploads queue until the PC is online). Everything uploaded is sealed first.
+ * One pass of Drive backup. Safe to call at any time (every minute, from the scheduler):
+ *
+ *  1. Nothing due: returns at once, without touching the network.
+ *  2. A cheap probe (an access token and the folder lookup). Offline or signed out of Google, it
+ *     throws `DriveNetworkError` / `DriveAuthError` before the database is read: the work stays
+ *     queued and the next pass simply tries again.
+ *  3. The op segments written since the last upload go up first, whatever happens to the
+ *     snapshot: the day's sales reach Drive even while a snapshot cannot.
+ *  4. The daily snapshot. A failed upload keeps the sealed bytes (`hold`) and backs off (5
+ *     minutes, doubling to 2 hours); later attempts re-send those bytes instead of dumping the
+ *     whole ledger again, which would hold the only database connection for seconds each time.
+ *     The error stays in `lastError` until a snapshot is in Drive.
+ *  5. After a snapshot, the segments that continue it (from ITS head).
+ *
+ * The first snapshot of a timeline (a new setup, or just after a restore) goes before any segment:
+ * segments chain onto a snapshot of the same timeline. Everything uploaded is sealed first.
  */
 export async function runDriveCycle(
   env: BackupEnv,
@@ -340,41 +424,69 @@ export async function runDriveCycle(
   options: DriveCycleOptions,
 ): Promise<DriveCycleResult> {
   const nowMs = env.nowMs ?? Date.now();
-  let next: DriveState = { ...state };
+  let next: DriveState = { ...EMPTY_DRIVE_STATE, ...state };
+  const save = (patch: Partial<DriveState>): void => {
+    next = { ...next, ...patch };
+    options.onState?.(next);
+  };
+  const fail = (err: unknown): unknown => {
+    save({ lastError: messageOf(err) });
+    return err;
+  };
   let snapshot = false;
   let segments = 0;
 
+  const snapshotMs = options.snapshotHours * 3_600_000;
+  const sealedWith = keysMark(env.keyset);
+  const hold = options.hold;
+  // A held snapshot is only sent for the pass that made it: same device, same keys, same timeline
+  // (a restore resets the state, which forgets it), and while it is younger than a snapshot period.
+  let held = hold?.current ?? null;
+  if (
+    held &&
+    (options.force === 'snapshot' ||
+      held.backupId !== next.pendingSnapshotId ||
+      held.deviceId !== env.deviceId ||
+      held.sealedWith !== sealedWith ||
+      nowMs - held.takenAtMs >= snapshotMs)
+  ) {
+    held = null;
+  }
+  if (hold && !held) hold.current = null;
+  if (!held && next.pendingSnapshotId !== null) next = { ...next, pendingSnapshotId: null };
+
+  // A snapshot of this timeline is in Drive, so segments have something to chain onto.
+  const inTimeline = next.lastSnapshotAtMs !== null;
   const snapshotDue =
     options.force === 'snapshot' ||
     next.lastSnapshotAtMs === null ||
-    nowMs - next.lastSnapshotAtMs >= options.snapshotHours * 3_600_000;
-
-  if (snapshotDue) {
-    const taken = await takeSnapshot(env, 'gdrive');
-    await transport.putSealed(taken.fileName, taken.bytes);
-    const head = taken.meta.chainHeads.find((h) => h.deviceId === env.deviceId);
-    next = {
-      ...next,
-      lastSnapshotAtMs: nowMs,
-      uploadedSeq: Math.max(next.uploadedSeq, head?.seq ?? 0),
-      lastOkAtMs: nowMs,
-      lastError: null,
-    };
-    snapshot = true;
-    // Recorded after the upload succeeded, so "last backup" never claims what Drive lacks.
-    await taken.recorded();
-    try {
-      await pruneDrive(transport);
-    } catch {
-      // Pruning is housekeeping; an error here must not fail a good backup.
-    }
-  }
-
+    nowMs - next.lastSnapshotAtMs >= snapshotMs;
+  const snapshotNow =
+    snapshotDue &&
+    (options.force === 'snapshot' ||
+      next.snapshotRetryAtMs === null ||
+      nowMs >= next.snapshotRetryAtMs);
   const segmentDue =
     options.force === 'segment' ||
     next.lastSegmentAtMs === null ||
     nowMs - next.lastSegmentAtMs >= options.segmentMinutes * 60_000;
-  if (segmentDue || snapshot) {
+  const waiting = (await headSeq(env.db, env.deviceId)) - next.uploadedSeq;
+  const segmentsFirst = inTimeline && (segmentDue || snapshotNow) && waiting > 0;
+
+  if (!segmentsFirst && !snapshotNow) {
+    // Nothing to send (or the snapshot waits out its back-off): no network, no database dump.
+    if (segmentDue && inTimeline) next = { ...next, lastSegmentAtMs: nowMs };
+    return { snapshot, segments, pendingOps: Math.max(0, waiting), state: next };
+  }
+
+  try {
+    await transport.probe();
+  } catch (err) {
+    throw fail(err);
+  }
+
+  /** Sends this device's ops after `uploadedSeq`, as many segments as needed. */
+  const sendSegments = async (): Promise<void> => {
     for (let guard = 0; guard < 50; guard += 1) {
       const built = await buildSegment(env.db, env.deviceId, next.uploadedSeq, nowMs);
       if (!built) break;
@@ -388,17 +500,87 @@ export async function runDriveCycle(
         segmentFileName(env.deviceId, built.payload.fromSeq, built.payload.toSeq),
         sealed,
       );
-      next = {
-        ...next,
+      segments += 1;
+      save({
         uploadedSeq: built.payload.toSeq,
         lastSegmentAtMs: nowMs,
         lastOkAtMs: nowMs,
-        lastError: null,
-      };
-      segments += 1;
+        // A snapshot that is still owed keeps its error on show.
+        lastError: next.snapshotFailures > 0 ? next.lastError : null,
+      });
     }
     next = { ...next, lastSegmentAtMs: nowMs };
+  };
+
+  let segmentError: unknown = null;
+  if (segmentsFirst) {
+    try {
+      await sendSegments();
+    } catch (err) {
+      // Offline or signed out since the probe: the snapshot could not go either.
+      if (isUnreachable(err)) throw fail(err);
+      segmentError = err;
+    }
   }
+
+  if (snapshotNow) {
+    let taken: HeldSnapshot | undefined;
+    try {
+      if (held) {
+        taken = held;
+      } else {
+        const fresh = await takeSnapshot(env, 'gdrive');
+        taken = { ...fresh, deviceId: env.deviceId, sealedWith };
+        if (hold) {
+          hold.current = taken;
+          save({ pendingSnapshotId: taken.backupId });
+        }
+      }
+      await transport.putSealed(taken.fileName, taken.bytes);
+    } catch (err) {
+      const failures = next.snapshotFailures + 1;
+      // The upload may have reached Drive although we saw an error (the reply was lost). A restore
+      // from that copy only takes segments written after it, so the ops since its head must go up
+      // again: move the cursor back to the snapshot's head, as a success does.
+      const heldHead = taken?.meta.chainHeads.find((h) => h.deviceId === env.deviceId)?.seq;
+      save({
+        snapshotFailures: failures,
+        snapshotRetryAtMs: nowMs + snapshotRetryDelayMs(failures),
+        lastError: messageOf(err),
+        ...(heldHead !== undefined && next.uploadedSeq > heldHead ? { uploadedSeq: heldHead } : {}),
+      });
+      throw err;
+    }
+    const head = taken.meta.chainHeads.find((h) => h.deviceId === env.deviceId);
+    if (hold) hold.current = null;
+    // The snapshot is the new base: segments continue from ITS head. Ops written after it was taken
+    // (sent already while it was held) go up again after it, so a restore from it finds them.
+    save({
+      lastSnapshotAtMs: taken.takenAtMs,
+      uploadedSeq: head?.seq ?? 0,
+      lastOkAtMs: nowMs,
+      lastError: null,
+      snapshotFailures: 0,
+      snapshotRetryAtMs: null,
+      pendingSnapshotId: null,
+    });
+    snapshot = true;
+    // Recorded after the upload succeeded, so "last backup" never claims what Drive lacks.
+    await recordBackup(env, 'gdrive', taken, nowMs);
+    try {
+      await pruneDrive(transport);
+    } catch {
+      // Pruning is housekeeping; an error here must not fail a good backup.
+    }
+    try {
+      await sendSegments();
+    } catch (err) {
+      throw fail(err);
+    }
+  } else if (segmentError) {
+    throw fail(segmentError);
+  }
+
   const pendingOps = Math.max(0, (await headSeq(env.db, env.deviceId)) - next.uploadedSeq);
   return { snapshot, segments, pendingOps, state: next };
 }
