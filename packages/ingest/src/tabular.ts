@@ -40,6 +40,43 @@ export function readInvoiceQty(raw: string): {
 }
 
 /**
+ * A price or amount cell of a supplier CSV/Excel invoice, as whole UGX (PR #170 review). Unlike a
+ * photo, a spreadsheet cell holds the number itself, so a plain decimal is a decimal:
+ * "2083.3333333333335" (an Excel `=25000/12`) is 2,083 and "1234.567" is 1,235, never 1,000 times
+ * that. Thousands grouping ("18.500", "1,250", "1.234.567") is read as thousands; with both "," and
+ * "." in the cell the last one is the decimal point. Anything else goes through the OCR repairs of
+ * `normalizeUgxCell`. Null when the cell still cannot be read.
+ */
+export function readInvoiceMoney(raw: string): number | null {
+  const t = raw
+    .trim()
+    .replace(/^(?:UGX|USH|SHS?\.?)\s*/i, '')
+    .replace(/\/[=-]+$/, '')
+    .replace(/\s+/g, '');
+  if (/^\d+(?:[.,]\d+)*$/.test(t)) {
+    const toWhole = (text: string): number | null => {
+      const n = Math.round(Number(text));
+      return Number.isSafeInteger(n) ? n : null;
+    };
+    const lastDot = t.lastIndexOf('.');
+    const lastComma = t.lastIndexOf(',');
+    if (lastDot >= 0 && lastComma >= 0) {
+      // Both kinds: the last one is the decimal point, the other groups thousands.
+      const point = Math.max(lastDot, lastComma);
+      const intPart = t.slice(0, point).replace(/[.,]/g, '');
+      return toWhole(`${intPart}.${t.slice(point + 1)}`);
+    }
+    const sep = lastDot >= 0 ? '.' : lastComma >= 0 ? ',' : null;
+    if (sep === null) return toWhole(t);
+    const grouped = sep === '.' ? /^\d{1,3}(?:\.\d{3})+$/ : /^\d{1,3}(?:,\d{3})+$/;
+    if (grouped.test(t)) return toWhole(t.split(sep).join(''));
+    // One separator that is not thousands grouping: a decimal point.
+    if (t.indexOf(sep) === t.lastIndexOf(sep)) return toWhole(t.replace(sep, '.'));
+  }
+  return normalizeUgxCell(raw);
+}
+
+/**
  * RFC-4180 compliant CSV parser supporting quoted fields, embedded commas, and CRLF/LF.
  */
 export function parseCsvText(csvText: string): string[][] {
@@ -184,14 +221,16 @@ export function extractInvoiceFromTableRows(
     const invoicedQty = qty.qty;
     const freeRaw = cell(columnMap.freeQty);
     const free = readInvoiceQty(freeRaw);
-    // Free goods that cannot be read are left at 0 and amber; the paid quantity carries the issue.
+    // Free goods that cannot be read are left at 0 with their own issue: the line is held until
+    // the clerk types them (PR #170 review), so they are never lost on posting.
     const freeQty = free.qty;
-    // Prices as whole UGX, reading dot thousands ("18.500") and the "/-" suffix (R5-M2, R5-S2).
+    // Prices as whole UGX, reading decimals, dot thousands ("18.500") and the "/-" suffix (R5-M2,
+    // R5-S2, PR #170 review).
     const costRaw = cell(columnMap.unitCostUgx);
-    const cost = normalizeUgxCell(costRaw);
+    const cost = costRaw.length > 0 ? readInvoiceMoney(costRaw) : null;
     const unitCostUgx = cost ?? 0;
     const totalRaw = cell(columnMap.lineTotalUgx);
-    const total = totalRaw.length > 0 ? normalizeUgxCell(totalRaw) : null;
+    const total = totalRaw.length > 0 ? readInvoiceMoney(totalRaw) : null;
     const lineTotalUgx = total ?? invoicedQty * unitCostUgx;
 
     const lineIndex = lines.length;
@@ -210,6 +249,11 @@ export function extractInvoiceFromTableRows(
       unitCostUgx,
       lineTotalUgx,
       ...(qty.issue ? { qtyIssue: qty.issue } : {}),
+      ...(free.issue ? { freeQtyIssue: free.issue } : {}),
+      ...(costRaw && cost === null ? { costIssue: { raw: costRaw, parsedAs: unitCostUgx } } : {}),
+      ...(totalRaw && total === null
+        ? { amountIssue: { raw: totalRaw, parsedAs: lineTotalUgx } }
+        : {}),
       verified: false,
     });
 

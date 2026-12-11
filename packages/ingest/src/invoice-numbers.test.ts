@@ -149,3 +149,113 @@ describe('posting is held for a quantity that was not read, or a line that does 
     expect(rounding.warnings.map((w) => w.code)).toContain('ARITHMETIC_LINE_MISMATCH');
   });
 });
+
+describe('PR #170 review: prices with 3+ decimals, unreadable free goods and prices', () => {
+  it('reads a plain decimal price as a decimal, rounded to whole UGX (never 1,000x, never 0)', () => {
+    const d = read([
+      ['Zentamol 500mg', '12', '', '2083.3333333333335', ''],
+      ['Bexacil 250mg', '10', '', '1234.567', ''],
+      ['Aurexol', '1', '', '1250.000', ''],
+      ['Kovarin', '1', '', '12,345.678', ''],
+      ['Nuvacort', '2', '', '18.500', ''],
+      ['Soladerm', '1', '', '12.345,678', ''],
+      ['Veltrox', '3', '', '1,250', '3,750.000'],
+    ]);
+    expect(d.lines.map((l) => l.unitCostUgx)).toEqual([
+      2083, 1235, 1250, 12346, 18500, 12346, 1250,
+    ]);
+    expect(d.lines.map((l) => l.lineTotalUgx)).toEqual([
+      24_996, 12_350, 1250, 12_346, 37_000, 12_346, 3750,
+    ]);
+    expect(d.lines.every((l) => !l.costIssue && !l.amountIssue)).toBe(true);
+  });
+
+  it('a price that cannot be read holds the line until the clerk types it', () => {
+    const d = read([['Zentamol 500mg', '2', '', 'twelve', '']]);
+    const l0 = d.lines[0];
+    expect(l0?.unitCostUgx).toBe(0);
+    expect(l0?.costIssue).toEqual({ raw: 'twelve', parsedAs: 0 });
+    expect(d.confidences.find((c) => c.field === 'unitCostUgx')?.confidence).toBeLessThan(0.85);
+    if (!l0) throw new Error('no line');
+    const held = validate([
+      {
+        ...l0,
+        verified: true,
+        matchedProductId: 'prod-1',
+        batchNo: 'B1',
+        expiryDate: '2028-06-30',
+      },
+    ]);
+    expect(held.canPost).toBe(false);
+    expect(held.errors.map((e) => e.code)).toContain('PRICE_NOT_READ');
+    expect(held.errors.find((e) => e.code === 'PRICE_NOT_READ')?.message).toContain('"twelve"');
+    const fixed = validate([
+      {
+        ...l0,
+        unitCostUgx: 1000,
+        lineTotalUgx: 2000,
+        verified: true,
+        matchedProductId: 'prod-1',
+        batchNo: 'B1',
+        expiryDate: '2028-06-30',
+      },
+    ]);
+    expect(fixed.errors.map((e) => e.code)).not.toContain('PRICE_NOT_READ');
+  });
+
+  it('an amount that cannot be read is held until the clerk has checked and ticked the line', () => {
+    const d = read([['Zentamol 500mg', '2', '', '1000', 'two thousand']]);
+    const l0 = d.lines[0];
+    if (!l0) throw new Error('no line');
+    expect(l0.lineTotalUgx).toBe(2000);
+    expect(l0.amountIssue).toEqual({ raw: 'two thousand', parsedAs: 2000 });
+    const base = { matchedProductId: 'prod-1', batchNo: 'B1', expiryDate: '2028-06-30' };
+    const held = validate([{ ...l0, ...base, verified: false }]);
+    expect(held.errors.map((e) => e.code)).toContain('PRICE_NOT_READ');
+    const ticked = validate([{ ...l0, ...base, verified: true }]);
+    expect(ticked.errors.map((e) => e.code)).not.toContain('PRICE_NOT_READ');
+  });
+
+  it('a free quantity that cannot be read ("1O", "2.5") holds the line until the clerk types it', () => {
+    const d = read([
+      ['Zentamol 500mg', '12', '1O', '1000', ''],
+      ['Bexacil 250mg', '12', '2.5', '1000', ''],
+    ]);
+    expect(d.lines.map((l) => l.freeQty)).toEqual([0, 0]);
+    expect(d.lines.map((l) => l.freeQtyIssue?.reason)).toEqual(['unreadable', 'not_whole']);
+    expect(d.lines.every((l) => !l.qtyIssue)).toBe(true);
+    const l0 = d.lines[0];
+    if (!l0) throw new Error('no line');
+    const base = {
+      matchedProductId: 'prod-1',
+      batchNo: 'B1',
+      expiryDate: '2028-06-30',
+      verified: true,
+    };
+    const held = validate([{ ...l0, ...base }]);
+    expect(held.canPost).toBe(false);
+    const err = held.errors.find((e) => e.code === 'QTY_NOT_READ');
+    expect(err?.message).toContain('"1O"');
+    expect(err?.message).toContain('free');
+    const fixed = validate([{ ...l0, ...base, freeQty: 1 }]);
+    expect(fixed.errors.map((e) => e.code)).not.toContain('QTY_NOT_READ');
+  });
+
+  it('the line check allows for a rate rounded to whole UGX', () => {
+    // 1000 @ "33.45" with Amount 33,450: the rate reads as 33 (33,000), off only by rounding.
+    const a = validate([
+      line({ invoicedQty: 1000, receivedQty: 1000, unitCostUgx: 33, lineTotalUgx: 33_450 }),
+    ]);
+    expect(a.errors.map((e) => e.code)).not.toContain('ARITHMETIC_LINE_MISMATCH');
+    // 7 @ "14.30" with Amount 100: 98 vs 100.
+    const b = validate([
+      line({ invoicedQty: 7, receivedQty: 7, unitCostUgx: 14, lineTotalUgx: 100 }),
+    ]);
+    expect(b.errors.map((e) => e.code)).not.toContain('ARITHMETIC_LINE_MISMATCH');
+    // R5-M2 still caught: 1000 read instead of 10 at UGX 500.
+    const c = validate([
+      line({ invoicedQty: 1000, receivedQty: 1000, unitCostUgx: 500, lineTotalUgx: 5000 }),
+    ]);
+    expect(c.errors.map((e) => e.code)).toContain('ARITHMETIC_LINE_MISMATCH');
+  });
+});
