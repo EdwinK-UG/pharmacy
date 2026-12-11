@@ -10,15 +10,19 @@ import { generateSyntheticProducts, SYNTHETIC_BENCHMARK_QUERIES } from './synthe
  * the p95 of the per-query medians. The 50 ms budget is the same; the strict in-app gate (20k
  * products, main thread throttled 4x) is e2e/performance.spec.ts in the Performance workflow.
  */
-function warmQueryP95(search: (q: string) => unknown, queries: readonly string[]): number {
+function warmQueryP95(
+  search: (q: string) => unknown,
+  queries: readonly string[],
+  clock: () => number = () => performance.now(),
+): number {
   const REPS = 7;
   for (const q of queries) search(q);
   const medians = queries.map((q) => {
     const t: number[] = [];
     for (let i = 0; i < REPS; i++) {
-      const t0 = performance.now();
+      const t0 = clock();
       search(q);
-      t.push(performance.now() - t0);
+      t.push(clock() - t0);
     }
     t.sort((a, b) => a - b);
     return t[Math.floor(REPS / 2)] ?? Infinity;
@@ -57,25 +61,20 @@ describe('@dawa/search PharmacySearchIndex (20k products)', () => {
 
   it('a sample stalled by the scheduler does not decide the timing', () => {
     // Two of the 40 queries each lose one sample to a 60 ms stall (another suite took the CPU), on
-    // whichever run it lands: with one cold pass that is the p95 and the test fails. This checks the
-    // MEASURING (the 20k index is timed above), so a small index keeps its three passes well inside
-    // the runner's time limit on a loaded CI machine (5.5 s on the 20k index there).
-    const index = new PharmacySearchIndex(generateSyntheticProducts(2_000));
+    // whichever run it lands. A scripted clock stands in for the wall clock: each search takes 1 ms,
+    // a stalled one 60 ms. So the result is exact, nothing waits, and no index is needed (the 20k
+    // index is timed above). A single cold pass over the same script (stall on run 1) reports 60:
+    // its "p95" of 40 samples is the second slowest.
     const stalled = new Set(SYNTHETIC_BENCHMARK_QUERIES.slice(0, 2));
     for (const stallOnRun of [1, 2, 5]) {
+      let now = 0;
       const runs = new Map<string, number>();
       const search = (q: string) => {
         const n = (runs.get(q) ?? 0) + 1;
         runs.set(q, n);
-        if (stalled.has(q) && n === stallOnRun) {
-          const until = performance.now() + 60;
-          while (performance.now() < until) {
-            // busy, as a descheduled thread looks to the clock
-          }
-        }
-        return index.search(q, 20);
+        now += stalled.has(q) && n === stallOnRun ? 60 : 1;
       };
-      expect(warmQueryP95(search, SYNTHETIC_BENCHMARK_QUERIES)).toBeLessThan(50);
+      expect(warmQueryP95(search, SYNTHETIC_BENCHMARK_QUERIES, () => now)).toBe(1);
     }
   });
 });

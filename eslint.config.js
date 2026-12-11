@@ -10,6 +10,7 @@ export default tseslint.config(
     ignores: [
       '**/dist/**',
       '**/dist-eval/**',
+      '**/.crash-dist/**',
       '**/coverage/**',
       '**/node_modules/**',
       'docs/design/refresh-2026-12/**',

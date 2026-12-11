@@ -64,6 +64,7 @@ import {
   loadSavedColumnMapping,
   localDateTimeInputToIso,
   mergeReviewStateAfterReclean,
+  readLastBackupsOrNone,
   saveColumnMapping,
   saveMoveInProgressNote,
   setIncludeInactiveProducts,
@@ -298,14 +299,10 @@ export function MoveInWizard({
 
   useEffect(() => {
     let active = true;
-    void readLastBackups()
-      .then((b) => {
-        if (active) setLastBackups(b);
-      })
-      // Could not read it: treat as no recent backup (the user can still back up now).
-      .catch(() => {
-        if (active) setLastBackups({ file: null, gdrive: null });
-      });
+    // Could not read it: no recent backup (the user can still back up now).
+    void readLastBackupsOrNone(readLastBackups).then((b) => {
+      if (active) setLastBackups(b);
+    });
     return () => {
       active = false;
       workerRef.current?.terminate();
