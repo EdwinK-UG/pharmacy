@@ -120,7 +120,8 @@ describe('guided sale: counter panel', () => {
     const html = render();
     expect(html).toContain('data-testid="guided-condition-chosen-sample.malaria"');
     expect(html).toContain('data-testid="guided-condition-chosen-sample.typhoid"');
-    expect(html).toContain('Malaria (uncomplicated) and Typhoid');
+    // With conditions picked, the full list of conditions makes way until the dispenser types.
+    expect(html).not.toContain('data-testid="guided-condition-matches"');
     expect(html).toContain('Has typhoid been confirmed');
     expect(html).toContain('Has a malaria test');
     expect(html).toContain('TEST ONLY');
@@ -131,8 +132,10 @@ describe('guided sale: counter panel', () => {
   });
 
   it('later steps follow the conditions picked, and ask for one when none is', () => {
-    atStep('counsel', [malaria]);
-    expect(render()).toContain('Finish the whole course');
+    atStep('counsel', [malaria, typhoid]);
+    const counsel = render();
+    expect(counsel).toContain('Malaria (uncomplicated) and Typhoid');
+    expect(counsel).toContain('Finish the whole course');
     atStep('follow_up', [malaria]);
     expect(render()).toContain('go to a health facility at once if a danger sign appears');
     atStep('recommend', []);

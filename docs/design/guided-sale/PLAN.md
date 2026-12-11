@@ -137,23 +137,29 @@ stocked products have no NDA number, so they can be fixed in Products.
 
 ## 4. At the counter
 
+Kept minimal (Ed's review of the second build, 11 Dec): one line to read per step, no headings or
+borders inside the panel, secondary text muted, and the condition list shown only while there is
+something to pick.
+
 ```
-┌ Guided sale  Experimental  Step 2 of 7 · Malaria and Typhoid ┐
-│ ▬▬ ▬▬ ── ── ── ── ──                                          │
-│ 2. Ask                                                        │
-│ Ask what the problem is … Then pick the condition.            │
-│ What is it for? [fever, diarrhoea              ]              │
-│   ☑ Typhoid            Matches: fever, diarrhoea              │
-│   ☑ Malaria            Matches: fever                         │
-│ (Malaria ×) (Typhoid ×)   TEST ONLY · UCG 2.5.2 / 2.1.9       │
-│ Ask: how long the fever? tested (RDT)? typhoid confirmed? …   │
-│ Danger signs: □ unable to drink □ convulsions …               │
-│ [Back] [Skip]                                   [Done, next]  │
-└───────────────────────────────────────────────────────────────┘
+┌ Ask                                      ● ━ · · · · ·   ⌄ ┐
+│ Ask what the problem is … Then pick the condition.          │
+│ [ Add another condition                               ]     │
+│ (Malaria ×) (Typhoid ×)                                     │
+│ How long has the fever lasted?                              │
+│ Has a malaria test (RDT) been done?                         │
+│ Danger signs: refer if any                                  │
+│ □ Unable to drink or breastfeed   □ Convulsions …           │
+│ TEST ONLY · UCG 2023, section 2.5.2; … section 2.1.9        │
+│ ‹                                      Skip   [Done, next]  │
+└─────────────────────────────────────────────────────────────┘
 ```
 
-Each later step shows only its own part: Recommend the options in stock (NDA-registered) with
-Add / Not now; Counsel the advice lines and the patient summary; Add-on the add-ons; Follow up the
+The header holds the step name, the conditions picked (from Recommend on), the progress dots (tap
+one to jump) and a chevron to fold the panel. "Step N of 7" is read out to screen readers.
+
+Each later step shows only its own part: Recommend the options in stock (NDA-registered), one
+line each with Add and a quiet × for not now; Counsel the advice lines and the patient summary; Add-on the add-ons; Follow up the
 follow-up advice and "asked them to come back".
 
 - **Modes** (resolved per person and day): `full` shows the steps one at a time; `light` shows only

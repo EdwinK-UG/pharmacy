@@ -37,6 +37,7 @@ import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js
 import { getAppLedger } from '../db/client.js';
 import type { CartLine, PosProductRecord } from '../pos/RetailPos.js';
 import { Banner, Button, GlassPanel, Input, Modal, Pill } from '../ui/components.js';
+import { Icon } from '../ui/Icon.js';
 import {
   getGuidedDraft,
   resetGuidedDraft,
@@ -280,22 +281,27 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
   const inCart = new Set(cart.map((l) => l.productId));
 
   /* Pieces ----------------------------------------------------------------------------------- */
+  // Kept quiet on purpose (Ed's review, 11 Dec): one thing to read per step, no headings, no
+  // borders, muted secondary text, and the search results only while there is something to pick.
+
+  const showMatches = query.trim() !== '' || chosen.length === 0;
+  const sourceSummary = chosen.length > 0 ? chosen.map(sourceLine).join('; ') : '';
+  const anyUnreviewedSample = chosen.some((r) => r.sample && !r.review);
 
   const conditionPicker = (
     <div className="space-y-2" data-testid="guided-conditions">
-      <label className="block space-y-1">
-        <span className="font-medium">What is it for?</span>
-        <Input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Condition or complaints, e.g. fever, headache"
-          aria-label="Condition or complaints"
-          data-testid="guided-condition-search"
-        />
-      </label>
+      <Input
+        type="search"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder={
+          chosen.length > 0 ? 'Add another condition' : 'Condition or complaints, e.g. fever'
+        }
+        aria-label="Condition or complaints"
+        data-testid="guided-condition-search"
+      />
       {chosen.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2" data-testid="guided-conditions-chosen">
+        <div className="flex flex-wrap gap-1.5" data-testid="guided-conditions-chosen">
           {chosen.map((r) => (
             <Pill
               key={r.rule.id}
@@ -305,72 +311,66 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
               aria-label={`Remove ${r.rule.name}`}
               data-testid={`guided-condition-chosen-${r.rule.id}`}
             >
-              {r.rule.name} ×
+              {r.rule.name}
+              <Icon name="x" size={12} className="ml-1 inline" />
             </Pill>
           ))}
         </div>
       )}
-      {rules.length === 0 ? (
-        <p className="text-fg-3">No conditions are switched on.</p>
-      ) : matches.length === 0 ? (
-        <p className="text-fg-3">No condition matches. Try other words, or sell as usual.</p>
-      ) : (
-        <ul className="space-y-1" data-testid="guided-condition-matches">
-          {matches.slice(0, MAX_MATCHES_SHOWN).map((m) => {
-            const picked = draft.conditions.some((c) => c.ruleId === m.entry.rule.id);
-            const full = !picked && draft.conditions.length >= GUIDED_MAX_CONDITIONS;
-            return (
-              <li key={m.entry.rule.id}>
-                <button
-                  type="button"
-                  className="flex w-full items-start gap-2 rounded-lg border border-slate-300/40 px-2 py-1.5 text-left disabled:opacity-50"
-                  onClick={() => toggleCondition(m.entry)}
-                  disabled={full}
-                  aria-pressed={picked}
-                  data-testid={`guided-rule-${m.entry.rule.id}`}
-                >
-                  <span aria-hidden="true">{picked ? '☑' : '☐'}</span>
-                  <span className="min-w-0 flex-1">
-                    {m.entry.rule.name}
+      {showMatches &&
+        (rules.length === 0 ? (
+          <p className="text-fg-3">No conditions are switched on.</p>
+        ) : matches.length === 0 ? (
+          <p className="text-fg-3">No match. Try other words, or sell as usual.</p>
+        ) : (
+          <ul className="-mx-1" data-testid="guided-condition-matches">
+            {matches.slice(0, MAX_MATCHES_SHOWN).map((m) => {
+              const picked = draft.conditions.some((c) => c.ruleId === m.entry.rule.id);
+              const full = !picked && draft.conditions.length >= GUIDED_MAX_CONDITIONS;
+              return (
+                <li key={m.entry.rule.id}>
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 rounded-ds-sm px-1 py-1.5 text-left hover:bg-[var(--hover)] disabled:opacity-50"
+                    onClick={() => toggleCondition(m.entry)}
+                    disabled={full}
+                    aria-pressed={picked}
+                    data-testid={`guided-rule-${m.entry.rule.id}`}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{m.entry.rule.name}</span>
                     {m.matchedComplaints.length > 0 && (
-                      <span className="block text-xs text-fg-3">
-                        Matches: {m.matchedComplaints.join(', ')}
+                      <span className="truncate text-xs text-fg-3">
+                        {m.matchedComplaints.join(', ')}
                       </span>
                     )}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-          {matches.length > MAX_MATCHES_SHOWN && (
-            <li className="text-xs text-fg-3">Type more to narrow the list.</li>
-          )}
-        </ul>
-      )}
-      {chosen.length > 0 && (
-        <ul className="space-y-0.5 text-xs text-fg-3" data-testid="guided-rule-source">
-          {chosen.map((r) => (
-            <li key={r.rule.id}>
-              {r.sample && !r.review && (
-                <Pill tone="low" className="mr-1">
-                  {TEST_ONLY_LABEL}
-                </Pill>
-              )}
-              {r.rule.name}: {sourceLine(r)}
-              {r.review ? ` · Reviewed ${r.review.at.slice(0, 10)}` : ' · Not reviewed'}
-            </li>
-          ))}
-        </ul>
-      )}
+                    {picked && <Icon name="check" size={16} className="text-fg-2" />}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ))}
     </div>
   );
 
+  const sourceNote = chosen.length > 0 && (
+    <p className="text-xs text-fg-3" data-testid="guided-rule-source">
+      {anyUnreviewedSample && <span className="font-medium">{TEST_ONLY_LABEL} · </span>}
+      {sourceSummary}
+    </p>
+  );
+
   const dangerSigns = combined && combined.dangerSigns.length > 0 && (
-    <fieldset data-testid="guided-danger-signs">
-      <legend className="font-medium">Danger signs: refer if any</legend>
+    <fieldset className="space-y-1" data-testid="guided-danger-signs">
+      <legend className="mb-1 text-fg-2">Danger signs: refer if any</legend>
       {combined.dangerSigns.map((sign, i) => (
         <label key={sign} className="flex items-start gap-2">
-          <input type="checkbox" checked={dangerTicks.has(i)} onChange={() => toggleDanger(i)} />
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={dangerTicks.has(i)}
+            onChange={() => toggleDanger(i)}
+          />
           <span>{sign}</span>
         </label>
       ))}
@@ -379,21 +379,17 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
 
   const referral = referred && (
     <Banner tone="expired" role="alert" data-testid="guided-referral">
-      Refer to a health facility now. No medicine suggestions are shown when a danger sign is
-      present.
+      Refer to a health facility now. No medicines are suggested when a danger sign is present.
     </Banner>
   );
 
   const needCondition = (
-    <div
-      className="flex flex-wrap items-center gap-2 text-fg-3"
-      data-testid="guided-need-condition"
-    >
-      <span>Pick the condition at the Ask step first.</span>
-      <Button size="sm" variant="ghost" onClick={() => goTo(ASK_STEP)}>
+    <p className="text-fg-3" data-testid="guided-need-condition">
+      Pick the condition first.{' '}
+      <button type="button" className="underline" onClick={() => goTo(ASK_STEP)}>
         Go to Ask
-      </Button>
-    </div>
+      </button>
+    </p>
   );
 
   const suggestionList = (kinds: readonly SuggestionKind[], empty: string) => {
@@ -402,48 +398,59 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
     const list = suggestions.filter((s) => kinds.includes(s.kind));
     return (
       <div data-testid="guided-suggestions">
-        <p className="font-medium">In stock and registered</p>
         {ndaIds === null ? (
           <p className="text-fg-3">Checking stock&hellip;</p>
         ) : list.length === 0 ? (
           <p className="text-fg-3">{empty}</p>
         ) : (
-          <ul className="space-y-1">
+          <ul className="divide-y divide-[var(--hairline)]">
             {list.map((s) => {
               const answer = draft.suggestions.find(
                 (x) => x.ruleId === s.ruleId && x.productId === s.productId,
               )?.outcome;
               const added = answer === 'added' || inCart.has(s.productId);
+              const putAside = answer === 'dismissed';
               return (
                 <li
                   key={`${s.kind}:${s.productId}`}
-                  className="flex flex-wrap items-center gap-2"
+                  className={`flex items-center gap-2 py-1.5 ${putAside ? 'opacity-50' : ''}`}
                   data-testid={`guided-suggestion-${s.productId}`}
                 >
                   <span className="min-w-0 flex-1">
-                    {s.kind === 'add_on' && mode === 'light' ? 'Add-on: ' : ''}
-                    {s.label}
-                    <span className="text-fg-3">
-                      {' '}
-                      · {s.generic} · {s.sellableBase} in stock
+                    <span className="block truncate">
+                      {s.label}
+                      {s.rxOnly && (
+                        <span
+                          className="ml-1.5 text-xs font-medium text-st-low-ink"
+                          title="Prescription only: a pharmacist approves before it goes in the cart"
+                        >
+                          Rx
+                        </span>
+                      )}
                     </span>
-                    {s.note && <span className="block text-xs text-fg-3">{s.note}</span>}
+                    <span className="block truncate text-xs text-fg-3">
+                      {s.generic} · {s.sellableBase} in stock
+                    </span>
                   </span>
-                  {s.rxOnly && <Pill tone="alerts">Rx only: pharmacist approves</Pill>}
                   {added ? (
-                    <Pill tone="ok">Added</Pill>
+                    <span className="flex items-center gap-1 text-xs text-st-ok-ink">
+                      <Icon name="check" size={16} />
+                      Added
+                    </span>
                   ) : (
                     <>
-                      <Button size="sm" variant="primary" onClick={() => void add(s)}>
-                        Add
-                      </Button>
                       <Button
                         size="sm"
                         variant="ghost"
                         onClick={() => updateGuidedDraft((d) => setOutcome(d, s, 'dismissed'))}
-                        disabled={answer === 'dismissed'}
+                        disabled={putAside}
+                        aria-label={`Not now: ${s.label}`}
+                        title="Not now"
                       >
-                        {answer === 'dismissed' ? 'Put aside' : 'Not now'}
+                        <Icon name="x" size={14} />
+                      </Button>
+                      <Button size="sm" variant="primary" onClick={() => void add(s)}>
+                        Add
                       </Button>
                     </>
                   )}
@@ -457,18 +464,17 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
   };
 
   const summaryButton = combined ? (
-    <Button
-      size="sm"
-      variant="tonal"
-      area="sales"
+    <button
+      type="button"
+      className="text-fg-2 underline"
       onClick={() => {
         setCopied(false);
         setSummaryOpen(true);
       }}
       data-testid="guided-summary-open"
     >
-      Advice summary
-    </Button>
+      Advice summary for the customer
+    </button>
   ) : null;
 
   const followUpBox = (
@@ -485,41 +491,33 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
     </label>
   );
 
+  const plainLines = (lines: readonly string[], testId?: string) =>
+    lines.length > 0 && (
+      <ul className="space-y-1 text-fg-2" data-testid={testId}>
+        {lines.map((l) => (
+          <li key={l}>{l}</li>
+        ))}
+      </ul>
+    );
+
   const stepBody = () => {
     switch (step?.id) {
       case 'ask':
         return (
           <>
             {conditionPicker}
-            {combined && combined.askPrompts.length > 0 && (
-              <div data-testid="guided-ask-prompts">
-                <p className="font-medium">Ask</p>
-                <ul className="list-disc pl-5 text-fg-2">
-                  {combined.askPrompts.map((q) => (
-                    <li key={q}>{q}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
+            {combined && plainLines(combined.askPrompts, 'guided-ask-prompts')}
             {dangerSigns}
             {referral}
+            {sourceNote}
           </>
         );
       case 'recommend':
-        return suggestionList(
-          ['recommend'],
-          'Nothing in stock matches. Sell what the customer needs as usual.',
-        );
+        return suggestionList(['recommend'], 'Nothing in stock matches. Sell as usual.');
       case 'counsel':
         return combined ? (
           <>
-            {combined.counsel.length > 0 && (
-              <ul className="list-disc pl-5 text-fg-2" data-testid="guided-counsel">
-                {combined.counsel.map((c) => (
-                  <li key={c}>{c}</li>
-                ))}
-              </ul>
-            )}
+            {plainLines(combined.counsel, 'guided-counsel')}
             {summaryButton}
           </>
         ) : (
@@ -532,13 +530,7 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
       case 'follow_up':
         return (
           <>
-            {referred
-              ? referral
-              : combined?.followUps.map((f) => (
-                  <p key={f} className="text-fg-2">
-                    {f}
-                  </p>
-                ))}
+            {referred ? referral : combined && plainLines(combined.followUps)}
             {followUpBox}
           </>
         );
@@ -549,10 +541,8 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
 
   /* Layout ----------------------------------------------------------------------------------- */
 
-  const headerDetail =
-    mode === 'full'
-      ? `Step ${String(current + 1)} of ${String(GUIDED_STEPS.length)}`
-      : 'Light guide';
+  const stepCount = `Step ${String(current + 1)} of ${String(GUIDED_STEPS.length)}`;
+  const forWhat = combined && step?.id !== 'ask' && step?.id !== 'greet' ? combined.name : null;
 
   return (
     <GlassPanel
@@ -561,32 +551,38 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
       data-testid="guided-sale-panel"
       aria-label="Guided sale"
     >
-      <button
-        type="button"
-        className="flex w-full flex-wrap items-center gap-2 text-left font-semibold"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        data-testid="guided-sale-toggle"
-      >
-        Guided sale
-        <Pill tone="neutral">Experimental</Pill>
-        <span className="font-normal text-fg-3">
-          {headerDetail}
-          {combined ? ` · ${combined.name}` : ''}
-        </span>
-      </button>
-
-      {open && mode === 'full' && step && (
-        <div className="space-y-3" data-testid="guided-sale-steps">
-          <ol className="flex gap-1" aria-label="Steps">
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          data-testid="guided-sale-toggle"
+        >
+          {mode === 'full' && step ? (
+            <>
+              <span className="font-semibold">{step.label}</span>
+              <span className="sr-only">{stepCount}</span>
+              {forWhat && <span className="truncate text-fg-3">{forWhat}</span>}
+            </>
+          ) : (
+            <span className="font-semibold">Light guide</span>
+          )}
+        </button>
+        {mode === 'full' && (
+          <ol className="flex items-center gap-1" aria-label="Steps">
             {GUIDED_STEPS.map((s, i) => {
               const done = states[s.id] !== 'skipped';
               return (
-                <li key={s.id} className="flex-1">
+                <li key={s.id}>
                   <button
                     type="button"
-                    className={`block h-2 w-full rounded-full ${
-                      i === current ? 'bg-teal-600' : done ? 'bg-teal-300' : 'bg-slate-400/40'
+                    className={`block h-1.5 rounded-full transition-all ${
+                      i === current
+                        ? 'w-4 bg-[var(--accent)]'
+                        : done
+                          ? 'w-1.5 bg-[var(--accent)] opacity-60'
+                          : 'w-1.5 bg-[var(--fg-3)] opacity-40'
                     }`}
                     onClick={() => goTo(i)}
                     aria-label={`${String(i + 1)}. ${s.label}${done ? ', done' : ''}`}
@@ -597,35 +593,41 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
               );
             })}
           </ol>
+        )}
+        <button
+          type="button"
+          className="text-fg-3"
+          onClick={() => setOpen((v) => !v)}
+          aria-label={open ? 'Hide the guide' : 'Show the guide'}
+        >
+          <Icon name="chevronDown" size={16} className={open ? 'rotate-180' : ''} />
+        </button>
+      </div>
 
-          <div data-testid={`guided-current-step-${step.id}`}>
-            <p className="text-base font-semibold">
-              {current + 1}. {step.label}
-              {states[step.id] !== 'skipped' && (
-                <Pill tone="ok" className="ml-2">
-                  Done
-                </Pill>
-              )}
-            </p>
-            <p className="text-fg-2">{step.hint}</p>
-          </div>
+      {open && mode === 'full' && step && (
+        <div className="space-y-3" data-testid="guided-sale-steps">
+          <p className="text-fg-2" data-testid={`guided-current-step-${step.id}`}>
+            {step.hint}
+          </p>
 
-          <div className="space-y-2">{stepBody()}</div>
+          <div className="space-y-3">{stepBody()}</div>
 
-          <div className="flex flex-wrap items-center gap-2 pt-1">
+          <div className="flex items-center gap-1">
             <Button
               size="sm"
               variant="ghost"
               onClick={() => goTo(current - 1)}
               disabled={current === 0}
+              aria-label="Back"
               data-testid="guided-step-back"
             >
-              Back
+              <Icon name="chevronDown" size={16} className="rotate-90" />
             </Button>
             {current < LAST_STEP && (
               <Button
                 size="sm"
                 variant="ghost"
+                className="ml-auto text-fg-3"
                 onClick={() => goTo(current + 1)}
                 data-testid="guided-step-skip"
               >
@@ -635,7 +637,7 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
             <Button
               size="sm"
               variant="primary"
-              className="ml-auto"
+              className={current < LAST_STEP ? '' : 'ml-auto'}
               onClick={doneAndNext}
               disabled={current === LAST_STEP && draft.ticked.has(step.id)}
               data-testid="guided-step-done"
@@ -647,19 +649,17 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
       )}
 
       {open && mode === 'light' && (
-        <div className="space-y-2" data-testid="guided-sale-light">
+        <div className="space-y-3" data-testid="guided-sale-light">
           {conditionPicker}
           {dangerSigns}
-          {suggestionList(
-            ['recommend', 'add_on'],
-            'Nothing in stock matches. Sell what the customer needs as usual.',
-          )}
+          {suggestionList(['recommend', 'add_on'], 'Nothing in stock matches. Sell as usual.')}
           {combined && (
-            <div className="flex flex-wrap items-center gap-3">
+            <>
               {followUpBox}
               {summaryButton}
-            </div>
+            </>
           )}
+          {sourceNote}
         </div>
       )}
 
