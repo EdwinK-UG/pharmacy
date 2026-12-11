@@ -1,6 +1,12 @@
 import { useEffect, useRef } from 'react';
 import type { DriveCycleResult } from '@dawa/backup';
-import { hasBackupKeys, isDriveConnected, readBackupSettings, runDriveBackup } from './actions.js';
+import {
+  dropHeldDriveSnapshot,
+  hasBackupKeys,
+  isDriveConnected,
+  readBackupSettings,
+  runDriveBackup,
+} from './actions.js';
 
 const CHECK_MS = 60_000;
 
@@ -11,9 +17,16 @@ const CHECK_MS = 60_000;
  */
 export async function scheduledDriveBackup(): Promise<DriveCycleResult | null> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
-  if (!hasBackupKeys() || !isDriveConnected()) return null;
+  if (!hasBackupKeys() || !isDriveConnected()) {
+    dropHeldDriveSnapshot();
+    return null;
+  }
   const settings = await readBackupSettings();
-  if (!settings.drive.enabled) return null;
+  if (!settings.drive.enabled) {
+    // A snapshot held for a retry is not needed while Drive backup is off.
+    dropHeldDriveSnapshot();
+    return null;
+  }
   return runDriveBackup(settings.drive);
 }
 

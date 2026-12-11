@@ -7,6 +7,7 @@ const actions = vi.hoisted(() => ({
     Promise.resolve({ drive: { enabled: true, segmentMinutes: 15, snapshotHours: 24 } }),
   ),
   runDriveBackup: vi.fn(() => Promise.resolve({ snapshot: false, segments: 0 })),
+  dropHeldDriveSnapshot: vi.fn(),
 }));
 vi.mock('./actions.js', () => actions);
 
@@ -25,6 +26,8 @@ describe('scheduled Drive backup (R2-M1)', () => {
     expect(await scheduledDriveBackup()).toBeNull();
     expect(actions.runDriveBackup).not.toHaveBeenCalled();
     expect(actions.readBackupSettings).not.toHaveBeenCalled();
+    // Offline keeps a held snapshot: it is re-sent when the connection is back.
+    expect(actions.dropHeldDriveSnapshot).not.toHaveBeenCalled();
   });
 
   it('runs a pass when online, Drive is connected and switched on', async () => {
@@ -44,5 +47,7 @@ describe('scheduled Drive backup (R2-M1)', () => {
     });
     expect(await scheduledDriveBackup()).toBeNull();
     expect(actions.runDriveBackup).not.toHaveBeenCalled();
+    // A held snapshot (about 10 MB) is not kept for a Drive that is unlinked or switched off.
+    expect(actions.dropHeldDriveSnapshot).toHaveBeenCalledTimes(3);
   });
 });

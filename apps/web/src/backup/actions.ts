@@ -36,7 +36,7 @@ import {
   saveDriveState,
   saveKeyset,
 } from './keystore.js';
-import { publishBackupStatus } from './status.js';
+import { publishBackupStatus, SNAPSHOT_OWED } from './status.js';
 
 /**
  * Backup and restore actions for the app. Everything runs against the app's own ledger handle;
@@ -156,6 +156,11 @@ export function isDriveConnected(): boolean {
  */
 const driveHold: SnapshotHold = { current: null };
 
+/** Forgets a held snapshot (about 10 MB) once Drive is disconnected or switched off. */
+export function dropHeldDriveSnapshot(): void {
+  driveHold.current = null;
+}
+
 /**
  * One Google Drive pass: the encrypted op segments of the changes since the last upload, and the
  * daily snapshot when it is due. Offline it fails quietly and is retried; nothing is lost.
@@ -166,7 +171,10 @@ export function runDriveBackup(
 ): Promise<DriveCycleResult | null> {
   return serial(async () => {
     const transport = driveTransport();
-    if (!transport) return null;
+    if (!transport) {
+      driveHold.current = null;
+      return null;
+    }
     publishBackupStatus({ driveRunning: true });
     try {
       const result = await runDriveCycle(await env('system'), transport, loadDriveState(), {
@@ -182,6 +190,7 @@ export function runDriveBackup(
         driveRunning: false,
         // A snapshot that still cannot go up stays on show while segments keep uploading.
         driveError: result.state.lastError,
+        driveErrorKind: result.state.lastError ? SNAPSHOT_OWED : null,
         drivePending: result.pendingOps,
         driveLastOkMs: result.state.lastOkAtMs,
         changed: Date.now(),
