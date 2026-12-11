@@ -26,6 +26,10 @@ pub fn load_scoped(file: &Path, scope: &str) -> std::io::Result<Identity> {
     load_scoped_with(file, scope, READ_TRIES, READ_PAUSE)
 }
 
+/// What the LAN card shows when this PC's identity file is there but cannot be read (it is kept).
+pub const IDENTITY_UNREADABLE: &str =
+    "Could not read this PC's local network ID. Close the app and open it again.";
+
 /// The file's text: None when there is no file, or when its bytes are not text (not an identity).
 /// Any other error is tried `tries` times, `pause` apart, then returned.
 fn read_kept(file: &Path, tries: u32, pause: Duration) -> std::io::Result<Option<String>> {
@@ -37,12 +41,12 @@ fn read_kept(file: &Path, tries: u32, pause: Duration) -> std::io::Result<Option
                 return Ok(None)
             }
             Err(e) if attempt >= tries.max(1) => {
-                return Err(std::io::Error::new(
-                    e.kind(),
-                    format!(
-                    "the local network's code file could not be read ({e}); it was kept as it is"
-                ),
-                ))
+                // The system's reason goes to the log only; the screen gets one plain sentence.
+                eprintln!(
+                    "lan-hub: the identity file {} could not be read ({e}); it was kept as it is",
+                    file.display()
+                );
+                return Err(std::io::Error::new(e.kind(), IDENTITY_UNREADABLE));
             }
             Err(_) => {
                 attempt += 1;
@@ -307,7 +311,8 @@ mod tests {
         let err = load_scoped_with(&file, "ph1", 3, Duration::from_millis(20))
             .err()
             .expect("an error, not a new identity");
-        assert!(err.to_string().contains("could not be read"), "{err}");
+        // One plain sentence for the screen: no system text ("os error", the path).
+        assert_eq!(err.to_string(), IDENTITY_UNREADABLE);
         assert!(t0.elapsed() >= Duration::from_millis(35), "it tried again");
         assert!(file.is_dir(), "the path was left as it was");
         assert!(leftovers(&d).is_empty(), "no temporary file");

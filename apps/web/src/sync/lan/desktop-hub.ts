@@ -92,36 +92,57 @@ export function packFrames(frames: readonly Uint8Array[]): Uint8Array {
  * calls go one after another (each waits for the one before). Calls to different tills still run
  * side by side.
  */
-export function frameSender(invoke: RawInvoke): (peer: number, data: Uint8Array) => void {
+/** What the page hands the shell for each till, in order. */
+export interface FrameSender {
+  send: (peer: number, data: Uint8Array) => void;
+  /**
+   * Ends a till's channel, after what was already queued for it (an answer said just before the
+   * close, such as a refusal, still goes first).
+   */
+  close: (peer: number) => void;
+}
+
+export function frameSender(invoke: RawInvoke): FrameSender {
   const waiting = new Map<number, Uint8Array[]>();
   const sending = new Map<number, Promise<void>>();
   let scheduled = false;
+  // One till's calls run one after another; a failed one does not stop the next (a till that has
+  // gone, or a hub that stopped: the till's request fails and is retried).
+  const chain = (peer: number, step: () => Promise<unknown>) => {
+    const call = (sending.get(peer) ?? Promise.resolve()).then(step).then(
+      () => undefined,
+      () => undefined,
+    );
+    sending.set(peer, call);
+    void call.then(() => {
+      if (sending.get(peer) === call) sending.delete(peer);
+    });
+  };
+  const flushPeer = (peer: number) => {
+    const frames = waiting.get(peer);
+    if (!frames) return;
+    waiting.delete(peer);
+    const body = packFrames(frames);
+    chain(peer, () => invoke('lan_hub_send', body, { headers: { 'x-peer': String(peer) } }));
+  };
   const flush = () => {
     scheduled = false;
-    for (const [peer, frames] of waiting) {
-      waiting.delete(peer);
-      const body = packFrames(frames);
-      const call = (sending.get(peer) ?? Promise.resolve())
-        .then(() => invoke('lan_hub_send', body, { headers: { 'x-peer': String(peer) } }))
-        // A till that has gone, or a hub that stopped: the till's request fails and is retried.
-        .then(
-          () => undefined,
-          () => undefined,
-        );
-      sending.set(peer, call);
-      void call.then(() => {
-        if (sending.get(peer) === call) sending.delete(peer);
-      });
-    }
+    for (const peer of [...waiting.keys()]) flushPeer(peer);
   };
-  return (peer, data) => {
-    const frames = waiting.get(peer);
-    if (frames) frames.push(data);
-    else waiting.set(peer, [data]);
-    if (!scheduled) {
-      scheduled = true;
-      queueMicrotask(flush);
-    }
+  return {
+    send: (peer, data) => {
+      const frames = waiting.get(peer);
+      if (frames) frames.push(data);
+      else waiting.set(peer, [data]);
+      if (!scheduled) {
+        scheduled = true;
+        queueMicrotask(flush);
+      }
+    },
+    close: (peer) => {
+      flushPeer(peer);
+      chain(peer, () => invoke('lan_hub_close_peer', { peer }));
+    },
   };
 }
 
@@ -133,7 +154,7 @@ function b64ToBytes(b64: string): Uint8Array {
 export function desktopHub(): DesktopHub | null {
   const invoke = tauriInvoke();
   if (!invoke) return null;
-  const send = frameSender(invoke);
+  const frames = frameSender(invoke);
   return {
     start: (opts) =>
       invoke('lan_hub_start', {
@@ -156,10 +177,8 @@ export function desktopHub(): DesktopHub | null {
         ...(e.data ? { data: b64ToBytes(e.data) } : {}),
       }));
     },
-    send,
-    close: (peer) => {
-      void invoke('lan_hub_close_peer', { peer }).catch(() => undefined);
-    },
+    send: frames.send,
+    close: frames.close,
     networkIdentity: () =>
       (invoke('lan_network_identity') as Promise<string | null>).catch(() => null),
     firewallStatus: () =>

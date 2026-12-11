@@ -82,7 +82,7 @@ describe('desktop hub: frames reach a till in the order they were sent (R6-S1)',
   it('in order for every till, through a shell that runs calls in any order', async () => {
     for (const seed of [1, 7, 42]) {
       const shell = racingShell(seed);
-      const sent = await sendMessages(frameSender(shell.invoke), seed + 100);
+      const sent = await sendMessages(frameSender(shell.invoke).send, seed + 100);
       await settled(shell, sent);
       for (const [peer, frames] of sent)
         expect(shell.atHub.get(peer), `till ${peer}`).toEqual(frames);
@@ -113,7 +113,7 @@ describe('desktop hub: frames reach a till in the order they were sent (R6-S1)',
   it("a failed call does not stop the till's later messages", async () => {
     const got: string[] = [];
     let first = true;
-    const send = frameSender((_cmd, args) => {
+    const { send } = frameSender((_cmd, args) => {
       if (first) {
         first = false;
         return Promise.reject(new Error('the hub stopped'));
@@ -127,6 +127,33 @@ describe('desktop hub: frames reach a till in the order they were sent (R6-S1)',
     send(9, new TextEncoder().encode('b'));
     await new Promise((r) => setTimeout(r, 5));
     expect(got).toEqual(['a', 'b']);
+  });
+
+  it('a close goes to the shell after what was sent to that till just before it', async () => {
+    // A slow send: the close used to be handed over at once and so overtook it (an answer said
+    // just before the close, such as a refusal, was lost).
+    const order: string[] = [];
+    const sender = frameSender((cmd, args) => {
+      if (cmd === 'lan_hub_close_peer') {
+        order.push(`close ${String((args as { peer: number }).peer)}`);
+        return Promise.resolve(null);
+      }
+      const text = unpack(args as Uint8Array).map((f) => new TextDecoder().decode(f));
+      return new Promise((resolve) =>
+        setTimeout(() => {
+          order.push(`send ${text.join('+')}`);
+          resolve(null);
+        }, 5),
+      );
+    });
+    sender.send(4, new TextEncoder().encode('refused'));
+    sender.send(5, new TextEncoder().encode('other till'));
+    sender.close(4);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(order.indexOf('send refused')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('close 4')).toBeGreaterThan(order.indexOf('send refused'));
+    // The other till's frames were not held back by the close, nor lost.
+    expect(order).toContain('send other till');
   });
 
   it('packs frames as the shell unpacks them, empty frames included', () => {
