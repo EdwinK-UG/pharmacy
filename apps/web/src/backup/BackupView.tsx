@@ -28,9 +28,13 @@ const card = 'rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y
 /** The Backups page: status, back up now, Google Drive, keys and restore. */
 export function BackupView({
   onChanged,
+  onMovedIn,
   onOpenProducts,
 }: {
+  /** A backup was made: stock views may refresh. Sell's catalogue is left as it is. */
   onChanged: () => void;
+  /** A move-in saved products, prices or stock: Sell's catalogue must be read again. */
+  onMovedIn: () => void;
   onOpenProducts?: () => void;
 }) {
   const auth = useAuth();
@@ -101,7 +105,7 @@ export function BackupView({
     <div className="space-y-6" data-testid="backup-view">
       <OwedErasuresBanner />
       <StartOverSection />
-      <MoveInSection onChanged={onChanged} onOpenProducts={onOpenProducts ?? (() => undefined)} />
+      <MoveInSection onChanged={onMovedIn} onOpenProducts={onOpenProducts ?? (() => undefined)} />
       <section className={card}>
         <h2 className="text-lg font-semibold">Backups</h2>
         <p

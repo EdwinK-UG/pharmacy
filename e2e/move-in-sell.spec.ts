@@ -43,41 +43,37 @@ async function passBackupGate(page: Page, testInfo: TestInfo): Promise<void> {
   await continueBtn.click();
 }
 
-/** A keyboard-mode scanner: the code, then Enter, wherever the focus is. */
-async function scan(page: Page, code: string): Promise<void> {
-  await page.evaluate((barcode) => {
-    for (const key of [...barcode, 'Enter']) {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
-    }
-  }, code);
+/**
+ * Test builds: the app's catalogue version (each bump makes Sell read its whole catalogue again)
+ * and whether Sell's catalogue is loaded for it.
+ */
+function sellCatalogue(page: Page): Promise<{ version: number; current: boolean }> {
+  return page.evaluate(() => {
+    const win = window as unknown as {
+      __DAWA_TEST_POS_CATALOGUE__?: () => { version: number; current: boolean };
+    };
+    if (!win.__DAWA_TEST_POS_CATALOGUE__)
+      throw new Error('__DAWA_TEST_POS_CATALOGUE__ not available');
+    return win.__DAWA_TEST_POS_CATALOGUE__();
+  });
 }
 
-test('after a move-in, Sell finds the imported products at once, by search and by scan', async ({
-  page,
-}, testInfo) => {
-  test.setTimeout(180_000);
-  await page.addInitScript(() => {
-    (window as unknown as { __DAWA_TEST_KDF_COST__?: unknown }).__DAWA_TEST_KDF_COST__ = {
-      m: 64,
-      t: 1,
-      p: 1,
-    };
-  });
-  await openApp(page, '/');
+/** Opens Sell and waits until its catalogue has finished loading. */
+async function openSellLoaded(page: Page): Promise<void> {
+  await goTo(page, 'nav-retail-pos');
+  await expect(page.getByTestId('pos-search-input')).toBeVisible();
+  await expect
+    .poll(async () => (await sellCatalogue(page)).current, { timeout: 30_000 })
+    .toBe(true);
+}
 
-  // The till is open first: its catalogue is loaded now, before anything is moved in.
-  const search = page.getByTestId('pos-search-input');
-  await expect(search).toBeVisible();
-  await search.fill('Zentavir');
-  await expect(page.getByTestId('pos-search-results')).not.toContainText('Zentavir');
-  await search.fill('');
-
-  // Move in from the old system's spreadsheet.
+/** From any screen: Backups, Move in, the backup gate, this spreadsheet, review, PIN, Start. */
+async function startMoveIn(page: Page, testInfo: TestInfo, csv: string): Promise<void> {
   await goTo(page, 'nav-backup');
   await page.getByTestId('move-in-open').click();
   await passBackupGate(page, testInfo);
   const csvPath = testInfo.outputPath('synthetic-old-system.csv');
-  writeFileSync(csvPath, CSV);
+  writeFileSync(csvPath, csv);
   await expect(page.getByTestId('move-in-step-choose')).toBeVisible();
   await page.getByTestId('move-in-file-input').setInputFiles(csvPath);
   const mapping = page.getByTestId('move-in-step-mapping');
@@ -93,9 +89,46 @@ test('after a move-in, Sell finds the imported products at once, by search and b
       `${String(yesterday.getFullYear())}-${pad(yesterday.getMonth() + 1)}-${pad(yesterday.getDate())}T18:00`,
     );
   await page.getByTestId('move-in-to-review').click();
-  await expect(page.getByTestId('move-in-step-review')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('move-in-step-review')).toBeVisible({ timeout: 60_000 });
   await page.getByTestId('move-in-pin').fill(OWNER.pin);
   await page.getByTestId('move-in-start').click();
+}
+
+async function cheapKeys(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    (window as unknown as { __DAWA_TEST_KDF_COST__?: unknown }).__DAWA_TEST_KDF_COST__ = {
+      m: 64,
+      t: 1,
+      p: 1,
+    };
+  });
+}
+
+/** A keyboard-mode scanner: the code, then Enter, wherever the focus is. */
+async function scan(page: Page, code: string): Promise<void> {
+  await page.evaluate((barcode) => {
+    for (const key of [...barcode, 'Enter']) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    }
+  }, code);
+}
+
+test('after a move-in, Sell finds the imported products at once, by search and by scan', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(180_000);
+  await cheapKeys(page);
+  await openApp(page, '/');
+
+  // The till is open first: its catalogue is loaded now, before anything is moved in.
+  await openSellLoaded(page);
+  const search = page.getByTestId('pos-search-input');
+  await search.fill('Zentavir');
+  await expect(page.getByTestId('pos-search-results')).not.toContainText('Zentavir');
+  await search.fill('');
+
+  // Move in from the old system's spreadsheet.
+  await startMoveIn(page, testInfo, CSV);
   const done = page.getByTestId('move-in-step-done');
   await expect(done).toBeVisible({ timeout: 90_000 });
   await expect(done).toContainText('Brought in 2 products');
@@ -117,4 +150,61 @@ test('after a move-in, Sell finds the imported products at once, by search and b
   await scan(page, BARCODE);
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 1,500');
   await expect(page.getByTestId('pos-safety-alert')).toHaveCount(0);
+});
+
+test('a move-in cancelled part way still shows Sell what it saved', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  await cheapKeys(page);
+  await openApp(page, '/');
+  await openSellLoaded(page);
+
+  // Enough rows (about 9 batches of 200 records) that the import is still running when Cancel is
+  // pressed after the first batch is saved.
+  const rows = Array.from(
+    { length: 600 },
+    (_, i) => `Quillamet ${String(i)} 10mg Tabs,Tablet,1500,,20,2028-06-30`,
+  );
+  await startMoveIn(
+    page,
+    testInfo,
+    ['Product name,Form / type,Sell price,Barcode,Quantity,Expiry', ...rows].join('\n'),
+  );
+  const importing = page.getByTestId('move-in-step-importing');
+  await expect(importing).toContainText(/[1-9]\d* of \d+ records saved/, { timeout: 120_000 });
+  await page.getByTestId('move-in-cancel').click();
+  await expect(importing).toContainText('Import paused', { timeout: 30_000 });
+  await importing.getByRole('button', { name: 'Close for now' }).click();
+  await expect(page.getByTestId('move-in-wizard')).toHaveCount(0);
+
+  // What was saved before Cancel is on Sell at once.
+  await goTo(page, 'nav-retail-pos');
+  await page.getByTestId('pos-search-input').fill('Quillamet');
+  await expect(page.getByTestId('pos-search-results')).toContainText('Quillamet', {
+    timeout: 15_000,
+  });
+});
+
+test("a backup leaves Sell's catalogue alone", async ({ page }) => {
+  // A backup changes no product. Reloading Sell's catalogue for it would hold up scans in a sale
+  // that is in progress when the backup finishes (Sell stays open behind the other screens).
+  test.setTimeout(120_000);
+  await cheapKeys(page);
+  await openApp(page, '/');
+  await openSellLoaded(page);
+  const before = (await sellCatalogue(page)).version;
+
+  await goTo(page, 'nav-backup');
+  const passphrase = 'backup leaves sell alone passphrase';
+  await page.getByTestId('bk-pass').fill(passphrase);
+  await page.getByTestId('bk-pass2').fill(passphrase);
+  await page.getByTestId('bk-create-keys').click();
+  await page.getByTestId('recovery-saved').check();
+  await page.getByTestId('recovery-continue').click();
+  await Promise.all([page.waitForEvent('download'), page.getByTestId('backup-now').click()]);
+  await expect(page.getByTestId('backup-note')).toContainText('Saved', { timeout: 30_000 });
+  // The backup has finished once its button is back: the note shows a moment before the end.
+  await expect(page.getByTestId('backup-now')).toHaveText('Back up now to a file');
+  await expect(page.getByTestId('backup-now')).toBeEnabled();
+
+  expect(await sellCatalogue(page)).toEqual({ version: before, current: true });
 });
