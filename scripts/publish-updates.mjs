@@ -22,6 +22,10 @@
  *       Fails unless the start-up check ran on THIS installer (publish-installer.yml, "Start-up check
  *       of the exact installer"): same brand, version and SHA-256, and it passed. --meta is an
  *       update-meta.json or the public installer's latest.json.
+ *   check-launch-all --dir DIR
+ *       The same for EVERY brand at once, before anything is uploaded: each update-<brand>/ folder
+ *       under DIR (the downloaded update artifacts) must hold a start-up check that matches its
+ *       update-meta.json. Fails when there is no such folder at all.
  *   check-gate --gate FILE --commit SHA
  *       Fails unless the update and start-up test (desktop-update-test.yml, the release gate) passed
  *       for this very commit.
@@ -180,6 +184,33 @@ export function launchCheckProblem(meta, check) {
   return null;
 }
 
+/**
+ * The release gate, part 2, for every brand at once: each `update-<brand>/` folder under `dir` must
+ * pass `launchCheckProblem`. `read` returns a file's JSON, or null when it is missing or unreadable.
+ * Returns the problems, each naming its folder (none: all passed).
+ */
+export function launchChecksProblems(dir, read) {
+  let names = [];
+  try {
+    names = readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name.startsWith('update-'))
+      .map((e) => e.name)
+      .sort();
+  } catch {
+    names = [];
+  }
+  if (names.length === 0) return ['no in-app update files were downloaded'];
+  const problems = [];
+  for (const name of names) {
+    const problem = launchCheckProblem(
+      read(join(dir, name, 'update-meta.json')),
+      read(join(dir, name, 'launch-check.json')),
+    );
+    if (problem) problems.push(`${name}: ${problem}`);
+  }
+  return problems;
+}
+
 /** The release gate, part 1: the update and start-up test passed for this commit. */
 export function gateProblem(gate, commit) {
   if (!gate || typeof gate !== 'object') return 'the update and start-up test did not run';
@@ -276,6 +307,22 @@ function main(argv) {
     const d = shouldPublishUpdate(published, version, arg(args, '--republish') === 'true');
     console.log(`publish=${String(d.publish)}`);
     console.error(d.reason);
+    return;
+  }
+  if (cmd === 'check-launch-all') {
+    const dir = arg(args, '--dir');
+    if (!dir) throw new Error('usage: check-launch-all --dir DIR');
+    const problems = launchChecksProblems(dir, (file) => {
+      try {
+        return JSON.parse(readFileSync(file, 'utf8'));
+      } catch {
+        return null; // missing or unreadable: the check names it
+      }
+    });
+    if (problems.length > 0) {
+      throw new Error(`Release gate: ${problems.join('; ')}. Nothing was published.`);
+    }
+    console.log('Release gate: OK for every brand');
     return;
   }
   if (cmd === 'check-launch' || cmd === 'check-gate') {
