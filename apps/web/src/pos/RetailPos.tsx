@@ -36,7 +36,9 @@ import {
 import type { SearchHit } from '@dawa/search';
 import { flushSync } from 'react-dom';
 import {
+  lazy,
   startTransition,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -94,6 +96,17 @@ import { useTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
 import { getPosCatalogue } from './catalogue-app.js';
 import { decodeBarcodeFromBlob } from './zxing-scanner.js';
+import { guideModeFor } from '../guided-sale/flag.js';
+import {
+  claimGuidedDraft,
+  parkGuidedDraft,
+  resumeGuidedDraft,
+  takeGuidedDraft,
+} from '../guided-sale/draft-store.js';
+
+// Experimental guided sale (docs/design/guided-sale/PLAN.md): loaded only when the owner has
+// switched it on and the person at the till has a guide, so the till pays nothing while it is off.
+const GuidedSalePanel = lazy(() => import('../guided-sale/GuidedSalePanel.js'));
 import {
   ACTIVE_DRAFT_CART_ID,
   loadDraftToRestore,
@@ -208,11 +221,12 @@ async function insertParkedCart(
   deviceId: string,
   lines: CartLine[],
   label: string,
-): Promise<void> {
+): Promise<string> {
+  const id = `park-${generateUlid()}`;
   await trx
     .insertInto('parked_carts')
     .values({
-      id: `park-${generateUlid()}`,
+      id,
       label,
       branch_id: 'br-main',
       device_id: deviceId,
@@ -220,6 +234,7 @@ async function insertParkedCart(
       updated_at: new Date().toISOString(),
     })
     .execute();
+  return id;
 }
 
 export interface RetailPosProps {
@@ -411,7 +426,22 @@ export function RetailPos({
 
   // Overrides (negative stock, discounts, voids, refunds) go through the shared approval dialog:
   // no PIN is asked of someone who holds the permission; otherwise a second person approves.
-  const { requestApproval, approvalOpen, service: authService, user: signedInUser } = useAuth();
+  const {
+    requestApproval,
+    approvalOpen,
+    service: authService,
+    user: signedInUser,
+    guidedSale,
+  } = useAuth();
+  const guideMode = useMemo(
+    () => guideModeFor(guidedSale, signedInUser?.id),
+    [guidedSale, signedInUser?.id],
+  );
+  // A different person at the till clears the guide notes, even when they have no guide
+  // themselves (in-memory only: nothing runs on the sale path).
+  useEffect(() => {
+    if (signedInUser?.id) claimGuidedDraft(signedInUser.id);
+  }, [signedInUser?.id]);
   const cartApproverRef = useRef<string | null>(null);
   /**
    * Asks for approval, then runs the approved action. Whatever the action throws (the core refuses
@@ -852,6 +882,10 @@ export function RetailPos({
       }
     },
     [catalogue, catalogVersion, afterCatalogueRefresh, updateCart, askApproval],
+  );
+  const addGuidedProduct = useCallback(
+    (productId: string) => addProductToCart(productId),
+    [addProductToCart],
   );
 
   const handleBarcodeOrGs1Scan = useCallback(
@@ -1305,6 +1339,22 @@ export function RetailPos({
           printNote = ` · Printing could not start: ${err instanceof Error ? err.message : String(err)}`;
         }
 
+        if (guideMode !== 'off') {
+          // Guided sale notes go into the ledger after the sale, off the checkout path; a failure
+          // here never touches the sale.
+          const guidedDraft = takeGuidedDraft();
+          void import('../guided-sale/record-sale.js')
+            .then((m) =>
+              m.recordGuidedSale({
+                draft: guidedDraft,
+                saleId,
+                mode: guideMode,
+                actorUserId: cashier.id,
+              }),
+            )
+            .catch(() => undefined);
+        }
+
         cartTouchedRef.current = true;
         setCart([]);
         // The saved cart is cleared. One retry; if that fails too it is harmless: the row names
@@ -1395,6 +1445,7 @@ export function RetailPos({
       requestApproval,
       authService,
       ensureShiftOpen,
+      guideMode,
     ],
   );
 
@@ -1409,10 +1460,13 @@ export function RetailPos({
       cancelDraftSave();
       // Parked and taken off the screen in one write: a crash never leaves it both parked and
       // saved as the cart on screen (two copies of one customer's cart, sold twice).
-      await db.transaction().execute(async (trx) => {
-        await insertParkedCart(trx, deviceId, lines, label);
+      const parkedId = await db.transaction().execute(async (trx) => {
+        const id = await insertParkedCart(trx, deviceId, lines, label);
         await writeActiveDraft(trx, deviceId, [], null);
+        return id;
       });
+      // The guide notes go with the cart, so this customer's guide comes back with it.
+      parkGuidedDraft(parkedId);
       parkSeqRef.current += 1;
       cartTouchedRef.current = true;
       setCart([]);
@@ -1450,11 +1504,14 @@ export function RetailPos({
           () => `restored-${generateUlid()}`,
         );
         cancelDraftSave();
-        await db.transaction().execute(async (trx) => {
-          if (parkedAs) await insertParkedCart(trx, deviceId, current, parkedAs);
+        const parkedId = await db.transaction().execute(async (trx) => {
+          const id = parkedAs ? await insertParkedCart(trx, deviceId, current, parkedAs) : null;
           await trx.deleteFrom('parked_carts').where('id', '=', parked.id).execute();
           await writeActiveDraft(trx, deviceId, re.cart, null);
+          return id;
         });
+        if (parkedId) parkGuidedDraft(parkedId);
+        resumeGuidedDraft(parked.id);
         if (parkedAs) parkSeqRef.current += 1;
         cartTouchedRef.current = true;
         setCart(re.cart);
@@ -2494,6 +2551,20 @@ export function RetailPos({
           catalogue={{ search: (q, n) => catalogue.search(q, n), products: productsById }}
           onAddToCart={(matches, id) => void addRxItems(matches, id)}
         />
+      )}
+      {guideMode !== 'off' && signedInUser && (
+        <Suspense fallback={null}>
+          <GuidedSalePanel
+            mode={guideMode}
+            userId={signedInUser.id}
+            cart={cart}
+            productsById={productsById}
+            catalogVersion={catalogVersion}
+            ruleLibraryJson={guidedSale?.ruleLibraryJson ?? ''}
+            onAddProduct={addGuidedProduct}
+            requestApproval={requestApproval}
+          />
+        </Suspense>
       )}
 
       {/* Alerts */}

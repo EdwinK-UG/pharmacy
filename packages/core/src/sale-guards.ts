@@ -173,6 +173,30 @@ export async function guardSaleReversal(
   }
 }
 
+/**
+ * A refund puts back only the lines that name a batch (a refund line must name one), and pays out
+ * the whole sale's cash. A line sold with no stock on the system (Q06) would stay owed, so the next
+ * delivery of that product would be charged for goods that came back (R1-M2). Such a sale is
+ * reversed with Void, which also cancels its no-stock lines. Dispatch only: refund ops already in
+ * a ledger replay and sync exactly as before.
+ */
+export async function guardRefundHasNoStockLines(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['sale.refunded'],
+): Promise<void> {
+  const noStock = await trx
+    .selectFrom('sale_lines')
+    .select('id')
+    .where('sale_id', '=', payload.originalSaleId)
+    .where('batch_id', 'is', null)
+    .executeTakeFirst();
+  if (noStock) {
+    throw new SaleValidationError(
+      'This sale has an item that was sold with no stock on the system, so it cannot be refunded. Use Void to cancel the whole sale.',
+    );
+  }
+}
+
 /** A no-stock void line must point at a line of the sale being voided. */
 export async function guardVoidLinks(
   trx: Trx,

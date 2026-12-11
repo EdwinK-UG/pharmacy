@@ -34,11 +34,15 @@ const WARN: ReadonlyArray<ReviewFlag> = ['expired', 'also_counted', 'future_time
 
 export function PhoneCountImport({
   catalogVersion,
+  storeVersion,
   onNewProduct,
   onCatalogMutated,
   onClose,
 }: {
+  /** Moves with every catalogue change, here or on another device. */
   catalogVersion: number;
+  /** The version the shared Sell catalogue store is asked for (local edits only, as Sell's). */
+  storeVersion: number;
   onNewProduct: (prefill?: QuickAddPrefill, onSaved?: (saved: QuickAddSaved) => void) => void;
   onCatalogMutated: () => void;
   onClose: () => void;
@@ -69,10 +73,11 @@ export function PhoneCountImport({
 
   useEffect(() => {
     // No cart is open on this screen: a full load owed for another device's catalogue edit is made
-    // now, so a product or price changed elsewhere is counted against what it is today.
+    // as soon as one arrives (`catalogVersion` moves with every remote change), so a product added
+    // or changed elsewhere is found here while the screen stays open (review of #185).
     catalogue.applyRemoteEdit();
-    void catalogue.ensureCurrent(catalogVersion).catch(() => undefined);
-  }, [catalogue, catalogVersion]);
+    void catalogue.ensureCurrent(storeVersion).catch(() => undefined);
+  }, [catalogue, catalogVersion, storeVersion]);
 
   const reviewProducts = useMemo(() => {
     const m = new Map<string, ReviewProduct>();
@@ -179,13 +184,13 @@ export function PhoneCountImport({
         if (hit) prefill.nda = hit;
       }
       onNewProduct(prefill, (saved) => {
-        void catalogue.ensureCurrent(catalogVersion + 1).finally(() => {
+        void catalogue.ensureCurrent(storeVersion + 1).finally(() => {
           setForced((m) => new Map(m).set(row.line.lineId, saved.productId));
           onCatalogMutated();
         });
       });
     },
-    [onNewProduct, catalogue, catalogVersion, onCatalogMutated],
+    [onNewProduct, catalogue, storeVersion, onCatalogMutated],
   );
 
   const unitOf = (r: ReviewRow) => unitFor.get(r.index) ?? r.unitLevel;

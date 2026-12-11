@@ -352,7 +352,7 @@ test('after another device changed something and the opening count was opened, a
   await page.evaluate(() => {
     const hook = (
       window as unknown as {
-        __DAWA_TEST_POS_CATALOGUE__?: {
+        __DAWA_TEST_POS_STORE__?: {
           remoteChange: (c: {
             opTypes: string[];
             productIds: string[];
@@ -360,8 +360,8 @@ test('after another device changed something and the opening count was opened, a
           }) => void;
         };
       }
-    ).__DAWA_TEST_POS_CATALOGUE__;
-    if (!hook) throw new Error('__DAWA_TEST_POS_CATALOGUE__ not available');
+    ).__DAWA_TEST_POS_STORE__;
+    if (!hook) throw new Error('__DAWA_TEST_POS_STORE__ not available');
     hook.remoteChange({ opTypes: ['patient.upserted'], productIds: [], batchIds: [] });
   });
   // The opening count shares the Sell catalogue store and loads it when it opens.
@@ -390,4 +390,36 @@ test('after another device changed something and the opening count was opened, a
   // Before, Sell asked the shared store for a version it was already "loaded for": the new product
   // was never read, and the scan said the barcode was not in the catalogue.
   await expect(page.getByRole('dialog', { name: /Negative Stock/ })).toContainText(product);
+});
+
+test("while the phone count import is open, another device's catalogue edit is loaded at once (review of #185)", async ({
+  page,
+}) => {
+  await openApp(page);
+  type StoreHook = {
+    fullLoads: () => number;
+    remoteChange: (c: { opTypes: string[]; productIds: string[]; batchIds: string[] }) => void;
+  };
+  const loads = () =>
+    page.evaluate(
+      () =>
+        (
+          window as unknown as { __DAWA_TEST_POS_STORE__?: StoreHook }
+        ).__DAWA_TEST_POS_STORE__?.fullLoads() ?? Number.NaN,
+    );
+  // The opening count, with the phone count import open on it: no cart on these screens.
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('count-opening-stock-btn').click();
+  await page.getByTestId('pc-open-import').click();
+  await expect.poll(loads).toBeGreaterThan(0);
+  const before = await loads();
+  // Another device edits the catalogue (through the app's own listener, as a sync pull calls it).
+  await page.evaluate(() => {
+    const hook = (window as unknown as { __DAWA_TEST_POS_STORE__?: StoreHook })
+      .__DAWA_TEST_POS_STORE__;
+    if (!hook) throw new Error('__DAWA_TEST_POS_STORE__ not available');
+    hook.remoteChange({ opTypes: ['product.upserted'], productIds: [], batchIds: [] });
+  });
+  // The shared catalogue is read again while the import stays open, not when it is reopened.
+  await expect.poll(loads, { timeout: 15_000 }).toBe(before + 1);
 });
