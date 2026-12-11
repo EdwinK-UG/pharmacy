@@ -21,8 +21,8 @@ import {
 } from './money.js';
 import { IncrementalSha256 } from './sha256.js';
 import {
+  readDumpEntries,
   readDumpHeader,
-  readDumpTables,
   type SqlDumpHeader,
   type SqlDumpSource,
   type TableSchema,
@@ -176,6 +176,8 @@ export async function readLayoutASqlDump(
     }
   }
 
+  /** A dump time read from the footer: applied after the last row (see `onFooter`). */
+  let footerAsOf: string | null = null;
   let asOfMs = resolvedAsOf ? Date.parse(resolvedAsOf) : Number.NaN;
   let windowStartMs =
     Number.isFinite(asOfMs) && resolvedAsOf ? subtract12MonthsUtc(resolvedAsOf) : Number.NaN;
@@ -203,13 +205,12 @@ export async function readLayoutASqlDump(
   const creditByCustomer = new Map<string, { name: string; totalUgx: number; count: number }>();
   const deferredCredits: Array<{ name: string; dtMs: number; amountUgx: number }> = [];
 
-  for await (const ev of readDumpTables(source, {
+  // Batches of entries in file order (T27 PERF-1): one await per ~1,000 rows, not one per row.
+  for await (const batch of readDumpEntries(source, {
     tables: LAYOUT_A_TABLES,
     chunkSize: options.chunkSize,
     timeZone,
     onProgress: options.onProgress,
-    onWarning: (w) => warnings.push(w),
-    onSchema: (s) => schemas.set(s.name, s),
     onHeader: (h) => {
       header = {
         generationTimeRaw: header.generationTimeRaw ?? h.generationTimeRaw,
@@ -228,128 +229,142 @@ export async function readLayoutASqlDump(
         generationTimeIso: header.generationTimeIso ?? f.generationTimeIso,
         serverVersion: header.serverVersion ?? f.serverVersion,
       };
-      if (!resolvedAsOf && f.generationTimeIso) {
-        resolvedAsOf = f.generationTimeIso;
-        asOfMs = Date.parse(resolvedAsOf);
-        windowStartMs = subtract12MonthsUtc(resolvedAsOf);
-      }
+      // The footer ends the file, but rows are handed over in batches, so it can be seen while
+      // the last batch is still to come. Its time is applied once every row is in, never to the
+      // last rows alone (PR #193 review).
+      if (!resolvedAsOf && f.generationTimeIso) footerAsOf = f.generationTimeIso;
     },
     onChunk: hasher ? (c) => hasher.update(c) : undefined,
   })) {
-    const row = ev.row;
-    if (ev.table === 'medicine_list') {
-      const sno = cleanDisplayText(row.sno);
-      const brandName = cleanDisplayText(row.trade_name);
-      if (!sno || !brandName) continue;
-
-      const legacyKey = `layout-a|product|${sno}`;
-      const genericName = cleanGenericName(brandName, row.generic_name);
-      const rawCategory = cleanDisplayText(row.type);
-      const sellParsed = parseSellPriceUgx(row.sell_price);
-      const wholesalePriceUgx = parseWholesalePriceUgx(row.wsell);
-      const shelf = cleanDisplayText(row.bin) || null;
-
-      rawProductsBySno.set(sno, {
-        legacyKey,
-        sno,
-        brandName,
-        genericName,
-        strength: null,
-        rawCategory,
-        sellingUnit: 'Each',
-        sellPriceUgx: sellParsed.priceUgx,
-        sellPriceRaw: row.sell_price ?? null,
-        sellPriceIssue: sellParsed.issue,
-        wholesalePriceUgx,
-        wholesalePriceRaw: row.wsell ?? null,
-        barcode: null,
-        shelf,
-        lastSoldAt: null,
-        qtySold12m: 0,
-        hasSalesHistory: true,
-        flags: [],
-      });
-    } else if (ev.table === 'inventory') {
-      rawInventoryRows.push({
-        sno: cleanDisplayText(row.sno),
-        batch: row.batch ?? null,
-        costRaw: row.cost_price ?? null,
-        qtyRaw: row.quantity ?? null,
-        expiryRaw: row.expiry_date ?? null,
-      });
-    } else if (ev.table === 'supplier') {
-      const name = cleanDisplayText(row.name);
-      if (!name) continue;
-      suppliers.push({
-        legacyKey: `supplier|${normalizeNameKey(name)}`,
-        name,
-        phone: cleanDisplayText(row.phone) || null,
-        email: cleanDisplayText(row.email) || null,
-        address: cleanDisplayText(row.address) || null,
-        contactPerson: cleanDisplayText(row.contact_person) || null,
-        tin: cleanDisplayText(row.tin) || null,
-      });
-    } else if (ev.table === 'sales_list') {
-      const sno = cleanDisplayText(row.sno);
-      if (!sno) continue;
-      const parsedQty = parseQuantity(row.quantity);
-      const qty = parsedQty.exact;
-      const dtMs = parseSqlTimestampMs(row.datetime, timeZone);
-      if (dtMs === null) continue;
-
-      if (latestSaleMsOverall === null || dtMs > latestSaleMsOverall) {
-        latestSaleMsOverall = dtMs;
+    for (const ev of batch) {
+      if (ev.kind === 'warning') {
+        warnings.push(ev.warning);
+        continue;
       }
-
-      if (Number.isFinite(asOfMs)) {
-        let agg = salesBySno.get(sno);
-        if (!agg) {
-          agg = { lastSoldMs: null, qtySold12m: 0 };
-          salesBySno.set(sno, agg);
-        }
-        if (dtMs <= asOfMs && (agg.lastSoldMs === null || dtMs > agg.lastSoldMs)) {
-          agg.lastSoldMs = dtMs;
-        }
-        if (qty !== null && qty > 0 && dtMs >= windowStartMs && dtMs <= asOfMs) {
-          agg.qtySold12m += Math.trunc(qty);
-        }
-      } else {
-        const list = deferredSalesBySno.get(sno);
-        const q = qty !== null && qty > 0 ? Math.trunc(qty) : 0;
-        if (list) list.push({ dtMs, qty: q });
-        else deferredSalesBySno.set(sno, [{ dtMs, qty: q }]);
+      if (ev.kind === 'schema') {
+        schemas.set(ev.schema.name, ev.schema);
+        continue;
       }
-    } else if (ev.table === 'wsa_credit_details') {
-      // Aggregate last 12 months credit sales per wholesale business customer for Done report ONLY.
-      // Skip rows with no valid date; do not fall back to `balance` (which is a running balance).
-      const customerRaw =
-        row.customer ?? row.customer_name ?? row.client ?? row.name ?? row.company ?? null;
-      const customerName = cleanDisplayText(customerRaw);
-      if (!customerName) continue;
-      const dtMs = parseSqlTimestampMs(row.datetime ?? row.date ?? row.created_at, timeZone);
-      if (dtMs === null) continue;
-      const amtRaw = row.amount ?? row.total ?? row.credit_amount ?? null;
-      const amt = parseMoneyUgx(amtRaw);
-      if (amt.value === null || amt.value <= 0) continue;
+      const row = ev.row;
+      if (ev.table === 'medicine_list') {
+        const sno = cleanDisplayText(row.sno);
+        const brandName = cleanDisplayText(row.trade_name);
+        if (!sno || !brandName) continue;
 
-      if (Number.isFinite(asOfMs)) {
-        if (dtMs < windowStartMs || dtMs > asOfMs) continue;
-        const key = normalizeNameKey(customerName);
-        const existing = creditByCustomer.get(key);
-        if (existing) {
-          existing.totalUgx += amt.value;
-          existing.count += 1;
+        const legacyKey = `layout-a|product|${sno}`;
+        const genericName = cleanGenericName(brandName, row.generic_name);
+        const rawCategory = cleanDisplayText(row.type);
+        const sellParsed = parseSellPriceUgx(row.sell_price);
+        const wholesalePriceUgx = parseWholesalePriceUgx(row.wsell);
+        const shelf = cleanDisplayText(row.bin) || null;
+
+        rawProductsBySno.set(sno, {
+          legacyKey,
+          sno,
+          brandName,
+          genericName,
+          strength: null,
+          rawCategory,
+          sellingUnit: 'Each',
+          sellPriceUgx: sellParsed.priceUgx,
+          sellPriceRaw: row.sell_price ?? null,
+          sellPriceIssue: sellParsed.issue,
+          wholesalePriceUgx,
+          wholesalePriceRaw: row.wsell ?? null,
+          barcode: null,
+          shelf,
+          lastSoldAt: null,
+          qtySold12m: 0,
+          hasSalesHistory: true,
+          flags: [],
+        });
+      } else if (ev.table === 'inventory') {
+        rawInventoryRows.push({
+          sno: cleanDisplayText(row.sno),
+          batch: row.batch ?? null,
+          costRaw: row.cost_price ?? null,
+          qtyRaw: row.quantity ?? null,
+          expiryRaw: row.expiry_date ?? null,
+        });
+      } else if (ev.table === 'supplier') {
+        const name = cleanDisplayText(row.name);
+        if (!name) continue;
+        suppliers.push({
+          legacyKey: `supplier|${normalizeNameKey(name)}`,
+          name,
+          phone: cleanDisplayText(row.phone) || null,
+          email: cleanDisplayText(row.email) || null,
+          address: cleanDisplayText(row.address) || null,
+          contactPerson: cleanDisplayText(row.contact_person) || null,
+          tin: cleanDisplayText(row.tin) || null,
+        });
+      } else if (ev.table === 'sales_list') {
+        const sno = cleanDisplayText(row.sno);
+        if (!sno) continue;
+        const parsedQty = parseQuantity(row.quantity);
+        const qty = parsedQty.exact;
+        const dtMs = parseSqlTimestampMs(row.datetime, timeZone);
+        if (dtMs === null) continue;
+
+        if (latestSaleMsOverall === null || dtMs > latestSaleMsOverall) {
+          latestSaleMsOverall = dtMs;
+        }
+
+        if (Number.isFinite(asOfMs)) {
+          let agg = salesBySno.get(sno);
+          if (!agg) {
+            agg = { lastSoldMs: null, qtySold12m: 0 };
+            salesBySno.set(sno, agg);
+          }
+          if (dtMs <= asOfMs && (agg.lastSoldMs === null || dtMs > agg.lastSoldMs)) {
+            agg.lastSoldMs = dtMs;
+          }
+          if (qty !== null && qty > 0 && dtMs >= windowStartMs && dtMs <= asOfMs) {
+            agg.qtySold12m += Math.trunc(qty);
+          }
         } else {
-          creditByCustomer.set(key, { name: customerName, totalUgx: amt.value, count: 1 });
+          const list = deferredSalesBySno.get(sno);
+          const q = qty !== null && qty > 0 ? Math.trunc(qty) : 0;
+          if (list) list.push({ dtMs, qty: q });
+          else deferredSalesBySno.set(sno, [{ dtMs, qty: q }]);
         }
-      } else {
-        deferredCredits.push({ name: customerName, dtMs, amountUgx: amt.value });
+      } else if (ev.table === 'wsa_credit_details') {
+        // Aggregate last 12 months credit sales per wholesale business customer for Done report ONLY.
+        // Skip rows with no valid date; do not fall back to `balance` (which is a running balance).
+        const customerRaw =
+          row.customer ?? row.customer_name ?? row.client ?? row.name ?? row.company ?? null;
+        const customerName = cleanDisplayText(customerRaw);
+        if (!customerName) continue;
+        const dtMs = parseSqlTimestampMs(row.datetime ?? row.date ?? row.created_at, timeZone);
+        if (dtMs === null) continue;
+        const amtRaw = row.amount ?? row.total ?? row.credit_amount ?? null;
+        const amt = parseMoneyUgx(amtRaw);
+        if (amt.value === null || amt.value <= 0) continue;
+
+        if (Number.isFinite(asOfMs)) {
+          if (dtMs < windowStartMs || dtMs > asOfMs) continue;
+          const key = normalizeNameKey(customerName);
+          const existing = creditByCustomer.get(key);
+          if (existing) {
+            existing.totalUgx += amt.value;
+            existing.count += 1;
+          } else {
+            creditByCustomer.set(key, { name: customerName, totalUgx: amt.value, count: 1 });
+          }
+        } else {
+          deferredCredits.push({ name: customerName, dtMs, amountUgx: amt.value });
+        }
       }
     }
   }
 
   if (!isLayoutASchema(schemas)) {
     throw new Error(UNRECOGNISED_DUMP_MESSAGE);
+  }
+  if (!resolvedAsOf && footerAsOf) {
+    resolvedAsOf = footerAsOf;
+    asOfMs = Date.parse(resolvedAsOf);
+    windowStartMs = subtract12MonthsUtc(resolvedAsOf);
   }
 
   // Finalize any deferred sales/credits if `asOf` arrived via footer or fall back to latestSaleMsOverall
@@ -376,7 +391,20 @@ export async function readLayoutASqlDump(
           qtySold12m += e.qty;
         }
       }
-      salesBySno.set(sno, { lastSoldMs, qtySold12m });
+      // Merged into what was counted on the fly, never written over it: rows read before the
+      // dump time was known and rows read after it both count (PR #193 review).
+      const counted = salesBySno.get(sno);
+      if (!counted) {
+        salesBySno.set(sno, { lastSoldMs, qtySold12m });
+      } else {
+        if (
+          lastSoldMs !== null &&
+          (counted.lastSoldMs === null || lastSoldMs > counted.lastSoldMs)
+        ) {
+          counted.lastSoldMs = lastSoldMs;
+        }
+        counted.qtySold12m += qtySold12m;
+      }
     }
   }
 
