@@ -321,7 +321,12 @@ downloaded the relay's history from the start: a join, or a start-over on a newe
 off or offline while another till compacted. The sync engine records which ledger rows such a
 download took in (from its first page, a pull from no position or with `reset`, until a pull ends
 caught up), kept on disk per relay, so this holds however the checks fall between its pages and
-across a restart. Only if none of these happens within a day does this till compact for it.
+across a restart. Two edges each cost at most one extra fallback compaction, or skip one. A pull
+that stops on a refused op leaves the record open until a later pull catches up, so another till's
+erasure that comes in meanwhile counts as covered, even one pushed after the start-over. Only the
+latest download is kept, so if a second start-over begins before an idle check has run, erasures
+from the first wait for the fallback. Only if none of these happens within a day does this till
+compact for it.
 Erasures are tracked in the order the ledger received them, not by HLC, so one synced in late is
 still owed. **A compaction never
 crowds out a key change:** none runs while a key change is owed or while the device is offline; a

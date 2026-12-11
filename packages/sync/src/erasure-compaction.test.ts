@@ -404,6 +404,24 @@ describe("a till that downloads the relay's history from the start, through the 
     expect(await a.check(at + 4 * DAY)).toBeNull();
   });
 
+  it('a till that joins: the erasure in the last page of its join, first checked once it is no longer joining, is covered', async () => {
+    const relay = new MemoryRelay();
+    const b = await syncing(relay, 'dev-b');
+    await products(b, 6);
+    await addPatient(b, 'pat-b');
+    await erase(b, 'pat-b');
+    await b.engine.syncOnce();
+    // A new till joins from no position, 3 ops a page: B's erasure comes in the last page.
+    const a = await syncing(relay, 'dev-a', 3);
+    expect(await a.engine.historyDownload()).toBeNull();
+    expect((await a.engine.syncOnce()).blocked).toBeNull();
+    expect((await a.engine.historyDownload())?.to).not.toBeNull();
+    expect(await newestErasure(a.db)).not.toBeNull();
+    // Checked without the app's joining flag: covered by the engine's record of the join.
+    expect(await a.check(T0 + 8 * 3600_000)).toBeNull();
+    expect(await a.check(T0 + 3 * DAY)).toBeNull();
+  });
+
   it('the erasure in the last page of a start-over, with no check while it ran, is covered too', async () => {
     const { relay, a, b } = await shop(3);
     await products(b, 4, 6);
