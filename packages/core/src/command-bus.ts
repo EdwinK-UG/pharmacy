@@ -712,6 +712,7 @@ export class CommandBus {
         validatedPayload = (await guardWholesaleInvoice(trx, invoicePayload, {
           creditOverrideApproved: auth.holds('wholesale.credit_override'),
           ...(ctx.asOfDateIso ? { asOfDateIso: ctx.asOfDateIso } : {}),
+          deviceId: this.deviceId,
         })) as typeof validatedPayload;
       } else if (cmd.type === 'wholesale.payment_received') {
         await guardWholesalePayment(
