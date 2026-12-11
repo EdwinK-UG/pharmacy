@@ -59,10 +59,10 @@ import {
   evaluateReview,
   hasRecentFileBackup,
   isLiveRunComplete,
-  isoToLocalDateTimeInput,
+  isoToKampalaDateTimeInput,
   loadMoveInProgressNote,
   loadSavedColumnMapping,
-  localDateTimeInputToIso,
+  kampalaDateTimeInputToIso,
   mergeReviewStateAfterReclean,
   saveColumnMapping,
   saveMoveInProgressNote,
@@ -322,7 +322,7 @@ function MoveInWizard({
     setBundle(parsed);
     const initialIso =
       parsed.source.asOf ?? parsed.source.asOfHint ?? new Date(file.lastModified).toISOString();
-    setAsOfLocal(isoToLocalDateTimeInput(initialIso));
+    setAsOfLocal(isoToKampalaDateTimeInput(initialIso));
 
     const { db } = await getAppLedger();
     const { getMoveInImportStatus } = await import('@dawa/core');
@@ -440,7 +440,7 @@ function MoveInWizard({
 
   const onProceedToReview = async () => {
     if (!bundle) return;
-    const asOfIso = localDateTimeInputToIso(asOfLocal);
+    const asOfIso = kampalaDateTimeInputToIso(asOfLocal);
     if (!asOfIso) {
       setError('Enter the date and time when this file was taken from the old system.');
       return;
@@ -513,7 +513,7 @@ function MoveInWizard({
 
   const executeLiveImport = useCallback(async () => {
     if (!cleaned || !reviewState || !bundle) return;
-    const asOfIso = localDateTimeInputToIso(asOfLocal);
+    const asOfIso = kampalaDateTimeInputToIso(asOfLocal);
     if (!asOfIso) return;
 
     setStep('importing');
@@ -583,7 +583,7 @@ function MoveInWizard({
   const onCheckAndImport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cleaned || !reviewState || !evaluated || evaluated.isBlocked || !auth.user) return;
-    const asOfIso = localDateTimeInputToIso(asOfLocal);
+    const asOfIso = kampalaDateTimeInputToIso(asOfLocal);
     if (!asOfIso) {
       setError('Missing "as of" date and time.');
       return;
@@ -649,7 +649,7 @@ function MoveInWizard({
 
   const onSaveReport = async () => {
     if (!bundle || !cleaned || !reviewState || !finalPlan || !finalResult) return;
-    const asOfIso = localDateTimeInputToIso(asOfLocal) ?? new Date().toISOString();
+    const asOfIso = kampalaDateTimeInputToIso(asOfLocal) ?? new Date().toISOString();
     setError(null);
     try {
       const nowMs = Date.now();
@@ -999,7 +999,7 @@ function MoveInWizard({
                   </p>
                 )}
                 <label className="block space-y-1">
-                  <span className="font-medium">Export date and time</span>
+                  <span className="font-medium">Export date and time (Kampala time)</span>
                   <input
                     type="datetime-local"
                     data-testid="move-in-as-of-input"
@@ -1012,7 +1012,7 @@ function MoveInWizard({
                   Sales you make in DawaTill after this time are taken off the imported stock.
                 </p>
                 {(() => {
-                  const iso = localDateTimeInputToIso(asOfLocal);
+                  const iso = kampalaDateTimeInputToIso(asOfLocal);
                   return iso && Date.parse(iso) > Date.now() + 5 * 60_000 ? (
                     <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
                       This date and time is in the future compared to this computer&rsquo;s clock.

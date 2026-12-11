@@ -16,7 +16,7 @@ import { cleanMoveInBundle, readLayoutASqlDump } from '@dawa/ingest/legacy';
 import { unzipSync } from 'fflate';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   applyGuardRefusals,
   buildMoveInPlanInput,
@@ -26,6 +26,8 @@ import {
   evaluateReview,
   hasRecentFileBackup,
   isLiveRunComplete,
+  isoToKampalaDateTimeInput,
+  kampalaDateTimeInputToIso,
   loadSavedColumnMapping,
   saveColumnMapping,
   setIncludeInactiveProducts,
@@ -430,5 +432,44 @@ describe('move-in report times', () => {
   it('keeps an unreadable time as it is instead of failing the report', () => {
     expect(formatMoveInAsOf('not a time')).toBe('not a time');
     expect(moveInReportFileName('not a time')).toBe('Move-in-report-undated.xlsx');
+  });
+});
+
+describe('move-in "as of" input on a computer set to New York time', () => {
+  const savedTz = process.env.TZ;
+  beforeAll(() => {
+    process.env.TZ = 'America/New_York';
+  });
+  afterAll(() => {
+    if (savedTz === undefined) delete process.env.TZ;
+    else process.env.TZ = savedTz;
+  });
+
+  it("reads and shows the typed time as Kampala time, not the computer's zone", () => {
+    // The zone switch took effect: 12:00 UTC on 1 May is 08:00 in New York.
+    expect(new Date('2026-05-01T12:00:00.000Z').getHours()).toBe(8);
+
+    // 21:00 typed means 21:00 in Kampala (18:00 UTC), not 21:00 in New York (01:00 UTC next day).
+    expect(kampalaDateTimeInputToIso('2026-05-01T21:00')).toBe('2026-05-01T18:00:00.000Z');
+    expect(kampalaDateTimeInputToIso('2026-05-02T01:30:15')).toBe('2026-05-01T22:30:15.000Z');
+    // A stored time fills the box with its Kampala wall clock, across Kampala midnight too.
+    expect(isoToKampalaDateTimeInput('2026-05-01T18:00:00.000Z')).toBe('2026-05-01T21:00');
+    expect(isoToKampalaDateTimeInput('2026-05-01T22:30:00.000Z')).toBe('2026-05-02T01:30');
+
+    // What is typed, what the box shows and what the report shows all agree.
+    const iso = kampalaDateTimeInputToIso('2026-05-01T21:00');
+    expect(iso).not.toBeNull();
+    expect(isoToKampalaDateTimeInput(iso)).toBe('2026-05-01T21:00');
+    expect(formatMoveInAsOf(iso ?? '')).toBe('01/05/2026, 21:00');
+  });
+
+  it('refuses empty, malformed and impossible times', () => {
+    expect(kampalaDateTimeInputToIso('')).toBeNull();
+    expect(kampalaDateTimeInputToIso('   ')).toBeNull();
+    expect(kampalaDateTimeInputToIso('2026-05-01')).toBeNull();
+    expect(kampalaDateTimeInputToIso('2026-04-31T10:00')).toBeNull();
+    expect(kampalaDateTimeInputToIso('2026-05-01T24:00')).toBeNull();
+    expect(isoToKampalaDateTimeInput(null)).toBe('');
+    expect(isoToKampalaDateTimeInput('not a time')).toBe('');
   });
 });
