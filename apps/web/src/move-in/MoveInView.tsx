@@ -59,10 +59,10 @@ import {
   evaluateReview,
   hasRecentFileBackup,
   isLiveRunComplete,
-  isoToLocalDateTimeInput,
+  isoToKampalaDateTimeInput,
   loadMoveInProgressNote,
   loadSavedColumnMapping,
-  localDateTimeInputToIso,
+  kampalaDateTimeInputToIso,
   mergeReviewStateAfterReclean,
   readProblemsText,
   saveColumnMapping,
@@ -72,7 +72,7 @@ import {
   type MoveInReviewState,
 } from './model.js';
 import type { ParseWorkerRequest, ParseWorkerResponse } from './parse.worker.js';
-import { buildMoveInReportXlsx } from './report.js';
+import { buildMoveInReportXlsx, moveInReportFileName } from './report.js';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -326,7 +326,7 @@ function MoveInWizard({
     setBundle(parsed);
     const initialIso =
       parsed.source.asOf ?? parsed.source.asOfHint ?? new Date(file.lastModified).toISOString();
-    setAsOfLocal(isoToLocalDateTimeInput(initialIso));
+    setAsOfLocal(isoToKampalaDateTimeInput(initialIso));
 
     const { db } = await getAppLedger();
     const { getMoveInImportStatus } = await import('@dawa/core');
@@ -444,7 +444,7 @@ function MoveInWizard({
 
   const onProceedToReview = async () => {
     if (!bundle) return;
-    const asOfIso = localDateTimeInputToIso(asOfLocal);
+    const asOfIso = kampalaDateTimeInputToIso(asOfLocal);
     if (!asOfIso) {
       setError('Enter the date and time when this file was taken from the old system.');
       return;
@@ -517,7 +517,7 @@ function MoveInWizard({
 
   const executeLiveImport = useCallback(async () => {
     if (!cleaned || !reviewState || !bundle) return;
-    const asOfIso = localDateTimeInputToIso(asOfLocal);
+    const asOfIso = kampalaDateTimeInputToIso(asOfLocal);
     if (!asOfIso) return;
 
     setStep('importing');
@@ -525,6 +525,11 @@ function MoveInWizard({
     setError(null);
     const controller = new AbortController();
     abortRef.current = controller;
+    // Each batch is saved on its own, so a run that was cancelled, failed or cut short (leaving
+    // Backups stops it) may already have saved products: Sell must then read its catalogue again.
+    let started = false;
+    let written = 0;
+    let threw = false;
 
     try {
       const { db, bus } = await getAppLedger();
@@ -534,10 +539,12 @@ function MoveInWizard({
       const plan = await planMoveIn(planInput, decisions, db);
       setFinalPlan(plan);
 
+      started = true;
       const res = await runMoveIn(plan, bus, ctx, {
         chunkSize: 200,
         signal: controller.signal,
         onProgress: (p) => {
+          written = p.writtenOps;
           setImportProgress(p);
           saveMoveInProgressNote({
             fileSha256: bundle.source.fileSha256,
@@ -547,6 +554,7 @@ function MoveInWizard({
           });
         },
       });
+      written = res.writtenOps;
       setFinalResult(res);
 
       if (res.aborted) {
@@ -564,20 +572,22 @@ function MoveInWizard({
           updatedAt: new Date().toISOString(),
         });
       }
-      onChanged();
       setStep('done');
     } catch (err) {
+      threw = true;
       setError(err instanceof Error ? err.message : String(err));
       setStep('review');
     } finally {
       abortRef.current = null;
+      // A failed run cannot say how much it saved, so it counts as having saved something.
+      if (started && (written > 0 || threw)) onChanged();
     }
   }, [asOfLocal, auth, buildDecisions, bundle, cleaned, onChanged, reviewState]);
 
   const onCheckAndImport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cleaned || !reviewState || !evaluated || evaluated.isBlocked || !auth.user) return;
-    const asOfIso = localDateTimeInputToIso(asOfLocal);
+    const asOfIso = kampalaDateTimeInputToIso(asOfLocal);
     if (!asOfIso) {
       setError('Missing "as of" date and time.');
       return;
@@ -643,7 +653,7 @@ function MoveInWizard({
 
   const onSaveReport = async () => {
     if (!bundle || !cleaned || !reviewState || !finalPlan || !finalResult) return;
-    const asOfIso = localDateTimeInputToIso(asOfLocal) ?? new Date().toISOString();
+    const asOfIso = kampalaDateTimeInputToIso(asOfLocal) ?? new Date().toISOString();
     setError(null);
     try {
       const nowMs = Date.now();
@@ -669,7 +679,7 @@ function MoveInWizard({
         meta,
         formatStamp(nowMs),
       );
-      const saved = await saveFile(`Move-in-report-${asOfIso.slice(0, 10)}.xlsx`, bytes, XLSX_MIME);
+      const saved = await saveFile(moveInReportFileName(asOfIso), bytes, XLSX_MIME);
       setReportNote(`Saved ${describeSaved(saved)}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -741,7 +751,13 @@ function MoveInWizard({
               Your file stays on this device. It is never uploaded.
             </p>
           </div>
-          <Button variant="ghost" size="sm" onClick={onClose} disabled={!canClose}>
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="move-in-close"
+            onClick={onClose}
+            disabled={!canClose}
+          >
             Close
           </Button>
         </div>
@@ -987,7 +1003,7 @@ function MoveInWizard({
                   </p>
                 )}
                 <label className="block space-y-1">
-                  <span className="font-medium">Export date and time</span>
+                  <span className="font-medium">Export date and time (Kampala time)</span>
                   <input
                     type="datetime-local"
                     data-testid="move-in-as-of-input"
@@ -1000,7 +1016,7 @@ function MoveInWizard({
                   Sales you make in DawaTill after this time are taken off the imported stock.
                 </p>
                 {(() => {
-                  const iso = localDateTimeInputToIso(asOfLocal);
+                  const iso = kampalaDateTimeInputToIso(asOfLocal);
                   return iso && Date.parse(iso) > Date.now() + 5 * 60_000 ? (
                     <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
                       This date and time is in the future compared to this computer&rsquo;s clock.

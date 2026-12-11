@@ -14,6 +14,7 @@ import {
   type CloudPrescriptionResponse,
   type CloudReadKind,
   requestBinding,
+  toB64,
 } from '@dawa/cloud-reading';
 import { SYNC_PATHS } from '@dawa/sync';
 import { authorize, type Denied, type Granted } from './entitlement.js';
@@ -67,15 +68,6 @@ function fail(
 
 function denied(d: Denied): Response {
   return fail(d.status, d.code, d.message, d.allowance ? { allowance: d.allowance } : {});
-}
-
-function base64(bytes: Uint8Array): string {
-  let bin = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
 }
 
 const isJpeg = (b: Uint8Array): boolean =>
@@ -170,7 +162,7 @@ async function readAll(
         provider.read({
           model,
           prompt,
-          imageBase64: base64(img),
+          imageBase64: toB64(img),
           maxTokens,
           timeoutMs,
           disableThinking,

@@ -12,6 +12,10 @@
       "types": "./dist/nda-dictionary.d.ts",
       "import": "./dist/nda-dictionary.js"
     },
+    "./guided-sale": {
+      "types": "./dist/guided-sale/index.d.ts",
+      "import": "./dist/guided-sale/index.js"
+    },
     "./reference": {
       "types": "./dist/reference.d.ts",
       "import": "./dist/reference.js"

@@ -214,8 +214,11 @@ export {
   parseSettingValue,
   SETTING_KEYS,
   settingsFromRows,
+  GuidedSaleUserModeSchema,
   type AppSettings,
   type CreditLimitMode,
+  type GuidedSaleSettings,
+  type GuidedSaleUserMode,
   type ReadingMode,
   type ReturnExcess,
   type SettingChange,
@@ -335,12 +338,16 @@ export {
   takeCheckpoint,
   rebuildProjections,
   listSyncConflicts,
+  saleReversalConflictDetails,
+  wholesaleReturnConflictDetails,
   replayProjections,
   rowToOp,
   verifyLedgerIntegrity,
   unfinishedRestoreIds,
   verifyOpChain,
   type LedgerIntegrityReport,
+  type SaleReversalConflictDetails,
+  type WholesaleReturnConflictDetails,
 } from './projections.js';
 export { generateUlid, isValidUlid, ulidTimestamp } from './ulid.js';
 export {
@@ -372,6 +379,7 @@ export {
 
 export { NotificationStateError } from './alert-guards.js';
 export {
+  ALERT_WRITE_CHUNK,
   computeDesiredAlerts,
   DEFAULT_EXPIRY_LEADS,
   expiryTier,
@@ -380,6 +388,7 @@ export {
   resolveRule,
   runAlertEvaluation,
   shapeAlertForViewer,
+  type AlertPassMark,
   type AlertPlan,
   type DesiredAlert,
   type EvaluationResult,
@@ -574,3 +583,9 @@ export {
   type MoveInSupplierInput,
   type PlannedMoveInCommand,
 } from './move-in.js';
+// Experimental guided sale: only what the till and the ledger need is exported here. The screens
+// import the rest from '@dawa/core/guided-sale', so it stays out of the till's main bundle.
+export * from './guided-sale/step-ids.js';
+export * from './guided-sale/mode.js';
+export * from './guided-sale/record.js';
+export * from './guided-sale/guard.js';
