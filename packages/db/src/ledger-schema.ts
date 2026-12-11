@@ -1934,6 +1934,28 @@ async function addPrescriptions(trx: Trx): Promise<void> {
 }
 
 /**
+ * Indexes for the next receipt or document number (R1-P1). A number is `<TYPE>-<TILL>-<SEQ>`,
+ * SEQ at least six digits, so within one till and one length the text order IS the number order.
+ * `nextDocumentNumber` seeks the highest number of each length in its series through these, one
+ * index step each, instead of reading every receipt the till ever printed. GRN rows carry no
+ * till, so that index has no device column. Only indexes: no data changes, no projection rebuild.
+ */
+async function addDocumentNumberIndexes(trx: Trx): Promise<void> {
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_number_series ON sales (device_id, length(number), number)`.execute(
+    trx,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_documents_number_series ON sales_documents (device_id, length(number), number)`.execute(
+    trx,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_documents_dn_number_series ON sales_documents (device_id, length(delivery_note_no), delivery_note_no)`.execute(
+    trx,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_grns_number_series ON grns (length(grn_no), grn_no)`.execute(
+    trx,
+  );
+}
+
+/**
  * The built-in migrations, in order. To change the schema after the pilot starts: ADD a step at
  * the end (new column, new table, new index, a data backfill). Never edit an earlier step.
  */
@@ -2020,6 +2042,11 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     // No old op is a prescription op, so those tables start empty either way; the rebuild is for the
     // order-free projection rules sync's step introduced (a no-op rebuild when step 10 just ran).
     rebuildProjections: true,
+  },
+  {
+    id: 12,
+    name: 'indexes for the next receipt and document number (R1-P1)',
+    up: (trx) => addDocumentNumberIndexes(trx),
   },
 ];
 
