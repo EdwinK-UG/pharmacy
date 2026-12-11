@@ -28,6 +28,7 @@ import {
   hasRecentFileBackup,
   isLiveRunComplete,
   loadSavedColumnMapping,
+  readLastBackupsOrNone,
   saveColumnMapping,
   setIncludeInactiveProducts,
   untickNeedsAttentionGroup,
@@ -118,6 +119,27 @@ describe('Move-In access & backup gates', () => {
         nowMs: now,
       }),
     ).toBe('recent_backup');
+  });
+
+  it('stops checking when the last backup cannot be read, and offers a backup now', async () => {
+    const now = Date.parse('2026-06-01T12:00:00.000Z');
+    const gate = (b: Awaited<ReturnType<typeof readLastBackupsOrNone>>, keysReady: boolean) =>
+      backupGateView({
+        lastBackupsRead: true,
+        lastFileBackupAt: b.file?.at,
+        backedUpNow: false,
+        keysReady,
+        nowMs: now,
+      });
+    const failed = await readLastBackupsOrNone(() => Promise.reject(new Error('database busy')));
+    expect(failed).toEqual({ file: null, gdrive: null });
+    expect(gate(failed, true)).toBe('back_up_now');
+    expect(gate(failed, false)).toBe('set_up_keys');
+    // A read that works is passed on as it is.
+    const recent = { file: { at: '2026-06-01T11:55:00.000Z', bytes: 2048 }, gdrive: null };
+    const read = await readLastBackupsOrNone(() => Promise.resolve(recent));
+    expect(read).toEqual(recent);
+    expect(gate(read, true)).toBe('recent_backup');
   });
 
   it('detects whether a file backup was made within the last hour', () => {
