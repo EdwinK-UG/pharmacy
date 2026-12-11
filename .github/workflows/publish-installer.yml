@@ -188,6 +188,10 @@ jobs:
           DAWA_WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
           # Never the smoke build: no debug port.
           DAWA_SMOKE_DEBUG_PORT: ''
+          # Pull requests build without whole-program LTO (about 5 min less per installer); pushes
+          # and releases build the shipping profile in apps/desktop/src-tauri/Cargo.toml.
+          CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'false' || 'fat' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
         run: pnpm --filter @dawa/desktop build:windows
 
       - name: Verify the installer signature (only when signing is on)
