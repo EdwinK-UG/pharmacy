@@ -103,7 +103,9 @@ test("no other artifact of the run is taken for a brand's update files", () => {
   const pattern = /^ {10}pattern: (\S+)$/m.exec(upload)?.[1];
   assert.equal(pattern, 'update-*');
   const matches = (name) =>
-    new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`).test(name);
+    new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`).test(
+      name,
+    );
   const names = (text) =>
     [...text.matchAll(/uses: actions\/upload-artifact@\S+\n(?: {8,}.*\n)*? {10}name: (\S+)/g)].map(
       (m) => m[1],

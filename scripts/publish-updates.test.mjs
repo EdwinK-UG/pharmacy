@@ -206,7 +206,12 @@ test('release gate: every brand folder is checked before anything is uploaded', 
     }
   };
   assert.deepEqual(launchChecksProblems(dir, readJson), ['no in-app update files were downloaded']);
-  brandDir('update-default', 'default', { brand: 'default', version: '0.5.0', sha256: sha, ok: true });
+  brandDir('update-default', 'default', {
+    brand: 'default',
+    version: '0.5.0',
+    sha256: sha,
+    ok: true,
+  });
   // A folder that is not a brand's update files (a test report) is not taken for one.
   mkdirSync(join(dir, 'desktop-update-test-report'));
   assert.deepEqual(launchChecksProblems(dir, readJson), []);
