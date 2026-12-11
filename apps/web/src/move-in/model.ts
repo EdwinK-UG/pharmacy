@@ -21,6 +21,7 @@ import {
   type MoveInColumnMap,
   type ProductBlockingIssue,
 } from '@dawa/ingest/legacy';
+import type { LastBackups } from '../backup/actions.js';
 
 export const BACKUP_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour
 
@@ -78,6 +79,21 @@ export function backupGateView(input: {
     return 'recent_backup';
   }
   return input.keysReady ? 'back_up_now' : 'set_up_keys';
+}
+
+/**
+ * The last backup times for the gate, or none when they cannot be read. A failed read must still
+ * end "checking": the box would otherwise keep checking, with no "Back up now" and Continue
+ * disabled, and the owner would be stuck. With none, they are offered a backup now.
+ */
+export async function readLastBackupsOrNone(
+  read: () => Promise<LastBackups>,
+): Promise<LastBackups> {
+  try {
+    return await read();
+  } catch {
+    return { file: null, gdrive: null };
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
