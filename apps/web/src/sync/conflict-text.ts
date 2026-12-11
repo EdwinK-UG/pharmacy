@@ -27,7 +27,11 @@ export function wholesaleReturnConflictText(
   const head =
     d.firstCreditNoteNumber === later
       ? `Credit note ${later} takes back more of invoice ${d.invoiceNumber} than was sold. Its goods are in quarantine, but it does not count in the books.`
-      : `Two devices took back the same goods of invoice ${d.invoiceNumber} while offline (${d.firstCreditNoteNumber} and ${later}). The goods of both are in quarantine. ${d.firstCreditNoteNumber} counts in the books; ${later} does not.`;
+      : `Two devices took back the same goods of invoice ${d.invoiceNumber} while offline (${d.firstCreditNoteNumber} and ${later}). The goods of both are in quarantine. ${
+          d.firstCounts
+            ? `${d.firstCreditNoteNumber} counts in the books; ${later} does not.`
+            : 'Neither counts in the books.'
+        }`;
   const money: string[] = [];
   // What the later return credited to the invoice (or account), beyond what it paid back.
   const credit = Math.max(0, d.notCreditedUgx - d.paidBackUgx);

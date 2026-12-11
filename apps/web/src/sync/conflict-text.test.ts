@@ -13,9 +13,26 @@ const base: WholesaleReturnConflictDetails = {
   paidBackUgx: 0,
   paidBackBy: null,
   notCreditedUgx: 1400,
+  firstCounts: true,
 };
 
 describe('a wholesale return clash in plain words', () => {
+  it('when the first credit note does not count either, says neither counts (review #162)', () => {
+    expect(
+      wholesaleReturnConflictText(
+        {
+          ...base,
+          firstCreditNoteNumber: 'CN-2',
+          laterCreditNoteNumber: 'CN-3',
+          firstCounts: false,
+        },
+        'desk-a',
+      ),
+    ).toBe(
+      'Two devices took back the same goods of invoice INV-1 while offline (CN-2 and CN-3). The goods of both are in quarantine. Neither counts in the books. The customer did not get the UGX 1,400 credit of CN-3.',
+    );
+  });
+
   it('names the credit note that counts and the one that does not', () => {
     expect(wholesaleReturnConflictText(base, 'desk-b')).toBe(
       'Two devices took back the same goods of invoice INV-1 while offline (CN-1 and CN-2). The goods of both are in quarantine. CN-1 counts in the books; CN-2 does not. The customer did not get the UGX 1,400 credit of CN-2.',
