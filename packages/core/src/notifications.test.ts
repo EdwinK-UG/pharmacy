@@ -19,6 +19,7 @@ import {
   markAlertsRead,
   MAX_ALERTS_PER_MESSAGE,
   MAX_DELIVERY_ATTEMPTS,
+  mayQueueEmail,
   queueDueDigests,
   queueImmediateNotifications,
   renderOutboxMessage,
@@ -492,6 +493,53 @@ describe('notification preferences and outbox', () => {
       ).toMatchObject({ sent: 0, waiting: 0 });
       expect(t.sent).toHaveLength(0);
       expect((await outboxRows(h))[0]?.status).toBe('queued');
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('which device queues e-mail (review R2-M3)', () => {
+  it('the only device queues even when it cannot send: its outbox is sent by hand', async () => {
+    const h = await setupHarness('dev-solo');
+    try {
+      expect(await mayQueueEmail(h.db, 'dev-solo', false)).toBe(true);
+      await seedExpiring(h);
+      expect(await mayQueueEmail(h.db, 'dev-solo', false)).toBe(true);
+      // Another device joins and writes: this one no longer queues what it cannot send.
+      const phone = await h.secondDevice('dev-phone');
+      await addProduct({ ...h, bus: phone.bus, ctx: phone.ctx }, 'p-other');
+      expect(await mayQueueEmail(h.db, 'dev-solo', false)).toBe(false);
+      expect(await mayQueueEmail(h.db, 'dev-solo', true)).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('a phone that sees the alerts first leaves the e-mail to the PC, which sends it', async () => {
+    const h = await setupHarness('dev-pc');
+    try {
+      await seedExpiring(h);
+      await setPrefs(h, 'usr-owner', '*', OWNER);
+      // The owner's phone is open first: it raises the alerts (they sync to the PC).
+      const phone = await h.secondDevice('dev-phone');
+      const phoneCtx = phone.ctx({ nowMs: T0, asOfDateIso: undefined });
+      const ev = await runAlertEvaluation(h.db, phone.bus, phoneCtx, {
+        forecast: noForecast,
+        backup: false,
+      });
+      expect(ev.raised.length).toBeGreaterThan(0);
+      // The phone cannot send, and it is not the only device: it queues nothing.
+      expect(await mayQueueEmail(h.db, 'dev-phone', false)).toBe(false);
+      // The PC, with e-mail set up, queues the message and sends it.
+      expect(await mayQueueEmail(h.db, 'dev-pc', true)).toBe(true);
+      expect((await queueNow(h, T0 + 1000)).queued).toBe(1);
+      const t = new FakeTransport();
+      expect((await deliver(h, t, T0 + 2000)).sent).toBe(1);
+      expect(t.sent[0]?.to).toBe('owner@example.ug');
+      expect((await outboxRows(h)).map((r) => [r.device_id, r.status])).toEqual([
+        ['dev-pc', 'sent'],
+      ]);
     } finally {
       h.close();
     }
