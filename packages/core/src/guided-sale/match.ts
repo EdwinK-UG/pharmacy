@@ -1,6 +1,6 @@
 import { isPomRegClass } from '@dawa/rules';
 import { genericMatchKey } from '../nda-dictionary.js';
-import type { GuidedGenericPick, GuidedRule } from './rules.js';
+import type { GuidedFormGroup, GuidedGenericPick, GuidedRule } from './rules.js';
 
 /**
  * Turns a rule's generics into products the pharmacy can sell now (PLAN §3.2).
@@ -67,6 +67,23 @@ export function genericMatches(pickKey: string, productKey: string): boolean {
   return true;
 }
 
+const FORM_WORDS: ReadonlyArray<readonly [GuidedFormGroup, RegExp]> = [
+  ['eye', /\b(eye|ophthalmic|ophth)/],
+  ['ear', /\b(ear|otic|aural)/],
+  ['nasal', /\b(nasal|nose)/],
+  ['inhaled', /\b(inhal|nebul|rotacap|puffer|aerosol)/],
+  ['injection', /\b(inject|infusion|ampoule|ampule|vial|i\.?v\b|i\.?m\b|parenteral)/],
+  ['rectal_vaginal', /\b(suppos|rectal|enema|pessar|vaginal)/],
+  ['topical', /\b(cream|ointment|gel|lotion|topical|paint|dusting|shampoo|patch|spray)/],
+];
+
+/** How a product is taken, from its dosage form text. Anything not named above is oral. */
+export function guideFormGroup(dosageForm: string): GuidedFormGroup {
+  const f = dosageForm.toLowerCase();
+  for (const [group, re] of FORM_WORDS) if (re.test(f)) return group;
+  return 'oral';
+}
+
 function isMedicine(p: GuideProduct): boolean {
   return (p.kind ?? 'medicine') === 'medicine';
 }
@@ -111,11 +128,13 @@ function pickProducts(
   opts: SuggestOptions,
 ): GuideProduct[] {
   const pickKey = genericMatchKey(pick.generic);
+  const forms: readonly GuidedFormGroup[] = pick.forms ?? ['oral'];
   const out: GuideProduct[] = [];
   for (const [key, list] of index.byKey) {
     if (!genericMatches(pickKey, key)) continue;
     for (const p of list) {
       if (p.totalSellableBase <= 0) continue;
+      if (!forms.includes(guideFormGroup(p.dosageForm))) continue;
       if (isMedicine(p) && !opts.ndaRegistered.has(p.id)) continue;
       out.push(p);
     }

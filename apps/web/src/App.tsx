@@ -1222,8 +1222,7 @@ function AppShell() {
   // The owner screen shows once the owner switches the feature on, or on a device opened once with
   // ?experiments=guided-sale (to set it up before switching it on).
   const showGuidedSale =
-    (auth.can('settings.manage') || auth.can('reports.view')) &&
-    (auth.guidedSale?.enabled === true || guidedSaleExperiment);
+    auth.can('settings.manage') && (auth.guidedSale?.enabled === true || guidedSaleExperiment);
   const moreNav: NavItem[] = [
     { id: 'users', label: 'Users', testId: 'nav-users', area: 'admin', icon: 'users' },
     ...(auth.can('backup.manage')

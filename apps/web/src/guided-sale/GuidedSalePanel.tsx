@@ -32,16 +32,23 @@ import {
   type LibraryRule,
   type SuggestionKind,
 } from '@dawa/core/guided-sale';
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js';
 import { getAppLedger } from '../db/client.js';
 import type { CartLine, PosProductRecord } from '../pos/RetailPos.js';
 import { Banner, Button, GlassPanel, Input, Modal, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import {
+  claimGuidedDraft,
+  clearGuidedDangerSigns,
   getGuidedDraft,
+  getGuidedFolded,
+  getGuidedState,
+  guidedDraftStarted,
   resetGuidedDraft,
+  setGuidedFolded,
   subscribeGuidedDraft,
+  toggleGuidedDangerSign,
   updateGuidedDraft,
 } from './draft-store.js';
 
@@ -127,20 +134,30 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
     onAddProduct,
     requestApproval,
   } = props;
-  const draft = useSyncExternalStore(subscribeGuidedDraft, getGuidedDraft, getGuidedDraft);
-  const [open, setOpen] = useState(true);
+  const counter = useSyncExternalStore(subscribeGuidedDraft, getGuidedState, getGuidedState);
+  const { draft, dangerTicks, generation } = counter;
+  const [open, setOpenState] = useState(() => !getGuidedFolded());
+  const setOpen = (fn: (v: boolean) => boolean) =>
+    setOpenState((v) => {
+      const next = fn(v);
+      setGuidedFolded(!next);
+      return next;
+    });
   const [query, setQuery] = useState('');
-  const [dangerTicks, setDangerTicks] = useState<ReadonlySet<number>>(new Set());
   const [ndaIds, setNdaIds] = useState<ReadonlySet<string> | null>(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // A new person at the till starts a new customer.
+  // A new person at the till starts a new customer; the same person coming back keeps theirs.
   useEffect(() => {
-    resetGuidedDraft();
-    setDangerTicks(new Set());
-    setQuery('');
+    claimGuidedDraft(userId);
   }, [userId]);
+
+  // Another customer's notes came to the counter (new customer, park, resume, sale).
+  useEffect(() => {
+    setQuery('');
+    setSummaryOpen(false);
+  }, [generation]);
 
   // The cart was cleared without a sale (the till takes the draft itself on a sale).
   const cartEmpty = cart.length === 0;
@@ -150,10 +167,7 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
       setHadItems(true);
     } else if (hadItems) {
       setHadItems(false);
-      setDangerTicks(new Set());
-      setQuery('');
-      const d = getGuidedDraft();
-      if (d.conditions.length > 0 || d.ticked.size > 0 || d.currentStep > 0) resetGuidedDraft();
+      if (guidedDraftStarted(getGuidedDraft())) resetGuidedDraft();
     }
   }, [cartEmpty, hadItems]);
 
@@ -184,14 +198,19 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
   }, [anyChosen, catalogVersion]);
 
   const referred = draft.dangerSigns > 0;
+  // Built once per catalogue change, not on every condition picked (about 30 ms on a big shop).
+  const productIndex = useMemo(
+    () => (anyChosen ? indexGuideProducts(productsById.values()) : null),
+    [anyChosen, productsById],
+  );
   const suggestions = useMemo(() => {
-    if (chosen.length === 0 || !ndaIds || referred) return [];
+    if (chosen.length === 0 || !ndaIds || referred || !productIndex) return [];
     return suggestionsForConditions(
       chosen.map((r) => r.rule),
-      indexGuideProducts(productsById.values()),
+      productIndex,
       { ndaRegistered: ndaIds },
     );
-  }, [chosen, ndaIds, referred, productsById]);
+  }, [chosen, ndaIds, referred, productIndex]);
 
   // Note what was shown, so the owner can see suggestions that were neither added nor put aside.
   useEffect(() => {
@@ -204,8 +223,8 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
   const step = GUIDED_STEPS[current];
 
   const toggleCondition = (r: LibraryRule) => {
-    setDangerTicks(new Set());
     setQuery('');
+    clearGuidedDangerSigns();
     updateGuidedDraft((d) => {
       const has = d.conditions.some((c) => c.ruleId === r.rule.id);
       if (!has && d.conditions.length >= GUIDED_MAX_CONDITIONS) return d;
@@ -216,7 +235,6 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
       return {
         ...d,
         conditions,
-        dangerSigns: 0,
         suggestions: d.suggestions.filter((x) => x.outcome !== 'shown'),
       };
     });
@@ -235,14 +253,11 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
       return { ...d, ticked, currentStep: Math.min(at + 1, LAST_STEP) };
     });
 
-  const toggleDanger = (i: number) => {
-    const next = new Set(dangerTicks);
-    if (next.has(i)) next.delete(i);
-    else next.add(i);
-    setDangerTicks(next);
-    updateGuidedDraft((d) => ({ ...d, dangerSigns: next.size }));
-  };
+  const toggleDanger = (i: number) => toggleGuidedDangerSign(i);
 
+  const pendingAdds = useRef(
+    new Map<string, { suggestion: GuideSuggestion; approver: string | null }>(),
+  );
   const add = useCallback(
     async (s: GuideSuggestion) => {
       let approver: string | null = null;
@@ -257,11 +272,29 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
         if (!ok) return;
         approver = ok.approverUserId;
       }
-      updateGuidedDraft((d) => setOutcome(d, s, 'added', approver));
+      // Noted as added only once the item is really in the cart (the till can refuse it: out of
+      // stock, a batch problem, a cart change in progress).
+      pendingAdds.current.set(s.productId, { suggestion: s, approver });
       onAddProduct(s.productId);
     },
     [onAddProduct, requestApproval],
   );
+
+  useEffect(() => {
+    const pending = pendingAdds.current;
+    if (pending.size === 0) return;
+    const landed = [...pending.values()].filter((p) =>
+      cart.some((l) => l.productId === p.suggestion.productId),
+    );
+    if (landed.length === 0) return;
+    for (const p of landed) pending.delete(p.suggestion.productId);
+    updateGuidedDraft((d) =>
+      landed.reduce((acc, p) => setOutcome(acc, p.suggestion, 'added', p.approver), d),
+    );
+  }, [cart]);
+  useEffect(() => {
+    pendingAdds.current.clear();
+  }, [generation]);
 
   const summary = useMemo(
     () =>
@@ -419,18 +452,16 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">
                       {s.label}
-                      {s.rxOnly && (
-                        <span
-                          className="ml-1.5 text-xs font-medium text-st-low-ink"
-                          title="Prescription only: a pharmacist approves before it goes in the cart"
-                        >
-                          Rx
-                        </span>
-                      )}
                     </span>
                     <span className="block truncate text-xs text-fg-3">
                       {s.generic} · {s.sellableBase} in stock
                     </span>
+                    {s.rxOnly && (
+                      <span className="block text-xs font-medium text-st-low-ink">
+                        Rx only: a pharmacist approves
+                      </span>
+                    )}
+                    {s.note && <span className="block text-xs text-fg-2">{s.note}</span>}
                   </span>
                   {added ? (
                     <span className="flex items-center gap-1 text-xs text-st-ok-ink">
@@ -459,6 +490,7 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
             })}
           </ul>
         )}
+        {list.length > 0 && <div className="pt-1">{sourceNote}</div>}
       </div>
     );
   };
@@ -561,7 +593,9 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
         >
           {mode === 'full' && step ? (
             <>
-              <span className="font-semibold">{step.label}</span>
+              <span className="font-semibold" aria-live="polite">
+                {step.label}
+              </span>
               <span className="sr-only">{stepCount}</span>
               {forWhat && <span className="truncate text-fg-3">{forWhat}</span>}
             </>
@@ -570,33 +604,51 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
           )}
         </button>
         {mode === 'full' && (
-          <ol className="flex items-center gap-1" aria-label="Steps">
+          <ol className="flex items-center" aria-label="Steps">
             {GUIDED_STEPS.map((s, i) => {
               const done = states[s.id] !== 'skipped';
               return (
                 <li key={s.id}>
+                  {/* The dot is small; the button around it is a full finger's width. */}
                   <button
                     type="button"
-                    className={`block h-1.5 rounded-full transition-all ${
-                      i === current
-                        ? 'w-4 bg-[var(--accent)]'
-                        : done
-                          ? 'w-1.5 bg-[var(--accent)] opacity-60'
-                          : 'w-1.5 bg-[var(--fg-3)] opacity-40'
-                    }`}
+                    className="flex h-8 items-center px-1"
                     onClick={() => goTo(i)}
                     aria-label={`${String(i + 1)}. ${s.label}${done ? ', done' : ''}`}
                     aria-current={i === current ? 'step' : undefined}
                     data-testid={`guided-step-${s.id}`}
-                  />
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`block h-1.5 rounded-full transition-all ${
+                        i === current
+                          ? 'w-4 bg-[var(--accent)]'
+                          : done
+                            ? 'w-1.5 bg-[var(--accent)] opacity-60'
+                            : 'w-1.5 bg-[var(--fg-3)] opacity-40'
+                      }`}
+                    />
+                  </button>
                 </li>
               );
             })}
           </ol>
         )}
+        {guidedDraftStarted(draft) && (
+          <button
+            type="button"
+            className="flex h-8 w-8 items-center justify-center text-fg-3"
+            onClick={() => resetGuidedDraft()}
+            title="New customer"
+            aria-label="New customer: start the guide again"
+            data-testid="guided-new-customer"
+          >
+            <Icon name="plus" size={16} />
+          </button>
+        )}
         <button
           type="button"
-          className="text-fg-3"
+          className="flex h-8 w-8 items-center justify-center text-fg-3"
           onClick={() => setOpen((v) => !v)}
           aria-label={open ? 'Hide the guide' : 'Show the guide'}
         >

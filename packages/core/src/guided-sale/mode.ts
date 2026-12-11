@@ -50,12 +50,25 @@ export function serializeGuidedSaleUserModes(modes: GuidedSaleUserModes): string
   return JSON.stringify(GuidedSaleUserModesSchema.parse(modes));
 }
 
+/**
+ * Not a person: the entry under this key keeps the day the owner chose the default mode, so a
+ * default of `taper` counts its days from then. (A person given Taper on their own counts from
+ * their own day.)
+ */
+export const GUIDED_DEFAULT_ENTRY_KEY = '*';
+
 export function userEntryFor(
   settings: GuidedSaleSettings,
   userId: string,
   modes: GuidedSaleUserModes = parseGuidedSaleUserModes(settings.userModesJson),
 ): GuidedSaleUserEntry {
-  return modes[userId] ?? { mode: settings.defaultMode, since: null };
+  const own = userId === GUIDED_DEFAULT_ENTRY_KEY ? undefined : modes[userId];
+  if (own) return own;
+  const stamp = modes[GUIDED_DEFAULT_ENTRY_KEY];
+  return {
+    mode: settings.defaultMode,
+    since: stamp?.mode === settings.defaultMode ? stamp.since : null,
+  };
 }
 
 /** Days of full guide left for a person on `taper` (0 once light), or null for other modes. */

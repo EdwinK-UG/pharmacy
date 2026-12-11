@@ -1,9 +1,11 @@
 /**
  * The guided-sale checklist (docs/design/guided-sale/PLAN.md §1, row 1).
  *
- * The order follows the S&S Mall conversation: greet, find out what is wrong (history), recommend,
- * close, upsell, follow up or refer. "Counsel" is the explanation to the patient that the
- * conversation asks for separately (PLAN §1, row 11). Nothing here is ever required to sell.
+ * The steps follow the S&S Mall conversation: greet, find out what is wrong (history), recommend,
+ * upsell, follow up or refer, close. "Counsel" is the explanation to the patient that the
+ * conversation asks for separately (PLAN §1, row 11). Close comes last because finishing the sale
+ * ends the guide for that customer: the add-on and follow-up have to come before payment.
+ * Nothing here is ever required to sell.
  */
 import type { GuidedStepId } from './step-ids.js';
 
@@ -36,23 +38,28 @@ export const GUIDED_STEPS: readonly GuidedStepInfo[] = [
     auto: true,
   },
   {
-    id: 'counsel',
-    label: 'Counsel',
-    hint: 'Explain how to take it and what to expect. Use the patient summary.',
-    auto: false,
-  },
-  { id: 'close', label: 'Close', hint: 'Agree the plan and finish the sale.', auto: true },
-  {
     id: 'add_on',
     label: 'Add-on',
     hint: 'Offer anything else that helps with this condition.',
     auto: true,
   },
   {
+    id: 'counsel',
+    label: 'Counsel',
+    hint: 'Explain how to take it and what to expect. Use the patient summary.',
+    auto: false,
+  },
+  {
     id: 'follow_up',
     label: 'Follow up',
     hint: 'Say when to come back, or refer to a health facility.',
     auto: false,
+  },
+  {
+    id: 'close',
+    label: 'Close',
+    hint: 'Agree the plan, then take payment.',
+    auto: true,
   },
 ];
 

@@ -16,11 +16,29 @@ import { z } from 'zod';
 
 const line = /*#__PURE__*/ z.string().trim().min(1).max(200);
 
+/** How a product is taken, read from its dosage form (`guideFormGroup` in match.ts). */
+export const GuidedFormGroupSchema = /*#__PURE__*/ z.enum([
+  'oral',
+  'topical',
+  'eye',
+  'ear',
+  'nasal',
+  'inhaled',
+  'injection',
+  'rectal_vaginal',
+]);
+export type GuidedFormGroup = z.infer<typeof GuidedFormGroupSchema>;
+
 export const GuidedGenericPickSchema = /*#__PURE__*/ z.object({
   /** INN as in the generics list / NDA register, e.g. "Artemether + Lumefantrine". */
   generic: z.string().trim().min(2).max(80),
   /** Why the rule points to it; shown with the suggestion. */
   note: z.string().trim().max(200).nullable(),
+  /**
+   * Which forms of the generic to suggest. Oral unless the rule says otherwise, so ciprofloxacin
+   * for typhoid never suggests ciprofloxacin eye drops.
+   */
+  forms: z.array(GuidedFormGroupSchema).min(1).max(8).optional(),
 });
 export type GuidedGenericPick = z.infer<typeof GuidedGenericPickSchema>;
 
@@ -294,14 +312,21 @@ export function emptyRuleLibrary(): RuleLibraryState {
   return { v: 1, disabled: [], reviewed: {}, custom: [] };
 }
 
-/** Never throws: a damaged value reads as the empty library (samples on, nothing custom). */
+/**
+ * Never throws. Nothing saved yet reads as the empty library (samples on). A damaged value reads as
+ * every sample switched off, so a rule the owner turned off never comes back by accident.
+ */
 export function parseRuleLibrary(json: string): RuleLibraryState {
   if (!json.trim()) return emptyRuleLibrary();
+  const closed = (): RuleLibraryState => ({
+    ...emptyRuleLibrary(),
+    disabled: SAMPLE_RULES.map((r) => r.id),
+  });
   try {
     const parsed = RuleLibraryStateSchema.safeParse(JSON.parse(json) as unknown);
-    return parsed.success ? parsed.data : emptyRuleLibrary();
+    return parsed.success ? parsed.data : closed();
   } catch {
-    return emptyRuleLibrary();
+    return closed();
   }
 }
 

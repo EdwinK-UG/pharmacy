@@ -7,9 +7,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { CartLine, PosProductRecord } from '../pos/RetailPos.js';
 import {
+  claimGuidedDraft,
   getGuidedDraft,
-  resetGuidedDraft,
+  getGuidedState,
+  parkGuidedDraft,
+  resetGuidedStoreForTests,
+  resumeGuidedDraft,
   takeGuidedDraft,
+  toggleGuidedDangerSign,
   updateGuidedDraft,
 } from './draft-store.js';
 import { guidedSaleExperimentOn, guideModeFor, kampalaToday } from './flag.js';
@@ -20,11 +25,11 @@ const gs = (over: Partial<GuidedSaleSettings> = {}): GuidedSaleSettings => ({
   ...over,
 });
 
-afterEach(() => resetGuidedDraft());
+afterEach(() => resetGuidedStoreForTests());
 
 const malaria = { ruleId: 'sample.malaria', source: 'sample' as const };
 const typhoid = { ruleId: 'sample.typhoid', source: 'sample' as const };
-const STEPS = ['greet', 'ask', 'recommend', 'counsel', 'close', 'add_on', 'follow_up'];
+const STEPS = ['greet', 'ask', 'recommend', 'add_on', 'counsel', 'follow_up', 'close'];
 
 describe('guided sale: the always-loaded part', () => {
   it('gives no guide while the owner has not switched it on', () => {
@@ -152,12 +157,39 @@ describe('guided sale: counter panel', () => {
   });
 
   it('marks a step done and ends on Done at the last step', () => {
-    atStep('follow_up', [malaria], { ticked: new Set(['greet', 'ask']) });
+    atStep('close', [malaria], { ticked: new Set(['greet', 'ask']) });
     const html = render();
     expect(html).toContain('Step 7 of 7');
+    expect(html).toContain('data-testid="guided-current-step-close"');
     expect(html).toContain('aria-label="1. Greet, done"');
     expect(html).toContain('aria-label="3. Recommend"');
     expect(html).not.toContain('data-testid="guided-step-skip"');
+  });
+
+  it('closes after the add-on, counselling and follow-up, so payment comes last', () => {
+    expect(STEPS.indexOf('close')).toBe(STEPS.length - 1);
+    expect(STEPS.indexOf('add_on')).toBeLessThan(STEPS.indexOf('counsel'));
+  });
+
+  it('waits for the NDA register check before it suggests anything', () => {
+    const rx: PosProductRecord = {
+      ...product,
+      id: 'p-amox',
+      brandName: 'Amoxil',
+      genericName: 'Amoxicillin',
+      regClass: 'Class B',
+    };
+    atStep('recommend', [malaria]);
+    const html = render({ productsById: new Map([[product.id, product], [rx.id, rx]]) });
+    // Suggestions wait for the NDA check, which needs the database: the list is not shown yet.
+    expect(html).toContain('Checking stock');
+    expect(html).not.toMatch(/margin|UGX|cost/i);
+  });
+
+  it('offers a new customer only once the guide has been started', () => {
+    expect(render()).not.toContain('data-testid="guided-new-customer"');
+    atStep('ask', [malaria]);
+    expect(render()).toContain('data-testid="guided-new-customer"');
   });
 
   it('shows the light guide as the condition search, without the steps', () => {
@@ -165,5 +197,50 @@ describe('guided sale: counter panel', () => {
     expect(html).toContain('Light guide');
     expect(html).toContain('data-testid="guided-condition-search"');
     expect(html).not.toContain('data-testid="guided-sale-steps"');
+  });
+});
+
+describe('guided sale: the notes follow the cart', () => {
+  const malariaPick = { ruleId: 'sample.malaria', source: 'sample' as const };
+
+  it('parks the notes with a parked cart and brings them back when it is opened', () => {
+    claimGuidedDraft('usr-1');
+    updateGuidedDraft((d) => ({ ...d, conditions: [malariaPick], currentStep: 3 }));
+    toggleGuidedDangerSign(1);
+    parkGuidedDraft('park-a');
+    expect(getGuidedDraft().conditions).toEqual([]);
+    expect(getGuidedState().dangerTicks.size).toBe(0);
+
+    updateGuidedDraft((d) => ({ ...d, currentStep: 2 }));
+    parkGuidedDraft('park-b');
+    resumeGuidedDraft('park-a');
+    expect(getGuidedDraft().conditions).toEqual([malariaPick]);
+    expect(getGuidedDraft().currentStep).toBe(3);
+    expect(getGuidedDraft().dangerSigns).toBe(1);
+    expect([...getGuidedState().dangerTicks]).toEqual([1]);
+
+    resumeGuidedDraft('park-b');
+    expect(getGuidedDraft().currentStep).toBe(2);
+  });
+
+  it('opens a parked cart with no notes as a fresh guide', () => {
+    updateGuidedDraft((d) => ({ ...d, currentStep: 4 }));
+    resumeGuidedDraft('park-unknown');
+    expect(getGuidedDraft().currentStep).toBe(0);
+  });
+
+  it('keeps the notes when the same person comes back, and clears them for someone else', () => {
+    claimGuidedDraft('usr-1');
+    updateGuidedDraft((d) => ({ ...d, currentStep: 2 }));
+    claimGuidedDraft('usr-1');
+    expect(getGuidedDraft().currentStep).toBe(2);
+    claimGuidedDraft('usr-2');
+    expect(getGuidedDraft().currentStep).toBe(0);
+  });
+
+  it('changes the generation for each new customer, so the panel clears its search', () => {
+    const before = getGuidedState().generation;
+    takeGuidedDraft();
+    expect(getGuidedState().generation).toBe(before + 1);
   });
 });

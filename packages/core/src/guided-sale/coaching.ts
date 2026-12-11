@@ -80,7 +80,7 @@ export interface GuidedCoachingReport {
     rxOnlyShareBps: number | null;
   };
   alternatives: CoachingAlternative[];
-  /** Guided records that could not be read (a newer app's format); left out of the numbers. */
+  /** Guided records that could not be read (damaged); left out of the numbers. */
   unreadableRecords: number;
 }
 
@@ -189,11 +189,15 @@ export async function guidedSaleCoachingReport(
     const sales = personSales.rows.find((r) => r.cashier_id === userId);
     const mine = records.filter((r) => r.userId === userId);
     const skips = emptySkips();
+    // Skipped steps mean something only where the steps were shown: the light guide has none.
+    const fullRecords = mine.filter((r) => r.p.mode === 'full');
     let added = 0;
     let dismissed = 0;
     let referrals = 0;
-    for (const { p } of mine) {
+    for (const { p } of fullRecords) {
       for (const step of GUIDED_STEP_IDS) if (p.steps[step] === 'skipped') skips[step] += 1;
+    }
+    for (const { p } of mine) {
       for (const s of p.suggestions) {
         if (s.outcome === 'added') added += 1;
         else if (s.outcome === 'dismissed') dismissed += 1;
@@ -201,7 +205,7 @@ export async function guidedSaleCoachingReport(
       if (p.referred) referrals += 1;
     }
     const skippedBps = Object.fromEntries(
-      GUIDED_STEP_IDS.map((s) => [s, ratioBps(skips[s], mine.length)]),
+      GUIDED_STEP_IDS.map((s) => [s, ratioBps(skips[s], fullRecords.length)]),
     ) as Record<GuidedStepId, number | null>;
     const oftenSkipped = GUIDED_STEP_IDS.filter(
       (s) => (skippedBps[s] ?? 0) >= OFTEN_SKIPPED_BPS,

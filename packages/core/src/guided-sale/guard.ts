@@ -1,5 +1,5 @@
 import type { LedgerDatabase } from '@dawa/db';
-import type { Transaction } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { loadSettings } from '../settings.js';
 import type { GuidedSaleRecordedPayload } from './record.js';
 
@@ -12,7 +12,8 @@ export class GuidedSaleRecordError extends Error {
 
 /**
  * Local checks before a `guided_sale.recorded` op is written (command bus): the feature is on, and
- * the record belongs to a completed sale that the same person just made. Ops arriving by sync are
+ * the record belongs to a completed sale that the same person just made, and that sale has no record
+ * yet. Ops arriving by sync are
  * not re-checked here (as for every guard), only validated by their schema.
  */
 export async function guardGuidedSaleRecorded(
@@ -30,7 +31,18 @@ export async function guardGuidedSaleRecorded(
     .where('id', '=', payload.saleId)
     .executeTakeFirst();
   if (!sale) throw new GuidedSaleRecordError('That sale was not found.');
+  if (sale.status !== 'completed') {
+    throw new GuidedSaleRecordError('Only a completed sale can have its guide recorded.');
+  }
   if (sale.cashier_id !== actorUserId) {
     throw new GuidedSaleRecordError('Only the person who made the sale can record its guide.');
   }
+  const already = await trx
+    .selectFrom('ops')
+    .select('hlc')
+    .where('type', '=', 'guided_sale.recorded')
+    .where(sql<boolean>`json_extract(payload, '$.saleId') = ${payload.saleId}`)
+    .limit(1)
+    .executeTakeFirst();
+  if (already) throw new GuidedSaleRecordError('This sale already has its guide recorded.');
 }

@@ -16,6 +16,7 @@ import {
   copyRuleToCustom,
   CUSTOM_RULE_PREFIX,
   genericMatches,
+  GUIDED_DEFAULT_ENTRY_KEY,
   GUIDED_STEP_LABELS,
   GUIDED_STEPS,
   GuidedRuleSchema,
@@ -28,6 +29,7 @@ import {
   serializeRuleLibrary,
   taperDaysLeft,
   TEST_ONLY_LABEL,
+  userEntryFor,
   type GuidedCoachingReport,
   type GuidedRule,
   type LibraryRule,
@@ -69,7 +71,9 @@ function pct(bps: number | null): string {
 export function GuidedSaleView() {
   const auth = useAuth();
   const canSettings = auth.can('settings.manage');
-  const canCoaching = auth.can('reports.view');
+  // Coaching is about how each person sells, so it stays with the owner (settings.manage), not
+  // everyone who can open reports.
+  const canCoaching = canSettings && auth.can('reports.view');
   const tabs = [
     ...(canSettings
       ? [
@@ -143,6 +147,7 @@ function SettingsTab({ save }: { save: Save }) {
   const settings = guidedSale;
   const [users, setUsers] = useState<SignInUser[]>([]);
   const [enabled, setEnabled] = useState(settings?.enabled ?? false);
+  const [enabledNote, setEnabledNote] = useState(false);
   const [defaultMode, setDefaultMode] = useState<GuidedSaleUserMode>(
     settings?.defaultMode ?? 'off',
   );
@@ -157,6 +162,16 @@ function SettingsTab({ save }: { save: Save }) {
     void service.listUsers({ activeOnly: true }).then(setUsers);
   }, [service]);
   const today = kampalaToday();
+  const people = users.map((u) => u.id);
+  const draftSettings = {
+    enabled,
+    defaultMode,
+    taperDays: Number(taperDays) || 100,
+    userModesJson: '',
+    ruleLibraryJson: '',
+  };
+  const nobodyGuided =
+    users.length > 0 && users.every((u) => (modes[u.id]?.mode ?? defaultMode) === 'off');
 
   const setPersonMode = (userId: string, mode: GuidedSaleUserMode | 'default') => {
     setModes((prev) => {
@@ -179,7 +194,21 @@ function SettingsTab({ save }: { save: Save }) {
     if (defaultMode !== settings?.defaultMode)
       changes.push({ key: 'guidedSale.defaultMode', value: defaultMode });
     if (days !== settings?.taperDays) changes.push({ key: 'guidedSale.taperDays', value: days });
-    const json = serializeGuidedSaleUserModes(modes);
+    // Keep the day the default mode was chosen, so a default of Taper counts its days from then.
+    const prevStamp = modes[GUIDED_DEFAULT_ENTRY_KEY];
+    const withStamp = {
+      ...modes,
+      [GUIDED_DEFAULT_ENTRY_KEY]: {
+        mode: defaultMode,
+        since:
+          defaultMode === 'taper'
+            ? prevStamp?.mode === 'taper' && prevStamp.since
+              ? prevStamp.since
+              : today
+            : null,
+      },
+    };
+    const json = serializeGuidedSaleUserModes(withStamp);
     if (json !== (settings?.userModesJson ?? ''))
       changes.push({ key: 'guidedSale.userModes', value: json });
     if (changes.length === 0) return;
@@ -192,7 +221,16 @@ function SettingsTab({ save }: { save: Save }) {
         <input
           type="checkbox"
           checked={enabled}
-          onChange={(e) => setEnabled(e.target.checked)}
+          onChange={(e) => {
+            const on = e.target.checked;
+            setEnabled(on);
+            // Switching on with nobody given a guide would show it to no one: start from the full
+            // guide for everyone, which the owner can change before saving.
+            if (on && defaultMode === 'off' && !people.some((id) => modes[id]?.mode !== 'off')) {
+              setDefaultMode('always');
+              setEnabledNote(true);
+            }
+          }}
           data-testid="guided-enabled"
         />
         <span>
@@ -201,6 +239,11 @@ function SettingsTab({ save }: { save: Save }) {
             Update every device to this version first: a device on an older version stops syncing
             when it receives guided-sale records, until it is updated.
           </span>
+          {enabledNote && (
+            <span className="block text-fg-2" data-testid="guided-enabled-note">
+              Everyone starts with the full guide. Change it below before you save.
+            </span>
+          )}
         </span>
       </label>
       <div className="flex flex-wrap gap-4">
@@ -242,7 +285,8 @@ function SettingsTab({ save }: { save: Save }) {
         </thead>
         <tbody>
           {users.map((u) => {
-            const entry = modes[u.id];
+            const entry = modes[u.id] ?? userEntryFor(draftSettings, u.id, modes);
+            const own = modes[u.id];
             const left = entry ? taperDaysLeft(entry, Number(taperDays) || 100, today) : null;
             return (
               <tr key={u.id} data-testid={`guided-user-${u.id}`}>
@@ -251,7 +295,7 @@ function SettingsTab({ save }: { save: Save }) {
                 <td>
                   <select
                     className="rounded border border-slate-300 px-2 py-1"
-                    value={entry?.mode ?? 'default'}
+                    value={own?.mode ?? 'default'}
                     onChange={(e) =>
                       setPersonMode(u.id, e.target.value as GuidedSaleUserMode | 'default')
                     }
@@ -276,6 +320,11 @@ function SettingsTab({ save }: { save: Save }) {
           })}
         </tbody>
       </Table>
+      {enabled && nobodyGuided && (
+        <Banner tone="low" data-testid="guided-nobody">
+          Nobody will see the guide: everyone is set to No guide. Choose a guide above.
+        </Banner>
+      )}
       <p className="text-fg-3">
         The guide never switches itself off: after the set days it goes light, and you decide when
         someone no longer needs it.

@@ -25,9 +25,9 @@ What the two pharmacists actually asked for, what this plan does with it, and wh
 
 | # | What was said (recording) | Reading | In v1? |
 |---|---|---|---|
-| 1 | A **sales process checklist** embedded in the POS: greet → find the possible diagnosis / take the medical history → recommend → close → upsell → follow up or refer (rec. 1, 00:34–01:35). | The core of the feature. Six steps were named; "find the diagnosis" and "medical history" are one step at the counter ("ask"), and "counsel" is added because rec. 5 asks for the explanation to the patient. Final order: **greet, ask, recommend, counsel, close, add-on, follow-up** (7 steps). | Yes |
+| 1 | A **sales process checklist** embedded in the POS: greet → find the possible diagnosis / take the medical history → recommend → close → upsell → follow up or refer (rec. 1, 00:34–01:35). | The core of the feature. Six steps were named; "find the diagnosis" and "medical history" are one step at the counter ("ask"), and "counsel" is added because rec. 5 asks for the explanation to the patient. Final order: **greet, ask, recommend, add-on, counsel, follow-up, close** (7 steps). The recording lists close before upsell and follow-up, but at the till "close" is taking payment, after which nothing more is sold or explained; so close comes last (review, 11 Dec). | Yes |
 | 2 | **Activated per user** by the pharmacy owner; idea of switching it off after ~100 days of practice (rec. 1, 01:44–02:10). | Owner setting, pharmacy-wide on/off plus a mode per dispenser. | Yes |
-| 3 | The friend disagreed: **keep it on all the time**, "it empowers" (rec. 1, 02:33). Later both worried that after 100 days staff **become lazy / dependent** (rec. 6). | These pull in different directions, so the owner chooses per dispenser: **Always** (full guide), **Taper** (full guide for N days, default 100, then a light guide that only flags skipped steps — never switched off silently), **Light**, or **Off**. Taper never goes to off by itself: the friend's "all the time" point and the dependency point are both served by a lighter guide rather than none. | Yes |
+| 3 | The friend disagreed: **keep it on all the time**, "it empowers" (rec. 1, 02:33). Later both worried that after 100 days staff **become lazy / dependent** (rec. 6). | These pull in different directions, so the owner chooses per dispenser: **Always** (full guide), **Taper** (full guide for N days, default 100, then a light guide: the condition search, danger signs and suggestions without the steps — never switched off silently), **Light**, or **Off**. Taper never goes to off by itself: the friend's "all the time" point and the dependency point are both served by a lighter guide rather than none. | Yes |
 | 4 | **Recommendations from guidelines**, e.g. malaria → "have you tried Coartem?"; upsell blood supplements to prevent anaemia (rec. 1, 03:01–03:21). Ed: rules, not AI, "a system of rules built on guidelines… an algorithm" (rec. 1, 04:24). | A visible, editable **rule library**. Each rule cites its guideline section. No AI at the counter. | Yes |
 | 5 | Conditions in Uganda are few and repetitive: **flu, stomach ache, malaria, typhoid** (rec. 1, 03:21–03:54). | Seed rules for exactly these (malaria, cold/flu, stomach ache, typhoid), as placeholders for Ed's review. | Yes (placeholders) |
 | 6 | The system **learns sales patterns**: OTC vs prescription mix, what you under-recommend (e.g. haematinics), same-medicine alternatives in stock with better margin (PA12 vs Tylenol, both paracetamol), "depending on the stock we have" (rec. 2). | An **owner coaching report** built from sales already in the ledger: OTC vs Rx mix per person, categories a person sells less than the team, same-generic products in stock that are rarely sold (with margin for owners only), plus how often each guide step is skipped. "Learns" = statistics over the pharmacy's own sales; no model training. | Yes |
@@ -51,7 +51,10 @@ At the counter (Sell screen), when the owner has switched it on for that person:
    "Done, next" ticks the step and shows the next, "Skip" moves on without a tick, "Back" goes back,
    and a tap on the bar jumps to a step. Steps also tick themselves where the app can tell (an item
    added from a suggestion ticks *recommend*; an add-on ticks *add-on*; finishing the sale ticks
-   *close*). Nothing in the panel is required to finish a sale.
+   *close*). Nothing in the panel is required to finish a sale. The guide follows the cart:
+   parking a cart parks its guide with it and opening the cart brings it back; leaving the Sell
+   page and coming back keeps it; a **New customer** button starts the guide again for someone who
+   buys nothing. A parked cart's guide is kept in memory only, so after a reload it starts again.
 2. A **condition search** at the Ask step: the dispenser types the condition ("malaria") or what
    the customer complains of ("fever, headache"); matching conditions are listed, best match first,
    with the complaints that matched; the dispenser picks **one or more** (up to 4). An empty search
@@ -62,8 +65,11 @@ At the counter (Sell screen), when the owner has switched it on for that person:
    **guideline source**.
 3. **Danger signs**: ticking any shows "Refer" and hides the product suggestions.
 4. **Suggestions** are only products that are in the pharmacy's catalogue, **in stock**, and — for
-   medicines — **registered with NDA** (the product has an NDA number from the register). Each
-   suggestion shows the rule that produced it.
+   medicines — **registered with NDA** (the product has an NDA number from the register), in the
+   **dosage forms** the rule names (oral by default, so ciprofloxacin eye drops are never offered
+   for typhoid). Each suggestion shows the rule's note, "Rx only" where it applies, and the rule's
+   source, marked TEST ONLY while it is an unreviewed sample. A suggestion counts as added only once
+   the item is really in the cart.
 5. **Prescription-only gate**: adding a Class A, Class B or Controlled item from a suggestion needs a
    pharmacist (the `duty.sign_in` permission) — the existing approval prompt; a pharmacist signed in
    is not asked.
@@ -74,11 +80,13 @@ At the counter (Sell screen), when the owner has switched it on for that person:
 For the owner (new "Guided sale" screen, owner only):
 
 8. **Settings**: on/off for the pharmacy; default mode; taper length; a mode per dispenser.
+   Switching it on while nobody would see a guide sets the default to the full guide (the owner
+   can change it before saving), and the screen warns when nobody would see the guide.
 9. **Rule library**: see every rule with its source; turn rules on/off; mark a rule as reviewed by a
    pharmacist; write the pharmacy's own rules; copy a sample rule to edit it.
 10. **NDA check** per rule: which registered products match each recommended generic, which are in
     stock, and stocked products that have no NDA number.
-11. **Coaching report** for a date range: per dispenser — guided sales, steps most often skipped,
+11. **Coaching report** (owner only: `settings.manage` and `reports.view`) for a date range: per dispenser — guided sales, steps most often skipped,
     suggestions added vs dismissed, referrals; OTC vs prescription-only mix; categories sold less
     than the team; same-generic products in stock that are rarely sold (with margin for people who
     may see costs).
@@ -165,10 +173,12 @@ follow-up advice and "asked them to come back".
 - **Modes** (resolved per person and day): `full` shows the steps one at a time; `light` shows only
   the condition search, danger signs, suggestions and summary, with no steps; `off` renders nothing.
 - **Taper**: full guide for the first N days (default 100) from the date the owner set the person
-  to Taper, then light. It never turns itself off.
+  to Taper, then light. It never turns itself off. People on the default follow it too: when the
+  owner saves Taper as the default, the date is stamped under the key `*` in `userModes`.
 - **Rx gate** uses the shop's existing classes (`ClassA`, `ClassB`, `Controlled` = prescription-only,
   as `isPomRegClass` with scope A+B). The pharmacist-on-duty rule and the sale itself are untouched.
-- The panel resets after each sale, and when the signed-in person changes.
+- The panel resets after each sale, when the cart is emptied without a sale, on New customer, and
+  when the signed-in person changes. It does not reset when the dispenser leaves the Sell page.
 
 ## 5. Owner screen
 
@@ -189,20 +199,24 @@ number; this feature needs none.
 | `guidedSale.enabled` | boolean | `false` |
 | `guidedSale.defaultMode` | `always` \| `taper` \| `light` \| `off` | `off` |
 | `guidedSale.taperDays` | integer 7–365 | `100` |
-| `guidedSale.userModes` | JSON text: `{ [userId]: { mode, since } }` | `{}` |
+| `guidedSale.userModes` | JSON text: `{ [userId]: { mode, since } }`, plus `*` for when the default was set | `{}` |
 | `guidedSale.ruleLibrary` | JSON text: `{ disabled[], reviewed{}, custom[] }` | empty |
 
-`defaultMode` is `off`, so switching the feature on changes nothing until the owner picks people.
+`defaultMode` is stored as `off`, so a pharmacy that never opens the screen changes nothing. On the
+owner screen, ticking "Switch on" while nobody would see a guide moves the default to the full
+guide before saving, so switching on does what the owner expects.
 
 ### 6.2 One new op: `guided_sale.recorded`
 
-Written once per guided sale, right after `sale.completed`, best effort (the sale never waits for
+Written once per guided sale, right after `sale.completed`. A customer who is referred and buys
+nothing leaves no record in v1 (the record belongs to a sale); counting those referrals is listed
+under §12. It is written best effort (the sale never waits for
 it and never fails because of it).
 
 ```
 { saleId, at, mode: 'full'|'light',
   conditions: [{ ruleId, source: 'sample'|'custom' }] (≤ 4, in the order picked),
-  steps: { greet, ask, recommend, counsel, close, add_on, follow_up: 'done'|'auto'|'skipped' },
+  steps: { greet, ask, recommend, add_on, counsel, follow_up, close: 'done'|'auto'|'skipped' },
   dangerSigns: number, referred: boolean,
   suggestions: [{ ruleId, productId, kind: 'recommend'|'add_on', outcome: 'added'|'dismissed'|'shown', approverUserId|null }] (≤ 50),
   followUp: 'none'|'come_back'|'referred'|null }
@@ -211,7 +225,9 @@ it and never fails because of it).
 No patient id, no names, no free text, no prices. Who guided the sale is the op's own actor (the
 signed-in dispenser), so the payload carries no user id. Permission: `sale.create`. The command bus
 also refuses the op unless the owner has switched the feature on and the actor is the person who
-made the sale. No projection: the coaching report reads these ops through the existing
+made the sale, the sale is completed, and it has no guide recorded yet (one record per sale).
+Records written before several conditions could be picked (`ruleId`, `ruleSource`) still read: they
+are read as one condition. Unknown fields are dropped before the op is stored. No projection: the coaching report reads these ops through the existing
 `idx_ops_type (type, hlc)` index.
 
 ### 6.3 Sync caveat
@@ -249,8 +265,10 @@ it on**; the owner screen says so.
 
 **Flag on** —
 
-- panel open: one small query for NDA-registered product ids per catalogue version; rule matching
-  is a pass over in-memory products of one generic (budget < 10 ms on 20,000 products);
+- panel open: one small query for NDA-registered product ids per catalogue version; the product
+  index is built once per catalogue version when the first condition is picked (budget < 40 ms on
+  20,000 products, measured about 13 ms); rule matching then uses that index (budget < 10 ms,
+  measured about 3 ms). Both are in `pnpm test:perf`;
 - checkout: the guide adds nothing before `sale.completed`; the record op is dispatched after it,
   not awaited by the UI;
 - coaching report: owner screen only, never on the sale path; reads ops by index for the date range.
@@ -289,7 +307,8 @@ The review checks these claims (§10).
 
 ## 11. Open questions for Ed
 
-1. Step order: greet, ask, recommend, counsel, close, add-on, follow-up — or add-on before close?
+1. Step order: now greet, ask, recommend, add-on, counsel, follow-up, close (close = payment, last).
+   Does that match how your counter works?
 2. Taper length: 100 days as in the recording, or another number? Light mode after, never off — ok?
 3. Which Uganda dispensing guideline should the counselling step cite?
 4. Should the counselling summary print on the receipt printer, or stay on screen to be read out?
@@ -300,6 +319,7 @@ The review checks these claims (§10).
 
 ## 12. Later (not in v1)
 
+- Record referrals of customers who bought nothing (needs an op not tied to a sale).
 - Consented, opt-in audio notes (explicit patient consent, retention limits, DPPA review) — only
   if Ed decides to pursue it.
 - Rules authored with AI help in the back office, always reviewed by a pharmacist before use

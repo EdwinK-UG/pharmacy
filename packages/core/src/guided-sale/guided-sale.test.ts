@@ -12,6 +12,7 @@ import { guidedSaleCoachingReport } from './coaching.js';
 import { resolveGuidedSaleMode, serializeGuidedSaleUserModes, taperDaysLeft } from './mode.js';
 import {
   genericMatches,
+  guideFormGroup,
   indexGuideProducts,
   suggestionsForRule,
   type GuideProduct,
@@ -117,6 +118,22 @@ describe('guided sale: who sees which guide', () => {
     expect(taperDaysLeft({ mode: 'always', since: null }, 100, today)).toBeNull();
   });
 
+  it('tapers people on the default too, counting from when the owner set taper as the default', () => {
+    const s = (stampSince: string | null, defaultMode: 'taper' | 'always' = 'taper') =>
+      gs({
+        enabled: true,
+        taperDays: 100,
+        defaultMode,
+        userModesJson: serializeGuidedSaleUserModes({
+          '*': { mode: 'taper', since: stampSince },
+        }),
+      });
+    expect(resolveGuidedSaleMode(s('2026-12-01'), 'anyone', today)).toBe('full');
+    expect(resolveGuidedSaleMode(s('2026-08-01'), 'anyone', today)).toBe('light');
+    // A stamp left from an older default does not count for a new one.
+    expect(resolveGuidedSaleMode(s('2026-08-01', 'always'), 'anyone', today)).toBe('full');
+  });
+
   it('reads a damaged per-person value as "no one has their own mode"', () => {
     const s = gs({ enabled: true, defaultMode: 'always', userModesJson: '{not json' });
     expect(resolveGuidedSaleMode(s, 'u1', today)).toBe('full');
@@ -167,10 +184,11 @@ describe('guided sale: sample rules', () => {
 });
 
 describe('guided sale: rule library', () => {
-  it('reads empty or damaged values as the empty library', () => {
+  it('reads nothing saved as the empty library, and a damaged value with every sample off', () => {
     expect(parseRuleLibrary('')).toEqual(emptyRuleLibrary());
-    expect(parseRuleLibrary('{"v":2}')).toEqual(emptyRuleLibrary());
-    expect(parseRuleLibrary('nope')).toEqual(emptyRuleLibrary());
+    const allOff = { ...emptyRuleLibrary(), disabled: SAMPLE_RULES.map((r) => r.id) };
+    expect(parseRuleLibrary('{"v":2}')).toEqual(allOff);
+    expect(parseRuleLibrary('nope')).toEqual(allOff);
   });
 
   it('switches rules off, records reviews and keeps own rules', () => {
@@ -266,6 +284,28 @@ describe('guided sale: suggestions from registered, in-stock products', () => {
     expect(t).toEqual([expect.objectContaining({ productId: 'cipro', rxOnly: true })]);
   });
 
+  it('suggests only the forms a pick names (tablets and syrups by default, never eye drops)', () => {
+    expect(guideFormGroup('Tablet')).toBe('oral');
+    expect(guideFormGroup('Oral suspension')).toBe('oral');
+    expect(guideFormGroup('Eye drops')).toBe('eye');
+    expect(guideFormGroup('Cream')).toBe('topical');
+    expect(guideFormGroup('Injection')).toBe('injection');
+    const typhoid = SAMPLE_RULES.find((r) => r.id === 'sample.typhoid') as GuidedRule;
+    const products = [
+      product({ id: 'cipro-tab', genericName: 'Ciprofloxacin', regClass: 'ClassB' }),
+      product({
+        id: 'cipro-eye',
+        genericName: 'Ciprofloxacin',
+        regClass: 'ClassB',
+        dosageForm: 'Eye drops',
+      }),
+    ];
+    const t = suggestionsForRule(typhoid, indexGuideProducts(products), {
+      ndaRegistered: new Set(['cipro-tab', 'cipro-eye']),
+    });
+    expect(t.map((x) => x.productId)).toEqual(['cipro-tab']);
+  });
+
   it('caps the products per generic', () => {
     const rule = SAMPLE_RULES.find((r) => r.id === 'sample.cold_flu') as GuidedRule;
     const many = Array.from({ length: 6 }, (_, i) =>
@@ -299,6 +339,18 @@ describe('guided sale: suggestions from registered, in-stock products', () => {
       const median = [...samples].sort((a, b) => a - b)[3] ?? Infinity;
       console.log('guided-sale rule match median ms', median.toFixed(2));
       expect(median).toBeLessThan(10);
+
+      // The index is built once per catalogue change, when the first condition is picked (never
+      // with the guide off, never per keystroke). It gets its own, looser budget.
+      const builds: number[] = [];
+      for (let round = 0; round < 7; round += 1) {
+        const t0 = performance.now();
+        indexGuideProducts(big);
+        builds.push(performance.now() - t0);
+      }
+      const buildMedian = [...builds].sort((a, b) => a - b)[3] ?? Infinity;
+      console.log('guided-sale product index build median ms', buildMedian.toFixed(2));
+      expect(buildMedian).toBeLessThan(40);
     },
   );
 });
@@ -452,8 +504,36 @@ describe('guided sale: the record', () => {
         'suggestions',
       ].sort(),
     );
-    expect(() => GuidedSaleRecordedPayloadSchema.parse({ ...rec, patientId: 'pt-1' })).toThrow();
+    // Anything extra is dropped before it is stored (the ledger keeps the parsed payload), so no
+    // patient detail can ride along; older and newer records still read.
+    expect(GuidedSaleRecordedPayloadSchema.parse({ ...rec, patientId: 'pt-1' })).not.toHaveProperty(
+      'patientId',
+    );
     expect(Object.keys(rec.steps)).toEqual([...GUIDED_STEP_IDS]);
+  });
+});
+
+describe('guided sale: older records', () => {
+  it('reads a record saved before several conditions could be picked', () => {
+    const old = {
+      saleId: 'sale-1',
+      at: '2026-12-10T09:00:00Z',
+      mode: 'full',
+      ruleId: 'sample.malaria',
+      ruleSource: 'sample',
+      steps: Object.fromEntries(GUIDED_STEP_IDS.map((id) => [id, 'done'])),
+      suggestions: [],
+      referred: false,
+      dangerSigns: 0,
+      followUp: null,
+    };
+    const parsed = GuidedSaleRecordedPayloadSchema.safeParse(old);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.conditions).toEqual([{ ruleId: 'sample.malaria', source: 'sample' }]);
+    }
+    const noRule = GuidedSaleRecordedPayloadSchema.safeParse({ ...old, ruleId: null });
+    expect(noRule.success && noRule.data.conditions).toEqual([]);
   });
 });
 
@@ -618,6 +698,9 @@ describe('guided sale: the ledger op', () => {
         ),
       ).rejects.toThrow(/not found/);
       await h.bus.dispatch(record(id, '2026-11-20T09:00:01Z'), h.ctx({ actorUserId: 'usr-a' }));
+      await expect(
+        h.bus.dispatch(record(id, '2026-11-20T09:00:02Z'), h.ctx({ actorUserId: 'usr-a' })),
+      ).rejects.toThrow(/already has its guide/);
       const ops = await h.db
         .selectFrom('ops')
         .select(['actor_user_id'])

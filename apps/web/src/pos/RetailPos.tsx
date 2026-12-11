@@ -95,7 +95,11 @@ import { attachHidScannerListener } from './hid-scanner.js';
 import { getPosCatalogue } from './catalogue-app.js';
 import { decodeBarcodeFromBlob } from './zxing-scanner.js';
 import { guideModeFor } from '../guided-sale/flag.js';
-import { takeGuidedDraft } from '../guided-sale/draft-store.js';
+import {
+  parkGuidedDraft,
+  resumeGuidedDraft,
+  takeGuidedDraft,
+} from '../guided-sale/draft-store.js';
 
 // Experimental guided sale (docs/design/guided-sale/PLAN.md): loaded only when the owner has
 // switched it on and the person at the till has a guide, so the till pays nothing while it is off.
@@ -188,11 +192,12 @@ async function insertParkedCart(
   deviceId: string,
   lines: CartLine[],
   label: string,
-): Promise<void> {
+): Promise<string> {
+  const id = `park-${generateUlid()}`;
   await trx
     .insertInto('parked_carts')
     .values({
-      id: `park-${generateUlid()}`,
+      id,
       label,
       branch_id: 'br-main',
       device_id: deviceId,
@@ -200,6 +205,7 @@ async function insertParkedCart(
       updated_at: new Date().toISOString(),
     })
     .execute();
+  return id;
 }
 
 export interface RetailPosProps {
@@ -1290,10 +1296,13 @@ export function RetailPos({
       const label = parkedLabel(parkSeqRef.current, lines.length);
       // Parked and taken off the screen in one write: a crash never leaves it both parked and
       // saved as the cart on screen (two copies of one customer's cart, sold twice).
-      await db.transaction().execute(async (trx) => {
-        await insertParkedCart(trx, deviceId, lines, label);
+      const parkedId = await db.transaction().execute(async (trx) => {
+        const id = await insertParkedCart(trx, deviceId, lines, label);
         await writeActiveDraft(trx, deviceId, [], null);
+        return id;
       });
+      // The guide notes go with the cart, so this customer's guide comes back with it.
+      parkGuidedDraft(parkedId);
       parkSeqRef.current += 1;
       cartTouchedRef.current = true;
       setCart([]);
@@ -1330,11 +1339,14 @@ export function RetailPos({
           toKampalaIsoDate(Date.now()),
           () => `restored-${generateUlid()}`,
         );
-        await db.transaction().execute(async (trx) => {
-          if (parkedAs) await insertParkedCart(trx, deviceId, current, parkedAs);
+        const parkedId = await db.transaction().execute(async (trx) => {
+          const id = parkedAs ? await insertParkedCart(trx, deviceId, current, parkedAs) : null;
           await trx.deleteFrom('parked_carts').where('id', '=', parked.id).execute();
           await writeActiveDraft(trx, deviceId, re.cart, null);
+          return id;
         });
+        if (parkedId) parkGuidedDraft(parkedId);
+        resumeGuidedDraft(parked.id);
         if (parkedAs) parkSeqRef.current += 1;
         cartTouchedRef.current = true;
         setCart(re.cart);

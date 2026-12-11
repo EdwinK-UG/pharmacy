@@ -22,7 +22,25 @@ const stepsShape = Object.fromEntries(
 export const GuidedSuggestionOutcomeSchema = z.enum(['added', 'dismissed', 'shown']);
 export type GuidedSuggestionOutcome = z.infer<typeof GuidedSuggestionOutcomeSchema>;
 
-export const GuidedSaleRecordedPayloadSchema = z
+/**
+ * The first test build (before conditions could be combined) wrote one `ruleId` and `ruleSource`.
+ * Those records still read: they become a one-item `conditions` list. Like the other op schemas,
+ * unknown fields are dropped rather than refused, so an older or newer device never breaks a replay.
+ */
+function upgradeOlderShape(raw: unknown): unknown {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
+  const r = raw as Record<string, unknown>;
+  if (r['conditions'] !== undefined) return raw;
+  const ruleId = r['ruleId'];
+  const source = r['ruleSource'];
+  const conditions =
+    typeof ruleId === 'string' && ruleId.length > 0
+      ? [{ ruleId, source: source === 'custom' ? 'custom' : 'sample' }]
+      : [];
+  return { ...r, conditions };
+}
+
+const GuidedSaleRecordedObjectSchema = z
   .object({
     saleId: z.string().min(1).max(80),
     at: z.string().min(1).max(40),
@@ -31,11 +49,10 @@ export const GuidedSaleRecordedPayloadSchema = z
     conditions: z
       .array(
         z
-          .object({ ruleId: z.string().min(1).max(64), source: z.enum(['sample', 'custom']) })
-          .strict(),
+          .object({ ruleId: z.string().min(1).max(64), source: z.enum(['sample', 'custom']) }),
       )
       .max(GUIDED_MAX_CONDITIONS),
-    steps: z.object(stepsShape).strict(),
+    steps: z.object(stepsShape),
     /** How many danger signs were ticked (which ones is not kept). */
     dangerSigns: z.number().int().min(0).max(20),
     referred: z.boolean(),
@@ -49,15 +66,18 @@ export const GuidedSaleRecordedPayloadSchema = z
             outcome: GuidedSuggestionOutcomeSchema,
             /** The pharmacist who approved a prescription-only suggestion, when someone else did. */
             approverUserId: z.string().min(1).max(80).nullable(),
-          })
-          .strict(),
+          }),
       )
       .max(GUIDED_RECORD_MAX_SUGGESTIONS),
     followUp: z.enum(['none', 'come_back', 'referred']).nullable(),
-  })
-  .strict();
+  });
 
-export type GuidedSaleRecordedPayload = z.infer<typeof GuidedSaleRecordedPayloadSchema>;
+export const GuidedSaleRecordedPayloadSchema = z.preprocess(
+  upgradeOlderShape,
+  GuidedSaleRecordedObjectSchema,
+);
+
+export type GuidedSaleRecordedPayload = z.infer<typeof GuidedSaleRecordedObjectSchema>;
 
 /** What the panel collected for the current customer. */
 export interface GuidedSaleDraft {
