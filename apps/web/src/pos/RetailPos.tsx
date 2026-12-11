@@ -388,6 +388,22 @@ export function RetailPos({
     [catalogue],
   );
 
+  /**
+   * A scan or search found nothing while another device's catalogue edit is owed (the full load
+   * waits for an empty cart, review R3-M4): the product may be the one just added there. Only a
+   * miss pays for the load: it is made now and the scan or search runs again, queued, so nothing is
+   * dropped (review NIT on #185). False when nothing is owed: the miss is real.
+   */
+  const retryAfterOwedEdit = useCallback(
+    (again: () => void | Promise<void>): boolean => {
+      if (!catalogue.remoteEditOwed) return false;
+      catalogue.applyRemoteEdit();
+      afterCatalogueRefresh(again);
+      return true;
+    },
+    [catalogue, afterCatalogueRefresh],
+  );
+
   const canChangeCart = useCallback(() => {
     if (catalogueActionPending.current) {
       setStatusBanner(
@@ -938,6 +954,9 @@ export function RetailPos({
             const off =
               (parsed.gtin14 ? discontinuedBarcodes.get(parsed.gtin14) : undefined) ??
               (parsed.ean13 ? discontinuedBarcodes.get(parsed.ean13) : undefined);
+            if (off === undefined && retryAfterOwedEdit(() => handleScan(raw, focusSearch))) {
+              return;
+            }
             setSafetyAlert(
               off !== undefined
                 ? `Discontinued product: ${off} cannot be sold. Reactivate it on the Products screen first.`
@@ -1020,6 +1039,7 @@ export function RetailPos({
         }
         if (!prodId) {
           const off = discontinuedBarcodes.get(parsed.code);
+          if (off === undefined && retryAfterOwedEdit(() => handleScan(raw, focusSearch))) return;
           setSafetyAlert(
             off !== undefined
               ? `Discontinued product: ${off} cannot be sold. Reactivate it on the Products screen first.`
@@ -1032,7 +1052,7 @@ export function RetailPos({
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
-    [catalogue, catalogVersion, afterCatalogueRefresh, addProductToCart],
+    [catalogue, catalogVersion, afterCatalogueRefresh, addProductToCart, retryAfterOwedEdit],
   );
 
   // The USB/Bluetooth scanner (a keyboard to the browser). Its handlers are read through a ref, so
@@ -1771,6 +1791,8 @@ export function RetailPos({
     const top = activeHits[idx] ?? activeHits[0];
     if (top) {
       addProductToCart(top.productId, qty);
+    } else {
+      retryAfterOwedEdit(() => submitSearch(trimmed));
     }
   };
 
