@@ -164,6 +164,82 @@ function PrefsEditor({
   );
 }
 
+type ReadState = 'loading' | 'ready' | 'failed';
+
+/**
+ * Reads a screen's saved settings when it opens, and again on "Try again". The screen shows its
+ * fields only once the read is done: a read that finished after someone had ticked or typed would
+ * put the stored values back, and Save would then store those. `read` is told whether its result
+ * is still wanted (the screen closed, or a newer read started) before it fills the fields.
+ */
+function useSettingsRead(read: (wanted: () => boolean) => Promise<void>): {
+  state: ReadState;
+  retry: () => void;
+} {
+  const [state, setState] = useState<ReadState>('loading');
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    read(() => !cancelled).then(
+      () => {
+        if (!cancelled) setState('ready');
+      },
+      () => {
+        if (!cancelled) setState('failed');
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [read, attempt]);
+  const retry = useCallback(() => {
+    setState('loading');
+    setAttempt((n) => n + 1);
+  }, []);
+  return { state, retry };
+}
+
+/** What a settings section shows until its saved values are read. */
+function SettingsReadStatus({
+  state,
+  what,
+  testId,
+  onRetry,
+}: {
+  state: ReadState;
+  what: string;
+  testId: string;
+  onRetry: () => void;
+}) {
+  if (state === 'loading') {
+    return (
+      <p data-testid={`${testId}-loading`} className="text-sm text-fg-2">
+        Loading your {what}…
+      </p>
+    );
+  }
+  if (state === 'failed') {
+    return (
+      <div
+        role="alert"
+        data-testid={`${testId}-load-failed`}
+        className="flex flex-wrap items-center gap-2 text-sm text-red-700"
+      >
+        <span>Could not read your {what}.</span>
+        <button
+          type="button"
+          data-testid={`${testId}-load-retry`}
+          onClick={onRetry}
+          className="rounded border border-slate-300 px-2.5 py-1.5 text-slate-700 hover:bg-slate-50"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
+  return null;
+}
+
 function SmtpCard() {
   const smtp = getSmtpTransport();
   const [status, setStatus] = useState<SmtpConfigStatus | null>(null);
@@ -176,30 +252,25 @@ function SmtpCard() {
   const [fromName, setFromName] = useState('');
   const [testTo, setTestTo] = useState('');
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  // As for the preferences: the fields show only once the saved server is read, so a read that
-  // finished after someone had started typing cannot put the stored values back.
-  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
-
-  const load = useCallback(async () => {
-    if (!smtp) return;
-    const s = await smtp.configStatus();
-    setStatus(s);
-    if (s.configured) {
-      setHost(s.host ?? '');
-      setPort(String(s.port ?? 587));
-      setSecurity(s.security ?? 'starttls');
-      setUsername(s.username ?? '');
-      setFromAddress(s.fromAddress ?? '');
-      setFromName(s.fromName ?? '');
-    }
-  }, [smtp]);
-
-  useEffect(() => {
-    load().then(
-      () => setLoadState('ready'),
-      () => setLoadState('failed'),
-    );
-  }, [load]);
+  const load = useCallback(
+    async (wanted: () => boolean = () => true) => {
+      if (!smtp) return;
+      const s = await smtp.configStatus();
+      if (!wanted()) return;
+      setStatus(s);
+      if (s.configured) {
+        setHost(s.host ?? '');
+        setPort(String(s.port ?? 587));
+        setSecurity(s.security ?? 'starttls');
+        setUsername(s.username ?? '');
+        setFromAddress(s.fromAddress ?? '');
+        setFromName(s.fromName ?? '');
+      }
+    },
+    [smtp],
+  );
+  // As for the preferences: the fields show only once the saved server is read.
+  const read = useSettingsRead(load);
 
   if (!smtp) {
     return (
@@ -244,17 +315,13 @@ function SmtpCard() {
         Alerts are sent through your own e-mail account, for example a Gmail app password or your
         domain mailbox. Nothing goes through us.
       </p>
-      {loadState === 'loading' && (
-        <p data-testid="smtp-loading" className="text-fg-2">
-          Loading your mail server settings…
-        </p>
-      )}
-      {loadState === 'failed' && (
-        <p role="alert" data-testid="smtp-load-failed" className="text-red-700">
-          Could not read your mail server settings. Close this screen and open it again.
-        </p>
-      )}
-      {loadState === 'ready' && (
+      <SettingsReadStatus
+        state={read.state}
+        what="mail server settings"
+        testId="smtp"
+        onRetry={read.retry}
+      />
+      {read.state === 'ready' && (
         <>
           <div className="grid gap-3 sm:grid-cols-3">
             <input
@@ -388,17 +455,14 @@ export function PrefsTab({ onChanged }: { onChanged: () => void }) {
   });
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-  // The form shows only once the stored settings are read: a read that finished after someone
-  // had ticked or typed would put the stored values back, and "Save" would then save those.
-  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
-
-  const load = useCallback(async () => {
+  const load = useCallback(async (wanted: () => boolean) => {
     const { db } = await getAppLedger();
     const rows = await db
       .selectFrom('notification_prefs')
       .selectAll()
       .where('user_id', '=', currentUserId())
       .execute();
+    if (!wanted()) return;
     const parse = (t: string) => {
       const r = rows.find((x) => x.alert_type === t);
       return r ? (JSON.parse(r.prefs_json) as NotificationPrefs) : null;
@@ -406,13 +470,8 @@ export function PrefsTab({ onChanged }: { onChanged: () => void }) {
     setAll(parse('*') ?? DEFAULT_PREFS);
     setOverrides({ expiry: parse('expiry'), low_stock: parse('low_stock') });
   }, []);
-
-  useEffect(() => {
-    load().then(
-      () => setLoadState('ready'),
-      () => setLoadState('failed'),
-    );
-  }, [load]);
+  // The form shows only once the stored settings are read (see useSettingsRead).
+  const read = useSettingsRead(load);
 
   const save = async () => {
     setError(null);
@@ -462,17 +521,13 @@ export function PrefsTab({ onChanged }: { onChanged: () => void }) {
     <div className="space-y-5" data-testid="alerts-prefs">
       <section className="space-y-3 rounded border border-slate-200 p-4">
         <h3 className="text-sm font-semibold">{TYPE_LABEL['*']}</h3>
-        {loadState === 'loading' && (
-          <p data-testid="prefs-loading" className="text-sm text-fg-2">
-            Loading your settings…
-          </p>
-        )}
-        {loadState === 'failed' && (
-          <p role="alert" data-testid="prefs-load-failed" className="text-sm text-red-700">
-            Could not read your settings. Close this screen and open it again.
-          </p>
-        )}
-        {loadState === 'ready' && (
+        <SettingsReadStatus
+          state={read.state}
+          what="settings"
+          testId="prefs"
+          onRetry={read.retry}
+        />
+        {read.state === 'ready' && (
           <>
             <PrefsEditor type="*" value={all} onChange={setAll} />
             {(['expiry', 'low_stock'] as const).map((t) => (
