@@ -92,13 +92,16 @@ export {
   restoreFromBackup,
   restoreFromDrive,
   runDriveCycle,
+  snapshotRetryDelayMs,
   type BackupEnv,
   type DriveCycleOptions,
   type DriveCycleResult,
   type DriveRestorePlan,
   type DriveState,
+  type HeldSnapshot,
   type RestoreInput,
   type RestoreResult,
+  type SnapshotHold,
   type TakenBackup,
 } from './service.js';
 export {
