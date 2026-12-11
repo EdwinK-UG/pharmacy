@@ -940,8 +940,11 @@ export class TenantSyncCore {
 
   /**
    * The envelope version `device` says it reads, from its `heads` request (R2-P2): `rv`, or 1
-   * when it does not say (an older app, perhaps reinstalled). Written only when it changes, so a
-   * device that went back to an older app is written to with version 1 again.
+   * when it does not say (an older app, perhaps reinstalled). Written only when it changes. A
+   * device that went back to an older app makes the others write NEW batches as version 1 again
+   * (after up to `COMPRESSION_CHECK_MS`), but it cannot read the version 2 batches already here:
+   * going back to an older app is not supported for cloud sync once any till writes version 2
+   * (ADR-026).
    */
   async noteReader(device: string, version: number): Promise<void> {
     const readers = (await this.store.get<Record<string, number>>(READERS_KEY)) ?? {};

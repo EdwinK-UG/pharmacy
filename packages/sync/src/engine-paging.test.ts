@@ -152,6 +152,54 @@ describe('catching up in big pages, applied in steps (R2-P3)', () => {
     expect(asked).toEqual([500]);
   });
 
+  it('a big page with a refused op is still applied in steps of at most INGEST_STEP_OPS (review #160)', async () => {
+    const relay = new MemoryRelay();
+    await fill(relay, 1_100);
+    const phone = await ledger('page-phone');
+    const asked: number[] = [];
+    const inner = batched(relay, 'page-phone', 100, asked);
+    // The page's last op is of a type this app does not know: everything before it is admitted.
+    const withRefused: OpRelay = {
+      ...inner,
+      pull: async (cursor, limit, options) => {
+        const page = await inner.pull(cursor, limit, options);
+        const last = page.ops[page.ops.length - 1];
+        if (!last) return page;
+        const future: ChainedSyncOp = {
+          ...last,
+          id: 'op-future',
+          seq: last.seq + 1,
+          type: 'future.op',
+        };
+        const parts = page.parts ?? [];
+        const tail = parts[parts.length - 1];
+        return {
+          ...page,
+          ops: [...page.ops, future],
+          ...(tail ? { parts: [...parts.slice(0, -1), { ...tail, ops: tail.ops + 1 }] } : {}),
+        };
+      },
+    };
+    const engine = new SyncEngine(phone.db, phone.bus, 'page-phone', withRefused, {
+      pageSize: 500,
+      now: () => T0 + 10_000_000,
+    });
+    const sizes: number[] = [];
+    const ingest = phone.bus.ingestRemoteOps.bind(phone.bus);
+    phone.bus.ingestRemoteOps = ((ops: Parameters<typeof ingest>[0], ...rest: unknown[]) => {
+      sizes.push(ops.length);
+      return ingest(ops, ...(rest as [Parameters<typeof ingest>[1]]));
+    }) as typeof phone.bus.ingestRemoteOps;
+    const report = await engine.syncOnce();
+    expect(report.blocked).toMatchObject({ reason: 'update_app', opId: 'op-future' });
+    expect(asked).toEqual([5_000]);
+    // All 1,100 known ops are kept, never more than one step in a transaction.
+    expect(sizes.reduce((a, n) => a + n, 0)).toBe(1_100);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(INGEST_STEP_OPS);
+    // The page comes again (the cursor does not pass the refused op).
+    expect((await engine.position()).pullCursor).toBeNull();
+  });
+
   it('an interruption keeps the steps already applied, with their cursor; the next round goes on from there', async () => {
     const relay = new MemoryRelay();
     await fill(relay, 1_100);
