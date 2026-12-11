@@ -666,6 +666,7 @@ describe('LAN sync service (ADR-027)', () => {
     // Every write to the hub file, by the service that made it; one write can be held.
     const log: string[] = [];
     let hold: Promise<void> | null = null;
+    let held = false;
     const tagged = (tag: string): DesktopHub => ({
       ...base,
       start: (opts) => {
@@ -675,7 +676,10 @@ describe('LAN sync service (ADR-027)', () => {
       store: {
         ...base.store,
         commit: async (puts, deletes) => {
-          if (hold) await hold;
+          if (hold) {
+            held = true;
+            await hold;
+          }
           log.push(`${tag}:write`);
           return base.store.commit(puts, deletes);
         },
@@ -699,22 +703,24 @@ describe('LAN sync service (ADR-027)', () => {
     });
     try {
       setHubSwitch(true);
+      // Each step waits for what it needs, not for a fixed time: on a busy runner the service's
+      // first write took longer than the 100 ms this used to allow.
+      const settled = { timeout: 10_000, interval: 5 };
       const a = startLanService(ctx('A'));
-      await new Promise((r) => setTimeout(r, 100));
-      expect(log).toContain('A:write');
+      await vi.waitFor(() => expect(log).toContain('A:write'), settled);
       // A change on the PC, and a round that is writing it to the hub file when the restart lands.
       await addProduct(pc, 'prod-mid-round');
       let release: () => void = () => undefined;
       hold = new Promise<void>((r) => (release = r));
       const round = a.run();
-      await new Promise((r) => setTimeout(r, 20));
-      const b = startLanService(ctx('B')); // as a licence installed by the round would
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(held).toBe(true), settled);
+      // As a licence installed by the round would. B starts only once A has stopped, and A stops
+      // only once its round has ended, so the write is released before B can start.
+      const b = startLanService(ctx('B'));
       release();
       hold = null;
       await round;
-      await new Promise((r) => setTimeout(r, 300));
-      expect(log).toContain('B:start');
+      await vi.waitFor(() => expect(log).toContain('B:start'), settled);
       const after = log.slice(log.indexOf('B:start'));
       expect(after.filter((e) => e.startsWith('A:'))).toEqual([]);
       // The old service is quiet for good: its upkeep and rounds write nothing.

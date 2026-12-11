@@ -118,6 +118,59 @@ impl Till {
     }
 }
 
+impl Till {
+    /// Waits up to `for_ms` for the next message, reading each datagram the moment it arrives (a
+    /// read that returns on arrival; a short polling timeout would add the till's own delay, which
+    /// Windows rounds up to its 15.6 ms timer). Returns the message and when the datagram that
+    /// carried it arrived.
+    fn next_message_timed(&mut self, for_ms: u64) -> Option<(Vec<u8>, Instant)> {
+        let end = Instant::now() + Duration::from_millis(for_ms);
+        let mut buf = vec![0u8; 2048];
+        let mut arrived = Instant::now();
+        let found = loop {
+            let mut got = None;
+            loop {
+                match self.rtc.poll_output() {
+                    Ok(Output::Timeout(_)) => break,
+                    Ok(Output::Transmit(t)) => {
+                        let _ = self.socket.send_to(&t.contents, t.destination);
+                    }
+                    Ok(Output::Event(RtcEvent::ChannelData(d))) => got = Some(d.data),
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            if let Some(data) = got {
+                break Some((data, arrived));
+            }
+            let now = Instant::now();
+            if now >= end {
+                break None;
+            }
+            let wait = (end - now).min(Duration::from_millis(100));
+            self.socket.set_read_timeout(Some(wait)).unwrap();
+            if let Ok((n, source)) = self.socket.recv_from(&mut buf) {
+                arrived = Instant::now();
+                let input = Input::Receive(
+                    arrived,
+                    Receive {
+                        proto: Protocol::Udp,
+                        source,
+                        destination: self.local,
+                        contents: (&buf[..n]).try_into().unwrap(),
+                    },
+                );
+                let _ = self.rtc.handle_input(input);
+            }
+            let _ = self.rtc.handle_input(Input::Timeout(Instant::now()));
+        };
+        self.socket
+            .set_read_timeout(Some(Duration::from_millis(5)))
+            .unwrap();
+        found
+    }
+}
+
 /// A binding request with USERNAME `user`, with MESSAGE-INTEGRITY under `pwd` when given (what a
 /// stranger on the Wi-Fi can send: the ufrag is in clear in every till's checks).
 fn binding(user: &str, pwd: Option<&str>) -> Vec<u8> {
@@ -777,4 +830,76 @@ fn new_sessions_are_rate_limited() {
         b.pump(20, |_, _| {});
     }
     assert!(a.open && b.open, "both connect, one after the other");
+}
+
+/// PERF-2: the app's commands ring a doorbell (one byte from the hub's own loopback socket to its
+/// port) that only wakes the hub's thread. Neither the doorbell nor a stranger's single bytes and
+/// empty datagrams, which look the same, start a session, end one or reach the app.
+#[test]
+fn the_doorbell_and_stray_bytes_only_wake_the_hub() {
+    let identity = Identity::generate();
+    let (hub, rx) = quiet_hub(&identity, loopback_config());
+    let addr = hub.local_addr();
+    let stranger = UdpSocket::bind("127.0.0.1:0").unwrap();
+    // Commands for tills that do not exist, each ringing the doorbell, and stray bytes.
+    for i in 0..500 {
+        hub.send(1_000 + i, vec![0]);
+        hub.close(2_000 + i);
+        stranger.send_to(&[0], addr).unwrap();
+        stranger.send_to(&[], addr).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(hub.sessions_started(), 0);
+    assert_eq!(hub.connected(), 0);
+    assert!(rx.try_recv().is_err(), "the app heard nothing");
+
+    // A real till still connects and talks, and more of the same ends nothing.
+    let mut till = Till::new(addr, &identity.ufrag, &identity.pwd, identity.fingerprint());
+    let peer = connected_peer(&rx, &mut till);
+    for _ in 0..200 {
+        hub.send(peer + 1_000, vec![1]);
+        stranger.send_to(&[0], addr).unwrap();
+    }
+    still_talks(&hub, &rx, &mut till, peer);
+    assert_eq!(hub.sessions_started(), 1);
+}
+
+/// PERF-2: a message from the app goes out when it is sent, not at the hub's next turn, and a
+/// stop does not wait for one either (the old loop woke only every 10 ms, or on a till's packet).
+#[test]
+fn the_app_wakes_the_hub_instead_of_waiting_for_its_next_turn() {
+    let identity = Identity::generate();
+    let (hub, rx) = quiet_hub(&identity, loopback_config());
+    let mut till = Till::new(
+        hub.local_addr(),
+        &identity.ufrag,
+        &identity.pwd,
+        identity.fingerprint(),
+    );
+    let peer = connected_peer(&rx, &mut till);
+    // The till stays quiet while it waits, so only the doorbell can wake the hub. Timed to the
+    // arrival of the packet that carries the message, so the till's own reading adds nothing. The
+    // median of 20 sends stays far under the hub's longest wait (50 ms), also on a slow runner.
+    let mut took = Vec::new();
+    for i in 0..20u8 {
+        till.pump(30, |_, _| {}); // let consent checks and acks settle
+        let t0 = Instant::now();
+        hub.send(peer, vec![i]);
+        let (got, arrived) = till.next_message_timed(5_000).expect("the message arrived");
+        assert_eq!(got, vec![i]);
+        took.push(arrived.saturating_duration_since(t0));
+    }
+    took.sort();
+    assert!(
+        took[took.len() / 2] < Duration::from_millis(10),
+        "median {:?}",
+        took[took.len() / 2]
+    );
+    let t0 = Instant::now();
+    hub.stop();
+    assert!(
+        t0.elapsed() < Duration::from_secs(1),
+        "stop took {:?}",
+        t0.elapsed()
+    );
 }
