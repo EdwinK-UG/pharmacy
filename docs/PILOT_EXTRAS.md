@@ -96,14 +96,13 @@ GitHub repo:
 
 ## Small carry-overs
 
-- From the Fix PR B review (NIT): `RetailPos.tsx` ~l.1240, on a successful retry of the
-  shift check, also call `restoreDraft(view)`, so a saved draft cart is restored after a
-  failed first shift read.
+- Done (T03, counter cart safety): from the Fix PR B review (NIT), a successful retry of the
+  shift check now also restores the saved draft cart.
 
-- From the cold-start fix review (#19, SHOULD): the mount-time draft restore can bring back an
-  old draft after a sale if the mount reload is still running. Fix with a cartTouchedRef, or by
-  re-reading the draft row at restore time, plus a test. NITs: a RetailPos regression test for
-  the loadPosView race; the alerts "Run now" button is a no-op until the first pass is released.
+- Done (T03, counter cart safety): from the cold-start fix review (#19, SHOULD), the draft
+  restore re-reads the draft row at restore time, drops a draft whose sale exists, and stays out
+  once the cart on screen has changed (`apps/web/src/pos/active-draft.ts` and its test).
+  Still open (NIT): the alerts "Run now" button is a no-op until the first pass is released.
 
 ## Printing follow-ups (product owner, 2026-11-28)
 

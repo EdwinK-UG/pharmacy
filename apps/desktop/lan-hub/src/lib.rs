@@ -19,7 +19,7 @@ pub mod store;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -196,9 +196,59 @@ enum Cmd {
     Stop,
 }
 
+/// The longest the hub's thread waits for a datagram before it drives its sessions again (their
+/// timers and the connect and idle timeouts). It waits less when a session's timer is due sooner,
+/// and the doorbell wakes it at once for the app's commands.
+const MAX_WAIT: Duration = Duration::from_millis(50);
+/// The shortest wait (a zero read timeout is not allowed, and a timer that is due must not spin).
+const MIN_WAIT: Duration = Duration::from_millis(1);
+/// Datagrams taken in one turn. Each goes to its own session, whose output is taken at once
+/// (str0m expects that after every input); the other sessions are driven once per turn, not once
+/// per datagram.
+const MAX_BATCH: usize = 64;
+
+/// Wakes the hub's thread when the app gives it work (`send`, `close`, `stop`): one byte to the
+/// hub's own UDP port from a loopback socket. It only wakes the loop. The loop drops a datagram
+/// from the doorbell's address before anything reads it, and every other datagram goes through
+/// `receive` as before, where a non-STUN packet from an unknown source is dropped: the byte can
+/// never be parsed as data or change the hub's state, whoever sends it.
+struct Doorbell {
+    socket: UdpSocket,
+    to: SocketAddr,
+    /// Rung and not yet answered: the next command needs no second byte (cleared by the loop
+    /// before it reads the commands).
+    rung: Arc<AtomicBool>,
+}
+
+impl Doorbell {
+    /// A loopback socket aimed at the hub's port (the hub's own address when it is bound to one).
+    fn new(hub: SocketAddr, rung: Arc<AtomicBool>) -> io::Result<Doorbell> {
+        let to = if hub.ip().is_unspecified() {
+            let ip = match hub {
+                SocketAddr::V4(_) => IpAddr::from([127, 0, 0, 1]),
+                SocketAddr::V6(_) => IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+            };
+            SocketAddr::new(ip, hub.port())
+        } else {
+            hub
+        };
+        let socket = UdpSocket::bind(SocketAddr::new(to.ip(), 0))?;
+        Ok(Doorbell { socket, to, rung })
+    }
+
+    fn ring(&self) {
+        if !self.rung.swap(true, Ordering::SeqCst) {
+            let _ = self.socket.send_to(&[0], self.to);
+        }
+    }
+}
+
 /// A running hub. Dropping it stops the hub.
 pub struct Hub {
     tx: Sender<Cmd>,
+    /// None only where no loopback socket could be made: the hub then sees commands at its next
+    /// turn (at most `MAX_WAIT` later).
+    bell: Option<Doorbell>,
     local_addr: SocketAddr,
     peers: Arc<AtomicUsize>,
     started: Arc<AtomicUsize>,
@@ -213,11 +263,14 @@ impl Hub {
         on_event: impl FnMut(Event) + Send + 'static,
     ) -> io::Result<Hub> {
         let socket = UdpSocket::bind(config.bind)?;
-        socket.set_read_timeout(Some(Duration::from_millis(10)))?;
+        socket.set_read_timeout(Some(MAX_WAIT))?;
         let local_addr = socket.local_addr()?;
         let (tx, rx) = mpsc::channel();
         let peers = Arc::new(AtomicUsize::new(0));
         let started = Arc::new(AtomicUsize::new(0));
+        let rung = Arc::new(AtomicBool::new(false));
+        let bell = Doorbell::new(local_addr, rung.clone()).ok();
+        let bell_from = bell.as_ref().and_then(|b| b.socket.local_addr().ok());
         let mut run = Runner::new(
             identity,
             config,
@@ -227,11 +280,14 @@ impl Hub {
             peers.clone(),
             started.clone(),
         )?;
+        run.bell_from = bell_from;
+        run.rung = rung;
         let thread = std::thread::Builder::new()
             .name("dawa-lan-hub".into())
             .spawn(move || run.run())?;
         Ok(Hub {
             tx,
+            bell,
             local_addr,
             peers,
             started,
@@ -253,21 +309,30 @@ impl Hub {
         self.started.load(Ordering::Relaxed)
     }
 
-    /// Queues one message to a till (dropped if the till is gone).
+    /// Queues one message to a till (dropped if the till is gone) and wakes the hub's thread.
     pub fn send(&self, peer: u64, data: Vec<u8>) {
         let _ = self.tx.send(Cmd::Send(peer, data));
+        self.wake();
     }
 
     pub fn close(&self, peer: u64) {
         let _ = self.tx.send(Cmd::Close(peer));
+        self.wake();
     }
 
     pub fn stop(mut self) {
         self.shutdown();
     }
 
+    fn wake(&self) {
+        if let Some(b) = &self.bell {
+            b.ring();
+        }
+    }
+
     fn shutdown(&mut self) {
         let _ = self.tx.send(Cmd::Stop);
+        self.wake();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -312,6 +377,10 @@ struct Runner {
     connected: Arc<AtomicUsize>,
     sessions_started: Arc<AtomicUsize>,
     provider: Arc<CryptoProvider>,
+    /// The doorbell's address: its datagrams wake the loop and are dropped unread.
+    bell_from: Option<SocketAddr>,
+    /// Set by the doorbell when it rings, cleared here before the commands are read.
+    rung: Arc<AtomicBool>,
 }
 
 impl Runner {
@@ -353,13 +422,51 @@ impl Runner {
             connected,
             sessions_started,
             provider: Arc::new(str0m_rust_crypto::default_provider()),
+            bell_from: None,
+            rung: Arc::new(AtomicBool::new(false)),
         })
     }
 
     fn run(&mut self) {
         let mut buf = vec![0u8; 2048];
+        let mut wait = MAX_WAIT;
         loop {
-            // Commands from the app.
+            // Network input: wait until a datagram arrives (a till's, or the doorbell's for a
+            // command) or the nearest session timer is due, then take what else has arrived.
+            let _ = self.socket.set_read_timeout(Some(wait));
+            let mut taken = 0;
+            while taken < MAX_BATCH {
+                match self.socket.recv_from(&mut buf) {
+                    Ok((n, source)) => {
+                        if taken == 0 {
+                            let _ = self.socket.set_nonblocking(true);
+                        }
+                        taken += 1;
+                        // The doorbell only wakes the loop: its byte is never read.
+                        if Some(source) == self.bell_from {
+                            continue;
+                        }
+                        let data = buf[..n].to_vec();
+                        self.receive(source, &data);
+                        // Its session answers before the next datagram goes in (a DTLS flight
+                        // that arrived twice must not swallow the first answer).
+                        if self.peers.contains_key(&source) {
+                            let _ = self.socket.set_nonblocking(false);
+                            self.drive(source, Instant::now());
+                            let _ = self.socket.set_nonblocking(true);
+                        }
+                    }
+                    // Nothing more (or the wait ran out), or e.g. an ICMP "port unreachable"
+                    // reported on Windows: ignore.
+                    Err(_) => break,
+                }
+            }
+            if taken > 0 {
+                let _ = self.socket.set_nonblocking(false);
+            }
+            // Commands from the app. The doorbell is reset first: a command sent from here on
+            // rings it again, so none waits for a later turn.
+            self.rung.swap(false, Ordering::SeqCst);
             loop {
                 match self.rx.try_recv() {
                     Ok(Cmd::Send(id, data)) => self.enqueue(id, data),
@@ -373,23 +480,18 @@ impl Runner {
                     Err(TryRecvError::Empty) => break,
                 }
             }
-            // Network input (the read timeout paces the loop).
-            match self.socket.recv_from(&mut buf) {
-                Ok((n, source)) => {
-                    let data = buf[..n].to_vec();
-                    self.receive(source, &data);
-                }
-                Err(e)
-                    if e.kind() == io::ErrorKind::WouldBlock
-                        || e.kind() == io::ErrorKind::TimedOut => {}
-                Err(_) => {} // e.g. an ICMP "port unreachable" reported on Windows: ignore
-            }
             let now = Instant::now();
+            let mut next = now + MAX_WAIT;
             let ids: Vec<SocketAddr> = self.peers.keys().copied().collect();
             for addr in ids {
-                self.drive(addr, now);
+                if let Some(due) = self.drive(addr, now) {
+                    next = next.min(due);
+                }
             }
             self.reap(now);
+            wait = next
+                .saturating_duration_since(Instant::now())
+                .clamp(MIN_WAIT, MAX_WAIT);
         }
     }
 
@@ -594,16 +696,16 @@ impl Runner {
         }
     }
 
-    fn drive(&mut self, addr: SocketAddr, now: Instant) {
-        let Some(peer) = self.peers.get_mut(&addr) else {
-            return;
-        };
+    /// Feeds the session the clock, sends what is queued, and passes on its events. Returns when
+    /// the session next needs the clock (str0m's own timers: retransmits, consent, SCTP).
+    fn drive(&mut self, addr: SocketAddr, now: Instant) -> Option<Instant> {
+        let peer = self.peers.get_mut(&addr)?;
         if peer.dead {
-            return;
+            return None;
         }
         if peer.rtc.handle_input(Input::Timeout(now)).is_err() {
             peer.dead = true;
-            return;
+            return None;
         }
         // Send what is queued, as far as the channel takes it.
         if let Some(ch) = peer.channel {
@@ -625,9 +727,13 @@ impl Runner {
             }
         }
         let mut events = Vec::new();
+        let mut due = None;
         loop {
             match peer.rtc.poll_output() {
-                Ok(Output::Timeout(_)) => break,
+                Ok(Output::Timeout(t)) => {
+                    due = Some(t);
+                    break;
+                }
                 Ok(Output::Transmit(t)) => {
                     let _ = self.socket.send_to(&t.contents, t.destination);
                 }
@@ -680,6 +786,7 @@ impl Runner {
             }
             (self.on_event)(e);
         }
+        due
     }
 
     fn reap(&mut self, now: Instant) {
