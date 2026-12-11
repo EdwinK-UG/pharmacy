@@ -22,7 +22,9 @@ const runsIdx = args.indexOf('--runs');
 const runs = runsIdx >= 0 ? Number(args[runsIdx + 1]) : 3;
 
 if (!['sql', 'xlsx', 'tokenize'].includes(mode) || !file) {
-  console.error('Usage: node scripts/bench-move-in-import.mjs <sql|xlsx|tokenize> <file> [--runs N]');
+  console.error(
+    'Usage: node scripts/bench-move-in-import.mjs <sql|xlsx|tokenize> <file> [--runs N]',
+  );
   process.exit(1);
 }
 
@@ -68,14 +70,23 @@ if (mode === 'tokenize') {
   let warnings = 0;
   for await (const _ of legacy.readDumpTables(blob, {
     // Same tables as LAYOUT_A_TABLES in packages/ingest/src/legacy/layout-a-sql.ts.
-    tables: new Set(['medicine_list', 'inventory', 'supplier', 'types', 'sales_list', 'wsa_credit_details']),
+    tables: new Set([
+      'medicine_list',
+      'inventory',
+      'supplier',
+      'types',
+      'sales_list',
+      'wsa_credit_details',
+    ]),
     onWarning: () => {
       warnings++;
     },
   })) {
     rows++;
   }
-  console.log(JSON.stringify({ tokenizeMs: ms(t0), rows, warnings, baseRssMb: baseRss, peakRssMb: rssMb() }));
+  console.log(
+    JSON.stringify({ tokenizeMs: ms(t0), rows, warnings, baseRssMb: baseRss, peakRssMb: rssMb() }),
+  );
 } else if (mode === 'sql') {
   const blob = await openAsBlob(file);
   const t0 = process.hrtime.bigint();
@@ -104,15 +115,21 @@ if (mode === 'tokenize') {
   const data = new Uint8Array(readFileSync(file));
   const t0 = process.hrtime.bigint();
   const input = { kind: 'xlsx', data };
-  const preview = legacy.inspectMoveInSpreadsheet(input);
+  // One parse for the preview and the bundle where the reader offers it (T27 PERF-8), as the worker.
+  let sheets =
+    typeof legacy.readMoveInSheets === 'function' ? legacy.readMoveInSheets(input) : undefined;
+  const preview = legacy.inspectMoveInSpreadsheet(input, sheets);
   const inspectMs = ms(t0);
   if (!preview.isLayoutAExcel) throw new Error('not a Layout A spreadsheet');
   const t1 = process.hrtime.bigint();
-  const bundle =
-    typeof legacy.readMoveInSpreadsheetFromPreview === 'function'
-      ? await legacy.readMoveInSpreadsheetFromPreview(preview, input, { fileName: 'bench.xlsx', asOf: null })
-      : await legacy.readMoveInSpreadsheet(input, { fileName: 'bench.xlsx', asOf: null });
+  const bundle = await legacy.readMoveInSpreadsheet(input, {
+    fileName: 'bench.xlsx',
+    asOf: null,
+    ...(sheets ? { sheets } : {}),
+  });
   const readMs = ms(t1);
+  // The worker lets the sheets go before the review cleans the bundle.
+  sheets = undefined;
   const t2 = process.hrtime.bigint();
   const cleaned = await legacy.cleanMoveInBundle(bundle);
   const cleanMs = ms(t2);

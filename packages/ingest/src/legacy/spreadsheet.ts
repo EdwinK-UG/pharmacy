@@ -100,12 +100,16 @@ export function isMonthOnlyExcelFormat(fmt: string | null | undefined): boolean 
  */
 export function readXlsxSheetsRaw(data: ArrayBuffer | Uint8Array): RawSheetData[] {
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  // Dense sheets (T27 PERF-8): rows of cells, read by index, not one "A1" address string built and
+  // looked up per cell. The cells are the same objects; spreadsheet-dense.test.ts holds this to
+  // the old reader cell for cell.
   const workbook = XLSX.read(bytes, {
     type: 'array',
     cellDates: false,
     cellNF: true,
     cellText: false,
     raw: true,
+    dense: true,
   });
 
   const sheets: RawSheetData[] = [];
@@ -118,15 +122,18 @@ export function readXlsxSheetsRaw(data: ArrayBuffer | Uint8Array): RawSheetData[
       continue;
     }
     const range = XLSX.utils.decode_range(ref);
+    const dense = sheet as unknown as ReadonlyArray<
+      ReadonlyArray<XLSX.CellObject | undefined> | undefined
+    >;
     const rows: RawCell[][] = [];
     const formats: (string | null)[][] = [];
     for (let r = range.s.r; r <= range.e.r; r++) {
       const row: RawCell[] = [];
       const fmtRow: (string | null)[] = [];
       let hasAny = false;
+      const cells = dense[r];
       for (let c = range.s.c; c <= range.e.c; c++) {
-        const addr = XLSX.utils.encode_cell({ r, c });
-        const cell = sheet[addr] as XLSX.CellObject | undefined;
+        const cell = cells?.[c];
         if (!cell) {
           row.push(null);
           fmtRow.push(null);
@@ -319,12 +326,25 @@ export function detectHeaderRow(rows: readonly (readonly RawCell[])[]): {
   return { headerRowIndex: 0, isLayoutAExcel: false, mapping: inferMoveInColumnMapping(first) };
 }
 
+export type MoveInSpreadsheetInput =
+  | { kind: 'xlsx'; data: ArrayBuffer | Uint8Array }
+  | { kind: 'csv'; text: string };
+
+/**
+ * The sheets of a spreadsheet, read once. Pass them to `inspectMoveInSpreadsheet` and
+ * `readMoveInSpreadsheet` (`options.sheets`) so a file is not parsed twice (T27 PERF-8).
+ */
+export function readMoveInSheets(input: MoveInSpreadsheetInput): RawSheetData[] {
+  return input.kind === 'xlsx' ? readXlsxSheetsRaw(input.data) : readCsvSheetsRaw(input.text);
+}
+
 /** Inspects a spreadsheet buffer/CSV text for the mapping step preview (first 5 data rows). */
 export function inspectMoveInSpreadsheet(
-  input: { kind: 'xlsx'; data: ArrayBuffer | Uint8Array } | { kind: 'csv'; text: string },
+  input: MoveInSpreadsheetInput,
+  /** The file's sheets when already read (`readMoveInSheets`). */
+  preRead?: readonly RawSheetData[],
 ): ParsedSpreadsheetPreview {
-  const sheets =
-    input.kind === 'xlsx' ? readXlsxSheetsRaw(input.data) : readCsvSheetsRaw(input.text);
+  const sheets = preRead ?? readMoveInSheets(input);
   const mainSheet = sheets[0] ?? { name: 'Sheet1', rows: [] };
   const detected = detectHeaderRow(mainSheet.rows);
   const headerRow = mainSheet.rows[detected.headerRowIndex] ?? [];
@@ -391,6 +411,8 @@ export interface ReadSpreadsheetOptions {
   fileSha256?: string;
   /** User-edited column mapping (ignored for auto-detected Layout A Excel files). */
   columnMap?: MoveInColumnMap;
+  /** The file's sheets when already read (`readMoveInSheets`): the file is not parsed again. */
+  sheets?: readonly RawSheetData[];
 }
 
 export async function readMoveInSpreadsheet(
@@ -406,7 +428,9 @@ export async function readMoveInSpreadsheet(
   const fileSha256 = options.fileSha256 ?? (await sha256BytesHex(bytes));
   const asOf = options.asOf ?? null;
 
-  const sheets = input.kind === 'xlsx' ? readXlsxSheetsRaw(bytes) : readCsvSheetsRaw(input.text);
+  const sheets =
+    options.sheets ??
+    readMoveInSheets(input.kind === 'xlsx' ? { kind: 'xlsx', data: bytes } : input);
   const mainSheet = sheets[0] ?? { name: 'Sheet1', rows: [] };
   const detected = detectHeaderRow(mainSheet.rows);
   const suppliers = parseSuppliersSheet(sheets);
