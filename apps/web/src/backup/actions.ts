@@ -4,14 +4,12 @@ import {
   AuthService,
   AttemptLimiter,
   loadSettings,
-  takeCheckpoint,
   SYSTEM_PRINCIPAL_ID,
   type AppSettings,
 } from '@dawa/core';
 import {
   createBackupKeys,
   createFileBackup,
-  driveStateAfterRestore,
   driveStateAtHead,
   GDriveTransport,
   repairRestoreRecords,
@@ -36,6 +34,7 @@ import {
   saveDriveState,
   saveKeyset,
 } from './keystore.js';
+import { afterRestore } from './after-restore.js';
 import { publishBackupStatus } from './status.js';
 
 /**
@@ -211,18 +210,17 @@ export async function readLastBackups(): Promise<LastBackups> {
 
 // ---- restore -----------------------------------------------------------------------------------
 
-async function afterRestore(result: RestoreResult, deviceId: string): Promise<RestoreResult> {
-  // The restored ledger starts a new life: set the sync projection checkpoint now (its journal
-  // starts empty, so nothing of the replaced ledger is in it), so a late op from another device
-  // replays from here, not from op 1 (R1-P2 (e)).
-  await takeCheckpoint((await getAppLedger()).db);
-  // This PC carries on backing up under the same passphrase and recovery key.
-  saveKeyset(result.keyset);
-  // What Drive holds is the pre-restore timeline: start a new one (cursor at the restored head,
-  // a fresh snapshot due), so the next ops are uploaded and a Drive restore is never stale.
-  saveDriveState(driveStateAfterRestore(result.meta, deviceId));
-  publishBackupStatus({ changed: Date.now(), driveLastOkMs: null, drivePending: null });
-  return result;
+/** The steps after a restore, on the app's handle (its bus is the one the restore reopened). */
+async function finishRestore(result: RestoreResult): Promise<RestoreResult> {
+  const handle = await getAppLedger();
+  return afterRestore(result, {
+    db: handle.db,
+    bus: handle.bus,
+    deviceId: handle.deviceId,
+    saveKeyset,
+    saveDriveState,
+    publishBackupStatus,
+  });
 }
 
 /**
@@ -266,8 +264,9 @@ export function restoreFromFileBytes(
       db: handle.db,
       makeBus: handle.reopenBus,
       deviceId: handle.deviceId,
+      replayRunner: handle.replayRunner,
     });
-    return afterRestore(result, handle.deviceId);
+    return finishRestore(result);
   });
 }
 
@@ -285,8 +284,9 @@ export function restoreFromGoogleDrive(
       db: handle.db,
       makeBus: handle.reopenBus,
       deviceId: handle.deviceId,
+      replayRunner: handle.replayRunner,
     });
-    await afterRestore(result, handle.deviceId);
+    await finishRestore(result);
     return result;
   });
 }

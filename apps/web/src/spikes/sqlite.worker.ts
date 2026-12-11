@@ -5,6 +5,7 @@ import {
   type WorkerResponse,
 } from '@dawa/db';
 import sqlite3InitModule, { type Database, type Sqlite3Static } from '@sqlite.org/sqlite-wasm';
+import { serialRequests } from './worker-queue.js';
 import { runStatement } from './worker-sql.js';
 
 let sqlite3Promise: Promise<Sqlite3Static> | null = null;
@@ -127,22 +128,8 @@ async function handleRequest(req: WorkerRequest): Promise<unknown> {
   }
 }
 
-// One request at a time, in arrival order: a replay yields between pages, and nothing may run on
-// the connection in between (the caller's transaction is open around it).
-let queue: Promise<void> = Promise.resolve();
+const onRequest = serialRequests(handleRequest, (resp) => self.postMessage(resp));
 
 self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
-  const req = event.data;
-  queue = queue.then(() =>
-    handleRequest(req)
-      .then((data) => {
-        const resp: WorkerResponse = { id: req.id, ok: true, data };
-        self.postMessage(resp);
-      })
-      .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
-        const resp: WorkerResponse = { id: req.id, ok: false, error: message };
-        self.postMessage(resp);
-      }),
-  );
+  void onRequest(event.data);
 });

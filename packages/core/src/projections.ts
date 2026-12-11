@@ -3240,8 +3240,10 @@ export async function rebuildProjections(
     onProgress?: (done: number, total: number) => void;
     /**
      * Set the sync projection checkpoint (ADR-025 §7) right after the rebuild commits, so a later
-     * late op from another device replays from here, not from op 1 (R1-P2 (e)). For the rebuilds
-     * that start a ledger's new life: after a migration and after a restore.
+     * late op from another device replays from here, not from op 1 (R1-P2 (e)). Not inside a
+     * migration's rebuild: `runLedgerMigrations` records the new schema version only after the
+     * rebuild returns, and opening the bus then drops a journal stamped with the old one (review
+     * #164). The app sets it after the bus opens, and only on a device that syncs.
      */
     checkpoint?: boolean;
     /** Replays where the database lives (the PWA's SQLite worker); see `ReplayRunner`. */
@@ -3283,7 +3285,12 @@ export const REPLAY_PAGE_OPS = 2_000;
 
 type OpPosition = { hlc: string; id: string };
 
-/** The next page of ops after `after` in (hlc, id) order (keyset paging on idx_ops_hlc_id). */
+/**
+ * The next page of ops after `after` in (hlc, id) order (keyset paging on idx_ops_hlc_id). The
+ * row-value comparison `(hlc, id) > (?, ?)` is what SQLite turns into a range on the index; the
+ * equivalent `hlc > ? OR (hlc = ? AND id > ?)` made it walk the index from op 1 for every page, so
+ * reading all pages grew with the square of the ledger (review #164: 15 s against 1 s at 1M ops).
+ */
 function opsPage(
   trx: DbOrTrx,
   after: OpPosition | null,
@@ -3291,12 +3298,7 @@ function opsPage(
 ): Promise<Array<LedgerDatabase['ops']>> {
   let q = trx.selectFrom('ops').selectAll();
   if (after) {
-    q = q.where((eb) =>
-      eb.or([
-        eb('hlc', '>', after.hlc),
-        eb.and([eb('hlc', '=', after.hlc), eb('id', '>', after.id)]),
-      ]),
-    );
+    q = q.where((eb) => eb(eb.refTuple('hlc', 'id'), '>', eb.tuple(after.hlc, after.id)));
   }
   return q.orderBy('hlc', 'asc').orderBy('id', 'asc').limit(limit).execute();
 }
@@ -3337,9 +3339,7 @@ export async function replayProjections(
   }
   let counted = trx.selectFrom('ops').select((eb) => eb.fn.countAll<number>().as('n'));
   if (from) {
-    counted = counted.where((eb) =>
-      eb.or([eb('hlc', '>', from.hlc), eb.and([eb('hlc', '=', from.hlc), eb('id', '>', from.id)])]),
-    );
+    counted = counted.where((eb) => eb(eb.refTuple('hlc', 'id'), '>', eb.tuple(from.hlc, from.id)));
   }
   const total = Number((await counted.executeTakeFirst())?.n ?? 0);
   const report = options.onProgress;

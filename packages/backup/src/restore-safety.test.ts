@@ -209,4 +209,45 @@ describe('NIT: projections are re-derived after segments are applied', () => {
     const restores = await target.db.selectFrom('ledger_restores').select('restore_id').execute();
     expect(restores.map((r) => r.restore_id)).toEqual([res.restoreId]);
   });
+
+  it('the rebuild after op segments goes to the replay runner when one is given (review #164)', async () => {
+    const src = await ledger('dev-old');
+    await populate(src);
+    const keys = await createBackupKeys(PASS, { cost: CHEAP_KDF });
+    const taken = await createFileBackup({
+      db: src.db,
+      bus: src.bus,
+      deviceId: 'dev-old',
+      keyset: keys.keyset,
+      actorUserId: 'usr-owner',
+    });
+    await src.bus.dispatch(
+      {
+        type: 'product.upserted',
+        payload: { productId: 'p-late', fields: { brandName: 'Late Tabs', regClass: 'OTC' } },
+      },
+      src.ctx(),
+    );
+    const head = taken.meta.chainHeads.find((h) => h.deviceId === 'dev-old');
+    const built = await buildSegment(src.db, 'dev-old', head?.seq ?? 0, Date.now());
+    if (!built) throw new Error('no segment');
+    const target = await ledger('dev-new');
+    const calls: boolean[] = [];
+    await expect(
+      restoreFromBackup({
+        bytes: taken.bytes,
+        credential: { passphrase: PASS },
+        destination: 'gdrive',
+        db: target.db,
+        makeBus: () => CommandBus.open(target.db, 'dev-new', 'unenforced'),
+        deviceId: 'dev-new',
+        segmentsFor: () => Promise.resolve([{ name: 's1', payload: built.payload }]),
+        replayRunner: (options) => {
+          calls.push(options.fromCheckpoint);
+          return Promise.reject(new Error('replayed in the worker'));
+        },
+      }),
+    ).rejects.toThrow('replayed in the worker');
+    expect(calls).toEqual([false]);
+  });
 });

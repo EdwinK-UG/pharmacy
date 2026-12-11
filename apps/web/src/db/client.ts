@@ -28,6 +28,8 @@ import {
 import { EULA_VERSION } from '@dawa/licensing';
 import { getDevicePublicKey } from '../licence/device.js';
 import { perfMark } from '../perf-marks.js';
+import { migrateAndOpenBus } from './open-ledger.js';
+import { setOpenProgress } from './open-progress.js';
 import { isTauriRuntime } from '../pwa.js';
 
 export type DawaLedgerDb = ReturnType<typeof createDawaDb<LedgerDatabase>>;
@@ -41,6 +43,8 @@ export interface AppLedgerHandle {
    * clock and caches are stale; the restore opens a new one to append its own record.
    */
   reopenBus: () => Promise<CommandBus>;
+  /** The browser's in-worker projection replay (R1-P2 (d)); null on the desktop shell. */
+  replayRunner: ReplayRunner | null;
   /** The licence public keys this build trusts (sync re-verifies older licence revisions). */
   trustedKeys: readonly string[];
 }
@@ -258,15 +262,6 @@ export function getAppLedger(startOver?: {
         executor instanceof SqliteWasmWorkerExecutor
           ? (options) => executor.replayProjections(options)
           : null;
-      // Versioned, ordered, transactional migrations (ADR-013). A step that changes a projection
-      // is followed by a full rebuild from the ops before the version is recorded.
-      // After a rebuild, the sync projection checkpoint is set at once, so a later late op from
-      // another device replays from there, not from op 1 (R1-P2 (e)).
-      await runLedgerMigrations(db, {
-        rebuild: async (d) =>
-          void (await rebuildProjections(d, undefined, { checkpoint: true, runner: replayRunner })),
-      });
-      perfMark('migrated');
       const deviceId = getOrCreateDeviceId();
       // Licence enforcement lives in the core bus. Trust roots: in the desktop shell the keys
       // compiled into the Rust binary (a modified web bundle cannot add its own); otherwise the
@@ -286,7 +281,18 @@ export function getAppLedger(startOver?: {
           },
           { replayRunner },
         );
-      const bus = await openBus();
+      // Versioned, ordered, transactional migrations (ADR-013), then the bus. After a rebuild, a
+      // device that syncs gets the projection checkpoint once the bus is open (R1-P2 (e)); the
+      // opening screen shows the rebuild's progress.
+      const bus = await migrateAndOpenBus(db, {
+        replayRunner,
+        openBus,
+        onRebuildProgress: (done, total) => setOpenProgress({ done, total }),
+        onMigrated: () => {
+          setOpenProgress(null);
+          perfMark('migrated');
+        },
+      });
       const handle: AppLedgerHandle = {
         db,
         bus,
@@ -296,6 +302,7 @@ export function getAppLedger(startOver?: {
           handle.bus = await openBus();
           return handle.bus;
         },
+        replayRunner,
       };
       if (startOver) {
         try {
