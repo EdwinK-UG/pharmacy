@@ -2452,6 +2452,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'guided_sale.recorded': {
+      // Read straight from `ops` by the coaching report (guided-sale/coaching.ts). No projection.
+      validateOpPayload('guided_sale.recorded', op.payload);
+      return;
+    }
+
     case 'patient.contacted': {
       const p = validateOpPayload('patient.contacted', op.payload);
       // A contact from another device that sorts after the erase is not linked to the record.
