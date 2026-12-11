@@ -34,32 +34,44 @@ const child = join(root, 'test-support', 'crash-child.mjs');
 
 /**
  * The child runs the BUILT output while this file runs the source, so the two must match: a source
- * file with no built output, or one changed after it was built, means `dist` is stale.
+ * file with no built output in `out`, or one changed after it was built, means the build is stale.
  */
-function staleSource(): string | null {
+function staleSource(out: string): string | null {
   const src = join(root, 'src');
   for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
     if (!file.endsWith('.ts')) continue;
-    const out = join(root, 'dist', file.replace(/\.ts$/, '.js'));
-    if (!existsSync(out) || statSync(out).mtimeMs < statSync(join(src, file)).mtimeMs) return file;
+    const built = join(root, out, file.replace(/\.ts$/, '.js'));
+    if (!existsSync(built) || statSync(built).mtimeMs < statSync(join(src, file)).mtimeMs) {
+      return file;
+    }
   }
   return null;
 }
 
 let dir = '';
+/** The build the child runs: `dist` when fresh (as on CI, after `pnpm build`), else a private one. */
+let built = 'dist';
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'dawa-crash-'));
-  // Fresh after `pnpm build` (as on CI); rebuilt here after a source change or on a fresh checkout.
+  if (staleSource(built) === null) return;
+  // After a source change or on a fresh checkout, build into a private, git-ignored folder: `dist`
+  // is shared, and turbo may be building it, or other packages' tests reading it, right now.
   // Asynchronous and with its own time limit: a build takes ~10 s, the default hook limit is 10 s.
-  if (staleSource() === null) return;
+  built = '.crash-dist';
+  if (staleSource(built) === null) return;
   await new Promise<void>((done, fail) => {
-    execFile('pnpm', ['exec', 'tsc', '-p', 'tsconfig.json'], { cwd: root }, (err, stdout) => {
-      if (err) fail(new Error(`Could not build @dawa/core for the crash test:\n${stdout}`));
-      else done();
-    });
+    execFile(
+      'pnpm',
+      ['exec', 'tsc', '-p', 'tsconfig.json', '--outDir', built],
+      { cwd: root },
+      (err, stdout) => {
+        if (err) fail(new Error(`Could not build @dawa/core for the crash test:\n${stdout}`));
+        else done();
+      },
+    );
   });
-  const still = staleSource();
-  if (still !== null) throw new Error(`@dawa/core build left dist older than src/${still}`);
+  const still = staleSource(built);
+  if (still !== null) throw new Error(`@dawa/core build left ${built} older than src/${still}`);
 }, 180_000);
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -71,7 +83,7 @@ function runAndKill(
   extraMs: number,
 ): Promise<number> {
   return new Promise((resolvePromise, reject) => {
-    const p = spawn(process.execPath, [child, dbPath, String(firstSale)], {
+    const p = spawn(process.execPath, [child, dbPath, String(firstSale), join(root, built)], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let committed = firstSale - 1;
