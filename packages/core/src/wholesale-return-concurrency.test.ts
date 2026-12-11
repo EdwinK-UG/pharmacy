@@ -321,6 +321,37 @@ describe('two desks (ADR-031, option B)', () => {
     }
   });
 
+  it('after a synced partial return, the clash names the return it clashed with (review #162)', async () => {
+    const { a, b } = await twoDesks();
+    // Line 2 sold 3 tablets. Desk A takes one back, and both desks see it.
+    await run(a, takeBack(a, 'cn-x', [['wl-2', 1]]), 5_000);
+    await syncBothWays(a, b);
+    // Then, offline, both desks take back the other two.
+    await run(a, takeBack(a, 'cn-y', [['wl-2', 2]]), 5_000);
+    await run(b, takeBack(b, 'cn-z', [['wl-2', 2]]), 60_000);
+    await syncBothWays(a, b);
+    await expectEqualsRebuild(a);
+    await expectEqualsRebuild(b);
+    for (const d of [a, b]) {
+      // cn-y and cn-z clashed; cn-x was never offline against either, and cn-y counts too.
+      const open = await listSyncConflicts(d.db);
+      expect(open).toMatchObject([
+        { kind: 'wholesale_return', code: 'doc-1', winner_id: 'cn-y', loser_id: 'cn-z' },
+      ]);
+      expect((await moneyOf(d)).notes).toEqual([
+        { id: 'cn-x', total_ugx: 700 },
+        { id: 'cn-y', total_ugx: 1400 },
+        { id: 'cn-z', total_ugx: 0 },
+      ]);
+      const [conflict] = open;
+      if (!conflict) throw new Error('no conflict');
+      expect(await wholesaleReturnConflictDetails(d.db, conflict)).toMatchObject({
+        firstCreditNoteNumber: 'CN-cn-y',
+        laterCreditNoteNumber: 'CN-cn-z',
+      });
+    }
+  });
+
   it('returns of different lines on two desks do not clash', async () => {
     const { a, b } = await twoDesks();
     await run(a, takeBack(a, 'cn-a', [['wl-1', 2]]), 5_000);

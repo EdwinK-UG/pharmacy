@@ -52,24 +52,30 @@ For a return that is over (option B):
   stock physically came back, and later release or disposal ops may name those batches.
 - **Its lines are kept, with no money.** Its `credit_note_lines` rows are written with
   `line_total = 0`, so the goods still count as taken back (a later return of the same goods is
-  over as well) and reports show no credited revenue for them.
+  over as well) and reports show no credited revenue for them. Reports still subtract its
+  quantity and its cost (with no revenue), so on that day the product's units sold can go
+  negative and gross profit rises by the cost of the extra goods: goods kept, money skipped.
 - **Its credit note document is kept, with no money.** The document is written with
   `total_ugx = 0`, so its number stays taken and the desk's credit note series never reuses it.
 - **All its money is skipped.** No credit is applied to the invoice, no `customer_ledger` rows
   are written (credit note, refund) and no `wholesale_cash_refunds` row is written.
 - **A conflict is recorded.** It goes into `sync_conflicts`, kind `wholesale_return`: `code` is
-  the invoice, `winner_id` is the first earlier return that took back goods of the same invoice
-  line, and `loser_id` is this credit note. If no earlier return did, the winner is the return
-  itself (it went over on its own; the bus never writes that).
+  the invoice, `winner_id` is the return it clashed with (the latest earlier return that took
+  back goods of the same invoice line and counts in the books, that is, is not itself recorded as
+  the later one of such a clash), and `loser_id` is this credit note. Earlier returns are applied
+  first in canonical order, so every device and a rebuild name the same one. If no earlier return
+  took back goods of that line, the winner is the return itself (it went over on its own; the bus
+  never writes that).
 - **The owner is told.** Devices & sync lists the conflict under **Needs attention**: the invoice,
-  both credit note numbers and the device that did the later one. If money was paid back: "UGX
-  1,400 was paid out twice (device … paid it in cash): check the cash." (by MoMo or card: "check
-  the payment"). With account credit: "It gave the customer no credit (UGX …)." Nothing in the
-  ledger settles it, so it stays listed.
+  both credit note numbers ("CN-1 counts in the books; CN-2 does not") and what the later device
+  gave that the books do not count. A pay-back: "Device … paid back UGX 2,800 in cash that the
+  books do not count: check the cash." (by MoMo or card: "check the payment"). Invoice or account
+  credit: "The customer did not get the UGX 1,400 credit of CN-2." A split return names both.
+  Nothing in the ledger settles it, so it stays listed.
 
 **Whole-return money skipping, not per line.** If one line of the later return goes over, the money
 of the whole return is skipped, including lines that on their own were still returnable. This is
-the simplest rule that never credits more than was sold. A per-line rule would credit only some
+the simplest rule that never takes back more goods than were sold. A per-line rule would credit only some
 lines of a return whose invoice credit and pay-back were fixed at the desk for the whole credit.
 It would then need a new rule for which part to cut: the invoice credit, the pay-back or the
 account credit. The conflict names the whole later credit note, so the owner can settle it with
