@@ -31,6 +31,18 @@ async function product(d: SimDevice, id = 'prod-x'): Promise<void> {
     type: 'product.upserted',
     payload: { productId: id, fields: { brandName: 'Sim Paracetamol 500', regClass: 'OTC' } },
   });
+  // The unit the scenarios sell in (the bus checks qty x unit size = qtyBase since R1-S1).
+  await simDispatch(d, {
+    type: 'product_unit.upserted',
+    payload: {
+      productId: id,
+      level: 'tab',
+      name: 'Tablet',
+      baseQty: 1,
+      sellPriceUgx: 500,
+      splittable: false,
+    },
+  });
 }
 
 async function shift(d: SimDevice): Promise<void> {
@@ -155,6 +167,48 @@ async function expectEqualsRebuild(d: SimDevice): Promise<void> {
   expect(firstDifference(before, await projectionSnapshot(d.db))).toBeNull();
 }
 
+/**
+ * `sale-1` (5 from `b1`, 50 received, UGX 2,500 cash) was reversed on two devices at once: it is
+ * reversed exactly once (stock back once, cash out once) and the second reversal is a conflict.
+ */
+async function expectReversedOnce(
+  d: SimDevice,
+  want: {
+    status: 'voided' | 'refunded';
+    stockBack: string;
+    cash: { id: string; kind: 'sale_void' | 'sale_refund'; shift_id: string };
+    loser: string;
+  },
+): Promise<void> {
+  const sale = await d.db
+    .selectFrom('sales')
+    .select('status')
+    .where('id', '=', 'sale-1')
+    .executeTakeFirst();
+  expect(sale?.status).toBe(want.status);
+  const lvl = await d.db
+    .selectFrom('stock_levels')
+    .select('qty_base')
+    .where('batch_id', '=', 'b1')
+    .executeTakeFirst();
+  expect(lvl?.qty_base).toBe(50);
+  const back = await d.db
+    .selectFrom('stock_movements')
+    .select('id')
+    .where('type', '=', 'refund')
+    .execute();
+  expect(back.map((m) => m.id)).toEqual([want.stockBack]);
+  const cash = await d.db
+    .selectFrom('shift_cash_events')
+    .select(['id', 'kind', 'shift_id', 'amount_ugx'])
+    .execute();
+  expect(cash).toEqual([{ ...want.cash, amount_ugx: 2_500 }]);
+  const clash = await listSyncConflicts(d.db);
+  expect(clash.map((c) => [c.kind, c.code, c.winner_id, c.loser_id])).toEqual([
+    ['sale_reversal', 'sale-1', want.cash.id, want.loser],
+  ]);
+}
+
 async function setup(n: number): Promise<SimDevice[]> {
   const ds: SimDevice[] = [];
   for (let i = 0; i < n; i += 1) ds.push(await newSimDevice(`dev${String(i)}`, T0 + i * 7));
@@ -258,13 +312,16 @@ for (const refundFirst of [false, true]) {
       ).toBeNull();
       await expectEqualsRebuild(phone);
       await expectEqualsRebuild(pc);
-      const sale = await phone.db
-        .selectFrom('sales')
-        .select('status')
-        .where('id', '=', 'sale-1')
-        .executeTakeFirst();
-      // Today's rule: a refund only applies to a completed sale, a void applies after a refund too.
-      expect(sale?.status).toBe('voided');
+      // Either reversal applies only to a completed sale: the earlier one (in (hlc, id) order) is the
+      // reversal everywhere, and the later one is recorded as a conflict for the owner (R1-M1).
+      await expectReversedOnce(phone, {
+        status: refundFirst ? 'refunded' : 'voided',
+        stockBack: refundFirst ? 'mv-ref' : 'mv-void',
+        cash: refundFirst
+          ? { id: 'ref-phone', kind: 'sale_refund', shift_id: 'shift-phone' }
+          : { id: 'void-pc', kind: 'sale_void', shift_id: pc.shiftId },
+        loser: refundFirst ? 'void-pc' : 'ref-phone',
+      });
     } finally {
       await Promise.all([pc, phone].map((d) => d.db.destroy()));
     }
@@ -447,13 +504,57 @@ it('the same sale refunded on two devices at once: the earlier refund wins every
       firstDifference(await projectionSnapshot(pc.db), await projectionSnapshot(phone.db)),
     ).toBeNull();
     await expectEqualsRebuild(pc);
-    // Only the phone's (earlier) refund put stock back.
-    const back = await pc.db
-      .selectFrom('stock_movements')
-      .select('id')
-      .where('ref_type', '=', 'sale_refund')
-      .execute();
-    expect(back.map((m) => m.id)).toEqual(['mv-ref-phone']);
+    // Only the phone's (earlier) refund put stock back and paid cash out in the books.
+    await expectReversedOnce(pc, {
+      status: 'refunded',
+      stockBack: 'mv-ref-phone',
+      cash: { id: 'ref-phone', kind: 'sale_refund', shift_id: 'shift-phone' },
+      loser: 'ref-pc',
+    });
+  } finally {
+    await Promise.all([pc, phone].map((d) => d.db.destroy()));
+  }
+});
+
+it('the same sale voided on two devices at once: the earlier void wins everywhere', async () => {
+  const [pc, phone] = await setup(2);
+  if (!pc || !phone) throw new Error('setup');
+  try {
+    await product(pc);
+    await receive(pc, 'b1', 50);
+    await shift(pc);
+    await sell(pc, 'sale-1', 5, 'b1');
+    await simIngest(phone, await missing(phone, pc), phone.clockMs);
+    phone.shiftId = 'shift-phone';
+    await shift(phone);
+    const voidIt = (d: SimDevice, id: string) =>
+      simDispatch(d, {
+        type: 'sale.voided',
+        payload: {
+          voidId: id,
+          originalSaleId: 'sale-1',
+          reason: 'Wrong item',
+          voidedAt: new Date(d.clockMs).toISOString(),
+          shiftId: d.shiftId,
+          lines: [{ movementId: `mv-${id}`, batchId: 'b1', productId: 'prod-x', qtyBase: 5 }],
+        },
+      });
+    pc.clockMs += 5_000;
+    expect(await voidIt(pc, 'void-pc')).not.toBeNull();
+    phone.clockMs += 60_000;
+    expect(await voidIt(phone, 'void-phone')).not.toBeNull();
+    await simIngest(phone, await missing(phone, pc), phone.clockMs);
+    await simIngest(pc, await missing(pc, phone), pc.clockMs);
+    expect(
+      firstDifference(await projectionSnapshot(pc.db), await projectionSnapshot(phone.db)),
+    ).toBeNull();
+    await expectEqualsRebuild(phone);
+    await expectReversedOnce(phone, {
+      status: 'voided',
+      stockBack: 'mv-void-pc',
+      cash: { id: 'void-pc', kind: 'sale_void', shift_id: pc.shiftId },
+      loser: 'void-phone',
+    });
   } finally {
     await Promise.all([pc, phone].map((d) => d.db.destroy()));
   }
@@ -886,6 +987,185 @@ it('a wholesale payment that arrives before the invoice it pays (another device 
     await Promise.all([pc, phone, tab].map((d) => d.db.destroy()));
   }
 });
+
+/**
+ * Two desks take back the same goods of one invoice line while offline (ADR-031, option B): the
+ * goods of both returns stay in quarantine (they physically came back), only the first return in
+ * (hlc, id) order credits money, and the later one is a `wholesale_return` conflict.
+ */
+for (const onAccount of [false, true]) {
+  it(`the same invoice line returned on two desks (${onAccount ? 'invoice on account' : 'paid, cash back'}): goods kept, the later return's money skipped`, async () => {
+    const [pc, phone] = await setup(2);
+    if (!pc || !phone) throw new Error('setup');
+    try {
+      await product(pc);
+      await simDispatch(pc, {
+        type: 'product_unit.upserted',
+        payload: {
+          productId: 'prod-x',
+          level: 'tab',
+          name: 'Tablet',
+          baseQty: 1,
+          sellPriceUgx: 700,
+          splittable: false,
+        },
+      });
+      await receive(pc, 'b1', 50);
+      await simDispatch(pc, {
+        type: 'customer.upserted',
+        payload: { customerId: 'cus-ws', fields: { name: 'Sim Clinic', creditLimitUgx: null } },
+      });
+      await shift(pc);
+      expect(
+        await simDispatch(pc, {
+          type: 'wholesale.invoice_issued',
+          payload: {
+            documentId: 'doc-1',
+            saleId: 'ws-1',
+            number: 'INV-1',
+            deliveryNoteNo: 'DN-1',
+            customerId: 'cus-ws',
+            customerName: 'Sim Clinic',
+            cashierId: 'usr-sim',
+            shiftId: pc.shiftId,
+            subtotalUgx: 1400,
+            discountUgx: 0,
+            taxUgx: 0,
+            totalUgx: 1400,
+            createdAt: new Date(pc.clockMs).toISOString(),
+            lines: [
+              {
+                lineId: 'wl-1',
+                productId: 'prod-x',
+                batchId: 'b1',
+                batchNo: 'BN-b1',
+                expiryDate: '2029-06-30',
+                movementId: 'wm-1',
+                unitLevel: 'tab',
+                qty: 2,
+                qtyBase: 2,
+                unitPriceUgx: 700,
+                discountUgx: 0,
+                costBaseUgx: 100,
+              },
+            ],
+            payments: onAccount ? [] : [{ paymentId: 'wp-1', method: 'cash', amountUgx: 1400 }],
+            creditUgx: onAccount ? 1400 : 0,
+            dueDate: onAccount ? '2026-12-31' : null,
+          },
+        }),
+      ).not.toBeNull();
+      await simIngest(phone, await missing(phone, pc), phone.clockMs);
+      phone.shiftId = 'shift-phone';
+      await shift(phone);
+      // Offline, each desk takes both tablets back (the PC first in time).
+      const takeBack = (d: SimDevice, id: string) =>
+        simDispatch(d, {
+          type: 'wholesale.return_posted',
+          payload: {
+            creditNoteId: id,
+            number: `CN-${id}`,
+            originalDocumentId: 'doc-1',
+            customerId: 'cus-ws',
+            reason: 'Damaged in transit',
+            createdAt: new Date(d.clockMs).toISOString(),
+            // A paid invoice owes nothing: the credit is paid back. On account it reduces the debt.
+            cashRefundUgx: onAccount ? 0 : 1400,
+            excessHandling: 'pay_back',
+            shiftId: d.shiftId,
+            lines: [
+              {
+                lineId: `${id}-l1`,
+                originalLineId: 'wl-1',
+                quarantineBatchId: `q-${id}`,
+                movementId: `qm-${id}`,
+                unitLevel: 'tab',
+                qty: 2,
+                qtyBase: 2,
+                creditUgx: 1400,
+              },
+            ],
+          },
+        });
+      pc.clockMs += 5_000;
+      expect(await takeBack(pc, 'cn-pc')).not.toBeNull();
+      phone.clockMs += 60_000;
+      expect(await takeBack(phone, 'cn-phone')).not.toBeNull();
+      await simIngest(phone, await missing(phone, pc), phone.clockMs);
+      await simIngest(pc, await missing(pc, phone), pc.clockMs);
+      expect(
+        firstDifference(await projectionSnapshot(pc.db), await projectionSnapshot(phone.db)),
+      ).toBeNull();
+      await expectEqualsRebuild(phone);
+      await expectEqualsRebuild(pc);
+
+      const d = phone;
+      // Stock: both desks' goods are in quarantine (they came back); the sold batch is unchanged.
+      const levels = await d.db
+        .selectFrom('stock_levels')
+        .select(['batch_id', 'qty_base'])
+        .where('batch_id', 'in', ['b1', 'q-cn-pc', 'q-cn-phone'])
+        .orderBy('batch_id')
+        .execute();
+      expect(levels).toEqual([
+        { batch_id: 'b1', qty_base: 48 },
+        { batch_id: 'q-cn-pc', qty_base: 2 },
+        { batch_id: 'q-cn-phone', qty_base: 2 },
+      ]);
+      // Credit: only the first return credits money; both credit notes keep their numbers.
+      const notes = await d.db
+        .selectFrom('sales_documents')
+        .select(['id', 'number', 'total_ugx'])
+        .where('kind', '=', 'credit_note')
+        .orderBy('id')
+        .execute();
+      expect(notes).toEqual([
+        { id: 'cn-pc', number: 'CN-cn-pc', total_ugx: 1400 },
+        { id: 'cn-phone', number: 'CN-cn-phone', total_ugx: 0 },
+      ]);
+      const lines = await d.db
+        .selectFrom('credit_note_lines')
+        .select(['document_id', 'qty_base', 'line_total'])
+        .orderBy('document_id')
+        .execute();
+      expect(lines).toEqual([
+        { document_id: 'cn-pc', qty_base: 2, line_total: 1400 },
+        { document_id: 'cn-phone', qty_base: 2, line_total: 0 },
+      ]);
+      const invoice = await d.db
+        .selectFrom('sales_documents')
+        .select(['credited_ugx', 'status'])
+        .where('id', '=', 'doc-1')
+        .executeTakeFirstOrThrow();
+      expect(invoice).toEqual({ credited_ugx: onAccount ? 1400 : 0, status: 'paid' });
+      const ledger = await d.db
+        .selectFrom('customer_ledger')
+        .select(['doc_id', 'kind', 'debit', 'credit'])
+        .where('kind', 'in', ['credit_note', 'refund'])
+        .orderBy('id')
+        .execute();
+      expect(ledger).toEqual([
+        { doc_id: 'cn-pc', kind: 'credit_note', debit: 0, credit: 1400 },
+        ...(onAccount ? [] : [{ doc_id: 'cn-pc', kind: 'refund', debit: 1400, credit: 0 }]),
+      ]);
+      // Cash: paid out of a drawer once in the books.
+      const cash = await d.db
+        .selectFrom('wholesale_cash_refunds')
+        .select(['credit_note_id', 'shift_id', 'amount_ugx'])
+        .execute();
+      expect(cash).toEqual(
+        onAccount ? [] : [{ credit_note_id: 'cn-pc', shift_id: pc.shiftId, amount_ugx: 1400 }],
+      );
+      // The owner is told, on every device.
+      const clash = await listSyncConflicts(d.db);
+      expect(clash.map((c) => [c.kind, c.code, c.winner_id, c.loser_id, c.device_id])).toEqual([
+        ['wholesale_return', 'doc-1', 'cn-pc', 'cn-phone', 'dev1'],
+      ]);
+    } finally {
+      await Promise.all([pc, phone].map((d) => d.db.destroy()));
+    }
+  });
+}
 
 it('two devices queue the same message (one dedupe key): the earlier one is kept everywhere', async () => {
   const [pc, phone, tab] = await setup(3);

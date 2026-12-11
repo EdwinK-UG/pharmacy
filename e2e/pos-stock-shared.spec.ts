@@ -221,7 +221,7 @@ async function scanBarcode(page: Page, code: string): Promise<void> {
   }, code);
 }
 
-test('a pending scan keeps checkout and parking on the same cart and leaves a rescan reminder', async ({
+test('pending scans keep checkout and parking on the same cart, and none is dropped (R3-M4)', async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -273,10 +273,11 @@ test('a pending scan keeps checkout and parking on the same cart and leaves a re
     )
     .toBe(true);
 
+  // Two scans while the catalogue is read again: both wait for it, in order. The second used to be
+  // thrown away with a rescan reminder (review R3-M4).
   await scanBarcode(page, barcode);
   await scanBarcode(page, barcode);
   const reminder = page.getByTestId('pos-rescan-reminder');
-  await expect(reminder).toBeVisible();
   for (const key of ['F9', 'F4']) {
     await page.keyboard.press(key);
     await expect(page.getByTestId('pos-status-banner')).toContainText('An item is waiting');
@@ -285,11 +286,7 @@ test('a pending scan keeps checkout and parking on the same cart and leaves a re
   await page.evaluate(() => {
     (window as Window & { releasePosBuild?: () => void }).releasePosBuild?.();
   });
-  await expect(cart).toHaveText('UGX 5,000');
-  await expect(reminder).toBeVisible();
-  await scanBarcode(page, barcode);
   await expect(cart).toHaveText('UGX 7,500');
-  await reminder.getByRole('button', { name: 'Dismiss rescan reminder' }).click();
   await expect(reminder).toHaveCount(0);
 
   await page.keyboard.press('F4');
@@ -342,4 +339,87 @@ test('Sell can retry after the search worker script fails to load', async ({ pag
   expect(
     await page.evaluate(() => (window as Window & { posWorkers?: number }).posWorkers),
   ).toBeGreaterThan(failedAttempts);
+});
+
+test('after another device changed something and the opening count was opened, a product added here is found at Sell (review of #185)', async ({
+  page,
+}) => {
+  await openApp(page);
+  const barcode = '2000000000015';
+  const product = 'Test Shared Syrup';
+  // Another device's change arrives, through the app's own listener (as a sync pull calls it).
+  // Nothing for the till here (a patient), but every screen's catalogue version moves on.
+  await page.evaluate(() => {
+    const hook = (
+      window as unknown as {
+        __DAWA_TEST_POS_STORE__?: {
+          remoteChange: (c: {
+            opTypes: string[];
+            productIds: string[];
+            batchIds: string[];
+          }) => void;
+        };
+      }
+    ).__DAWA_TEST_POS_STORE__;
+    if (!hook) throw new Error('__DAWA_TEST_POS_STORE__ not available');
+    hook.remoteChange({ opTypes: ['patient.upserted'], productIds: [], batchIds: [] });
+  });
+  // The opening count shares the Sell catalogue store and loads it when it opens.
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('count-opening-stock-btn').click();
+  await expect(page.getByTestId('opening-count')).toBeVisible();
+  // A product is added on this device, then scanned at the till.
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('quick-add-product-btn').click();
+  await page.getByTestId('qa-brand').fill(product);
+  await page.getByTestId('qa-generic').selectOption('gen-paracetamol');
+  await page.getByTestId('qa-strength').fill('125');
+  await page.getByTestId('qa-form').selectOption('syrup');
+  await page.getByTestId('qa-price').fill('2500');
+  await page.getByTestId('qa-barcode').fill(barcode);
+  await page.getByTestId('qa-submit').click();
+  await expect(page.getByTestId('catalogue-item').filter({ hasText: product })).toBeVisible();
+
+  await page.getByTestId('nav-retail-pos').click();
+  await openShiftOnPos(page);
+  const search = page.getByTestId('pos-search-input');
+  await search.focus();
+  await search.fill(barcode);
+  await search.press('Enter');
+  // The till knows the product: it has no stock yet, so selling it needs a manager's approval.
+  // Before, Sell asked the shared store for a version it was already "loaded for": the new product
+  // was never read, and the scan said the barcode was not in the catalogue.
+  await expect(page.getByRole('dialog', { name: /Negative Stock/ })).toContainText(product);
+});
+
+test("while the phone count import is open, another device's catalogue edit is loaded at once (review of #185)", async ({
+  page,
+}) => {
+  await openApp(page);
+  type StoreHook = {
+    fullLoads: () => number;
+    remoteChange: (c: { opTypes: string[]; productIds: string[]; batchIds: string[] }) => void;
+  };
+  const loads = () =>
+    page.evaluate(
+      () =>
+        (
+          window as unknown as { __DAWA_TEST_POS_STORE__?: StoreHook }
+        ).__DAWA_TEST_POS_STORE__?.fullLoads() ?? Number.NaN,
+    );
+  // The opening count, with the phone count import open on it: no cart on these screens.
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('count-opening-stock-btn').click();
+  await page.getByTestId('pc-open-import').click();
+  await expect.poll(loads).toBeGreaterThan(0);
+  const before = await loads();
+  // Another device edits the catalogue (through the app's own listener, as a sync pull calls it).
+  await page.evaluate(() => {
+    const hook = (window as unknown as { __DAWA_TEST_POS_STORE__?: StoreHook })
+      .__DAWA_TEST_POS_STORE__;
+    if (!hook) throw new Error('__DAWA_TEST_POS_STORE__ not available');
+    hook.remoteChange({ opTypes: ['product.upserted'], productIds: [], batchIds: [] });
+  });
+  // The shared catalogue is read again while the import stays open, not when it is reopened.
+  await expect.poll(loads, { timeout: 15_000 }).toBe(before + 1);
 });

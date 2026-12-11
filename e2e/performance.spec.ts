@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, openShiftOnPos, signInOwner, waitForSearchReady } from './auth-helpers.js';
+import { scanLikeAScanner } from './scanner-helpers.js';
 
 /**
  * PLAN §4.1 performance budgets, measured in the REAL POS screen on the reference pharmacy
@@ -55,8 +56,33 @@ declare global {
       onP95Ms: number;
     }>;
     __perfSearch?: (terms: string[]) => Promise<number[]>;
-    __perfScan?: (codes: string[]) => Promise<number[]>;
+    __perfArmScan?: () => void;
+    __perfArmLines?: (n: number) => void;
+    __perfLines?: () => Promise<{ at: number[]; rescan: boolean }>;
+    __DAWA_TEST_POS_STORE__?: {
+      fullLoads: () => number;
+      remoteChange: (change: {
+        opTypes: string[];
+        productIds: string[];
+        batchIds: string[];
+      }) => void;
+      productIdOfBarcode: (code: string) => string | null;
+    };
+    __perfScanResult?: () => Promise<ScanTiming>;
   }
+}
+
+/** One scan, timed inside the page (see `__perfArmScan`). */
+interface ScanTiming {
+  ok: boolean;
+  /** First key's hardware time to the new cart line on screen. */
+  fromFirstKeyMs: number;
+  /** The Enter key's hardware time to the new cart line on screen. */
+  fromEnterMs: number;
+  /** Largest gap between two keys of the scan, by hardware time (a USB scanner: a few ms). */
+  maxKeyGapMs: number;
+  /** What the till said when no line came (a refused or truncated scan). */
+  alert: string | null;
 }
 
 /** PERF1: cold-start budgets in CI (PLAN §4.1). */
@@ -123,39 +149,88 @@ async function installTimers(page: Page): Promise<void> {
       return out;
     };
 
-    // scan -> line added: a scanner types the code and presses Enter; the cart list must change
-    window.__perfScan = async (codes) => {
-      const out: number[] = [];
-      for (const code of codes) {
-        const el = input();
-        el.focus();
-        setValue(el, code);
-        await idle();
-        // the cart list does not exist while the cart is empty: watch the page for one more row
-        const rows = () => document.querySelectorAll('[data-testid="pos-cart-lines"] > li').length;
-        const before = rows();
-        const changed = new Promise<boolean>((resolve) => {
-          const obs = new MutationObserver(() => {
-            if (rows() > before) {
-              obs.disconnect();
-              resolve(true);
-            }
-          });
-          obs.observe(document.body, { childList: true, subtree: true });
-          setTimeout(() => {
+    // scan -> line added (R3 T1: per key, as a USB scanner types). Armed before the keys are sent:
+    // the hardware time of the first key and of Enter, the gaps between keys, and the moment the
+    // cart has one more line. A scan the till refuses (or reads short) has no new line: its alert.
+    // The keydown listener stays until the result is read: the till adds the line in the Enter's
+    // own dispatch (microtasks run between listeners), before this listener's turn on that key.
+    let pending: Promise<ScanTiming> | null = null;
+    window.__perfArmScan = () => {
+      const rows = () => document.querySelectorAll('[data-testid="pos-cart-lines"] > li').length;
+      const before = rows();
+      const stamps: number[] = [];
+      let enterAt = NaN;
+      const onKey = (e: KeyboardEvent) => {
+        stamps.push(e.timeStamp);
+        if (e.key === 'Enter') enterAt = e.timeStamp;
+      };
+      window.addEventListener('keydown', onKey, true);
+      const lineAt = new Promise<number | null>((resolve) => {
+        const obs = new MutationObserver(() => {
+          if (rows() > before) {
             obs.disconnect();
-            resolve(false);
-          }, 2_000);
+            clearTimeout(timer);
+            resolve(performance.now());
+          }
         });
-        const t0 = performance.now();
-        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-        const ok = await changed;
-        const t1 = performance.now();
-        if (!ok) throw new Error(`scan of ${code} added no line within 2 s`);
-        out.push(t1 - t0);
+        obs.observe(document.body, { childList: true, subtree: true });
+        const timer = setTimeout(() => {
+          obs.disconnect();
+          resolve(null);
+        }, 3_000);
+      });
+      pending = lineAt.then(async (t1) => {
         await idle();
-      }
-      return out;
+        window.removeEventListener('keydown', onKey, true);
+        const gaps = stamps.slice(1).map((t, i) => t - (stamps[i] ?? t));
+        return {
+          ok: t1 !== null,
+          fromFirstKeyMs: t1 === null ? NaN : t1 - (stamps[0] ?? t1),
+          fromEnterMs: t1 === null ? NaN : t1 - enterAt,
+          maxKeyGapMs: gaps.length ? Math.max(...gaps) : 0,
+          alert:
+            t1 === null
+              ? (document.querySelector('[data-testid="pos-safety-alert"]')?.textContent ?? null)
+              : null,
+        };
+      });
+    };
+    // R3-M4: the moments the cart gains each of the next `n` lines, from the moment armed.
+    let linesPending: Promise<{ at: number[]; rescan: boolean }> | null = null;
+    window.__perfArmLines = (n) => {
+      const rows = () => document.querySelectorAll('[data-testid="pos-cart-lines"] > li').length;
+      const before = rows();
+      const t0 = performance.now();
+      const at: number[] = [];
+      linesPending = new Promise((resolve) => {
+        const finish = () => {
+          obs.disconnect();
+          clearTimeout(timer);
+          resolve({
+            at,
+            rescan: document.querySelector('[data-testid="pos-rescan-reminder"]') !== null,
+          });
+        };
+        const obs = new MutationObserver(() => {
+          while (rows() - before > at.length) at.push(performance.now() - t0);
+          if (at.length >= n) finish();
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+        const timer = setTimeout(finish, 6_000);
+      });
+    };
+    window.__perfLines = async () => {
+      if (!linesPending) throw new Error('lines not armed');
+      const r = await linesPending;
+      linesPending = null;
+      await idle();
+      return r;
+    };
+    window.__perfScanResult = async () => {
+      if (!pending) throw new Error('scan not armed');
+      const r = await pending;
+      pending = null;
+      return r;
     };
   });
 }
@@ -286,10 +361,53 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
     ];
     // first call warms the worker's first query; it is measured too (a cold start counts)
     const searchTimes = await page.evaluate((t) => window.__perfSearch?.(t) ?? [], terms);
-    const scanTimes = await page.evaluate(
-      (codes) => window.__perfScan?.(codes) ?? [],
-      probes.slice(0, 12).map((p) => p.barcode),
+    const scans: ScanTiming[] = [];
+    await page.getByTestId('pos-search-input').focus();
+    for (const code of probes.slice(0, 12).map((p) => p.barcode)) {
+      await page.evaluate(() => window.__perfArmScan?.());
+      await scanLikeAScanner(cdp, code);
+      const r = await page.evaluate(() => window.__perfScanResult?.());
+      if (!r) throw new Error('scan timer missing');
+      scans.push(r);
+    }
+    console.log(`[PERF_SCANS_X${String(rate)}]`, JSON.stringify(scans));
+
+    // ---- another till's sale arrives while this till's cart is open (review R3-M4) ------------
+    // The app's own "other devices' changes" path, as a sync pull calls it, for a sale of three
+    // products; two packs are scanned at once behind it. Before: the whole catalogue was read again
+    // (1.5 to 2 s on this shelf), the first scan waited for it and the second was thrown away.
+    const remoteIds = await page.evaluate(
+      (codes) => codes.map((c) => window.__DAWA_TEST_POS_STORE__?.productIdOfBarcode(c) ?? ''),
+      probes.slice(30, 33).map((p) => p.barcode),
     );
+    const loadsBefore = await page.evaluate(() => window.__DAWA_TEST_POS_STORE__?.fullLoads());
+    await page.evaluate((ids) => {
+      window.__perfArmLines?.(2);
+      window.__DAWA_TEST_POS_STORE__?.remoteChange({
+        opTypes: ['sale.completed'],
+        productIds: ids,
+        batchIds: [],
+      });
+    }, remoteIds);
+    await scanLikeAScanner(cdp, probes[33]?.barcode ?? '');
+    await scanLikeAScanner(cdp, probes[34]?.barcode ?? '');
+    const lines = await page.evaluate(() => window.__perfLines?.());
+    // A full load can start a moment after the notice: give it the time it would take.
+    await page.waitForTimeout(3_000);
+    const loadsAfter = await page.evaluate(() => window.__DAWA_TEST_POS_STORE__?.fullLoads());
+    const remoteSale = {
+      firstLineMs: Math.round(lines?.at[0] ?? NaN),
+      secondLineMs: Math.round(lines?.at[1] ?? NaN),
+      linesAdded: lines?.at.length ?? 0,
+      rescanReminder: lines?.rescan ?? null,
+      fullLoads: (loadsAfter ?? NaN) - (loadsBefore ?? NaN),
+    };
+    results[`remoteSaleX${String(rate)}`] = remoteSale;
+    console.log(`[PERF_REMOTE_SALE_X${String(rate)}]`, JSON.stringify(remoteSale));
+    expect(remoteSale.linesAdded, 'both scans behind a remote sale add their line').toBe(2);
+    expect(remoteSale.fullLoads, 'a remote sale reads no whole catalogue').toBe(0);
+    const refused = scans.filter((r) => !r.ok);
+    const scanTimes = scans.filter((r) => r.ok).map((r) => r.fromFirstKeyMs);
     const row = {
       searchP95Ms: Math.round(p95(searchTimes)),
       searchMedianMs: Math.round(median(searchTimes)),
@@ -297,10 +415,17 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
       searchSamples: searchTimes.length,
       scanMaxMs: Math.round(Math.max(...scanTimes)),
       scanMedianMs: Math.round(median(scanTimes)),
+      scanFromEnterMaxMs: Math.round(
+        Math.max(...scans.filter((r) => r.ok).map((r) => r.fromEnterMs)),
+      ),
+      scanKeyGapMaxMs: Math.round(Math.max(...scans.map((r) => r.maxKeyGapMs))),
       scanSamples: scanTimes.length,
+      scanRefused: refused.length,
     };
     results[`x${String(rate)}`] = row;
     console.log(`[PERF_BUDGETS_X${String(rate)}]`, JSON.stringify(row));
+    // Every scan adds its line: a refused or truncated scan (R3-M6) fails the run, with what it said.
+    expect(refused, 'scans the till refused or read short').toEqual([]);
     if (rate === 1) {
       // The uniform upper bound: as if the workers were slowed THROTTLE x as well.
       const bound = {

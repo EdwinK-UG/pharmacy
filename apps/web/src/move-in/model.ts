@@ -274,6 +274,7 @@ export type NeedsAttentionGroupKey =
   | 'ambiguous_existing_match'
   | 'barcode_conflict'
   | 'fractional_quantity'
+  | 'unreadable_quantity'
   | 'guard_refused';
 
 export interface NeedsAttentionGroup {
@@ -282,6 +283,14 @@ export interface NeedsAttentionGroup {
   target: 'product' | 'lot' | 'mixed';
   productIds: string[];
   lotKeys: string[];
+  /**
+   * Rows of this group already fixed in this review (a quantity or price typed). They stay in the
+   * list, in place and ticked, so the box being typed in never moves under the cursor: otherwise
+   * the first keystroke ("1") makes the row valid, it leaves, and the next keystroke lands in the
+   * row below (PR #170 review). They do not count and do not hold the move-in.
+   */
+  resolvedIds: string[];
+  /** Rows still to fix. */
   count: number;
 }
 
@@ -294,6 +303,7 @@ export const NEEDS_ATTENTION_LABELS: Record<NeedsAttentionGroupKey, string> = {
   ambiguous_existing_match: 'Matches existing product — check',
   barcode_conflict: 'Duplicate barcode',
   fractional_quantity: 'Quantity is not a whole number',
+  unreadable_quantity: 'Quantity could not be read',
   guard_refused: 'Refused during check run',
 };
 
@@ -359,7 +369,20 @@ export function effectiveLotExpiry(l: CleanedLot, state: MoveInReviewState): str
 export function effectiveLotQuantity(l: CleanedLot, state: MoveInReviewState): number | null {
   const edit = state.lotEdits[l.lotKey];
   if (edit && edit.quantity !== undefined) return edit.quantity;
-  return l.fractionalQuantity ? null : l.quantity;
+  // A quantity that is not a whole number, or could not be read at all, waits for the owner.
+  return l.fractionalQuantity || l.unreadableQuantity ? null : l.quantity;
+}
+
+/**
+ * The review summary's plain-words line for stock rows whose quantity could not be read
+ * (review R5-M1), or null when there are none.
+ */
+export function readProblemsText(summary: { unreadableQuantityRows: number }): string | null {
+  const n = summary.unreadableQuantityRows;
+  if (n <= 0) return null;
+  return n === 1
+    ? '1 row could not be read: type the quantity, or leave it out.'
+    : `${String(n)} rows could not be read: type the quantity, or leave them out.`;
 }
 
 function isValidIsoExpiry(raw: string | null | undefined): boolean {
@@ -398,6 +421,16 @@ export interface EvaluatedReview {
   isBlocked: boolean;
 }
 
+function isUsableSellPrice(price: number | null | undefined): boolean {
+  return (
+    price !== null &&
+    price !== undefined &&
+    Number.isInteger(price) &&
+    price > 0 &&
+    price <= MAX_UNIT_PRICE_UGX
+  );
+}
+
 export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState): EvaluatedReview {
   const productById = new Map<string, CleanedProduct>();
   for (const p of cleaned.products) productById.set(p.productId, p);
@@ -432,8 +465,27 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
   const lotIssues = new Map<string, NeedsAttentionGroupKey[]>();
   const groupBuckets = new Map<
     NeedsAttentionGroupKey,
-    { productIds: string[]; lotKeys: string[] }
+    { productIds: string[]; lotKeys: string[]; resolved: string[] }
   >();
+  const bucketFor = (issue: NeedsAttentionGroupKey) => {
+    let bucket = groupBuckets.get(issue);
+    if (!bucket) {
+      bucket = { productIds: [], lotKeys: [], resolved: [] };
+      groupBuckets.set(issue, bucket);
+    }
+    return bucket;
+  };
+  /** A row fixed in this review keeps its place in the group it came from, ticked. */
+  const addResolvedProduct = (pid: string, issue: NeedsAttentionGroupKey) => {
+    const bucket = bucketFor(issue);
+    if (!bucket.productIds.includes(pid)) bucket.productIds.push(pid);
+    if (!bucket.resolved.includes(pid)) bucket.resolved.push(pid);
+  };
+  const addResolvedLot = (lotKey: string, issue: NeedsAttentionGroupKey) => {
+    const bucket = bucketFor(issue);
+    if (!bucket.lotKeys.includes(lotKey)) bucket.lotKeys.push(lotKey);
+    if (!bucket.resolved.includes(lotKey)) bucket.resolved.push(lotKey);
+  };
 
   const addProductIssue = (pid: string, issue: NeedsAttentionGroupKey) => {
     let list = productIssues.get(pid);
@@ -442,11 +494,7 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
       productIssues.set(pid, list);
     }
     if (!list.includes(issue)) list.push(issue);
-    let bucket = groupBuckets.get(issue);
-    if (!bucket) {
-      bucket = { productIds: [], lotKeys: [] };
-      groupBuckets.set(issue, bucket);
-    }
+    const bucket = bucketFor(issue);
     if (!bucket.productIds.includes(pid)) bucket.productIds.push(pid);
   };
 
@@ -457,11 +505,7 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
       lotIssues.set(lotKey, list);
     }
     if (!list.includes(issue)) list.push(issue);
-    let bucket = groupBuckets.get(issue);
-    if (!bucket) {
-      bucket = { productIds: [], lotKeys: [] };
-      groupBuckets.set(issue, bucket);
-    }
+    const bucket = bucketFor(issue);
     if (!bucket.lotKeys.includes(lotKey)) bucket.lotKeys.push(lotKey);
   };
 
@@ -494,8 +538,10 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
     }
 
     if (willWriteProduct) {
-      if (price === null || !Number.isInteger(price) || price <= 0 || price > MAX_UNIT_PRICE_UGX) {
+      if (!isUsableSellPrice(price)) {
         addProductIssue(p.productId, 'no_selling_price');
+      } else if (!isUsableSellPrice(p.sellPriceUgx)) {
+        addResolvedProduct(p.productId, 'no_selling_price');
       }
       if (!p.alreadyInDawaTill && kind === null) {
         addProductIssue(p.productId, 'category_not_chosen');
@@ -561,8 +607,15 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
     }
 
     const qty = effectiveLotQuantity(l, state);
+    // A row stays in the group it came from (its reason in the file), whatever has been typed so
+    // far, so it never moves while the owner types in it (PR #170 review).
+    const qtyGroup: NeedsAttentionGroupKey = l.unreadableQuantity
+      ? 'unreadable_quantity'
+      : 'fractional_quantity';
     if (qty === null || !Number.isInteger(qty) || qty <= 0) {
-      addLotIssue(l.lotKey, 'fractional_quantity');
+      addLotIssue(l.lotKey, qtyGroup);
+    } else if (l.unreadableQuantity || l.fractionalQuantity) {
+      addResolvedLot(l.lotKey, qtyGroup);
     }
 
     const prodKind = prod ? effectiveProductKind(prod, state) : l.productKind;
@@ -602,14 +655,15 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
     'ambiguous_existing_match',
     'barcode_conflict',
     'fractional_quantity',
+    'unreadable_quantity',
   ];
 
   const groups: NeedsAttentionGroup[] = [];
   for (const key of groupOrder) {
     const b = groupBuckets.get(key);
     if (!b) continue;
-    const count = b.productIds.length + b.lotKeys.length;
-    if (count === 0) continue;
+    if (b.productIds.length + b.lotKeys.length === 0) continue;
+    const count = b.productIds.length + b.lotKeys.length - b.resolved.length;
     const target: 'product' | 'lot' | 'mixed' =
       b.productIds.length > 0 && b.lotKeys.length > 0
         ? 'mixed'
@@ -622,6 +676,7 @@ export function evaluateReview(cleaned: CleanedMoveIn, state: MoveInReviewState)
       target,
       productIds: b.productIds,
       lotKeys: b.lotKeys,
+      resolvedIds: b.resolved,
       count,
     });
   }
@@ -656,8 +711,10 @@ export function untickNeedsAttentionGroup(
 
   const selectedProducts = { ...state.selectedProducts };
   const selectedLots = { ...state.selectedLots };
-  for (const pid of group.productIds) selectedProducts[pid] = false;
-  for (const lk of group.lotKeys) selectedLots[lk] = false;
+  // Rows already fixed in this review are kept.
+  const fixed = new Set(group.resolvedIds);
+  for (const pid of group.productIds) if (!fixed.has(pid)) selectedProducts[pid] = false;
+  for (const lk of group.lotKeys) if (!fixed.has(lk)) selectedLots[lk] = false;
 
   return {
     ...state,
@@ -823,7 +880,10 @@ export function describeLotSoftNote(note: string): string {
     case 'expired_already':
       return 'Already expired';
     case 'qty_stocked_lt_available':
+    case 'qty_stocked_less_than_available':
       return 'Stocked qty was smaller than available';
+    case 'quantity_had_unit':
+      return 'Quantity had a word after it (like "12 tabs") — check it';
     case 'excel_error_cell':
       return 'Spreadsheet had an error cell';
     case 'already_has_stock':
@@ -841,21 +901,35 @@ export function describeLotIssue(issue: LotBlockingIssue | NeedsAttentionGroupKe
   return NEEDS_ATTENTION_LABELS[issue as NeedsAttentionGroupKey] ?? issue;
 }
 
-/** Formats an ISO UTC timestamp for `<input type="datetime-local">` in the browser's local time. */
-export function isoToLocalDateTimeInput(isoUtc: string | null | undefined): string {
+/** Africa/Kampala is UTC+3 all year (no daylight saving). */
+const KAMPALA_OFFSET_MS = 3 * 3_600_000;
+
+const DATE_TIME_INPUT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?$/;
+
+/**
+ * Formats an ISO UTC timestamp for `<input type="datetime-local">` in Kampala time, whatever time
+ * zone this computer is set to, so the time typed and the time shown on the report agree.
+ */
+export function isoToKampalaDateTimeInput(isoUtc: string | null | undefined): string {
   if (!isoUtc) return '';
-  const d = new Date(isoUtc);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${String(d.getFullYear())}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const ms = Date.parse(isoUtc);
+  if (Number.isNaN(ms)) return '';
+  return new Date(ms + KAMPALA_OFFSET_MS).toISOString().slice(0, 16);
 }
 
-/** Parses `<input type="datetime-local">` value back into an ISO-8601 UTC string. */
-export function localDateTimeInputToIso(localValue: string): string | null {
-  if (!localValue.trim()) return null;
-  const d = new Date(localValue);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toISOString();
+/**
+ * Reads an `<input type="datetime-local">` value as Kampala time (not this computer's time zone)
+ * and returns it as an ISO-8601 UTC string, or null when it is empty or not a real date and time.
+ */
+export function kampalaDateTimeInputToIso(localValue: string): string | null {
+  const m = DATE_TIME_INPUT_RE.exec(localValue.trim());
+  if (!m) return null;
+  const [year, month, day, hour, minute, second = '00'] = m.slice(1);
+  const wall = `${year}-${month}-${day}T${hour}:${minute}:${second}.000Z`;
+  const ms = Date.parse(wall);
+  // Date.parse rolls 31 April over to 1 May: refuse anything that does not round-trip.
+  if (Number.isNaN(ms) || new Date(ms).toISOString() !== wall) return null;
+  return new Date(ms - KAMPALA_OFFSET_MS).toISOString();
 }
 
 export interface MoveInWrittenSummary {

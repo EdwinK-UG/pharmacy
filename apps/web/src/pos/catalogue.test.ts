@@ -275,6 +275,86 @@ describe('stock that moves outside the POS (wholesale desk, returns)', () => {
   });
 });
 
+describe("other devices' changes (review R3-M4)", () => {
+  it('a remote sale re-reads only the products it names, by product or by batch, with no full load', async () => {
+    const { l, search, store } = await setup();
+    await store.ensureLoaded();
+    expect(store.fullLoads).toBe(1);
+    await l.sell('p-pcm', 'b-pcm', 30);
+    await l.sell('p-amx', 'b-amx', 50);
+    await store.refreshStock({ productIds: ['p-pcm'], batchIds: ['b-amx'] });
+    expect(store.fullLoads).toBe(1);
+    expect(search.builds).toBe(1);
+    expect(store.snapshot().productsById.get('p-pcm')?.totalSellableBase).toBe(70);
+    expect(store.snapshot().productsById.get('p-amx')?.totalSellableBase).toBe(0);
+    // Still current: a scan goes ahead at once, from the refreshed snapshot.
+    expect(store.isCurrent(0)).toBe(true);
+  });
+
+  it('a remote catalogue edit is owed, not loaded: the till keeps selling until it applies it', async () => {
+    const { l, store } = await setup();
+    await store.ensureLoaded();
+    await l.addProduct('p-new', 'Newly Added', '6161100888888');
+    store.markRemoteEdit();
+    expect(store.remoteEditOwed).toBe(true);
+    expect(store.isCurrent(0)).toBe(true);
+    expect(store.snapshot().productsById.has('p-new')).toBe(false);
+
+    // The cart is empty: the owed load is made.
+    store.applyRemoteEdit();
+    expect(store.remoteEditOwed).toBe(false);
+    expect(store.isCurrent(0)).toBe(false);
+    await store.ensureCurrent(0);
+    expect(store.fullLoads).toBe(2);
+    expect(store.snapshot().productsById.has('p-new')).toBe(true);
+    expect(store.snapshot().barcodeToProductId.get('6161100888888')).toBe('p-new');
+  });
+});
+
+describe('one store, several screens (review of #185)', () => {
+  it('a version below the one it was loaded for never reloads; a local edit marks it stale, which always does', async () => {
+    const { l, store } = await setup();
+    // Another screen opened the shared store with a higher version than Sell's.
+    await store.ensureCurrent(2);
+    await l.addProduct('p-new', 'Quick Added', '6161100999999');
+    await store.ensureCurrent(1);
+    expect(store.snapshot().productsById.has('p-new')).toBe(false);
+    // What every local catalogue edit now does (Quick Add included):
+    store.markStale();
+    await store.ensureCurrent(1);
+    expect(store.snapshot().barcodeToProductId.get('6161100999999')).toBe('p-new');
+  });
+
+  it('a full load made for any reason clears an owed remote edit, unless another came during it (review NIT)', async () => {
+    const { l } = await setup();
+    let release: () => void = () => undefined;
+    let hold: Promise<void> | null = null;
+    let reading: () => void = () => undefined;
+    const started = new Promise<void>((r) => (reading = r));
+    const store = new PosCatalogueStore({
+      getDb: async () => {
+        reading();
+        if (hold) await hold;
+        return l.db;
+      },
+      createSearch: () => new MemorySearch(),
+      today: () => TODAY,
+    });
+    await store.ensureLoaded();
+    store.markRemoteEdit();
+    await store.reloadAll(0); // e.g. after a void, or on another screen
+    expect(store.remoteEditOwed).toBe(false);
+
+    hold = new Promise<void>((r) => (release = r));
+    const running = store.reloadAll(0);
+    await started; // the load has begun reading
+    store.markRemoteEdit(); // ...when another device's edit arrives: still owed afterwards
+    release();
+    await running;
+    expect(store.remoteEditOwed).toBe(true);
+  });
+});
+
 describe('discontinued products at the till (P1c)', () => {
   it('a discontinued product leaves the catalogue and search; its barcode is answered as discontinued', async () => {
     const { l, store, search } = await setup();

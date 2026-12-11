@@ -28,6 +28,7 @@ import {
   type HeadFinding,
   type OpRelay,
   type PairingStatus,
+  type RemoteOpsSummary,
   type RemovalRequestInfo,
   type SyncBlock,
 } from '@dawa/sync';
@@ -220,7 +221,7 @@ const NUDGE_MS = 1_500;
 
 let status: SyncStatus = OFF;
 const listeners = new Set<() => void>();
-const changeListeners = new Set<() => void>();
+const changeListeners = new Set<(change: RemoteOpsSummary | null) => void>();
 
 function publish(next: Partial<SyncStatus>): void {
   status = { ...status, ...next };
@@ -242,15 +243,18 @@ export function useSyncStatus(): SyncStatus {
   );
 }
 
-/** Called after other devices' changes commit to the local projections. */
-export function onRemoteChanges(listener: () => void): () => void {
+/**
+ * Called after other devices' changes commit to the local projections. `change` says what a pulled
+ * page touched (op types, products, batches); null when unknown (a replay rebuilt everything).
+ */
+export function onRemoteChanges(listener: (change: RemoteOpsSummary | null) => void): () => void {
   changeListeners.add(listener);
   return () => changeListeners.delete(listener);
 }
 
 /** Refresh listeners once the cloud or LAN pull (or a deferred replay) applies changes locally. */
-export function notifyRemoteChanges(): void {
-  for (const l of changeListeners) l();
+export function notifyRemoteChanges(change: RemoteOpsSummary | null = null): void {
+  for (const l of changeListeners) l(change ?? null);
 }
 
 /** Device ids that must never sync: the fixed fallback used when the browser keeps no data. */

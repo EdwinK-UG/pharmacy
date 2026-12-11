@@ -121,6 +121,8 @@ export {
   MAX_AHEAD_MS,
   SyncEngine,
   SyncRoundTimeoutError,
+  summariseRemoteOps,
+  type RemoteOpsSummary,
   type SyncBlock,
   type SyncBlockReason,
   type SyncEngineOptions,
