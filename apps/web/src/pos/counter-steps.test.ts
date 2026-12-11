@@ -12,6 +12,7 @@ import {
   saleCompletedCommand,
   sellCart,
   switchToParkedCart,
+  otherDialogShown,
   tenderKeyEvent,
   tenderReducer,
   type TenderState,
@@ -366,6 +367,25 @@ describe('the tender (R3-M3)', () => {
     expect(after).toEqual(NO_TENDER);
     // Opened again for the same cart: no old lines come back.
     expect(tenderReducer(after, { type: 'open' }).payments).toEqual([]);
+  });
+
+  it('Esc in the tender is its own unless another dialog is shown over it', () => {
+    const dialog = (pos: string | null, shown: boolean) => ({
+      getAttribute: (name: string) => (name === 'data-pos-dialog' ? pos : null),
+      getClientRects: () => ({ length: shown ? 1 : 0 }),
+    });
+    const page = (...dialogs: ReturnType<typeof dialog>[]) => ({ querySelectorAll: () => dialogs });
+    expect(otherDialogShown(page(dialog('tender', true)), 'tender')).toBe(false);
+    // An approval (no Sell screen mark) asked over the tender: Esc is the approval's.
+    expect(otherDialogShown(page(dialog('tender', true), dialog(null, true)), 'tender')).toBe(true);
+    // The shift dialog is a Sell screen dialog too, but not the tender.
+    expect(otherDialogShown(page(dialog('tender', true), dialog('shift', true)), 'tender')).toBe(
+      true,
+    );
+    // A dialog in the page but not shown takes no keys.
+    expect(otherDialogShown(page(dialog('tender', true), dialog(null, false)), 'tender')).toBe(
+      false,
+    );
   });
 
   it('F9 sells only once it is paid in full, and not twice', () => {

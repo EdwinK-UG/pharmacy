@@ -6,7 +6,8 @@ import {
   type Ugx,
   type UgxRoundingStep,
 } from '@dawa/core';
-import type { RefObject } from 'react';
+import type { KeyboardEvent, RefObject } from 'react';
+import { otherDialogShown } from './counter-steps.js';
 import { Banner, Button, GlassPanel, Modal } from '../ui/components.js';
 
 export type MomoMethod = 'momo_mtn' | 'momo_airtel';
@@ -35,8 +36,24 @@ export interface TenderDialogProps {
 /** The tender (split payment) dialog. Its state lives in the Sell screen, which clears it per cart. */
 export function TenderDialog(p: TenderDialogProps) {
   const { summary } = p;
+  // Escape closes the dialog while the focus is in it, as any dialog does, without depending on the
+  // Sell screen's page-wide key handler (which still closes it when the focus is elsewhere). It is
+  // handled once: the page-wide handler does not see it. An approval asked over the tender keeps
+  // its own Escape.
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (otherDialogShown(document, 'tender')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    p.onCancel();
+  };
   return (
-    <Modal label="Tender Payment" className="space-y-4" data-pos-dialog="tender">
+    <Modal
+      label="Tender Payment"
+      className="space-y-4"
+      data-pos-dialog="tender"
+      onKeyDown={onKeyDown}
+    >
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xl font-bold">Tender Payment</h3>

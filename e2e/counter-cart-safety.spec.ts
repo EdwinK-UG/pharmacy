@@ -144,7 +144,9 @@ test('M3: tender lines never carry over to another cart or another cashier', asy
   await expect(tender).toBeVisible();
   await expect(remaining).toHaveText('UGX 15,000');
   await expect(tender).not.toContainText('TXN-A1');
+  // Esc right after the tender opens (the focus is on the dialog itself) closes it.
   await page.keyboard.press('Escape');
+  await expect(tender).toHaveCount(0);
 
   // Back to A: nothing was kept for A either (the cashier asks again).
   await parkedTab(page, 'Customer #1').click();
