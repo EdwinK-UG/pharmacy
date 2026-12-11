@@ -41,6 +41,11 @@ export function setJoiningActivity(on: boolean): void {
   joining = on;
 }
 
+/** This device is still downloading the pharmacy (joining). */
+export function isJoining(): boolean {
+  return joining;
+}
+
 export function tillIsIdle(nowMs: number = Date.now()): boolean {
   if (joining) return true;
   return !cartOpen && !deskActive && nowMs - lastInputMs >= IDLE_MS;

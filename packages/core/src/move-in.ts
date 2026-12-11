@@ -1,5 +1,5 @@
 import type { LedgerDatabase } from '@dawa/db';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { autoBatchNo, nextAutoBatchSeq } from './auto-batch.js';
 import { SEED_GENERICS, type RegulatoryClass } from './catalogue-seeds.js';
 import type { CommandBus, CommandContext, LedgerCommand } from './command-bus.js';
@@ -489,12 +489,18 @@ export async function planMoveIn(
     db.selectFrom('suppliers').select(['id', 'name']).execute(),
     db.selectFrom('locations').select(['id', 'code']).execute(),
     db.selectFrom('opening_count_entries').select(['id', 'section_id']).execute(),
-    // Stock movements NOT created by THIS move-in section — distinguishes pre-existing stock from
-    // stock written before an interruption of THIS exact import!
-    db
-      .selectFrom('stock_movements')
-      .select(['product_id', 'qty_base', 'ref_type', 'ref_id'])
-      .execute(),
+    // Stock on hand per product from movements NOT created by THIS move-in section: distinguishes
+    // pre-existing stock from stock written before an interruption of THIS exact import. Summed by
+    // SQLite (R1-P10), not every movement row read into memory. `IS` is null-safe, so a movement
+    // with no ref_type or ref_id counts, as it did row by row.
+    sql<{ product_id: string; qty: number }>`
+      SELECT product_id, SUM(qty_base) AS qty
+      FROM stock_movements
+      WHERE NOT (ref_type IS 'opening_count' AND ref_id IS ${sectionId})
+      GROUP BY product_id
+    `
+      .execute(db)
+      .then((r) => r.rows),
   ]);
 
   const existingGenericIds = new Set(existingGenerics.map((g) => g.id));
@@ -527,11 +533,7 @@ export async function planMoveIn(
   // Pre-existing stock on hand per product (excluding movements from THIS import section)
   const preExistingStockByProd = new Map<string, number>();
   for (const m of nonSectionMovements) {
-    if (m.ref_type === 'opening_count' && m.ref_id === sectionId) continue;
-    preExistingStockByProd.set(
-      m.product_id,
-      (preExistingStockByProd.get(m.product_id) ?? 0) + m.qty_base,
-    );
+    preExistingStockByProd.set(m.product_id, Number(m.qty));
   }
 
   const commands: PlannedMoveInCommand[] = [];
