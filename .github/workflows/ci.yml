@@ -64,11 +64,11 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      # Two packages' suites at a time (turbo's default is 10). Each vitest run already uses the
-      # runner's 4 CPUs, so ten at once made every test in a package ~10x slower than alone and
-      # tipped tests over vitest's 5 s limit in files no change had touched.
+      # Two packages' suites at a time (the root "test" script; turbo's default is 10). Each vitest
+      # run already uses the runner's 4 CPUs, so ten at once made every test in a package ~10x
+      # slower than alone and tipped tests over vitest's 5 s limit in files no change had touched.
       - name: Unit tests
-        run: pnpm exec turbo run test --concurrency=2
+        run: pnpm test
 
       # Timing gates run alone, after the parallel suites, so a busy runner cannot fail the 50 ms target.
       - name: Performance gates (serial)
