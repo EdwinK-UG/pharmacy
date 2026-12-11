@@ -96,6 +96,32 @@ describe('compaction (purge of erased data from the relay)', () => {
     expect(((await none.json()) as { batch: unknown }).batch).toBeNull();
   });
 
+  it('sizes segments from the batches as stored, and still fits one written in an unusual form (R2-P8)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const key = newSyncKey();
+    const a = await rig.client('dev-1', key);
+    const ops = await chain('dev-1', 1, 2);
+    // Each op carries 75,000 numbers. Its batch is written with them as "1e6" (about 300 KB),
+    // so the two look as if they fit one segment; written out again they are "1000000" (about
+    // 600 KB each, 1.2 MB together): over the limit for one segment, not for one each.
+    for (const op of ops) op.payload = { n: new Array<number>(75_000).fill(1_000_000) };
+    const real = JSON.stringify;
+    JSON.stringify = ((...args: Parameters<typeof real>) =>
+      real(...args).replace(/\b1000000\b/g, '1e6')) as typeof real;
+    try {
+      await a.push(ops.slice(0, 1));
+      await a.push(ops);
+    } finally {
+      JSON.stringify = real;
+    }
+    const done = await a.compact();
+    const b = await rig.client('dev-2', key);
+    const { ops: back } = await drain(b);
+    expect(back.map((o) => o.id)).toEqual(ops.map((o) => o.id));
+    expect((back[1]!.payload as { n: number[] }).n).toHaveLength(75_000);
+    expect(((await a.heads()) as HeadsResponse).epoch).toBe(done.epoch);
+  });
+
   it('keeps what was pushed while it ran, after the base', async () => {
     const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
     const key = newSyncKey();

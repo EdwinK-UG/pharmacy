@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { runAlertsCycle, type AlertsCycleResult } from './engine.js';
+import { runAlertsCycle, type AlertsCycleMode, type AlertsCycleResult } from './engine.js';
 
 const INTERVAL_MS = 10 * 60_000;
 
@@ -17,6 +17,10 @@ export interface AlertsEngineState {
  * Keeps alerts current without anyone pressing a button: at start-up, whenever the catalogue or
  * stock changes (`trigger`), every ten minutes (expiry is time-based), and when the device comes
  * back online (queued e-mail is delivered then).
+ *
+ * A `trigger` change (a sale, mostly) looks only at what changed since the last pass; the timer,
+ * reconnecting and `runNow` look at everything. A pass that found nothing to do changes no state,
+ * so nothing re-renders after an ordinary sale.
  */
 export function useAlertsEngine(
   trigger: number,
@@ -32,6 +36,8 @@ export function useAlertsEngine(
     version: 0,
   });
   const mounted = useRef(true);
+  /** Full passes started and not yet finished: "running" shows until the last one is done. */
+  const fullPending = useRef(0);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -39,35 +45,53 @@ export function useAlertsEngine(
     };
   }, []);
 
-  const runNow = useCallback(async () => {
-    if (!enabled) return;
-    setState((s) => ({ ...s, running: true }));
-    try {
-      const lastRun = await runAlertsCycle();
-      if (mounted.current) {
+  const run = useCallback(
+    async (mode: AlertsCycleMode) => {
+      if (!enabled) return;
+      if (mode === 'full') {
+        fullPending.current += 1;
+        setState((s) => ({ ...s, running: true }));
+      }
+      // A quiet pass that ends while a full one waits behind it must not clear "running".
+      const stillRunning = () => {
+        if (mode === 'full') fullPending.current -= 1;
+        return fullPending.current > 0;
+      };
+      try {
+        const lastRun = await runAlertsCycle(mode);
+        const running = stillRunning();
+        if (!mounted.current) return;
+        if (!lastRun.changed) {
+          setState((s) => (s.running !== running || s.error ? { ...s, running, error: null } : s));
+          return;
+        }
         setState((s) => ({
           unread: lastRun.unread,
           lastRun,
           error: null,
-          running: false,
+          running,
           version: s.version + 1,
         }));
+      } catch (err) {
+        const running = stillRunning();
+        if (mounted.current) {
+          setState((s) => ({
+            ...s,
+            running,
+            error: err instanceof Error ? err.message : String(err),
+          }));
+        }
       }
-    } catch (err) {
-      if (mounted.current) {
-        setState((s) => ({
-          ...s,
-          running: false,
-          error: err instanceof Error ? err.message : String(err),
-        }));
-      }
-    }
-  }, [enabled]);
+    },
+    [enabled],
+  );
+  const runNow = useCallback(() => run('full'), [run]);
 
+  // The first pass after start-up has no last pass to start from, so it is a full one.
   useEffect(() => {
-    const t = window.setTimeout(() => void runNow(), 300);
+    const t = window.setTimeout(() => void run('since-last'), 300);
     return () => window.clearTimeout(t);
-  }, [runNow, trigger, signedInUserId]);
+  }, [run, trigger, signedInUserId]);
 
   useEffect(() => {
     const id = window.setInterval(() => void runNow(), INTERVAL_MS);

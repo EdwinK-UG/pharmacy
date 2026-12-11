@@ -3,8 +3,10 @@ import { makeWatermark } from '@dawa/licensing';
 import { useEffect, useMemo, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { getLicenceStatus } from '../licence/store.js';
+import { usePrintIsolation } from '../print-isolation.js';
 import { testStamp } from '../test-build.js';
 import { useTenantIdentity } from '../tenant.js';
+import { documentDateText, dueDateText, onAccountUgx } from './document-text.js';
 
 interface PreviewLine {
   id: string;
@@ -28,6 +30,7 @@ interface PreviewData {
   dueDate: string | null;
   total: number;
   paid: number;
+  credited: number;
   lines: PreviewLine[];
   payments: { method: string; amount: number }[];
 }
@@ -35,15 +38,21 @@ interface PreviewData {
 /**
  * Printable wholesale invoice and delivery note. Every line shows batch and expiry
  * (PLAN §10.2). The TIN is printed only when it has been entered (PLAN §3.1 principle 6).
+ * Opened right after an invoice is issued, and again at any time from Receivables (R4-S5). While it
+ * is on screen, Print puts only the document on paper (usePrintIsolation, R4-M2).
  */
 export function DocumentPreview({
   documentId,
   onClose,
+  closeLabel = 'New invoice',
 }: {
   documentId: string;
   onClose: () => void;
+  /** The button that leaves the document: "New invoice" after issuing, "Close" from Receivables. */
+  closeLabel?: string;
 }) {
   const tenant = useTenantIdentity();
+  usePrintIsolation();
   // "TEST — NOT FOR SALE" at the top and bottom of the printed document in a test build (ADR-016).
   const stamp = testStamp();
   const [data, setData] = useState<PreviewData | null>(null);
@@ -119,6 +128,7 @@ export function DocumentPreview({
         dueDate: doc.due_date,
         total: doc.total_ugx,
         paid: doc.paid_ugx,
+        credited: doc.credited_ugx,
         lines: rows.map((r) => ({
           id: r.id,
           brandName: r.brand,
@@ -142,8 +152,13 @@ export function DocumentPreview({
     return <div className="p-4 text-sm text-slate-500">Loading document…</div>;
   }
   const isDelivery = view === 'delivery';
+  const owed = onAccountUgx(data);
+  const due = dueDateText(data.dueDate);
   return (
-    <div data-testid="ws-document" className="rounded-xl border border-slate-300 bg-white p-6">
+    <div
+      data-testid="ws-document"
+      className="print-target rounded-xl border border-slate-300 bg-white p-6"
+    >
       {/* React hoists these into <head> while the invoice is open. */}
       {watermark && (
         <>
@@ -185,7 +200,7 @@ export function DocumentPreview({
             onClick={onClose}
             className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 text-sm font-medium text-white"
           >
-            New invoice
+            {closeLabel}
           </button>
         </div>
       </div>
@@ -214,7 +229,9 @@ export function DocumentPreview({
           <div data-testid="ws-doc-number" className="font-mono font-semibold">
             {isDelivery ? data.deliveryNoteNo : data.number}
           </div>
-          <div className="text-xs text-slate-500">{data.createdAt.slice(0, 10)}</div>
+          <div data-testid="ws-doc-date" className="text-xs text-slate-500">
+            {documentDateText(data.createdAt)}
+          </div>
         </div>
       </header>
 
@@ -271,10 +288,15 @@ export function DocumentPreview({
             Total <span data-testid="ws-doc-total">{formatUgx(ugx(data.total))}</span>
           </div>
           <div className="text-slate-600">Paid {formatUgx(ugx(data.paid))}</div>
-          {data.total - data.paid > 0 && (
+          {data.credited > 0 && (
+            <div data-testid="ws-doc-credited" className="text-slate-600">
+              Credit notes {formatUgx(ugx(data.credited))}
+            </div>
+          )}
+          {owed > 0 && (
             <div data-testid="ws-doc-balance" className="font-medium text-amber-700">
-              On account {formatUgx(ugx(data.total - data.paid))}
-              {data.dueDate ? ` · due ${data.dueDate}` : ''}
+              On account {formatUgx(ugx(owed))}
+              {due ? ` · due ${due}` : ''}
             </div>
           )}
         </footer>

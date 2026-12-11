@@ -7,7 +7,8 @@ import type { BrowserContext, Page } from '@playwright/test';
  * it (`{ kind: 'execute', sql, parameters, id }`, see packages/db/src/wasm-executor.ts). This
  * script, run before the app loads, holds back the matching messages:
  *  - `fail`: the statement is answered with an error, as the worker would answer a refused write;
- *  - `hang`: the statement is never sent, so the app waits forever, as if it died right there.
+ *  - `hang`: the statement is never sent, so the app waits forever, as if it died right there;
+ *  - `delay`: the statement is sent `delayMs` late, as on a slow PC or a big shelf.
  * Arm it from the test with `armDbFault(page, ...)` once the app is loaded.
  */
 export interface DbFault {
@@ -15,7 +16,9 @@ export interface DbFault {
   sql: string;
   /** Optional regular expression its bound values (as JSON) must match too. */
   params?: string;
-  mode: 'fail' | 'hang';
+  mode: 'fail' | 'hang' | 'delay';
+  /** How late the statement is sent (`delay`). */
+  delayMs?: number;
   /** The error the database answers with (`fail`). */
   message?: string;
   /** How many statements to catch (default: all of them). */
@@ -33,16 +36,18 @@ export async function installDbFaults(target: Page | BrowserContext): Promise<vo
     type Fault = {
       match: RegExp;
       params: RegExp | null;
-      mode: 'fail' | 'hang';
+      mode: 'fail' | 'hang' | 'delay';
+      delayMs: number;
       message: string;
       remaining: number;
     };
     const faults: Fault[] = [];
-    window.__E2E_DB_FAULT__ = ({ sql, params, mode, message, times }) => {
+    window.__E2E_DB_FAULT__ = ({ sql, params, mode, delayMs, message, times }) => {
       faults.push({
         match: new RegExp(sql, 'i'),
         params: params ? new RegExp(params) : null,
         mode,
+        delayMs: delayMs ?? 1_000,
         message: message ?? 'database is locked',
         remaining: times ?? Number.POSITIVE_INFINITY,
       });
@@ -67,6 +72,10 @@ export async function installDbFaults(target: Page | BrowserContext): Promise<vo
         if (fault) {
           fault.remaining -= 1;
           if (fault.mode === 'hang') return;
+          if (fault.mode === 'delay') {
+            setTimeout(() => (post as (...a: unknown[]) => void).apply(this, args), fault.delayMs);
+            return;
+          }
           setTimeout(() => {
             this.dispatchEvent(
               new MessageEvent('message', {

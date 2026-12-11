@@ -36,6 +36,16 @@ export type ReadingMode = z.infer<typeof ReadingModeSchema>;
 /** Q23: `pay_back` (default) returns the excess in cash or the original method; `account_credit` keeps it on the account. */
 export const ReturnExcessSchema = z.enum(['pay_back', 'account_credit']);
 export type ReturnExcess = z.infer<typeof ReturnExcessSchema>;
+/**
+ * Guided sale (experimental, docs/design/guided-sale/PLAN.md). How strongly the counter guide shows
+ * for one person: `always` full, `taper` full for `taperDays` then light (never off by itself),
+ * `light` a one-line strip, `off` nothing.
+ */
+export const GuidedSaleUserModeSchema = z.enum(['always', 'taper', 'light', 'off']);
+export type GuidedSaleUserMode = z.infer<typeof GuidedSaleUserModeSchema>;
+/** JSON text settings are bounded so one setting op stays small. */
+export const GUIDED_SALE_USER_MODES_MAX = 8_000;
+export const GUIDED_SALE_RULE_LIBRARY_MAX = 24_000;
 /** Minutes of inactivity before a till locks (PLAN §13). */
 export const DEFAULT_AUTO_LOCK_MINUTES = 5;
 
@@ -86,6 +96,16 @@ export const SETTING_SCHEMAS = {
     .int()
     .min(1)
     .max(24 * 7),
+  /** Guided sale (experimental). Off by default: nothing shows and nothing is recorded. */
+  'guidedSale.enabled': z.boolean(),
+  /** Mode for a person with no entry of their own. `off`: switching on changes nobody yet. */
+  'guidedSale.defaultMode': GuidedSaleUserModeSchema,
+  /** Days of full guide before `taper` turns light (the conversation's "a hundred days"). */
+  'guidedSale.taperDays': z.number().int().min(7).max(365),
+  /** JSON text `{ [userId]: { mode, since } }`, checked by `parseGuidedSaleUserModes`. */
+  'guidedSale.userModes': z.string().max(GUIDED_SALE_USER_MODES_MAX),
+  /** JSON text of the pharmacy's rule library state, checked by `parseRuleLibrary`. */
+  'guidedSale.ruleLibrary': z.string().max(GUIDED_SALE_RULE_LIBRARY_MAX),
 } as const;
 
 export type SettingKey = keyof typeof SETTING_SCHEMAS;
@@ -150,6 +170,16 @@ export interface AppSettings {
       snapshotHours: number;
     };
   };
+  /** Guided sale (experimental). JSON settings are kept as text; the guided-sale module parses them. */
+  guidedSale: GuidedSaleSettings;
+}
+
+export interface GuidedSaleSettings {
+  enabled: boolean;
+  defaultMode: GuidedSaleUserMode;
+  taperDays: number;
+  userModesJson: string;
+  ruleLibraryJson: string;
 }
 
 /** Defaults: every compliance check is off (REVIEW_GUIDE §2); Q07 for the business guards. */
@@ -176,6 +206,13 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     overdueAfterHours: 48,
     drive: { enabled: false, clientId: '', segmentMinutes: 15, snapshotHours: 24 },
   },
+  guidedSale: {
+    enabled: false,
+    defaultMode: 'off',
+    taperDays: 100,
+    userModesJson: '',
+    ruleLibraryJson: '',
+  },
 };
 
 export function cloneDefaultSettings(): AppSettings {
@@ -193,6 +230,7 @@ export function cloneDefaultSettings(): AppSettings {
       ...DEFAULT_APP_SETTINGS.backup,
       drive: { ...DEFAULT_APP_SETTINGS.backup.drive },
     },
+    guidedSale: { ...DEFAULT_APP_SETTINGS.guidedSale },
   };
 }
 
@@ -279,6 +317,21 @@ export function applySettingValue(
       return;
     case 'backup.drive.snapshotHours':
       settings.backup.drive.snapshotHours = value as number;
+      return;
+    case 'guidedSale.enabled':
+      settings.guidedSale.enabled = value as boolean;
+      return;
+    case 'guidedSale.defaultMode':
+      settings.guidedSale.defaultMode = value as GuidedSaleUserMode;
+      return;
+    case 'guidedSale.taperDays':
+      settings.guidedSale.taperDays = value as number;
+      return;
+    case 'guidedSale.userModes':
+      settings.guidedSale.userModesJson = value as string;
+      return;
+    case 'guidedSale.ruleLibrary':
+      settings.guidedSale.ruleLibraryJson = value as string;
       return;
     default:
       return;

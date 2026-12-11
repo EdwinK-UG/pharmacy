@@ -12,7 +12,14 @@ import type {
 import { sha256BytesHex } from './bundle.js';
 import { cleanDisplayText, cleanGenericName, normalizeNameKey } from './clean.js';
 import { normalizeLegacyExpiry, parseStockDate } from './expiry.js';
-import { parseCostUgx, parseQuantity, parseSellPriceUgx, parseWholesalePriceUgx } from './money.js';
+import {
+  parseCostUgx,
+  parseQuantity,
+  parseSellPriceUgx,
+  parseWholesalePriceUgx,
+  quantityNote,
+  unreadableQuantityWarning,
+} from './money.js';
 
 /**
  * Spreadsheet & Layout A Excel inventory export adapters + template generator (section 4).
@@ -468,6 +475,7 @@ function buildLayoutAExcelBundle(
   const negativeStock: LegacyNegativeStockRecord[] = [];
   const warnings: ParseWarning[] = [];
   let zeroStockRowCount = 0;
+  let blankStockRowCount = 0;
 
   for (let r = headerRowIndex + 1; r < rows.length; r++) {
     const row = rows[r] ?? [];
@@ -539,16 +547,22 @@ function buildLayoutAExcelBundle(
       }
     }
 
-    // Stock quantity (fractional-aware)
-    const parsedQty = parseQuantity(idxQtyAvail >= 0 ? row[idxQtyAvail] : null);
-    if (parsedQty.exact === null || parsedQty.exact === 0) {
+    // Stock quantity (fractional-aware). Blank, zero and unreadable are told apart (review R5-M1).
+    const qtyCell = idxQtyAvail >= 0 ? row[idxQtyAvail] : null;
+    const parsedQty = parseQuantity(qtyCell);
+    if (parsedQty.blank) {
+      blankStockRowCount += 1;
+      continue;
+    }
+    if (parsedQty.exact === 0) {
       zeroStockRowCount += 1;
       continue;
     }
 
     const batchNo = idxBatch >= 0 ? cleanDisplayText(cellToString(row[idxBatch])) || null : null;
+    const qtyRaw = cellToString(qtyCell);
 
-    if (parsedQty.exact < 0) {
+    if (parsedQty.exact !== null && parsedQty.exact < 0) {
       negativeStock.push({
         legacyProductKey,
         productName: brandName || `(Unlinked sno ${sno || '0'})`,
@@ -558,8 +572,13 @@ function buildLayoutAExcelBundle(
       continue;
     }
 
-    // exact > 0 -> active lot
-    const qtyWhole = Math.floor(parsedQty.exact);
+    // exact > 0 -> active lot; a cell that is not a quantity keeps its row, at 0 until the owner
+    // types the quantity in the review (never dropped, never a "zero stock" row).
+    if (parsedQty.unreadable) {
+      warnings.push(unreadableQuantityWarning(r + 1, 'Quantity Available', qtyRaw));
+    }
+    const exactQty = parsedQty.exact ?? 0;
+    const qtyWhole = Math.floor(exactQty);
     const cost = parseCostUgx(idxCost >= 0 ? row[idxCost] : null);
     const expiryRawCell = idxExpiry >= 0 ? row[idxExpiry] : null;
     const expiryFmt = idxExpiry >= 0 ? fmtRow?.[idxExpiry] : null;
@@ -567,6 +586,7 @@ function buildLayoutAExcelBundle(
       monthOnly: isMonthOnlyExcelFormat(expiryFmt),
     });
     const flags: LegacyLotFlag[] = [];
+    if (parsedQty.unitWord) flags.push('quantity_had_unit');
 
     if (expiry.repaired) flags.push('expiry_repaired');
     if (expiry.isoDate === null) {
@@ -587,7 +607,11 @@ function buildLayoutAExcelBundle(
     }
 
     const parsedStocked = parseQuantity(idxQtyStocked >= 0 ? row[idxQtyStocked] : null);
-    if (parsedStocked.exact !== null && parsedStocked.exact < parsedQty.exact) {
+    if (
+      parsedStocked.exact !== null &&
+      parsedQty.exact !== null &&
+      parsedStocked.exact < parsedQty.exact
+    ) {
       flags.push('qty_stocked_less_than_available');
     }
 
@@ -601,10 +625,11 @@ function buildLayoutAExcelBundle(
       expiryRepaired: expiry.repaired,
       expiryRepairNote: expiry.note,
       quantity: qtyWhole,
-      exactQuantity: parsedQty.fractional ? parsedQty.exact : null,
+      exactQuantity: parsedQty.fractional ? exactQty : null,
       fractionalQuantity: parsedQty.fractional,
+      ...quantityNote(parsedQty, qtyRaw),
       costPerBaseUnitUgx: cost.costUgx,
-      costRawTotalExact: parsedQty.exact * cost.exactCost,
+      costRawTotalExact: exactQty * cost.exactCost,
       shelf: null,
       supplierName: null,
       flags,
@@ -634,6 +659,7 @@ function buildLayoutAExcelBundle(
     warnings,
     negativeStock,
     zeroStockRowCount,
+    blankStockRowCount,
     wholesaleCredit12m: [],
   };
 }
@@ -662,6 +688,7 @@ function buildGenericSpreadsheetBundle(
     suppliersByKey.set(normalizeNameKey(s.name), s);
   }
   let zeroStockRowCount = 0;
+  let blankStockRowCount = 0;
 
   const getCell = (row: readonly RawCell[], idx: number | null): RawCell =>
     idx !== null && idx >= 0 && idx < row.length ? (row[idx] ?? null) : null;
@@ -801,15 +828,21 @@ function buildGenericSpreadsheetBundle(
 
     const qtyCell = getCell(row, map.quantity);
     const parsedQty = parseQuantity(qtyCell);
-    if (parsedQty.exact === null) continue; // Product row with no stock
+    if (parsedQty.blank) {
+      // A product row with no stock. Counted (when the file has a quantity column), never mixed
+      // with real zeros or with cells that could not be read.
+      if (map.quantity !== null) blankStockRowCount += 1;
+      continue;
+    }
     if (parsedQty.exact === 0) {
       zeroStockRowCount += 1;
       continue;
     }
 
     const batchNo = cleanDisplayText(cellToString(getCell(row, map.batchNo))) || null;
+    const qtyRaw = cellToString(qtyCell);
 
-    if (parsedQty.exact < 0) {
+    if (parsedQty.exact !== null && parsedQty.exact < 0) {
       negativeStock.push({
         legacyProductKey: legacyKey,
         productName: brandName,
@@ -819,7 +852,11 @@ function buildGenericSpreadsheetBundle(
       continue;
     }
 
-    const qtyWhole = Math.floor(parsedQty.exact);
+    // A cell that is not a quantity ("1O", "#VALUE!") keeps its row, at 0 until the owner types
+    // the quantity in the review (review R5-M1): stock is never lost without a word.
+    if (parsedQty.unreadable) warnings.push(unreadableQuantityWarning(r + 1, 'Quantity', qtyRaw));
+    const exactQty = parsedQty.exact ?? 0;
+    const qtyWhole = Math.floor(exactQty);
     const cost = parseCostUgx(getCell(row, map.costPrice));
     const expiryCell = getCell(row, map.expiryDate);
     const expiryFmt = map.expiryDate !== null ? fmtRow?.[map.expiryDate] : null;
@@ -827,6 +864,7 @@ function buildGenericSpreadsheetBundle(
       monthOnly: isMonthOnlyExcelFormat(expiryFmt),
     });
     const flags: LegacyLotFlag[] = [];
+    if (parsedQty.unitWord) flags.push('quantity_had_unit');
     if (expiry.repaired) flags.push('expiry_repaired');
     if (expiry.isoDate === null) {
       flags.push('expiry_invalid');
@@ -854,10 +892,11 @@ function buildGenericSpreadsheetBundle(
       expiryRepaired: expiry.repaired,
       expiryRepairNote: expiry.note,
       quantity: qtyWhole,
-      exactQuantity: parsedQty.fractional ? parsedQty.exact : null,
+      exactQuantity: parsedQty.fractional ? exactQty : null,
       fractionalQuantity: parsedQty.fractional,
+      ...quantityNote(parsedQty, qtyRaw),
       costPerBaseUnitUgx: cost.costUgx,
-      costRawTotalExact: parsedQty.exact * cost.exactCost,
+      costRawTotalExact: exactQty * cost.exactCost,
       shelf,
       supplierName,
       flags,
@@ -877,6 +916,7 @@ function buildGenericSpreadsheetBundle(
     warnings,
     negativeStock,
     zeroStockRowCount,
+    blankStockRowCount,
     wholesaleCredit12m: [],
   };
 }

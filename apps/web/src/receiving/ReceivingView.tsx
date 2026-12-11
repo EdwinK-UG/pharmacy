@@ -70,6 +70,7 @@ import {
   choiceKey,
   type StaffChoice,
 } from './batch-merge-plan.js';
+import { applyLineEdit } from './line-edit.js';
 import { appendPhotoPageLines, dropLineConfidences, newPageConfidences } from './photo-append.js';
 import { resolveReaderFlags } from './reader-flags.js';
 import {
@@ -580,6 +581,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
 
   const isLowConf = (lineIndex: number, field: CellFieldName): boolean =>
     lowConfKeySet.has(`${String(lineIndex)}:${field}`);
+  /** Border for a number cell: amber when the reader was unsure of it (PR #170 review). */
+  const numBorder = (lineIndex: number, field: CellFieldName): string =>
+    isLowConf(lineIndex, field) ? 'border-amber-400 bg-amber-50' : 'border-slate-300';
 
   /** What each description was read as, by line (for the "was: ..." hint). */
   const readDescriptions = useMemo(() => {
@@ -1030,14 +1034,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
 
   function updateLine(index: number, patch: Partial<DraftInvoiceLine>) {
     setDraft((prev) => {
-      const lines = prev.lines.map((l, idx) => {
-        if (idx !== index) return l;
-        const updated = { ...l, ...patch };
-        if (patch.invoicedQty !== undefined || patch.unitCostUgx !== undefined) {
-          updated.lineTotalUgx = updated.invoicedQty * updated.unitCostUgx;
-        }
-        return updated;
-      });
+      const lines = prev.lines.map((l, idx) => (idx === index ? applyLineEdit(l, patch) : l));
       const subtotalUgx = lines.reduce((s, l) => s + l.lineTotalUgx, 0);
       return {
         ...prev,
@@ -2314,7 +2311,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                                 const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
                                 updateLine(idx, { invoicedQty: n, receivedQty: n });
                               }}
-                              className="rcv-fit rcv-num rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                              data-testid={`grn-line-qty-${String(idx)}`}
+                              className={`rcv-fit rcv-num rounded border px-1 py-1 text-xs font-mono ${numBorder(idx, 'invoicedQty')}`}
                             />
                             <input
                               type="number"
@@ -2338,7 +2336,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                                 const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
                                 updateLine(idx, { freeQty: n });
                               }}
-                              className="rcv-fit rcv-num rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                              data-testid={`grn-line-free-${String(idx)}`}
+                              className={`rcv-fit rcv-num rounded border px-1 py-1 text-xs font-mono ${numBorder(idx, 'freeQty')}`}
                             />
                           </div>
                           {line.receivedQty !== line.invoicedQty && (
@@ -2372,9 +2371,17 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               })
                             }
                             style={fit(line.unitCostUgx, 7, 14)}
-                            className="rcv-fit rcv-num rounded border border-slate-300 px-1.5 py-1 text-xs font-mono"
+                            data-testid={`grn-line-cost-${String(idx)}`}
+                            className={`rcv-fit rcv-num rounded border px-1.5 py-1 text-xs font-mono ${numBorder(idx, 'unitCostUgx')}`}
                           />
-                          <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                          <div
+                            data-testid={`grn-line-amount-${String(idx)}`}
+                            className={`text-[10px] font-mono mt-0.5 ${
+                              isLowConf(idx, 'lineTotalUgx')
+                                ? 'rounded bg-amber-50 px-0.5 text-amber-800'
+                                : 'text-slate-400'
+                            }`}
+                          >
                             = {formatUgx(ugx(line.lineTotalUgx))}
                           </div>
                         </td>

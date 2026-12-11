@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  GuidedSaleSettings,
   AuthService,
   CommandContext,
   Permission,
@@ -34,6 +35,11 @@ export interface AuthContextValue {
   dutyMode: AppSettings['compliance']['pharmacistOnDuty'];
   /** Owner setting (Q41): which classes need a pharmacist on duty. */
   dutyScope: AppSettings['compliance']['pharmacistOnDutyScope'];
+  /**
+   * Experimental guided sale (docs/design/guided-sale/PLAN.md). Read with the other settings, so
+   * the till pays nothing extra while it is off. Optional so test doubles need not set it.
+   */
+  guidedSale?: GuidedSaleSettings;
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null);

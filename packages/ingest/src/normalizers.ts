@@ -400,8 +400,8 @@ export function normalizeUgx(raw: string | number): number | null {
     .trim()
     .toUpperCase()
     .replace(/^(?:UGX|USH|SHS?\.?)\s*/g, '')
-    .replace(/\/=-?$/g, '')
-    .replace(/\/=$/g, '')
+    // "/=", "/-" and "/=-" after a price all mean "shillings, no cents" (review R5-S2).
+    .replace(/\/[=-]+$/, '')
     .replace(/,/g, '')
     .replace(/\s+/g, '');
   if (!cleaned) return null;
@@ -545,7 +545,8 @@ export function normalizeUgxCell(raw: string): number | null {
     .trim()
     .toUpperCase()
     .replace(/^(?:UGX|USH|SHS?\.?)\s*/, '')
-    .replace(/\/=-?$/, '')
+    // "/=", "/-" and "/=-" after a price all mean "shillings, no cents" (review R5-S2).
+    .replace(/\/[=-]+$/, '')
     .replace(/\s+/g, '');
   if (!t) return null;
   // Table borders and tick marks at the ends of the cell are not digits.

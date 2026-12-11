@@ -46,6 +46,7 @@ import {
 import { getAppLedger } from '../db/client.js';
 import { getDeviceKeys } from '../licence/device.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
+import { quietForMs } from './activity.js';
 import { setRelayFactory, type RelayContext } from './relay.js';
 import { fromB64url } from './sync-key.js';
 import type { LiveRelay } from './service.js';
@@ -153,6 +154,8 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // Bound: a browser refuses `fetch` called on another object ("Illegal invocation").
     fetch: (request) => fetch(request),
     webSocket: (url) => new WebSocket(url) as never,
+    // Polling slows down on a device nobody is using (R2-P7).
+    quietMs: () => quietForMs(),
     // A compaction or rekey buffers its parts on disk (OPFS), not in memory: the sealed history
     // can reach 256 MB (#98).
     spool: opfsOrMemorySpool,

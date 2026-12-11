@@ -1,5 +1,6 @@
 import type { LedgerDatabase } from '@dawa/db';
-import type { Transaction } from 'kysely';
+import { sql, type Transaction } from 'kysely';
+import { formatUgx, ugx } from './money.js';
 import type { LedgerOpPayloadMap } from './ops.js';
 
 type Trx = Transaction<LedgerDatabase>;
@@ -83,29 +84,122 @@ export async function guardShiftOpened(
   }
 }
 
+/** What the database says about one line of a sale (one read for all lines, `loadSaleLineFacts`). */
+export interface SaleLineFact {
+  /** The batch named by the line, or null (a no-stock line, or a batch that does not exist). */
+  batch: {
+    productId: string;
+    batchNo: string;
+    expiryDate: string;
+    status: string;
+    /** On hand now (0 when the batch has no stock row yet). */
+    qtyBase: number;
+  } | null;
+  /** Base units in one of the line's unit, or null when the product has no such unit. */
+  unitBaseQty: number | null;
+  /** The product's name, for messages (its id when the product is unknown). */
+  productName: string;
+}
+
+/**
+ * Every line's batch (with its stock level), unit and product name in ONE statement (R1-P5: the
+ * per-line reads were 3 round trips a line, and the stock check and the expiry check read the same
+ * stock row twice). Indexed like `payload.lines`.
+ */
+export async function loadSaleLineFacts(
+  trx: Trx,
+  lines: LedgerOpPayloadMap['sale.completed']['lines'],
+): Promise<SaleLineFact[]> {
+  if (lines.length === 0) return [];
+  const { rows } = await sql<{
+    i: number;
+    batch_product_id: string | null;
+    batch_no: string | null;
+    expiry_date: string | null;
+    status: string | null;
+    qty_base: number | null;
+    base_qty: number | null;
+    brand_name: string | null;
+  }>`
+    WITH l(i, product_id, batch_id, unit_level) AS (
+      VALUES ${sql.join(lines.map((l, i) => sql`(${i}, ${l.productId}, ${l.batchId}, ${l.unitLevel})`))}
+    )
+    SELECT l.i AS i, b.product_id AS batch_product_id, b.batch_no AS batch_no,
+           b.expiry_date AS expiry_date, b.status AS status, s.qty_base AS qty_base,
+           u.base_qty AS base_qty, p.brand_name AS brand_name
+    FROM l
+    LEFT JOIN batches b ON b.id = l.batch_id
+    LEFT JOIN stock_levels s ON s.batch_id = l.batch_id
+    LEFT JOIN product_units u ON u.product_id = l.product_id AND u.level = l.unit_level
+    LEFT JOIN products p ON p.id = l.product_id
+  `.execute(trx);
+  const facts: SaleLineFact[] = lines.map((l) => ({
+    batch: null,
+    unitBaseQty: null,
+    productName: l.productId,
+  }));
+  for (const r of rows) {
+    const fact = facts[Number(r.i)];
+    if (!fact) continue;
+    fact.unitBaseQty = r.base_qty === null ? null : Number(r.base_qty);
+    fact.productName = r.brand_name ?? fact.productName;
+    if (r.batch_product_id !== null) {
+      fact.batch = {
+        productId: r.batch_product_id,
+        batchNo: r.batch_no ?? '',
+        expiryDate: r.expiry_date ?? '',
+        status: r.status ?? '',
+        qtyBase: Number(r.qty_base ?? 0),
+      };
+    }
+  }
+  return facts;
+}
+
 /**
  * Money and stock invariants of a retail sale that the UI is not trusted to keep (Final review A):
  *  - an open shift on this device (item 6), so every sale lands in a Z-report;
  *  - a line discount never exceeds the line's gross (item 12);
+ *  - the sale's subtotal is the sum of qty x unit price and its discount the sum of the line
+ *    discounts, as the till computes them (R1-S1; the wholesale guard already checks this);
+ *  - each line's quantity in base units is its quantity in its unit times that unit's size, and a
+ *    line's batch is a batch of the line's product (R1-S1: else stock is taken from the wrong
+ *    product, or 1 box is charged but 1 tablet leaves stock);
  *  - non-cash payments never exceed the total, so change comes only out of cash (item 13);
  *  - a batched line may not take more than the batch holds unless the actor or the approver holds
  *    `stock.negative_override` (item 5): a parked or restored cart must not skip that approval.
+ * Dispatch only: a sale op already in a ledger replays, and a synced one applies, as before.
+ * Returns the line facts it read, so the caller's expiry check does not read them again.
  */
 export async function guardRetailSale(
   trx: Trx,
   payload: LedgerOpPayloadMap['sale.completed'],
   deviceId: string,
   negativeStockApproved: boolean,
-): Promise<void> {
+): Promise<SaleLineFact[]> {
   await requireOpenShift(trx, payload.shiftId, deviceId, 'A sale');
 
+  let gross = 0;
+  let lineDiscounts = 0;
   for (const line of payload.lines) {
-    const gross = line.qty * line.unitPriceUgx;
-    if (line.discountUgx > gross) {
+    const lineGross = line.qty * line.unitPriceUgx;
+    if (line.discountUgx > lineGross) {
       throw new SaleValidationError(
-        `Line discount ${String(line.discountUgx)} is more than the line total ${String(gross)}`,
+        `Line discount ${String(line.discountUgx)} is more than the line total ${String(lineGross)}`,
       );
     }
+    gross += lineGross;
+    lineDiscounts += line.discountUgx;
+  }
+  if (payload.subtotalUgx !== gross) {
+    throw new SaleValidationError(
+      `The lines add up to ${formatUgx(ugx(gross))}, but the sale's subtotal is ${formatUgx(ugx(payload.subtotalUgx))}`,
+    );
+  }
+  if (payload.discountUgx !== lineDiscounts) {
+    throw new SaleValidationError(
+      `The line discounts add up to ${formatUgx(ugx(lineDiscounts))}, but the sale's discount is ${formatUgx(ugx(payload.discountUgx))}`,
+    );
   }
 
   const nonCash = payload.payments
@@ -117,25 +211,45 @@ export async function guardRetailSale(
     );
   }
 
-  if (negativeStockApproved) return;
-  const wanted = new Map<string, number>();
-  for (const line of payload.lines) {
-    if (!line.batchId) continue;
-    wanted.set(line.batchId, (wanted.get(line.batchId) ?? 0) + line.qtyBase);
-  }
-  for (const [batchId, qty] of wanted) {
-    const level = await trx
-      .selectFrom('stock_levels')
-      .select('qty_base')
-      .where('batch_id', '=', batchId)
-      .executeTakeFirst();
-    const onHand = level?.qty_base ?? 0;
-    if (qty > onHand) {
+  const facts = await loadSaleLineFacts(trx, payload.lines);
+  const wanted = new Map<string, { qty: number; onHand: number; label: string }>();
+  for (const [i, line] of payload.lines.entries()) {
+    const fact = facts[i] as SaleLineFact;
+    if (fact.unitBaseQty === null) {
       throw new SaleValidationError(
-        `Batch ${batchId} has ${String(onHand)} in stock but the sale takes ${String(qty)}: selling more than the batch holds needs a manager's negative-stock approval`,
+        `${fact.productName} has no "${line.unitLevel}" selling unit: set up its selling units in Products first`,
       );
     }
+    if (line.qty * fact.unitBaseQty !== line.qtyBase) {
+      throw new SaleValidationError(
+        `${String(line.qty)} ${line.unitLevel} is ${String(line.qty * fact.unitBaseQty)} base units, not ${String(line.qtyBase)}: add the item to the sale again`,
+      );
+    }
+    if (!line.batchId) continue;
+    if (fact.batch && fact.batch.productId !== line.productId) {
+      throw new SaleValidationError(
+        `Line ${String(i + 1)}: batch ${fact.batch.batchNo} is not a batch of ${fact.productName}`,
+      );
+    }
+    const w = wanted.get(line.batchId) ?? {
+      qty: 0,
+      onHand: fact.batch?.qtyBase ?? 0,
+      label: `${fact.batch?.batchNo || line.batchId} of ${fact.productName}`,
+    };
+    w.qty += line.qtyBase;
+    wanted.set(line.batchId, w);
   }
+
+  if (!negativeStockApproved) {
+    for (const { qty, onHand, label } of wanted.values()) {
+      if (qty > onHand) {
+        throw new SaleValidationError(
+          `Batch ${label} has ${String(onHand)} in stock but the sale takes ${String(qty)}: selling more than the batch holds needs a manager's negative-stock approval`,
+        );
+      }
+    }
+  }
+  return facts;
 }
 
 /**
@@ -173,27 +287,108 @@ export async function guardSaleReversal(
   }
 }
 
-/**
- * A refund puts back only the lines that name a batch (a refund line must name one), and pays out
- * the whole sale's cash. A line sold with no stock on the system (Q06) would stay owed, so the next
- * delivery of that product would be charged for goods that came back (R1-M2). Such a sale is
- * reversed with Void, which also cancels its no-stock lines. Dispatch only: refund ops already in
- * a ledger replay and sync exactly as before.
- */
-export async function guardRefundHasNoStockLines(
-  trx: Trx,
-  payload: LedgerOpPayloadMap['sale.refunded'],
-): Promise<void> {
-  const noStock = await trx
-    .selectFrom('sale_lines')
-    .select('id')
-    .where('sale_id', '=', payload.originalSaleId)
-    .where('batch_id', 'is', null)
+/** A batch's number for messages (its id when the batch is unknown). Read on the refusal path only. */
+async function batchNumber(trx: Trx, batchId: string): Promise<string> {
+  const row = await trx
+    .selectFrom('batches')
+    .select('batch_no')
+    .where('id', '=', batchId)
     .executeTakeFirst();
-  if (noStock) {
+  return row?.batch_no || batchId;
+}
+
+/** A product's name for messages (its id when the product is unknown). Refusal path only. */
+async function productNameOf(trx: Trx, productId: string): Promise<string> {
+  const row = await trx
+    .selectFrom('products')
+    .select('brand_name')
+    .where('id', '=', productId)
+    .executeTakeFirst();
+  return row?.brand_name || productId;
+}
+
+/**
+ * A void or refund puts back only what the sale took (R1-S1). Each line maps to the sale's lines:
+ *  - a batched line to the sale lines of the same batch AND product: together the reversal puts
+ *    back no more than they sold (a void restoring 90 of a line that sold 1, or a refund into a
+ *    batch the sale never touched, would create stock);
+ *  - a no-stock void line (Q06) must name its sale line (`originalMovementId`), of the same product,
+ *    and put back no more than that line sold.
+ * "Already reversed" is always nothing: a sale is reversed once (its status must be `completed`).
+ *
+ * A refund also may not reverse a sale with a no-stock line (R1-M2): a refund line must name a
+ * batch, so that line would stay owed and the next delivery would be charged for goods that came
+ * back. Such a sale is reversed with Void, which also cancels its no-stock lines.
+ * Dispatch only: reversal ops already in a ledger replay, and synced ones apply, as before.
+ */
+export async function guardReversalLines(
+  trx: Trx,
+  kind: 'void' | 'refund',
+  payload: LedgerOpPayloadMap['sale.voided'] | LedgerOpPayloadMap['sale.refunded'],
+): Promise<void> {
+  const saleLines = await trx
+    .selectFrom('sale_lines')
+    .select(['product_id', 'batch_id', 'qty_base', 'movement_id'])
+    .where('sale_id', '=', payload.originalSaleId)
+    .execute();
+  if (kind === 'refund' && saleLines.some((l) => l.batch_id === null)) {
     throw new SaleValidationError(
       'This sale has an item that was sold with no stock on the system, so it cannot be refunded. Use Void to cancel the whole sale.',
     );
+  }
+  const sold = new Map<string, number>();
+  for (const l of saleLines) {
+    if (l.batch_id === null) continue;
+    const key = `${l.batch_id}\u0000${l.product_id}`;
+    sold.set(key, (sold.get(key) ?? 0) + l.qty_base);
+  }
+  const back = new Map<string, number>();
+  const backByMovement = new Map<string, number>();
+  for (const line of payload.lines) {
+    if (line.batchId) {
+      const key = `${line.batchId}\u0000${line.productId}`;
+      const total = (back.get(key) ?? 0) + line.qtyBase;
+      back.set(key, total);
+      const took = sold.get(key) ?? 0;
+      if (total > took) {
+        const [batchNo, productName] = await Promise.all([
+          batchNumber(trx, line.batchId),
+          productNameOf(trx, line.productId),
+        ]);
+        throw new SaleValidationError(
+          `This ${kind} puts back ${String(total)} of ${productName} from batch ${batchNo}, but the sale took ${String(took)} of it from that batch`,
+        );
+      }
+      continue;
+    }
+    const movementId = 'originalMovementId' in line ? line.originalMovementId : undefined;
+    if (!movementId) {
+      throw new SaleValidationError(
+        'A void line with no batch must name the sale line it reverses (sold with no stock)',
+      );
+    }
+    const saleLine = saleLines.find((l) => l.movement_id === movementId && l.batch_id === null);
+    if (!saleLine) {
+      throw new SaleValidationError(
+        `A void line of ${await productNameOf(trx, line.productId)} does not match any item of this sale that was sold with no stock`,
+      );
+    }
+    if (saleLine.product_id !== line.productId) {
+      const [voided, sold] = await Promise.all([
+        productNameOf(trx, line.productId),
+        productNameOf(trx, saleLine.product_id),
+      ]);
+      throw new SaleValidationError(
+        `A void line of ${voided} points at the sale's ${sold} line: it must be the same product`,
+      );
+    }
+    const total = (backByMovement.get(movementId) ?? 0) + line.qtyBase;
+    backByMovement.set(movementId, total);
+    if (total > saleLine.qty_base) {
+      throw new SaleValidationError(
+        `This void puts back ${String(total)}, but that line sold ${String(saleLine.qty_base)}`,
+      );
+    }
   }
 }
 
@@ -212,7 +407,7 @@ export async function guardVoidLinks(
       .executeTakeFirst();
     if (!found) {
       throw new SaleValidationError(
-        `Void line points at ${line.originalMovementId}, which is not a line of sale ${payload.originalSaleId}`,
+        `A void line of ${await productNameOf(trx, line.productId)} does not match any item of this sale`,
       );
     }
   }
