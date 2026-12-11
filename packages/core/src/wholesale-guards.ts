@@ -73,6 +73,38 @@ function lowestBreakPrice(
   );
 }
 
+const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+
+/**
+ * Whether `total` base units are a sum of whole packs of the given sizes, any number of each
+ * (PR #166 review 3: 130 tablets are a pack of 30 and a box of 100). The work is bounded by the
+ * pack sizes, never by the quantity: with the sizes divided by their common factor, every count
+ * from (smallest − 1) × (largest − 1) up can be made (Schur's bound), so only counts below that
+ * are worked out, one step per count and size.
+ */
+export function isWholePacks(total: number, sizes: readonly number[]): boolean {
+  if (total === 0) return true;
+  const common = sizes.reduce(gcd, 0);
+  if (common === 0 || total % common !== 0) return false;
+  const steps = [...new Set(sizes.map((s) => s / common))].sort((a, b) => a - b);
+  const count = total / common;
+  const smallest = steps[0] ?? 1;
+  const largest = steps[steps.length - 1] ?? 1;
+  if (count >= (smallest - 1) * (largest - 1)) return true;
+  const made = new Uint8Array(count + 1);
+  made[0] = 1;
+  for (let q = smallest; q <= count; q++) {
+    for (const step of steps) {
+      if (step > q) break;
+      if (made[q - step] === 1) {
+        made[q] = 1;
+        break;
+      }
+    }
+  }
+  return made[count] === 1;
+}
+
 /**
  * A unit price typed below what the desk would charge is a discount by another name, and so is a
  * price below the owner's minimum margin (review R4-M1). This finds the lines that are, from the
@@ -87,8 +119,11 @@ function lowestBreakPrice(
  *    loose remainders of a pack row split at a batch boundary are sold at that price, and they
  *    always add up to whole packs. Loose lines priced below the loose unit's own price are put with
  *    the pack price they rely on (the dearest pack price per unit at or under theirs); per price
- *    they must add up to whole packs of a size that gives that price, or they are a cut (PR #166
- *    review: 1 box plus 99 loose tablets, or 150 loose tablets, at the box price per tablet).
+ *    they must add up to whole packs, of any sizes whose price per unit is at or under that price,
+ *    or they are a cut (PR #166 review: 1 box plus 99 loose tablets, or 150 loose tablets, at the
+ *    box price per tablet). Whole packs at or under the price cost the customer no more at the
+ *    desk, so this opens no gap; and a split pack row always leaves whole packs of its own size
+ *    (review 3: a pack of 30 and a box of 100 split at 400 a tablet leave 130 tablets).
  * A price above the list is the seller's call and is never flagged.
  */
 export async function findWholesalePriceCuts(
@@ -135,7 +170,7 @@ export async function findWholesalePriceCuts(
   /** Loose lines that rely on a pack's price, by product and price: their sum must be whole packs. */
   const onPackPrice = new Map<
     string,
-    { packSizes: Set<number>; qtyBase: number; lineIds: string[] }
+    { packSizes: number[]; qtyBase: number; lineIds: string[] }
   >();
   for (const line of payload.lines) {
     const units = unitRows.filter((u) => u.product_id === line.productId);
@@ -157,9 +192,9 @@ export async function findWholesalePriceCuts(
     if (line.unitPriceUgx < own) {
       // Below the unit's own price: only a loose line at a pack's price per unit can be the
       // desk's own price (the remainder of a split pack row).
-      // The dearest pack price per unit at or under this line's price, and every pack that
-      // gives exactly that price (packs can tie: a strip and a box at the same price a tablet).
-      let relied: { perUnit: number; packSizes: number[] } | null = null;
+      // Every pack's lowest price per unit on this invoice; the line relies on the dearest one at
+      // or under its own price, and may be made of any pack at or under that.
+      const packs: { size: number; perUnit: number }[] = [];
       if (unit.base_qty === 1) {
         for (const pack of units) {
           if (pack.base_qty <= 1 || totalBase < pack.base_qty) continue;
@@ -170,24 +205,19 @@ export async function findWholesalePriceCuts(
             Math.floor(totalBase / pack.base_qty),
           );
           const perUnit = divRoundHalfUpUgx(ugx(packPrice), pack.base_qty) as number;
-          if (perUnit > line.unitPriceUgx) continue;
-          if (!relied || perUnit > relied.perUnit) {
-            relied = { perUnit, packSizes: [pack.base_qty] };
-          } else if (perUnit === relied.perUnit) {
-            relied.packSizes.push(pack.base_qty);
-          }
+          if (perUnit <= line.unitPriceUgx) packs.push({ size: pack.base_qty, perUnit });
         }
       }
-      if (!relied) {
+      if (packs.length === 0) {
         belowList.add(line.lineId);
       } else {
-        const key = `${line.productId}|${String(relied.perUnit)}`;
+        const relied = Math.max(...packs.map((p) => p.perUnit));
+        const key = `${line.productId}|${String(relied)}`;
         const group = onPackPrice.get(key) ?? {
-          packSizes: new Set<number>(),
+          packSizes: packs.map((p) => p.size),
           qtyBase: 0,
           lineIds: [],
         };
-        for (const size of relied.packSizes) group.packSizes.add(size);
         group.qtyBase += line.qtyBase;
         group.lineIds.push(line.lineId);
         onPackPrice.set(key, group);
@@ -208,11 +238,12 @@ export async function findWholesalePriceCuts(
       belowMargin.add(line.lineId);
     }
   }
-  // Loose lines at a pack's price must make whole packs of a size that gives that price: whole
-  // strips at the strip price cost what the strips would (PR #166 review 2: with a strip and a box
-  // at the same price a tablet, a split strip row's tablets make whole strips, not boxes).
+  // Loose lines at a pack's price must make whole packs at or under that price: whole strips at
+  // the strip price cost what the strips would (PR #166 review 2: with a strip and a box at the
+  // same price a tablet, a split strip row's tablets make whole strips, not boxes), and a pack of
+  // 30 and a box of 100 make 130 (review 3).
   for (const group of onPackPrice.values()) {
-    if (![...group.packSizes].some((size) => group.qtyBase % size === 0)) {
+    if (!isWholePacks(group.qtyBase, group.packSizes)) {
       for (const id of group.lineIds) belowList.add(id);
     }
   }

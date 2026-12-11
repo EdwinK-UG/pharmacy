@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildUserCreatedPayload } from './auth.js';
 import { PermissionDeniedError } from './authorization.js';
+import { quickAddProduct } from './catalogue-seeds.js';
 import type { CommandContext } from './command-bus.js';
 import { ugx } from './money.js';
 import type { Role } from './permissions.js';
@@ -120,11 +121,59 @@ async function staffed(): Promise<TestHarness> {
 }
 
 /** Extra batches and price breaks a test adds (also dispatched to the ledger by the test). */
-const extra: { batches: typeof BATCHES; breaks: typeof BREAKS } = { batches: [], breaks: [] };
+const extra: {
+  batches: typeof BATCHES;
+  breaks: typeof BREAKS;
+  products: { id: string; units: typeof UNITS; batches: typeof BATCHES; breaks: typeof BREAKS }[];
+} = { batches: [], breaks: [], products: [] };
 afterEach(() => {
   extra.batches = [];
   extra.breaks = [];
+  extra.products = [];
 });
+
+/**
+ * A second product, `p-para`, sold by the tablet, a pack of 30 and a box of 100: sizes that do not
+ * divide each other (PR #166 review 3). Added to the ledger and to the order screen's products.
+ */
+async function addPackOf30(
+  h: TestHarness,
+  units: typeof UNITS,
+  breaks: typeof BREAKS,
+  batches: typeof BATCHES,
+): Promise<void> {
+  const owner = h.ctx({ actorUserId: OWNER });
+  await quickAddProduct(
+    h.bus,
+    { productId: 'p-para', brandName: 'Paracetamol 500', regClass: 'OTC', units },
+    owner,
+  );
+  for (const b of batches) {
+    await h.bus.dispatch(
+      {
+        type: 'batch.received',
+        payload: {
+          batchId: b.id,
+          productId: 'p-para',
+          batchNo: b.no,
+          expiryDate: b.expiry,
+          costPerBaseUnit: 200,
+          receivedAt: new Date(TEST_NOW).toISOString(),
+          qtyBase: b.qty,
+          movementId: `mov-rcv-${b.id}`,
+        },
+      },
+      owner,
+    );
+  }
+  for (const b of breaks) {
+    await h.bus.dispatch(
+      { type: 'price_list_item.set', payload: { priceListId: 'pl-ws', productId: 'p-para', ...b } },
+      owner,
+    );
+  }
+  extra.products = [{ id: 'p-para', units, batches, breaks }];
+}
 
 const orderProducts = (withBreaks: boolean, stock: ReadonlyMap<string, number>) =>
   new Map([
@@ -147,6 +196,28 @@ const orderProducts = (withBreaks: boolean, stock: ReadonlyMap<string, number>) 
         priceBreaks: withBreaks ? [...BREAKS, ...extra.breaks] : [],
       },
     ],
+    ...extra.products.map(
+      (p) =>
+        [
+          p.id,
+          {
+            id: p.id,
+            brandName: p.id,
+            regClass: 'OTC',
+            units: p.units,
+            batches: p.batches.map((b) => ({
+              id: b.id,
+              productId: p.id,
+              batchNo: b.no,
+              expiryDate: b.expiry,
+              status: 'available' as const,
+              qtyBase: baseQty(stock.get(b.id) ?? 0),
+              costPerBaseUnit: ugx(200),
+            })),
+            priceBreaks: withBreaks ? p.breaks : [],
+          },
+        ] as const,
+    ),
   ]);
 
 let n = 0;
@@ -311,6 +382,26 @@ describe('R4-M1: a lower unit price on a wholesale invoice is a discount', () =>
       { productId: 'p-amox', unitLevel: 'tablet', qty: 150, priceOverrideUgx: 290 },
     ]);
     await expect(issue(h, loose.payload)).rejects.toMatchObject({ code: 'approval_required' });
+    // Each price is checked on its own (review 3): 10 at 350 are a strip, 89 at 290 are not
+    // boxes; and 90 at 300 sit between the box and strip prices, so they rely on the box's 290.
+    for (const tablets of [
+      [
+        { qty: 10, price: 350 },
+        { qty: 89, price: 290 },
+      ],
+      [{ qty: 90, price: 300 }],
+    ]) {
+      const shape = await invoice(h, [
+        { productId: 'p-amox', unitLevel: 'box', qty: 1 },
+        ...tablets.map((t) => ({
+          productId: 'p-amox',
+          unitLevel: 'tablet',
+          qty: t.qty,
+          priceOverrideUgx: t.price,
+        })),
+      ]);
+      await expect(issue(h, shape.payload)).rejects.toMatchObject({ code: 'approval_required' });
+    }
     expect(await invoices(h)).toBe(0);
     // Loose tablets at the box price that add up to whole boxes are what a box split makes.
     const whole = await invoice(h, [
@@ -370,6 +461,83 @@ describe('R4-M1: a lower unit price on a wholesale invoice is a discount', () =>
     ]);
     await expect(issue(h, odd.payload)).rejects.toMatchObject({ code: 'approval_required' });
     expect(await invoices(h)).toBe(2);
+  });
+
+  it('packs of 30 and boxes of 100 at the list price need no PIN when rows split (PR #166 review 3)', async () => {
+    // T1: the pack (12,000) and the box (40,000) are both 400 a tablet; a loose tablet is 500.
+    // A box row and a pack row both split over batches: their loose tablets come to 100 + 30 =
+    // 130 at 400, which is neither whole packs of 30 nor whole boxes, but is one of each.
+    const h = await staffed();
+    const units = [
+      { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 500, splittable: true },
+      { level: 'pack', name: 'Pack (30)', baseQty: 30, sellPriceUgx: 12000, splittable: true },
+      { level: 'box', name: 'Box (100)', baseQty: 100, sellPriceUgx: 40000, splittable: true },
+    ];
+    await addPackOf30(
+      h,
+      units,
+      [],
+      [
+        { id: 'pp-1', no: 'PARA-1', expiry: '2028-01-31', qty: 20 },
+        { id: 'pp-2', no: 'PARA-2', expiry: '2028-02-29', qty: 90 },
+        { id: 'pp-3', no: 'PARA-3', expiry: '2028-12-31', qty: 5000 },
+      ],
+    );
+    const t1 = await invoice(h, [
+      { productId: 'p-para', unitLevel: 'box', qty: 1 },
+      { productId: 'p-para', unitLevel: 'pack', qty: 1 },
+    ]);
+    const loose = t1.derived.lines.filter((l) => l.unitLevel === 'tablet');
+    expect(loose.reduce((a, l) => a + l.qtyBase, 0)).toBe(130);
+    expect(loose.every((l) => l.unitPriceUgx === 400)).toBe(true);
+    await issue(h, t1.payload);
+    expect(await invoices(h)).toBe(1);
+    // The sizes open no gap: 129 or 131 loose at 400 are not whole packs of any size.
+    for (const qty of [129, 131, 70]) {
+      const odd = await invoice(h, [
+        { productId: 'p-para', unitLevel: 'tablet', qty, priceOverrideUgx: 400 },
+      ]);
+      await expect(issue(h, odd.payload)).rejects.toMatchObject({ code: 'approval_required' });
+    }
+    expect(await invoices(h)).toBe(1);
+  });
+
+  it('a box row split at the 1-box price, with the 2-box break reached by packs of 30, needs no PIN (PR #166 review 3)', async () => {
+    // T2: the pack of 30 is 400 a tablet. The box is 45,000 for 1 (450) and 38,000 from 2 (380).
+    // A 1-box row split over batches leaves 100 loose tablets at 450; 4 packs of 30 bring the
+    // product's total to 220, enough for the 2-box price. The 100 tablets rely on the pack's 400,
+    // and 100 is not whole packs of 30, but it is a whole box, and a box is cheaper still.
+    const h = await staffed();
+    const units = [
+      { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 500, splittable: true },
+      { level: 'pack', name: 'Pack (30)', baseQty: 30, sellPriceUgx: 12000, splittable: true },
+      { level: 'box', name: 'Box (100)', baseQty: 100, sellPriceUgx: 45000, splittable: true },
+    ];
+    await addPackOf30(
+      h,
+      units,
+      [{ unitLevel: 'box', minQty: 2, priceUgx: 38000 }],
+      [
+        { id: 'pp-1', no: 'PARA-1', expiry: '2028-01-31', qty: 20 },
+        { id: 'pp-3', no: 'PARA-3', expiry: '2028-12-31', qty: 5000 },
+      ],
+    );
+    const t2 = await invoice(h, [
+      { productId: 'p-para', unitLevel: 'box', qty: 1 },
+      { productId: 'p-para', unitLevel: 'pack', qty: 4 },
+    ]);
+    const loose = t2.derived.lines.filter((l) => l.unitLevel === 'tablet');
+    expect(loose.reduce((a, l) => a + l.qtyBase, 0)).toBe(100);
+    expect(loose.every((l) => l.unitPriceUgx === 450)).toBe(true);
+    await issue(h, t2.payload);
+    expect(await invoices(h)).toBe(1);
+    // Still a PIN for loose tablets that are not whole packs: 4 packs plus 50 at 450.
+    const odd = await invoice(h, [
+      { productId: 'p-para', unitLevel: 'pack', qty: 4 },
+      { productId: 'p-para', unitLevel: 'tablet', qty: 50, priceOverrideUgx: 450 },
+    ]);
+    await expect(issue(h, odd.payload)).rejects.toMatchObject({ code: 'approval_required' });
+    expect(await invoices(h)).toBe(1);
   });
 
   it('a price below the minimum margin needs approval even when it is the list price', async () => {
