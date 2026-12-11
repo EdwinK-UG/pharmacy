@@ -23,6 +23,46 @@ import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import type { ChainedSyncOp, OpRelay, RelayPullResult } from './index.js';
 
+/** What a pulled page of other devices' ops changed, for screens that refresh only that. */
+export interface RemoteOpsSummary {
+  /** The op types in the page, each once. */
+  opTypes: string[];
+  /** Every product id the ops' payloads name (`productId`, at any depth). */
+  productIds: string[];
+  /** Every batch id the ops' payloads name (`batchId`, at any depth). */
+  batchIds: string[];
+}
+
+/**
+ * The op types, products and batches a list of ops touches. Read from the payloads generically (any
+ * `productId` / `batchId` key at any depth: a sale's lines, a received batch, a stock move), so a new
+ * op type is covered without a table here. A screen decides what each op type means for it.
+ */
+export function summariseRemoteOps(
+  ops: readonly { type: string; payload: unknown }[],
+): RemoteOpsSummary {
+  const opTypes = new Set<string>();
+  const productIds = new Set<string>();
+  const batchIds = new Set<string>();
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x);
+      return;
+    }
+    if (v === null || typeof v !== 'object') return;
+    for (const [k, x] of Object.entries(v)) {
+      if (k === 'productId' && typeof x === 'string') productIds.add(x);
+      else if (k === 'batchId' && typeof x === 'string') batchIds.add(x);
+      else walk(x);
+    }
+  };
+  for (const op of ops) {
+    opTypes.add(op.type);
+    walk(op.payload);
+  }
+  return { opTypes: [...opTypes], productIds: [...productIds], batchIds: [...batchIds] };
+}
+
 /** The relay recorded an op as erased and this device sent the original (ADR-026 `erased_op`). */
 function isErasedOpRefusal(err: unknown): boolean {
   return (err as { code?: unknown } | null)?.code === 'erased_op';
@@ -88,8 +128,13 @@ export interface SyncEngineOptions {
   now?: () => number;
   /** After each pull page: what the round received and added so far (a joining device's progress). */
   onProgress?: (p: { pulled: number; inserted: number }) => void;
-  /** After a pull commits changes to the projections, before any further relay requests. */
-  onProjectionsCommitted?: () => void;
+  /**
+   * After a pull commits changes to the projections, before any further relay requests. `change`
+   * says what the page held (op types, and the products and batches its ops name), so a screen can
+   * refresh just those instead of everything (R3-M4). `null` when the page made a replay rebuild
+   * every projection (anything may have changed). A callback that takes no argument still works.
+   */
+  onProjectionsCommitted?: (change: RemoteOpsSummary | null) => void;
   /**
    * `defer` (default): a needed projection replay is left due for an idle moment
    * (`CommandBus.replayIfDue`), never run in the middle of a sale. `now`: replay during the pull.
@@ -602,7 +647,10 @@ export class SyncEngine {
               },
             }),
       });
-      if (res.inserted > 0 && !res.replayDue) this.onProjectionsCommitted?.();
+      if (res.inserted > 0 && !res.replayDue) {
+        // A replay rebuilt every projection: what changed is not only this page's ops.
+        this.onProjectionsCommitted?.(res.replayed ? null : summariseRemoteOps(ops));
+      }
       report.inserted += res.inserted;
       if (res.replayDue) report.replayDue = true;
       if (ownSeen > 0) await this.raisePushed(ownSeen);

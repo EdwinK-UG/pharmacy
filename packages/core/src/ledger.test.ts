@@ -65,6 +65,29 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
     nowMs,
   });
 
+  /** The unit a fixture sells in (the bus checks qty x unit size = qtyBase since R1-S1). */
+  const addUnit = (
+    bus: CommandBus,
+    ctx: ReturnType<typeof baseCtx>,
+    productId: string,
+    level: string,
+    baseQty: number,
+  ) =>
+    bus.dispatch(
+      {
+        type: 'product_unit.upserted',
+        payload: {
+          productId,
+          level,
+          name: level,
+          baseQty,
+          sellPriceUgx: 500 * baseQty,
+          splittable: false,
+        },
+      },
+      ctx,
+    );
+
   it('enforces built-in safety blocks, rebuilds identical projections, and detects tampering', async () => {
     const { db } = await createTestLedger();
     try {
@@ -87,6 +110,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
         },
         baseCtx('dev-t1', 1_764_268_800_000),
       );
+      await addUnit(bus, baseCtx('dev-t1', 1_764_268_800_500), 'prod-pcm', 'strip', 10);
 
       // Receive valid batch + expired batch
       await bus.dispatch(
@@ -246,15 +270,15 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
       // Integrity passes
       const cleanIntegrity = await verifyLedgerIntegrity(db);
       expect(cleanIntegrity.valid).toBe(true);
-      // 5 ops + the shift.opened every sale now needs
-      expect(cleanIntegrity.checkedOps).toBe(6);
+      // 5 ops + the shift.opened every sale now needs + the strip unit it sells in
+      expect(cleanIntegrity.checkedOps).toBe(7);
 
       // Rebuild projections produces identical state
       const before = await snapshotProjections(db);
       expect(before.stockLevels.find((s) => s.batch_id === 'batch-good')?.qty_base).toBe(90);
 
       const rebuilt = await rebuildProjections(db);
-      expect(rebuilt.replayedOps).toBe(6);
+      expect(rebuilt.replayedOps).toBe(7);
       const after = await snapshotProjections(db);
       expect(after).toEqual(before);
 
@@ -287,6 +311,14 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
     try {
       const bus = new CommandBus(db, 'dev-t1', 'unenforced');
       await openShift(bus, baseCtx('dev-t1', 1_764_268_999_000));
+      await bus.dispatch(
+        {
+          type: 'product.upserted',
+          payload: { productId: 'prod-amox', fields: { brandName: 'Amoxyl', regClass: 'OTC' } },
+        },
+        baseCtx('dev-t1', 1_764_268_999_200),
+      );
+      await addUnit(bus, baseCtx('dev-t1', 1_764_268_999_400), 'prod-amox', 'strip', 10);
 
       await bus.dispatch(
         {
@@ -396,6 +428,20 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
         },
         baseCtx('dev-till-1', 1_764_270_000_000),
       );
+      const seedStrip = await addUnit(
+        bus1,
+        baseCtx('dev-till-1', 1_764_270_000_300),
+        'prod-amox',
+        'strip',
+        10,
+      );
+      const seedTablet = await addUnit(
+        bus1,
+        baseCtx('dev-till-1', 1_764_270_000_600),
+        'prod-amox',
+        'tablet',
+        1,
+      );
       const seedBatch = await bus1.dispatch(
         {
           type: 'batch.received',
@@ -414,7 +460,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
       );
 
       // Sync seed ops to Device 2 before going offline
-      await bus2.ingestRemoteOps([seedProd, seedBatch], 1_764_270_002_000);
+      await bus2.ingestRemoteOps([seedProd, seedStrip, seedTablet, seedBatch], 1_764_270_002_000);
 
       // Each till opens its own shift (a sale needs an open shift on its own device)
       const d1Shift = await openShift(bus1, baseCtx('dev-till-1', 1_764_270_003_000), 'shift-d1');
@@ -514,7 +560,15 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
         baseCtx('dev-till-2', 1_764_270_021_000),
       );
 
-      const dev1Ops: Op[] = [seedProd, seedBatch, d1Shift, d1ProdEdit, d1Sale];
+      const dev1Ops: Op[] = [
+        seedProd,
+        seedStrip,
+        seedTablet,
+        seedBatch,
+        d1Shift,
+        d1ProdEdit,
+        d1Sale,
+      ];
       const dev2Ops: Op[] = [d2Shift, d2ProdEdit, d2Sale];
 
       // Order A: all Device 1 ops, then all Device 2 ops
@@ -529,6 +583,8 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
       const busC = new CommandBus(mergedInterleaved.db, 'dev-hub-c', 'unenforced');
       await busC.ingestRemoteOps([
         seedProd,
+        seedStrip,
+        seedTablet,
         d2ProdEdit,
         d2Shift,
         seedBatch,
@@ -741,6 +797,7 @@ describe('@dawa/core CommandBus, projections, rebuild, integrity & op-merge dete
         },
         ctxWithoutAsOf,
       );
+      await addUnit(bus, ctxWithoutAsOf, 'prod-kla', 'pack', 1);
       await bus.dispatch(
         {
           type: 'batch.received',
