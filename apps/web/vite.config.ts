@@ -7,6 +7,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { isPagesBuild, resolveBuildEnv } from '../../scripts/build-env.mjs';
+import { ortCpuOnlyPlugin } from '../../scripts/lib/ort-cpu-only-plugin.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const brandName = process.env['DAWA_BRAND']?.trim() || 'default';
@@ -86,30 +87,9 @@ function rewriteExternalOcrUrlsPlugin(): Plugin {
  * its WASM by URL, so Vite emits a second 14.8 MB copy into assets/ that is never loaded, because
  * the app always loads `ort-wasm-simd-threaded.{mjs,wasm}` from `/ort/` (`wasmPaths`; copied there
  * by prepare-ocr-assets.mjs and cached for offline use by the service worker). `pnpm check:dist`
- * fails if any other ONNX Runtime file reaches the output.
+ * fails if any other ONNX Runtime file reaches the output. The plugin is shared with the reader
+ * gate's harness (scripts/lib/ort-cpu-only-plugin.mjs).
  */
-function ortCpuOnlyPlugin(): Plugin {
-  return {
-    name: 'dawa-ort-cpu-only',
-    enforce: 'pre',
-    async resolveId(source, importer, options) {
-      if (source !== 'onnxruntime-web' && source !== 'onnxruntime-web/wasm') return null;
-      const resolved = await this.resolve('onnxruntime-web/wasm', importer, {
-        ...options,
-        skipSelf: true,
-      });
-      if (!resolved) return null;
-      if (!resolved.id.endsWith('/ort.wasm.bundle.min.mjs')) {
-        this.error(`onnxruntime-web/wasm resolved to an unexpected file: ${resolved.id}`);
-      }
-      return {
-        ...resolved,
-        id: resolved.id.replace(/ort\.wasm\.bundle\.min\.mjs$/, 'ort.wasm.min.mjs'),
-      };
-    },
-  };
-}
-
 /** Icons for both manifests: Chrome needs 192 and 512 px (and a maskable one) to install the page as an app. */
 const MANIFEST_ICONS = [
   { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },

@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ortCpuOnlyPlugin } from './ort-cpu-only-plugin.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const harnessRoot = resolve(root, 'packages/ingest/eval-web');
@@ -58,33 +59,6 @@ function rewriteExternalOcrUrlsPlugin() {
   };
 }
 
-/**
- * The same CPU-only runtime, in the same "extern wasm" form, that the app's vite.config.ts resolves:
- * the app (and so the reader it runs) loads only `ort-wasm-simd-threaded.{wasm,mjs}` from /ort/, so
- * the harness must load exactly that.
- */
-function ortCpuOnlyPlugin() {
-  return {
-    name: 'dawa-reader-eval-ort-cpu-only',
-    enforce: 'pre',
-    async resolveId(source, importer, options) {
-      if (source !== 'onnxruntime-web' && source !== 'onnxruntime-web/wasm') return null;
-      const resolved = await this.resolve('onnxruntime-web/wasm', importer, {
-        ...options,
-        skipSelf: true,
-      });
-      if (!resolved) return null;
-      if (!resolved.id.endsWith('/ort.wasm.bundle.min.mjs')) {
-        this.error(`onnxruntime-web/wasm resolved to an unexpected file: ${resolved.id}`);
-      }
-      return {
-        ...resolved,
-        id: resolved.id.replace(/ort\.wasm\.bundle\.min\.mjs$/, 'ort.wasm.min.mjs'),
-      };
-    },
-  };
-}
-
 export function assertOcrAssets() {
   const need = [
     'ocr-models/PP-OCRv6_tiny_det_onnx_infer.tar',
@@ -108,7 +82,7 @@ async function buildHarness(outDir) {
     logLevel: 'warn',
     configFile: false,
     publicDir: false,
-    plugins: [ortCpuOnlyPlugin(), rewriteExternalOcrUrlsPlugin()],
+    plugins: [ortCpuOnlyPlugin('dawa-reader-eval-ort-cpu-only'), rewriteExternalOcrUrlsPlugin()],
     build: {
       outDir,
       emptyOutDir: true,

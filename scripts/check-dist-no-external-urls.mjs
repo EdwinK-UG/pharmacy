@@ -128,7 +128,9 @@ export function findProductionLeaks(text) {
  * {wasm,mjs}` (vite.config.ts, prepare-ocr-assets.mjs). Any other ONNX Runtime file is never
  * loaded: the WebGPU (`jsep`), JSPI and asyncify runtimes (18 to 30 MB each), or a second copy of
  * the CPU one that the bundler emitted into assets/. One in the output means that rule was lost:
- * about 13 MB (runtimes) or 2.3 MB (a copy) more in every compressed installer and update.
+ * a runtime is about 13 MB more in every compressed installer and update; a second copy of the CPU
+ * one is 14.8 MB more in the web (Pages) output (the installer stores identical files once, so it
+ * gains only about 74 KB there).
  */
 const ORT_RUNTIME_FILE = /(?:^|\/)ort-wasm[^/]*\.(?:wasm|mjs)$/i;
 const SHIPPED_ORT_RUNTIME = /^ort\/ort-wasm-simd-threaded\.(?:wasm|mjs)$/;

@@ -184,8 +184,13 @@ function copyOrtWasmFiles() {
     if (wanted(f) && !cpuOnly(f)) rmSync(join(ortDir, f));
   }
   const files = readdirSync(distDir).filter((f) => wanted(f) && cpuOnly(f));
-  if (files.length === 0) {
-    throw new Error(`No ort-wasm-simd-threaded files found in ${distDir}`);
+  // Both halves or nothing: a later onnxruntime-web that renamed one would otherwise ship half a
+  // runtime, and check:dist (which refuses extra files) would not notice (PR #173 review).
+  const missing = ['ort-wasm-simd-threaded.wasm', 'ort-wasm-simd-threaded.mjs'].filter(
+    (f) => !files.includes(f),
+  );
+  if (missing.length > 0) {
+    throw new Error(`Missing from ${distDir}: ${missing.join(', ')}`);
   }
   for (const file of files) {
     copyFileSync(join(distDir, file), join(ortDir, file));
