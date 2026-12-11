@@ -3,6 +3,7 @@ import {
   inspectMoveInSpreadsheet,
   MOVE_IN_TEMPLATE_HEADERS,
   readLayoutASqlDump,
+  readMoveInSheets,
   readMoveInSpreadsheet,
   type MoveInBundle,
   type MoveInColumnMap,
@@ -115,12 +116,15 @@ self.onmessage = (event: MessageEvent<ParseWorkerRequest>) => {
           self.postMessage(readingMsg);
 
           const input = await readSpreadsheetInput(msg.file);
-          const preview = inspectMoveInSpreadsheet(input);
+          // Parsed once for the preview and the bundle (T27 PERF-8).
+          const sheets = readMoveInSheets(input);
+          const preview = inspectMoveInSpreadsheet(input, sheets);
 
           if (preview.isLayoutAExcel || isExactTemplateHeaders(preview.headers)) {
             const bundle = await readMoveInSpreadsheet(input, {
               fileName: msg.file.name,
               asOf: msg.asOfOverride ?? null,
+              sheets,
             });
             const done: ParseWorkerResponse = { id: msg.id, type: 'bundle', bundle };
             self.postMessage(done);
