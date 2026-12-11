@@ -15,7 +15,9 @@ export type ValidationCode =
   | 'UNMATCHED_PRODUCT'
   | 'PRICE_CHANGE_ALERT'
   | 'DISCREPANCY_NO_REASON'
-  | 'UNVERIFIED_LINE';
+  | 'UNVERIFIED_LINE'
+  | 'QTY_NOT_READ'
+  | 'PRICE_NOT_READ';
 
 export interface GrnValidationIssue {
   code: ValidationCode;
@@ -93,12 +95,58 @@ export function validateDraftGrn(params: {
   let computedSubtotal = 0;
 
   for (const line of draft.lines) {
-    // 2. Line arithmetic check
+    // 2a. A quantity the reader could not take as a whole number ("2.5", "-2", "1O") was put on the
+    // line as 0: it waits for the clerk to type the real quantity (review R5-M2).
+    if (line.qtyIssue && line.invoicedQty === line.qtyIssue.parsedAs) {
+      issues.push({
+        code: 'QTY_NOT_READ',
+        severity: 'error',
+        lineIndex: line.lineIndex,
+        message: `Line ${String(line.lineIndex + 1)} (${line.description}): the quantity "${line.qtyIssue.raw}" could not be read as a whole number. Type the quantity from the invoice.`,
+      });
+    }
+    // Free goods the reader could not take as a whole number wait the same way (PR #170 review).
+    if (line.freeQtyIssue && line.freeQty === line.freeQtyIssue.parsedAs) {
+      issues.push({
+        code: 'QTY_NOT_READ',
+        severity: 'error',
+        lineIndex: line.lineIndex,
+        message: `Line ${String(line.lineIndex + 1)} (${line.description}): the free quantity "${line.freeQtyIssue.raw}" could not be read as a whole number. Type the free quantity from the invoice.`,
+      });
+    }
+    // A price that could not be read is 0 until the clerk types it; an amount that could not be
+    // read is qty x price until the clerk has checked it and ticked the line.
+    if (line.costIssue && line.unitCostUgx === line.costIssue.parsedAs) {
+      issues.push({
+        code: 'PRICE_NOT_READ',
+        severity: 'error',
+        lineIndex: line.lineIndex,
+        message: `Line ${String(line.lineIndex + 1)} (${line.description}): the price "${line.costIssue.raw}" could not be read. Type the price from the invoice.`,
+      });
+    }
+    if (line.amountIssue && !line.verified) {
+      issues.push({
+        code: 'PRICE_NOT_READ',
+        severity: 'error',
+        lineIndex: line.lineIndex,
+        message: `Line ${String(line.lineIndex + 1)} (${line.description}): the amount "${line.amountIssue.raw}" could not be read. Check the amount against the invoice, then tick the line.`,
+      });
+    }
+
+    // 2. Line arithmetic check. More than 1 % off is a misread number (a quantity 100 times too
+    // big, a price missing a zero), so it holds the posting; a smaller gap is supplier rounding.
     const expectedLineTotal = line.invoicedQty * line.unitCostUgx;
     if (expectedLineTotal !== line.lineTotalUgx) {
+      const gap = Math.abs(expectedLineTotal - line.lineTotalUgx);
+      // A rate rounded to whole UGX ("33.45" read as 33) can be off by up to half a shilling per
+      // unit (PR #170 review); a misread quantity or price is far more than that.
+      const tolerance = Math.max(
+        0.01 * Math.max(expectedLineTotal, line.lineTotalUgx),
+        Math.ceil(line.invoicedQty / 2),
+      );
       issues.push({
         code: 'ARITHMETIC_LINE_MISMATCH',
-        severity: 'warning',
+        severity: gap > tolerance ? 'error' : 'warning',
         lineIndex: line.lineIndex,
         message: `Line ${String(line.lineIndex + 1)} (${line.description}): ${String(line.invoicedQty)} × UGX ${line.unitCostUgx.toLocaleString()} = UGX ${expectedLineTotal.toLocaleString()}, invoice shows UGX ${line.lineTotalUgx.toLocaleString()}.`,
       });
