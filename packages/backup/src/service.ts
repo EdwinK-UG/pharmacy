@@ -511,7 +511,7 @@ export async function runDriveCycle(
   }
 
   if (snapshotNow) {
-    let taken: HeldSnapshot;
+    let taken: HeldSnapshot | undefined;
     try {
       if (held) {
         taken = held;
@@ -526,10 +526,15 @@ export async function runDriveCycle(
       await transport.putSealed(taken.fileName, taken.bytes);
     } catch (err) {
       const failures = next.snapshotFailures + 1;
+      // The upload may have reached Drive although we saw an error (the reply was lost). A restore
+      // from that copy only takes segments written after it, so the ops since its head must go up
+      // again: move the cursor back to the snapshot's head, as a success does.
+      const heldHead = taken?.meta.chainHeads.find((h) => h.deviceId === env.deviceId)?.seq;
       save({
         snapshotFailures: failures,
         snapshotRetryAtMs: nowMs + snapshotRetryDelayMs(failures),
         lastError: messageOf(err),
+        ...(heldHead !== undefined && next.uploadedSeq > heldHead ? { uploadedSeq: heldHead } : {}),
       });
       throw err;
     }

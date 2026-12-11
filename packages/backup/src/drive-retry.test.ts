@@ -64,6 +64,8 @@ class FlakyDrive implements DriveApi {
   offline = false;
   /** Which uploads get a server error: none, every one, or only snapshots (the big file). */
   failUploads: 'none' | 'all' | 'snapshots' = 'none';
+  /** Snapshot uploads that Drive stores, but whose reply is lost (the app sees a network error). */
+  loseSnapshotReplies = false;
   readonly uploads: { name: string; ok: boolean }[] = [];
 
   constructor(clock: () => number) {
@@ -86,6 +88,10 @@ class FlakyDrive implements DriveApi {
       this.failUploads === 'all' || (this.failUploads === 'snapshots' && isSnapshotName(name));
     this.uploads.push({ name, ok: !fail });
     if (fail) throw new DriveApiError(503, 'Google Drive error 503');
+    if (this.loseSnapshotReplies && isSnapshotName(name)) {
+      await this.inner.upload(folderId, name, data);
+      throw new DriveNetworkError();
+    }
     return this.inner.upload(folderId, name, data);
   }
   async download(fileId: string): Promise<Uint8Array> {
@@ -345,6 +351,59 @@ describe('Drive snapshot retry (R2-M1)', () => {
       .executeTakeFirstOrThrow();
     expect(JSON.parse(row.value_json)).toBe(63);
     expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+  });
+
+  it('a held snapshot that reaches Drive while the app sees an error still restores everything', async () => {
+    const w = await dueWorld();
+    w.api.failUploads = 'snapshots';
+    await w.write(61);
+    let r = await w.tick(w.state, w.t1);
+    expect(r.error).toBeInstanceOf(DriveApiError);
+    // Ops after the held snapshot go up as segments while it waits.
+    await w.write(62);
+    r = await w.tick(r.state, w.t1 + 3 * MIN, { force: 'segment' });
+    await w.write(63);
+    r = await w.tick(r.state, w.t1 + 4 * MIN, { force: 'segment' });
+    expect(r.state.uploadedSeq).toBe(await w.head());
+    // After the back-off, the held bytes are re-sent. Drive stores them, but the reply is lost
+    // (e.g. the line drops after the upload).
+    w.api.failUploads = 'none';
+    w.api.loseSnapshotReplies = true;
+    r = await w.tick(r.state, w.t1 + 10 * MIN);
+    expect(r.error).toBeInstanceOf(DriveNetworkError);
+    expect(dumps.n).toBe(1);
+    // Then the line is fine again, but the snapshot is still in its back-off: only segments go.
+    w.api.loseSnapshotReplies = false;
+    await w.write(64);
+    r = await w.tick(r.state, w.t1 + 12 * MIN, { force: 'segment' });
+    await w.write(65);
+    r = await w.tick(r.state, w.t1 + 13 * MIN, { force: 'segment' });
+    expect(r.error).toBeNull();
+    expect(r.state.uploadedSeq).toBe(await w.head());
+
+    // A restore now picks the held snapshot (newest in Drive) and must still reach the last op.
+    const target = await newLedger('dev-new');
+    open.push(target);
+    const restored = await restoreFromDrive(new GDriveTransport(w.api, null), {
+      credential: { passphrase: PASS },
+      db: target.db,
+      makeBus: () => CommandBus.open(target.db, 'dev-new', 'unenforced'),
+      deviceId: 'dev-new',
+    });
+    expect(restored.segments?.stoppedAt).toBeNull();
+    const row = await target.db
+      .selectFrom('settings')
+      .selectAll()
+      .where('key', '=', 'security.autoLockMinutes')
+      .executeTakeFirstOrThrow();
+    expect(JSON.parse(row.value_json)).toBe(65);
+    const src = await w.l.db.selectFrom('ops').select('id').execute();
+    const dst = await target.db
+      .selectFrom('ops')
+      .select('id')
+      .where('type', '<>', 'ledger.restored')
+      .execute();
+    expect(new Set(dst.map((o) => o.id))).toEqual(new Set(src.map((o) => o.id)));
   });
 
   it('a held snapshot is never sent for another timeline, other keys, or once it is a day old', async () => {
