@@ -59,7 +59,7 @@ declare global {
     __perfArmScan?: () => void;
     __perfArmLines?: (n: number) => void;
     __perfLines?: () => Promise<{ at: number[]; rescan: boolean }>;
-    __DAWA_TEST_POS_CATALOGUE__?: {
+    __DAWA_TEST_POS_STORE__?: {
       fullLoads: () => number;
       remoteChange: (change: {
         opTypes: string[];
@@ -377,13 +377,13 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
     // products; two packs are scanned at once behind it. Before: the whole catalogue was read again
     // (1.5 to 2 s on this shelf), the first scan waited for it and the second was thrown away.
     const remoteIds = await page.evaluate(
-      (codes) => codes.map((c) => window.__DAWA_TEST_POS_CATALOGUE__?.productIdOfBarcode(c) ?? ''),
+      (codes) => codes.map((c) => window.__DAWA_TEST_POS_STORE__?.productIdOfBarcode(c) ?? ''),
       probes.slice(30, 33).map((p) => p.barcode),
     );
-    const loadsBefore = await page.evaluate(() => window.__DAWA_TEST_POS_CATALOGUE__?.fullLoads());
+    const loadsBefore = await page.evaluate(() => window.__DAWA_TEST_POS_STORE__?.fullLoads());
     await page.evaluate((ids) => {
       window.__perfArmLines?.(2);
-      window.__DAWA_TEST_POS_CATALOGUE__?.remoteChange({
+      window.__DAWA_TEST_POS_STORE__?.remoteChange({
         opTypes: ['sale.completed'],
         productIds: ids,
         batchIds: [],
@@ -394,7 +394,7 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
     const lines = await page.evaluate(() => window.__perfLines?.());
     // A full load can start a moment after the notice: give it the time it would take.
     await page.waitForTimeout(3_000);
-    const loadsAfter = await page.evaluate(() => window.__DAWA_TEST_POS_CATALOGUE__?.fullLoads());
+    const loadsAfter = await page.evaluate(() => window.__DAWA_TEST_POS_STORE__?.fullLoads());
     const remoteSale = {
       firstLineMs: Math.round(lines?.at[0] ?? NaN),
       secondLineMs: Math.round(lines?.at[1] ?? NaN),
