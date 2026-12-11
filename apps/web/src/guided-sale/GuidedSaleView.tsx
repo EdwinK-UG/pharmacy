@@ -706,7 +706,8 @@ function RuleEditor({
           />
         </label>
         <label className="block">
-          Generics to suggest (one per line, as in the NDA register; then | a note | forms, e.g. eye, ear. Forms default to oral)
+          Generics to suggest (one per line, as in the NDA register; then | a note | forms, e.g.
+          eye, ear. Forms default to oral)
           <textarea
             className={area}
             rows={2}

@@ -456,9 +456,7 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
                   data-testid={`guided-suggestion-${s.productId}`}
                 >
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate">
-                      {s.label}
-                    </span>
+                    <span className="block truncate">{s.label}</span>
                     <span className="block truncate text-xs text-fg-3">
                       {s.generic} · {s.sellableBase} in stock
                     </span>

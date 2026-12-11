@@ -181,7 +181,12 @@ describe('guided sale: counter panel', () => {
       regClass: 'Class B',
     };
     atStep('recommend', [malaria]);
-    const html = render({ productsById: new Map([[product.id, product], [rx.id, rx]]) });
+    const html = render({
+      productsById: new Map([
+        [product.id, product],
+        [rx.id, rx],
+      ]),
+    });
     // Suggestions wait for the NDA check, which needs the database: the list is not shown yet.
     expect(html).toContain('Checking stock');
     expect(html).not.toMatch(/margin|UGX|cost/i);

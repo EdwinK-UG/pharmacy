@@ -40,37 +40,32 @@ function upgradeOlderShape(raw: unknown): unknown {
   return { ...r, conditions };
 }
 
-const GuidedSaleRecordedObjectSchema = z
-  .object({
-    saleId: z.string().min(1).max(80),
-    at: z.string().min(1).max(40),
-    mode: z.enum(['full', 'light']),
-    /** The conditions the dispenser picked, in the order picked. */
-    conditions: z
-      .array(
-        z
-          .object({ ruleId: z.string().min(1).max(64), source: z.enum(['sample', 'custom']) }),
-      )
-      .max(GUIDED_MAX_CONDITIONS),
-    steps: z.object(stepsShape),
-    /** How many danger signs were ticked (which ones is not kept). */
-    dangerSigns: z.number().int().min(0).max(20),
-    referred: z.boolean(),
-    suggestions: z
-      .array(
-        z
-          .object({
-            ruleId: z.string().min(1).max(64),
-            productId: z.string().min(1).max(80),
-            kind: z.enum(['recommend', 'add_on']),
-            outcome: GuidedSuggestionOutcomeSchema,
-            /** The pharmacist who approved a prescription-only suggestion, when someone else did. */
-            approverUserId: z.string().min(1).max(80).nullable(),
-          }),
-      )
-      .max(GUIDED_RECORD_MAX_SUGGESTIONS),
-    followUp: z.enum(['none', 'come_back', 'referred']).nullable(),
-  });
+const GuidedSaleRecordedObjectSchema = z.object({
+  saleId: z.string().min(1).max(80),
+  at: z.string().min(1).max(40),
+  mode: z.enum(['full', 'light']),
+  /** The conditions the dispenser picked, in the order picked. */
+  conditions: z
+    .array(z.object({ ruleId: z.string().min(1).max(64), source: z.enum(['sample', 'custom']) }))
+    .max(GUIDED_MAX_CONDITIONS),
+  steps: z.object(stepsShape),
+  /** How many danger signs were ticked (which ones is not kept). */
+  dangerSigns: z.number().int().min(0).max(20),
+  referred: z.boolean(),
+  suggestions: z
+    .array(
+      z.object({
+        ruleId: z.string().min(1).max(64),
+        productId: z.string().min(1).max(80),
+        kind: z.enum(['recommend', 'add_on']),
+        outcome: GuidedSuggestionOutcomeSchema,
+        /** The pharmacist who approved a prescription-only suggestion, when someone else did. */
+        approverUserId: z.string().min(1).max(80).nullable(),
+      }),
+    )
+    .max(GUIDED_RECORD_MAX_SUGGESTIONS),
+  followUp: z.enum(['none', 'come_back', 'referred']).nullable(),
+});
 
 export const GuidedSaleRecordedPayloadSchema = z.preprocess(
   upgradeOlderShape,
