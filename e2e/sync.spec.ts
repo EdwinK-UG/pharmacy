@@ -662,6 +662,51 @@ test("a customer added on another device shows on this device's open wholesale d
   await pair.close();
 });
 
+test('a product added on another device is found by its first scan, with a cart open (#185 review NIT)', async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  await openShiftOnPos(pc);
+  // The PC is serving a customer: one pack in the cart.
+  const cdp = await pair.pcCtx.newCDPSession(pc);
+  await pc.getByTestId('pos-search-input').focus();
+  await scanLikeAScanner(cdp, '6161100123463');
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 8,500');
+
+  // The phone adds a product and sends it; on the PC the full load it needs is owed (cart open).
+  await quickAdd(phone, 'Test Remote Scan Syrup', '2000000000046');
+  await syncUntilClean(phone);
+  await expect
+    .poll(
+      () =>
+        pc.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __DAWA_TEST_POS_STORE__?: { remoteEditOwed: () => boolean };
+              }
+            ).__DAWA_TEST_POS_STORE__?.remoteEditOwed() ?? false,
+        ),
+      { timeout: 90_000, intervals: [2_000] },
+    )
+    .toBe(true);
+
+  // The customer hands over that new product: its first scan finds it (it has no stock yet, so the
+  // till asks for the manager's approval). Before, the scan said the barcode was not in the
+  // catalogue until the cart was emptied.
+  await pc.getByTestId('pos-search-input').focus();
+  await scanLikeAScanner(cdp, '2000000000046');
+  await expect(pc.getByRole('dialog', { name: /Negative Stock/ })).toContainText(
+    'Test Remote Scan Syrup',
+  );
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 8,500');
+  await pair.close();
+});
+
 test('no internet: the PC is the hub and both devices stay in step through it (ADR-027)', async ({
   browser,
 }) => {
