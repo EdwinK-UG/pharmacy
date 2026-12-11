@@ -119,6 +119,13 @@ async function staffed(): Promise<TestHarness> {
   return h;
 }
 
+/** Extra batches and price breaks a test adds (also dispatched to the ledger by the test). */
+const extra: { batches: typeof BATCHES; breaks: typeof BREAKS } = { batches: [], breaks: [] };
+afterEach(() => {
+  extra.batches = [];
+  extra.breaks = [];
+});
+
 const orderProducts = (withBreaks: boolean, stock: ReadonlyMap<string, number>) =>
   new Map([
     [
@@ -128,7 +135,7 @@ const orderProducts = (withBreaks: boolean, stock: ReadonlyMap<string, number>) 
         brandName: 'Amoxyl 500',
         regClass: 'OTC',
         units: UNITS,
-        batches: BATCHES.map((b) => ({
+        batches: [...extra.batches, ...BATCHES].map((b) => ({
           id: b.id,
           productId: 'p-amox',
           batchNo: b.no,
@@ -137,7 +144,7 @@ const orderProducts = (withBreaks: boolean, stock: ReadonlyMap<string, number>) 
           qtyBase: baseQty(stock.get(b.id) ?? 0),
           costPerBaseUnit: ugx(200),
         })),
-        priceBreaks: withBreaks ? BREAKS : [],
+        priceBreaks: withBreaks ? [...BREAKS, ...extra.breaks] : [],
       },
     ],
   ]);
@@ -311,6 +318,58 @@ describe('R4-M1: a lower unit price on a wholesale invoice is a discount', () =>
     ]);
     await issue(h, whole.payload);
     expect(await invoices(h)).toBe(1);
+  });
+
+  it('strips and boxes at the same price a tablet: a split strip row needs no PIN (PR #166 review 2)', async () => {
+    const h = await staffed();
+    // The customer's strip price is 2,900: 290 a tablet, the same as the box (29,000 / 100).
+    const stripBreak = { unitLevel: 'strip', minQty: 1, priceUgx: 2900 };
+    await h.bus.dispatch(
+      {
+        type: 'price_list_item.set',
+        payload: { priceListId: 'pl-ws', productId: 'p-amox', ...stripBreak },
+      },
+      h.ctx({ actorUserId: OWNER }),
+    );
+    // A batch of 5 tablets that expires first, so a strip row is split into loose tablets.
+    const tiny = { id: 'b-tiny', no: 'AMX-T', expiry: '2028-03-31', qty: 5 };
+    await h.bus.dispatch(
+      {
+        type: 'batch.received',
+        payload: {
+          batchId: tiny.id,
+          productId: 'p-amox',
+          batchNo: tiny.no,
+          expiryDate: tiny.expiry,
+          costPerBaseUnit: 200,
+          receivedAt: new Date(TEST_NOW).toISOString(),
+          qtyBase: tiny.qty,
+          movementId: 'mov-rcv-b-tiny',
+        },
+      },
+      h.ctx({ actorUserId: OWNER }),
+    );
+    extra.batches = [tiny];
+    extra.breaks = [stripBreak];
+    const twelve = await invoice(h, [{ productId: 'p-amox', unitLevel: 'strip', qty: 12 }]);
+    const loose = twelve.derived.lines.filter((l) => l.unitLevel === 'tablet');
+    expect(loose.length).toBeGreaterThan(0);
+    expect(loose.every((l) => l.unitPriceUgx === 290)).toBe(true);
+    await issue(h, twelve.payload);
+    // 3 strips split the same way, plus a box at the list price.
+    const mixed = await invoice(h, [
+      { productId: 'p-amox', unitLevel: 'strip', qty: 3 },
+      { productId: 'p-amox', unitLevel: 'box', qty: 1 },
+    ]);
+    await issue(h, mixed.payload);
+    expect(await invoices(h)).toBe(2);
+    // The tie opens no gap: 99 loose at 290 make neither whole strips nor whole boxes.
+    const odd = await invoice(h, [
+      { productId: 'p-amox', unitLevel: 'box', qty: 1 },
+      { productId: 'p-amox', unitLevel: 'tablet', qty: 99, priceOverrideUgx: 290 },
+    ]);
+    await expect(issue(h, odd.payload)).rejects.toMatchObject({ code: 'approval_required' });
+    expect(await invoices(h)).toBe(2);
   });
 
   it('a price below the minimum margin needs approval even when it is the list price', async () => {
