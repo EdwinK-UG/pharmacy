@@ -33,8 +33,10 @@ export async function exportReport(
   const stamp = formatStamp(nowMs);
   const fileName = reportFileName(report.kind, rangeSlug, format);
   if (format === 'xlsx') {
-    const { buildXlsx } = await import('./xlsx.js');
-    return { fileName, mime: MIME.xlsx, bytes: await buildXlsx(report, identity, meta, stamp) };
+    // Built in a worker: a long workbook took over a second, with the screen frozen (R4-P2).
+    const { buildXlsxOffThread } = await import('./xlsx-off-thread.js');
+    const bytes = await buildXlsxOffThread({ doc: report, identity, meta, stamp });
+    return { fileName, mime: MIME.xlsx, bytes };
   }
   const { buildPdf } = await import('./pdf.js');
   return { fileName, mime: MIME.pdf, bytes: await buildPdf(report, identity, meta, stamp) };
