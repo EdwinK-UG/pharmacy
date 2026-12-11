@@ -10,7 +10,6 @@ import {
 import {
   createBackupKeys,
   createFileBackup,
-  driveStateAfterRestore,
   driveStateAtHead,
   GDriveTransport,
   repairRestoreRecords,
@@ -36,6 +35,7 @@ import {
   saveDriveState,
   saveKeyset,
 } from './keystore.js';
+import { afterRestore } from './after-restore.js';
 import { publishBackupStatus, SNAPSHOT_OWED } from './status.js';
 
 /**
@@ -231,15 +231,19 @@ export async function readLastBackups(): Promise<LastBackups> {
 
 // ---- restore -----------------------------------------------------------------------------------
 
-async function afterRestore(result: RestoreResult, deviceId: string): Promise<RestoreResult> {
-  // This PC carries on backing up under the same passphrase and recovery key.
-  saveKeyset(result.keyset);
+/** The steps after a restore, on the app's handle (its bus is the one the restore reopened). */
+async function finishRestore(result: RestoreResult): Promise<RestoreResult> {
+  const handle = await getAppLedger();
+  // A Drive snapshot held after a failed upload is of the replaced ledger: never send it (R2-M1).
   driveHold.current = null;
-  // What Drive holds is the pre-restore timeline: start a new one (cursor at the restored head,
-  // a fresh snapshot due), so the next ops are uploaded and a Drive restore is never stale.
-  saveDriveState(driveStateAfterRestore(result.meta, deviceId));
-  publishBackupStatus({ changed: Date.now(), driveLastOkMs: null, drivePending: null });
-  return result;
+  return afterRestore(result, {
+    db: handle.db,
+    bus: handle.bus,
+    deviceId: handle.deviceId,
+    saveKeyset,
+    saveDriveState,
+    publishBackupStatus,
+  });
 }
 
 /**
@@ -284,8 +288,9 @@ export function restoreFromFileBytes(
       db: handle.db,
       makeBus: handle.reopenBus,
       deviceId: handle.deviceId,
+      replayRunner: handle.replayRunner,
     });
-    return afterRestore(result, handle.deviceId);
+    return finishRestore(result);
   });
 }
 
@@ -303,8 +308,9 @@ export function restoreFromGoogleDrive(
       db: handle.db,
       makeBus: handle.reopenBus,
       deviceId: handle.deviceId,
+      replayRunner: handle.replayRunner,
     });
-    await afterRestore(result, handle.deviceId);
+    await finishRestore(result);
     return result;
   });
 }

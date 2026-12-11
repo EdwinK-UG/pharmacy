@@ -1,9 +1,11 @@
+/* eslint-disable @typescript-eslint/no-non-null-assertion -- test fixtures read what they just wrote */
 /**
  * Tills syncing through the hub on the pharmacy's network (ADR-027), with real ledgers, real
  * commands, the real cloud transport tunnelled over framed channels, and a real `LanHub`: the
  * cloud is offline, and later comes back. Made-up data only.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SYNC_PATHS, parseEnvelope } from '../cloud/protocol.js';
 import { testPharmacy, type TestDevice } from './testkit.js';
 import {
   Switchable,
@@ -170,5 +172,30 @@ describe('a newer licence served by the hub (ADR-027 §4, review M-4)', () => {
     // Installed, the till syncs on the LAN again.
     const again = await lanClient(hub, ph, phone, { licence: newer?.licence ?? old });
     expect((await again.pullPage(null)).ops).toEqual([]);
+  });
+});
+
+describe('envelopes on the LAN (R2-P2)', () => {
+  it('tills write version 1 batches to the hub, which keeps no readers', async () => {
+    const ph = await testPharmacy(['dev-pc', 'dev-phone']);
+    const [pcKey, phoneKey] = ph.devices as [TestDevice, TestDevice];
+    const hub = new Switchable(newHub(ph));
+    const cloud = new Switchable(newHub(ph));
+    cloud.up = false;
+    const versions: number[] = [];
+    hub.through = async (r, send) => {
+      if (r.method === 'POST' && new URL(r.url).pathname === SYNC_PATHS.push) {
+        versions.push(parseEnvelope(new Uint8Array(await r.clone().arrayBuffer()))!.header.v);
+      }
+      return send(r);
+    };
+    const pc = await till(ph, pcKey, hub, cloud);
+    const phone = await till(ph, phoneKey, hub, cloud, T0 + 111);
+    await seed(pc);
+    await roundAll([pc, phone], 'lan');
+    await roundAll([pc, phone], 'lan');
+    expect(versions.length).toBeGreaterThan(0);
+    expect(new Set(versions)).toEqual(new Set([1]));
+    expect((await hub.hub.heads()).readers).toBeUndefined();
   });
 });

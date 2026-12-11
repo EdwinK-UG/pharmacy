@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { AuthProvider } from '../auth/AuthProvider.js';
 import { LedgerOpenError } from '../db/LedgerOpenError.js';
+import { OpenProgressLine } from '../db/OpenProgressLine.js';
 import { ActivationScreen, RecoveryScreen } from './ActivationScreen.js';
 import { useLicence } from './context.js';
 
@@ -13,7 +14,14 @@ export function LicenceGate({ children }: { children: ReactNode }) {
   const { status, eulaAccepted, hasUsers, loadError } = useLicence();
   if (loadError) return <LedgerOpenError detail={loadError} />;
   if (!status) {
-    return <div className="ds-fullscreen text-sm text-fg-3">Opening the ledger&hellip;</div>;
+    return (
+      <div className="ds-fullscreen text-sm text-fg-3">
+        <div className="flex flex-col items-center">
+          <p>Opening the ledger&hellip;</p>
+          <OpenProgressLine />
+        </div>
+      </div>
+    );
   }
   const needsLicence =
     status.state === 'unlicensed' ||
