@@ -132,6 +132,24 @@ export function findProductionLeaks(text) {
   }));
 }
 
+/**
+ * The app runs OCR on ONNX Runtime's CPU `wasm` backend only (pack-ocr.ts, photo-reader.ts), and
+ * loads it from `/ort/` (`wasmPaths`). So every build ships exactly `ort/ort-wasm-simd-threaded.
+ * {wasm,mjs}` (vite.config.ts, prepare-ocr-assets.mjs). Any other ONNX Runtime file is never
+ * loaded: the WebGPU (`jsep`), JSPI and asyncify runtimes (18 to 30 MB each), or a second copy of
+ * the CPU one that the bundler emitted into assets/. One in the output means that rule was lost:
+ * a runtime is about 13 MB more in every compressed installer and update; a second copy of the CPU
+ * one is 14.8 MB more in the web (Pages) output (the installer stores identical files once, so it
+ * gains only about 74 KB there).
+ */
+const ORT_RUNTIME_FILE = /(?:^|\/)ort-wasm[^/]*\.(?:wasm|mjs)$/i;
+const SHIPPED_ORT_RUNTIME = /^ort\/ort-wasm-simd-threaded\.(?:wasm|mjs)$/;
+
+/** The paths (relative to dist) of ONNX Runtime files that must not be shipped. */
+export function findUnusedOrtRuntimes(paths) {
+  return paths.filter((p) => ORT_RUNTIME_FILE.test(p) && !SHIPPED_ORT_RUNTIME.test(p));
+}
+
 /** Cloudflare Pages limits (free plan): 20,000 files per site, 25 MiB per file. */
 export const PAGES_MAX_FILES = 20_000;
 export const PAGES_MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -304,6 +322,14 @@ function main() {
         leaks.push(`${file}: a PRODUCTION build contains "${leak.needle}" (${leak.what})`);
       }
     }
+  }
+  const unusedOrt = findUnusedOrtRuntimes(listFiles(distDir).map((f) => f.path));
+  if (unusedOrt.length > 0) {
+    console.error(
+      'ERROR: apps/web/dist ships ONNX Runtime files the app never loads (only ort/ort-wasm-simd-threaded.{wasm,mjs} is used):',
+    );
+    for (const f of unusedOrt) console.error(`  - ${f}`);
+    process.exit(1);
   }
   if (!deploy && leaks.length > 0) {
     console.error('ERROR: a production build contains test-mode code (ADR-016):');
