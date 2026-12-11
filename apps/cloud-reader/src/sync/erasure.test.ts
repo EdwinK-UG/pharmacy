@@ -9,8 +9,9 @@ import { CommandBus, type CommandContext } from '@dawa/core';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import {
-  ledgerScrub,
+  compactWithLedgerScrub,
   newSyncKey,
+  rekeyWithLedgerScrub,
   type ChainedSyncOp,
   type CloudSyncTransport,
   type HeadsResponse,
@@ -141,7 +142,8 @@ describe('erased patient data leaves the relay (R2-M2)', () => {
     const { db, pc, oldEpoch } = await eraseAfterSyncing(rig, oldKey);
 
     const newKey = newSyncKey();
-    await pc.rekey(newKey, ledgerScrub(db));
+    // Through the app's own key change (the function cloud-relay.ts calls).
+    await rekeyWithLedgerScrub(db, pc, newKey);
     await collect(rig);
 
     const fresh = await rig.client('dev-2', newKey);
@@ -161,7 +163,8 @@ describe('erased patient data leaves the relay (R2-M2)', () => {
     const key = newSyncKey();
     const { db, pc, oldEpoch } = await eraseAfterSyncing(rig, key);
 
-    await pc.compact({ scrub: ledgerScrub(db) });
+    // Through the app's own erasure compaction (the function cloud-relay.ts calls).
+    await compactWithLedgerScrub(db, pc);
     await collect(rig);
 
     const fresh = await rig.client('dev-2', key);

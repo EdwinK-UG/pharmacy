@@ -313,6 +313,19 @@ but the relay still held the original ciphertext. A **compaction** replaces the 
 5. Every till hears the new head (WebSocket) or sees it on its next pull: its cursor is from the old
    epoch, so it gets `cursor_ahead` and starts over (`reset` for the engine); ingest skips what it has.
 
+**When the app compacts (R2-M2).** Every compaction and every rekey passes each op through the
+ledger's scrub. After an erasure, the till that **wrote** it compacts at an idle moment, once nothing
+more has been erased for two minutes. An erasure synced in from another till is that till's to
+compact: it is covered once the relay moves to a newer epoch, or when it was ingested during a join,
+and only if neither happens within a day does this till compact for it. Erasures are tracked in the
+order the ledger received them, not by HLC, so one synced in late is still owed. **A compaction never
+crowds out a key change:** none runs while a key change is owed or while the device is offline; a
+refusal for the day's allowance (`daily_limit`, 429 `quota_exceeded`) or a line too slow to finish
+waits for the next UTC day; other failures back off (a quarter of an hour, doubling, at most a day);
+and a till begins at most two erasure compactions a day. A key change refused because the day's base
+bytes are used up, a line too slow to finish it, or this till's own compaction holding the lock, is
+tried again and not counted toward giving it up.
+
 **How a device's chain stays verifiable after compaction.** Scrubbing changes no id, seq, prevHash or
 hash, so the original signature of every original batch, over
 `(tenant, device, from, to, firstPrevHash, lastHash)`, still verifies, and the reader checks that the

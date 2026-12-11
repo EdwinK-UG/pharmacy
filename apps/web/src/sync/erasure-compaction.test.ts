@@ -7,7 +7,8 @@ import { CommandBus, type CommandContext } from '@dawa/core';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import { ERASE_COMPACT_DEBOUNCE_MS, MemoryRelay } from '@dawa/sync';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { readKeyChange, writeKeyChange } from './remove-device.js';
 import { SyncService, type LiveRelay } from './service.js';
 
 const T0 = Date.UTC(2026, 11, 10, 9, 0, 0);
@@ -127,9 +128,9 @@ describe('compaction after an erasure (R2-M2)', () => {
     expect(await t.service.compactIfDue()).toBe(true);
     expect(t.compactions).toHaveLength(2);
 
-    // A network failure: a quarter of an hour.
+    // A network failure, another day (at most two are begun a day): a quarter of an hour.
     await t.erase('pat-2');
-    const later = Date.UTC(2026, 11, 11, 1, 0, 0);
+    const later = Date.UTC(2026, 11, 12, 1, 0, 0);
     t.at(later);
     await t.service.compactIfDue();
     t.at(later + ERASE_COMPACT_DEBOUNCE_MS);
@@ -139,6 +140,65 @@ describe('compaction after an erasure (R2-M2)', () => {
     t.at(later + ERASE_COMPACT_DEBOUNCE_MS + 14 * 60_000);
     expect(await t.service.compactIfDue()).toBe(false);
     t.at(later + ERASE_COMPACT_DEBOUNCE_MS + 15 * 60_000);
+    expect(await t.service.compactIfDue()).toBe(true);
+  });
+
+  it.each([
+    [
+      'the base bytes used up',
+      () =>
+        Object.assign(new Error('Too much was compacted today'), {
+          name: 'SyncHttpError',
+          status: 429,
+          code: 'quota_exceeded',
+        }),
+    ],
+    [
+      'a line too slow to finish',
+      () =>
+        Object.assign(new Error('could not finish in time'), { name: 'CompactionTooSlowError' }),
+    ],
+  ])('%s: not before tomorrow, never a quick retry (review #183)', async (_what, error) => {
+    const t = await setUp();
+    await t.erase('pat-1');
+    await t.service.compactIfDue();
+    t.at(T0 + ERASE_COMPACT_DEBOUNCE_MS);
+    t.refuseWith(error());
+    expect(await t.service.compactIfDue()).toBe(false);
+    t.refuseWith(null);
+    t.at(T0 + ERASE_COMPACT_DEBOUNCE_MS + 60 * 60_000);
+    expect(await t.service.compactIfDue()).toBe(false);
+    t.at(Date.UTC(2026, 11, 11, 0, 0, 0));
+    expect(await t.service.compactIfDue()).toBe(true);
+    expect(t.compactions).toHaveLength(2);
+  });
+
+  it('waits while a key change is owed: the key change goes first (review #183)', async () => {
+    const t = await setUp();
+    await writeKeyChange(t.db, {
+      due: { next: T0, tries: 0, devices: ['dev-gone|00'] },
+      failed: null,
+      seenRetired: [],
+    });
+    await t.erase('pat-1');
+    await t.service.compactIfDue();
+    t.at(T0 + ERASE_COMPACT_DEBOUNCE_MS);
+    expect(await t.service.compactIfDue()).toBe(false);
+    expect(t.compactions).toHaveLength(0);
+  });
+
+  it('does not try while the device is offline (review #183)', async () => {
+    const t = await setUp();
+    await t.erase('pat-1');
+    await t.service.compactIfDue();
+    t.at(T0 + ERASE_COMPACT_DEBOUNCE_MS);
+    vi.stubGlobal('navigator', { onLine: false });
+    try {
+      expect(await t.service.compactIfDue()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(t.compactions).toHaveLength(0);
     expect(await t.service.compactIfDue()).toBe(true);
   });
 
@@ -156,5 +216,77 @@ describe('compaction after an erasure (R2-M2)', () => {
     });
     await t.erase('pat-1');
     expect(await service.compactIfDue()).toBe(false);
+  });
+});
+
+describe('a key change owed after a removal and the relay allowance (review #183)', () => {
+  async function owing(rekey: () => Promise<void>) {
+    const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+    await runLedgerMigrations(db);
+    const bus = await CommandBus.open(db, 'dev-web-pc000001', 'unenforced');
+    let now = T0;
+    const memory = new MemoryRelay().view('dev-web-pc000001');
+    const service = new SyncService({
+      db,
+      bus,
+      deviceId: 'dev-web-pc000001',
+      relay: { ...memory, rekey },
+      manual: true,
+      now: () => now,
+      isIdle: () => true,
+    });
+    await writeKeyChange(db, {
+      due: { next: T0, tries: 0, devices: ['dev-gone|00'] },
+      failed: null,
+      seenRetired: [],
+    });
+    return { db, service, at: (t: number) => (now = t) };
+  }
+
+  it.each([
+    [
+      'the base bytes used up',
+      () =>
+        Object.assign(new Error('Too much was compacted today'), {
+          name: 'SyncHttpError',
+          status: 429,
+          code: 'quota_exceeded',
+        }),
+    ],
+    [
+      'a line too slow to finish',
+      () =>
+        Object.assign(new Error('could not finish in time'), { name: 'CompactionTooSlowError' }),
+    ],
+  ])('%s: tried again tomorrow, and never ends the key change', async (_what, error) => {
+    let calls = 0;
+    const t = await owing(() => {
+      calls += 1;
+      return Promise.reject(error());
+    });
+    // Three days of refusals: more than the 24 hours after which a key change is given up.
+    for (const day of [10, 11, 12]) {
+      t.at(Date.UTC(2026, 11, day, 9, 0, 0));
+      await t.service.run();
+    }
+    expect(calls).toBe(3);
+    const s = await readKeyChange(t.db);
+    expect(s.failed).toBeNull();
+    expect(s.due).toMatchObject({ tries: 0, next: Date.UTC(2026, 11, 13) });
+    expect(s.due?.since).toBeUndefined();
+  });
+
+  it("this device's own background compaction holding the lock is not counted", async () => {
+    const t = await owing(() =>
+      Promise.reject(
+        Object.assign(new Error('A cloud update is already running'), {
+          name: 'CompactionRunningError',
+        }),
+      ),
+    );
+    await t.service.run();
+    const s = await readKeyChange(t.db);
+    expect(s.due).toMatchObject({ tries: 0, drops: 1 });
+    expect(s.due?.next).toBe(T0 + 60_000);
   });
 });

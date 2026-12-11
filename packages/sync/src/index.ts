@@ -268,11 +268,17 @@ export { LAN_PROXY_PREFIX, type CloudProxyOptions } from './lan/proxy.js';
 export { NotProxiedError, lanProxyFetch } from './lan/proxy-client.js';
 export {
   ERASE_COMPACTION_KEY,
+  ERASE_COMPACT_ATTEMPTS_PER_DAY,
   ERASE_COMPACT_DEBOUNCE_MS,
+  ERASE_COMPACT_FALLBACK_MS,
   ERASE_COMPACT_RETRY_MS,
-  erasureCompactionDeferred,
   erasureCompacted,
   erasureCompactionDue,
+  erasureCompactionFailed,
+  erasureCompactionStarted,
+  compactWithLedgerScrub,
   ledgerScrub,
   newestErasure,
+  rekeyWithLedgerScrub,
+  type ErasureCompactionContext,
 } from './erasure-compaction.js';

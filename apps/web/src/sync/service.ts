@@ -18,13 +18,13 @@ import {
   type CommandBus,
 } from '@dawa/core';
 import {
-  ERASE_COMPACT_RETRY_MS,
   POLL_QUIET_AFTER_MS,
   POLL_QUIET_MS,
   SyncEngine,
   erasureCompacted,
-  erasureCompactionDeferred,
   erasureCompactionDue,
+  erasureCompactionFailed,
+  erasureCompactionStarted,
   type HeadFinding,
   type OpRelay,
   type PairingStatus,
@@ -32,7 +32,7 @@ import {
   type SyncBlock,
 } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
-import { cartIsOpen, quietForMs, tillIsIdle, watchActivity } from './activity.js';
+import { cartIsOpen, isJoining, quietForMs, tillIsIdle, watchActivity } from './activity.js';
 import {
   REMOVAL_ASK_SKEW_MS,
   verifyRemovalAsk,
@@ -314,6 +314,20 @@ function batchError(err: unknown): { code: string } | null {
 }
 
 /** An HTTP refusal from the relay (`SyncHttpError` of the cloud transport), told apart by shape. */
+/**
+ * A compaction (or a rekey's) refusal that only another day can change: the relay's day's
+ * allowance is used (`daily_limit`, or 429 `quota_exceeded` for the base bytes), or the line is too
+ * slow to finish one (review #183).
+ */
+function compactionBudgetRefusal(err: unknown): boolean {
+  const e = err as { name?: unknown; code?: unknown; status?: unknown };
+  if (e?.name === 'CompactionTooSlowError') return true;
+  return (
+    e?.name === 'SyncHttpError' &&
+    (e.code === 'daily_limit' || (e.status === 429 && e.code === 'quota_exceeded'))
+  );
+}
+
 function httpRefusal(
   err: unknown,
 ): { status: number; code: string; message: string; notice?: unknown } | null {
@@ -797,34 +811,38 @@ export class SyncService {
   }
 
   /**
-   * Purges erased patient data from the relay (R2-M2, ADR-026): once a `patient.erased` has been
-   * written here or ingested, and nothing more has been erased for a couple of minutes, compacts the
-   * relay with the ledger's scrub at an idle moment. One at a time; past the relay's daily budget
-   * it waits for tomorrow (UTC, as the relay counts), after any other failure a quarter of an hour.
-   * True when it compacted.
+   * Purges erased patient data from the relay (R2-M2, ADR-026): once a `patient.erased` written
+   * here has been quiet for a couple of minutes (another till's erasure only as a fallback, see
+   * `erasureCompactionDue`), compacts the relay with the ledger's scrub at an idle moment. One at
+   * a time. It never crowds out a key change (review #183): not while one is owed, not offline,
+   * a refusal for the day's allowance or a line too slow to finish waits for tomorrow (UTC), other
+   * failures back off, and only a couple are begun a day. True when it compacted.
    */
   async compactIfDue(): Promise<boolean> {
     const relay = this.deps.relay;
     if (this.stopped || this.compacting || !relay.compactErased) return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
     if (!(this.deps.isIdle ?? tillIsIdle)()) return false;
+    // A key change owed after a removal goes first: it scrubs too, and needs the day's allowance.
+    if ((await this.keyChangeState()).due) return false;
     const now = (this.deps.now ?? Date.now)();
-    const due = await erasureCompactionDue(this.deps.db, now);
+    const { pullCursor } = await this.engine.position();
+    const due = await erasureCompactionDue(this.deps.db, now, {
+      deviceId: this.deps.deviceId,
+      epoch: pullCursor?.includes(':') ? (pullCursor.split(':')[0] ?? null) : null,
+      joining: isJoining(),
+    });
     if (due === null) return false;
     this.compacting = true;
     try {
+      await erasureCompactionStarted(this.deps.db, now);
       await relay.compactErased();
       await erasureCompacted(this.deps.db, due);
       return true;
     } catch (err) {
-      const until =
-        httpRefusal(err)?.code === 'daily_limit'
-          ? Date.UTC(
-              new Date(now).getUTCFullYear(),
-              new Date(now).getUTCMonth(),
-              new Date(now).getUTCDate() + 1,
-            )
-          : now + ERASE_COMPACT_RETRY_MS;
-      await erasureCompactionDeferred(this.deps.db, until).catch(() => undefined);
+      await erasureCompactionFailed(this.deps.db, now, compactionBudgetRefusal(err)).catch(
+        () => undefined,
+      );
       return false;
     } finally {
       this.compacting = false;
@@ -1188,8 +1206,10 @@ export class SyncService {
    * S8). Kept on disk until done (N15); dropped once the current key keeps the removed devices out,
    * whoever changed it (#131 review M1, S2). A failure is tried again in a later round, with a
    * backoff (a minute, doubling, at most an hour); a dropped line, a server error or another
-   * till compacting is not counted. The day's key changes used up: tried again tomorrow, counted
-   * (#131 review M2; the relay says so before the history is read).
+   * till compacting (this one's background compaction included) is not counted. The day's key
+   * changes used up: tried again tomorrow, counted (#131 review M2; the relay says so before the
+   * history is read). The day's base bytes used up, or a line too slow to finish: tried again
+   * tomorrow, not counted (review #183).
    * Failing for `REKEY_GIVE_UP_MS` it is given up and the owner is told on this device to change
    * the key by hand (each try re-sends the whole history under a new key, N17); that warning
    * clears once the key changes, on any device (#131 review S3). A TEST licence's key is never
@@ -1227,21 +1247,35 @@ export class SyncService {
     } catch (e) {
       const err = e as { name?: unknown; code?: unknown; status?: unknown };
       const http = err.name === 'SyncHttpError';
-      // The day's key changes (or compactions) are used up: tried again tomorrow (UTC, as the
-      // relay counts), and counted (#131 review M2).
+      const day = new Date(now);
+      const tomorrow = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1);
+      // The day's base bytes are used (by compactions too), or the line is too slow to finish:
+      // tried again tomorrow (UTC, as the relay counts), and not counted toward giving up
+      // (review #183).
+      if (
+        err.name === 'CompactionTooSlowError' ||
+        (http && err.status === 429 && err.code === 'quota_exceeded')
+      ) {
+        await this.saveKeyChange({ ...s, due: { ...due, next: tomorrow } });
+        return;
+      }
+      // The day's key changes (or compaction begins) are used up: tried again tomorrow, and
+      // counted (#131 review M2).
       const daily = http && err.code === 'daily_limit';
       // A dropped line, a server error, another till compacting, too many requests this minute:
       // tried again with a backoff (a minute, doubling, at most an hour), never counted toward
       // giving up.
       const transient =
-        http &&
-        !daily &&
-        (err.status === 0 ||
-          err.code === 'network' ||
-          (typeof err.status === 'number' && err.status >= 500) ||
-          err.code === 'compaction_busy' ||
-          err.code === 'rekey_in_progress' ||
-          err.status === 429);
+        (http &&
+          !daily &&
+          (err.status === 0 ||
+            err.code === 'network' ||
+            (typeof err.status === 'number' && err.status >= 500) ||
+            err.code === 'compaction_busy' ||
+            err.code === 'rekey_in_progress' ||
+            err.status === 429)) ||
+        // This device's own background compaction holds the lock (review #183).
+        err.name === 'CompactionRunningError';
       if (transient) {
         const drops = (due.drops ?? 0) + 1;
         await this.saveKeyChange({
@@ -1252,8 +1286,6 @@ export class SyncService {
       }
       const since = due.since ?? now;
       const tries = due.tries + 1;
-      const day = new Date(now);
-      const tomorrow = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1);
       await this.saveKeyChange(
         now - since >= REKEY_GIVE_UP_MS
           ? { ...s, due: null, failed: kid ?? '' }
