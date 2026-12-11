@@ -28,6 +28,7 @@ import {
 import { EULA_VERSION } from '@dawa/licensing';
 import { getDevicePublicKey } from '../licence/device.js';
 import { perfMark } from '../perf-marks.js';
+import { copyOpsInPages } from './copy-ops.js';
 import { migrateAndOpenBus } from './open-ledger.js';
 import { setOpenProgress } from './open-progress.js';
 import { isTauriRuntime } from '../pwa.js';
@@ -55,7 +56,7 @@ export async function checkStartOverInMemory(
   snapshot: StartOverSnapshot,
   audit: Parameters<CommandBus['seedStartOver']>[1],
 ): Promise<void> {
-  const worker = new Worker(new URL('../spikes/sqlite.worker.ts', import.meta.url), {
+  const worker = new Worker(new URL('./sqlite.worker.ts', import.meta.url), {
     type: 'module',
   });
   const executor = new SqliteWasmWorkerExecutor(worker);
@@ -87,7 +88,7 @@ export async function checkMoveInInMemory(
   options: MoveInRunOptions = {},
 ): Promise<{ ok: boolean; plan: MoveInPlan; result: MoveInRunResult }> {
   const live = await getAppLedger();
-  const worker = new Worker(new URL('../spikes/sqlite.worker.ts', import.meta.url), {
+  const worker = new Worker(new URL('./sqlite.worker.ts', import.meta.url), {
     type: 'module',
   });
   const executor = new SqliteWasmWorkerExecutor(worker);
@@ -102,12 +103,7 @@ export async function checkMoveInInMemory(
     await runLedgerMigrations(scratch, {
       rebuild: async (db) => void (await rebuildProjections(db)),
     });
-    const existingOps = await live.db.selectFrom('ops').selectAll().orderBy('seq', 'asc').execute();
-    const copyChunk = 500;
-    for (let i = 0; i < existingOps.length; i += copyChunk) {
-      const slice = existingOps.slice(i, i + copyChunk);
-      await scratch.insertInto('ops').values(slice).execute();
-    }
+    await copyOpsInPages(live.db, scratch);
     await rebuildProjections(scratch);
     const scratchBus = await CommandBus.open(scratch, live.deviceId, {
       trustedPublicKeys: live.trustedKeys,
@@ -178,7 +174,7 @@ function isHandleBusyError(err: unknown): boolean {
 async function openBrowserLedger(dbName: string): Promise<SqliteExecutor> {
   const maxAttempts = 40;
   for (let attempt = 1; ; attempt += 1) {
-    const worker = new Worker(new URL('../spikes/sqlite.worker.ts', import.meta.url), {
+    const worker = new Worker(new URL('./sqlite.worker.ts', import.meta.url), {
       type: 'module',
     });
     const exec = new SqliteWasmWorkerExecutor(worker);

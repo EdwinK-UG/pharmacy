@@ -37,9 +37,7 @@ export function runStatement(
     sql,
     bind: bind as never,
   });
-  const numAffectedRows = db.changes();
-  const insertId = trimmed.startsWith('INSERT')
-    ? Number(db.selectValue('SELECT last_insert_rowid()'))
-    : null;
-  return { rows: [], numAffectedRows, insertId };
+  // No `insertId`: the ledger's ids are TEXT, nothing reads a rowid, and asking SQLite for it took
+  // a second statement after every INSERT (review R1-P8).
+  return { rows: [], numAffectedRows: db.changes(), insertId: null };
 }
