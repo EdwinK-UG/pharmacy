@@ -360,6 +360,7 @@ export {
   type BaseQty,
   type ProductUnitLevel,
 } from './units.js';
+export { pluralUnitWord } from './unit-words.js';
 
 export {
   BUYER_CLASS_KEYS,

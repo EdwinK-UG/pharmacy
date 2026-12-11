@@ -1,20 +1,17 @@
+import { pluralUnitWord } from '@dawa/core';
 import type { PosProductRecord } from './RetailPos.js';
-
-/** Unit names that are measures, not counted things: "500 ml", never "500 mls". */
-const MEASURES = /^(ml|l|g|mg|kg|mcg|µg)$/i;
 
 /**
  * A unit's name as a counter assistant says it for `n` of them: "1 tablet", "1,200 tablets",
- * "3 strips" for "Strip (10)", "500 ml". Plain words, no "base units" (review R3-S8).
+ * "3 strips" for "Strip (10)", "2 suppositories", "3 boxes", "500 ml". Plain words, no "base
+ * units" (review R3-S8); spelt as labels spell it (`pluralUnitWord`, review of #189).
  */
 export function unitWordFor(name: string, n: number): string {
   const word = name
     .replace(/\(.*?\)/g, '')
     .trim()
     .toLowerCase();
-  if (!word) return n === 1 ? 'unit' : 'units';
-  if (n === 1 || MEASURES.test(word) || word.endsWith('s')) return word;
-  return `${word}s`;
+  return pluralUnitWord(word || 'unit', n);
 }
 
 /** "1,200 tablets in stock", in the product's smallest unit; "Out of stock" when none is sellable. */
@@ -63,4 +60,21 @@ export function pickAlternative(
     }
   }
   return best;
+}
+
+/**
+ * What the cashier is told when a parked or saved cart comes back and was checked again: today's
+ * prices (review R3-N9, as ruled on #189) and today's stock. Null when nothing changed.
+ */
+export function recheckNotice(
+  re: { repriced: boolean; restocked: boolean },
+  how: 'parked' | 'saved',
+): string | null {
+  const parts = [
+    re.repriced ? `Prices changed since this cart was ${how}: it now has today's prices.` : null,
+    re.restocked
+      ? `Stock changed since this cart was ${how}: its batches were checked again.`
+      : null,
+  ].filter((p): p is string => p !== null);
+  return parts.length > 0 ? parts.join(' ') : null;
 }

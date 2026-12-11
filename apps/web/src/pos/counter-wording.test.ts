@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { pickAlternative, priceUnitWording, stockWording, unitWordFor } from './counter-wording.js';
+import {
+  pickAlternative,
+  priceUnitWording,
+  recheckNotice,
+  stockWording,
+  unitWordFor,
+} from './counter-wording.js';
 import type { PosProductRecord, PosUnitOption } from './RetailPos.js';
 
 const unit = (level: string, name: string, base: number, price: number): PosUnitOption => ({
@@ -35,6 +41,27 @@ describe('counter wording (review R3-S8)', () => {
     expect(unitWordFor('ml', 500)).toBe('ml');
     expect(unitWordFor('Sachets', 4)).toBe('sachets');
     expect(unitWordFor('', 2)).toBe('units');
+  });
+
+  it('spells -y, -ch and -x units as English does, as labels do (review of #189)', () => {
+    expect(unitWordFor('Suppository', 2)).toBe('suppositories');
+    expect(unitWordFor('Suppository', 1)).toBe('suppository');
+    expect(unitWordFor('Patch', 4)).toBe('patches');
+    expect(unitWordFor('Box (100)', 3)).toBe('boxes');
+    expect(unitWordFor('', 1)).toBe('unit');
+  });
+
+  it('a cart coming back says what changed: prices, stock, both or nothing', () => {
+    expect(recheckNotice({ repriced: false, restocked: false }, 'parked')).toBe(null);
+    expect(recheckNotice({ repriced: true, restocked: false }, 'parked')).toBe(
+      "Prices changed since this cart was parked: it now has today's prices.",
+    );
+    expect(recheckNotice({ repriced: false, restocked: true }, 'saved')).toBe(
+      'Stock changed since this cart was saved: its batches were checked again.',
+    );
+    expect(recheckNotice({ repriced: true, restocked: true }, 'saved')).toMatch(
+      /^Prices changed .* Stock changed /,
+    );
   });
 
   it('stock is counted in the smallest unit, with thousands separators, never "base"', () => {
