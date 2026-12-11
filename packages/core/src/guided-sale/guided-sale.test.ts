@@ -272,16 +272,29 @@ describe('guided sale: suggestions from registered, in-stock products', () => {
     expect(s.map((x) => x.productId)).toEqual(['pcm-5', 'pcm-4']);
   });
 
-  it('matches a rule against 20,000 products well inside the 10 ms budget', () => {
-    const big = Array.from({ length: 20_000 }, (_, i) =>
-      product({ id: `p${String(i)}`, genericName: `Generic ${String(i % 900)}` }),
-    );
-    const index = indexGuideProducts(big);
-    const rule = SAMPLE_RULES[0] as GuidedRule;
-    const t0 = performance.now();
-    for (let i = 0; i < 10; i += 1) suggestionsForRule(rule, index, { ndaRegistered: new Set() });
-    expect((performance.now() - t0) / 10).toBeLessThan(10);
-  });
+  // A timing gate, like the patient-search one: skipped in the parallel unit run (other suites steal
+  // the CPU) and run alone by `pnpm test:perf`, which sets DAWA_PERF_CORE=1 and fails if it did not run.
+  it.skipIf(process.env['DAWA_PERF_CORE'] !== '1')(
+    'perf: matches a rule against 20,000 products within the 10 ms budget (median of 7 runs)',
+    () => {
+      const big = Array.from({ length: 20_000 }, (_, i) =>
+        product({ id: `p${String(i)}`, genericName: `Generic ${String(i % 900)}` }),
+      );
+      const index = indexGuideProducts(big);
+      const rule = SAMPLE_RULES[0] as GuidedRule;
+      const ctx = { ndaRegistered: new Set<string>() };
+      suggestionsForRule(rule, index, ctx); // warm-up
+      const samples: number[] = [];
+      for (let round = 0; round < 7; round += 1) {
+        const t0 = performance.now();
+        suggestionsForRule(rule, index, ctx);
+        samples.push(performance.now() - t0);
+      }
+      const median = [...samples].sort((a, b) => a - b)[3] ?? Infinity;
+      console.log('guided-sale rule match median ms', median.toFixed(2));
+      expect(median).toBeLessThan(10);
+    },
+  );
 });
 
 describe('guided sale: the record', () => {

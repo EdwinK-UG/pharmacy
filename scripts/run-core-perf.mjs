@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const MIN_PERF_TESTS = 1;
+export const MIN_PERF_TESTS = 2;
 
 /** Throws unless the vitest JSON report shows at least `min` passed perf tests and nothing failed. */
 export function assertPerfResult(report, min = MIN_PERF_TESTS) {
@@ -35,6 +35,7 @@ function main() {
       'vitest',
       'run',
       'src/patients.test.ts',
+      'src/guided-sale/guided-sale.test.ts',
       '-t',
       'perf:',
       '--reporter=default',
