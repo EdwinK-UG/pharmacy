@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   ledger: null as null | { db: unknown; bus: unknown; deviceId: string },
   user: null as null | { id: string },
   calls: { queue: 0, digests: 0, deliver: 0, centre: 0 },
+  failQueueOnce: false,
 }));
 
 vi.mock('../db/client.js', () => ({ getAppLedger: () => Promise.resolve(h.ledger) }));
@@ -37,6 +38,10 @@ vi.mock('@dawa/core', async (importOriginal) => {
     ...core,
     queueImmediateNotifications: (...a: Parameters<typeof core.queueImmediateNotifications>) => {
       h.calls.queue += 1;
+      if (h.failQueueOnce) {
+        h.failQueueOnce = false;
+        return Promise.reject(new Error('queue failed'));
+      }
       return core.queueImmediateNotifications(...a);
     },
     queueDueDigests: (...a: Parameters<typeof core.queueDueDigests>) => {
@@ -249,5 +254,28 @@ describe('alerts cycle after a sale (R1-P3)', () => {
     const full = await runAlertsCycle('full');
     expect(full.changed).toBe(true);
     expect(h.calls).toEqual({ queue: 1, digests: 1, deliver: 1, centre: 1 });
+  });
+});
+
+describe('mail owed after a failed cycle (PR #172 review)', () => {
+  it('a cycle that failed after raising alerts is finished by the next pass, not 10 minutes later', async () => {
+    const { runAlertsCycle } = await engine();
+    await runAlertsCycle('full');
+    await sell('p-low', 60);
+    h.failQueueOnce = true;
+    await expect(runAlertsCycle('since-last')).rejects.toThrow('queue failed');
+
+    // Nothing new but this device's own alert ops: still, the mail work is owed, so it runs.
+    resetCalls();
+    const next = await runAlertsCycle('since-last');
+    expect(next.changed).toBe(true);
+    expect(h.calls).toEqual({ queue: 1, digests: 1, deliver: 1, centre: 1 });
+
+    // Once done, an ordinary quiet pass stops early again.
+    await sell('p1', 1);
+    resetCalls();
+    const quiet = await runAlertsCycle('since-last');
+    expect(quiet.changed).toBe(false);
+    expect(h.calls).toEqual({ queue: 0, digests: 0, deliver: 0, centre: 0 });
   });
 });

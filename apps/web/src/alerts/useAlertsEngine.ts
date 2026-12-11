@@ -36,6 +36,8 @@ export function useAlertsEngine(
     version: 0,
   });
   const mounted = useRef(true);
+  /** Full passes started and not yet finished: "running" shows until the last one is done. */
+  const fullPending = useRef(0);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -46,26 +48,36 @@ export function useAlertsEngine(
   const run = useCallback(
     async (mode: AlertsCycleMode) => {
       if (!enabled) return;
-      if (mode === 'full') setState((s) => ({ ...s, running: true }));
+      if (mode === 'full') {
+        fullPending.current += 1;
+        setState((s) => ({ ...s, running: true }));
+      }
+      // A quiet pass that ends while a full one waits behind it must not clear "running".
+      const stillRunning = () => {
+        if (mode === 'full') fullPending.current -= 1;
+        return fullPending.current > 0;
+      };
       try {
         const lastRun = await runAlertsCycle(mode);
+        const running = stillRunning();
         if (!mounted.current) return;
         if (!lastRun.changed) {
-          setState((s) => (s.running || s.error ? { ...s, running: false, error: null } : s));
+          setState((s) => (s.running !== running || s.error ? { ...s, running, error: null } : s));
           return;
         }
         setState((s) => ({
           unread: lastRun.unread,
           lastRun,
           error: null,
-          running: false,
+          running,
           version: s.version + 1,
         }));
       } catch (err) {
+        const running = stillRunning();
         if (mounted.current) {
           setState((s) => ({
             ...s,
-            running: false,
+            running,
             error: err instanceof Error ? err.message : String(err),
           }));
         }

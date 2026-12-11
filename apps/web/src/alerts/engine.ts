@@ -46,6 +46,11 @@ let chain: Promise<unknown> = Promise.resolve();
 let lastMark: AlertPassMark | null = null;
 /** The last unread count, and whose it is. */
 let lastCount: { userId: string | null; unread: number } | null = null;
+/**
+ * A cycle stopped after its evaluation (mail, digests, delivery or the count threw): the next pass
+ * must finish that work even when it finds nothing new (PR #172 review), not wait for the timer.
+ */
+let mailOwed = false;
 
 /**
  * One pass of the alerts engine: compare stock with the stored alerts and record the changes
@@ -78,7 +83,7 @@ export function runAlertsCycle(mode: AlertsCycleMode = 'full'): Promise<AlertsCy
     lastMark = evaluation.mark;
     const me = getCurrentUser();
     const userId = me?.id ?? null;
-    if (evaluation.quiet && lastCount?.userId === userId) {
+    if (evaluation.quiet && !mailOwed && lastCount?.userId === userId) {
       return {
         raised: 0,
         resolved: 0,
@@ -91,6 +96,7 @@ export function runAlertsCycle(mode: AlertsCycleMode = 'full'): Promise<AlertsCy
     }
     // Mail is queued from what is STORED (not from this pass's list), so a crash between the
     // alert and its e-mail loses nothing: the next pass queues what is still owed.
+    mailOwed = true;
     const imm = await queueImmediateNotifications(db, bus, ctx());
     const dig = await queueDueDigests(db, bus, ctx());
     const delivery = await deliverDueOutbox(db, bus, ctx(), getEmailTransport(), {
@@ -100,6 +106,7 @@ export function runAlertsCycle(mode: AlertsCycleMode = 'full'): Promise<AlertsCy
     const centre = me ? await loadNotificationCentre(db, me.id) : [];
     const unread = centre.filter((a) => !a.read).length;
     lastCount = { userId, unread };
+    mailOwed = false;
     return {
       raised: evaluation.raised.length,
       resolved: evaluation.resolved.length,
