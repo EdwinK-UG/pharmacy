@@ -1,0 +1,93 @@
+/**
+ * What Devices & sync says about two returns of the same goods (ADR-031; review of #162): which
+ * credit note counts, and what the later device gave that the books do not count. Made-up numbers.
+ */
+import type { WholesaleReturnConflictDetails } from '@dawa/core';
+import { describe, expect, it } from 'vitest';
+import { wholesaleReturnConflictText } from './conflict-text.js';
+
+const base: WholesaleReturnConflictDetails = {
+  invoiceNumber: 'INV-1',
+  firstCreditNoteNumber: 'CN-1',
+  laterCreditNoteNumber: 'CN-2',
+  paidBackUgx: 0,
+  paidBackBy: null,
+  notCreditedUgx: 1400,
+  firstCounts: true,
+};
+
+describe('a wholesale return clash in plain words', () => {
+  it('when the first credit note does not count either, says neither counts (review #162)', () => {
+    expect(
+      wholesaleReturnConflictText(
+        {
+          ...base,
+          firstCreditNoteNumber: 'CN-2',
+          laterCreditNoteNumber: 'CN-3',
+          firstCounts: false,
+        },
+        'desk-a',
+      ),
+    ).toBe(
+      'Two devices took back the same goods of invoice INV-1 while offline (CN-2 and CN-3). The goods of both are in quarantine. Neither counts in the books. The customer did not get the UGX 1,400 credit of CN-3.',
+    );
+  });
+
+  it('names the credit note that counts and the one that does not', () => {
+    expect(wholesaleReturnConflictText(base, 'desk-b')).toBe(
+      'Two devices took back the same goods of invoice INV-1 while offline (CN-1 and CN-2). The goods of both are in quarantine. CN-1 counts in the books; CN-2 does not. The customer did not get the UGX 1,400 credit of CN-2.',
+    );
+  });
+
+  it('a cash pay-back: what the later device paid, not "paid twice"', () => {
+    // The reviewer's case: the first return paid back UGX 1,400, the later one UGX 2,800.
+    const text = wholesaleReturnConflictText(
+      { ...base, paidBackUgx: 2800, paidBackBy: 'cash', notCreditedUgx: 2800 },
+      'desk-b',
+    );
+    expect(text).toContain(
+      'Device desk-b paid back UGX 2,800 in cash that the books do not count: check the cash.',
+    );
+    expect(text).not.toMatch(/twice|did not get/);
+  });
+
+  it('a pay-back by mobile money or card: check the payment', () => {
+    expect(
+      wholesaleReturnConflictText(
+        { ...base, paidBackUgx: 1400, paidBackBy: 'momo_mtn', notCreditedUgx: 1400 },
+        'desk-b',
+      ),
+    ).toContain(
+      'Device desk-b paid back UGX 1,400 by MTN MoMo that the books do not count: check the payment.',
+    );
+    expect(
+      wholesaleReturnConflictText(
+        { ...base, paidBackUgx: 700, paidBackBy: 'card', notCreditedUgx: 700 },
+        'desk-b',
+      ),
+    ).toContain('paid back UGX 700 by card that the books do not count: check the payment.');
+  });
+
+  it('a split return names both the credit and the pay-back', () => {
+    const text = wholesaleReturnConflictText(
+      { ...base, paidBackUgx: 1000, paidBackBy: 'cash', notCreditedUgx: 2800 },
+      'desk-b',
+    );
+    expect(text).toContain('The customer did not get the UGX 1,800 credit of CN-2.');
+    expect(text).toContain(
+      'Device desk-b paid back UGX 1,000 in cash that the books do not count: check the cash.',
+    );
+  });
+
+  it('one return that went over on its own', () => {
+    expect(wholesaleReturnConflictText({ ...base, firstCreditNoteNumber: 'CN-2' }, 'desk-b')).toBe(
+      'Credit note CN-2 takes back more of invoice INV-1 than was sold. Its goods are in quarantine, but it does not count in the books. The customer did not get the UGX 1,400 credit of CN-2.',
+    );
+  });
+
+  it('says "device", never "desk", and nothing about money when there was none', () => {
+    const text = wholesaleReturnConflictText({ ...base, notCreditedUgx: 0 }, 'desk-b');
+    expect(text).not.toMatch(/\bdesks?\b/i);
+    expect(text.endsWith('CN-2 does not.')).toBe(true);
+  });
+});

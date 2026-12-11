@@ -10,11 +10,11 @@ import {
   TEST_KEY_ID,
   TEST_LICENCE_ID,
   verifyDeviceProof,
-  verifyLicence,
   type Licence,
 } from '@dawa/licensing';
 import type { Settings } from './env.js';
 import type { UsageStore } from './usage.js';
+import { verifyLicenceOnce } from './licence-check.js';
 
 export interface Denied {
   /** Verified device with a stale licence, used only to return its own signed reset notice. */
@@ -115,7 +115,7 @@ export async function authenticate(input: AuthenticateInput): Promise<Authentica
 
   if (!input.licenceJson) return bad('No licence was sent');
   if (settings.licenceKeys.length === 0) return bad('This reader has no licence key configured');
-  const verification = verifyLicence(input.licenceJson, settings.licenceKeys, {
+  const verification = verifyLicenceOnce(input.licenceJson, settings.licenceKeys, {
     allowTestLicence: settings.allowTestLicence,
   });
   if (!verification.ok) return bad(verification.detail);

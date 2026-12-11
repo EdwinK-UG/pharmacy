@@ -178,7 +178,11 @@ export class LinkCore {
     id: string,
     body: Uint8Array,
     now: number,
-  ): Promise<{ ok: true; item: LinkPcItem; duplicate: boolean } | Fail> {
+  ): Promise<
+    | { ok: true; duplicate: false; item: LinkPcItem }
+    | { ok: true; duplicate: true; seq: number }
+    | Fail
+  > {
     const s = await this.live(now);
     if (!s.ok) return s;
     const { meta } = s;
@@ -189,12 +193,9 @@ export class LinkCore {
     if (!looksLikeEnvelope(body)) return fail(400, 'invalid_request', 'Not an encrypted item');
 
     const prior = await this.store.get<Dup>(dupKey(id));
-    if (prior !== undefined) {
-      const row = await this.store.get<ItemRow>(itemKey(prior.seq));
-      // Already sent (and maybe already taken): say "fine" without storing a second copy.
-      if (row) return { ok: true, item: await this.toPcItem(row), duplicate: true };
-      return { ok: true, item: { seq: prior.seq, id, phone, at: now, data: '' }, duplicate: true };
-    }
+    // Already sent (a retry after a lost reply; maybe already taken): say "fine" with its seq,
+    // without storing a second copy or reading the first back (R2-P8).
+    if (prior !== undefined) return { ok: true, duplicate: true, seq: prior.seq };
 
     const minute = Math.floor(now / 60_000);
     const count = ((await this.store.get<number>(rateKey(minute))) ?? 0) + 1;
@@ -222,7 +223,7 @@ export class LinkCore {
     meta.pendingBytes += body.length;
     await this.store.put('m', meta);
     await this.schedule(Math.min(meta.expiresAt, now + LINK_ITEM_TTL_MS), now);
-    return { ok: true, item: { seq, id, phone, at: now, data: toB64u(body) }, duplicate: false };
+    return { ok: true, duplicate: false, item: { seq, id, phone, at: now, data: toB64u(body) } };
   }
 
   private async toPcItem(row: ItemRow): Promise<LinkPcItem> {

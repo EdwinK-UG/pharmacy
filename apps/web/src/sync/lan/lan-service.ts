@@ -49,6 +49,7 @@ import {
   type LanHubRecord,
   type MessageChannelLike,
   type PeerServer,
+  type RemoteOpsSummary,
 } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
 import { getDeviceKeys } from '../../licence/device.js';
@@ -289,8 +290,8 @@ export interface LanContext {
   formerDevices: readonly LicenceDevice[];
   trustedKeys: readonly string[];
   allowTestLicence: boolean;
-  /** Other devices' changes arrived (screens refresh). */
-  onRemoteChanges: () => void;
+  /** Other devices' changes arrived (screens refresh; `change` says what they touched). */
+  onRemoteChanges: (change?: RemoteOpsSummary | null) => void;
   /** The origin the QR link opens (the web app's, never the desktop shell's own). */
   appOrigin: string;
   /**

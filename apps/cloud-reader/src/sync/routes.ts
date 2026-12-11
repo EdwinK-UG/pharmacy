@@ -14,7 +14,6 @@ import {
   PENDING_REMOVALS_PAGE,
   TEST_LICENCE_ID,
   VENDOR_HEADER,
-  verifyLicence,
   verifyVendorRequest,
 } from '@dawa/licensing';
 import type { Env, Settings } from '../env.js';
@@ -28,6 +27,7 @@ import {
   routeName,
 } from './tenant.js';
 import { ticketSecret, verifyTicket } from './ticket.js';
+import { verifyLicenceOnce } from '../licence-check.js';
 
 function fail(status: number, code: SyncErrorCode, message: string): Response {
   return json(status, { error: { code, message } });
@@ -273,7 +273,7 @@ export async function handleSync(
       return withCors(res, deps.now());
     }
     // revision: a vendor-signed licence, checked here before anything is woken.
-    const v = verifyLicence(text, settings.licenceKeys, {
+    const v = verifyLicenceOnce(text, settings.licenceKeys, {
       allowTestLicence: settings.allowTestLicence,
     });
     if (settings.licenceKeys.length === 0 || !v.ok) {
@@ -327,7 +327,7 @@ export async function handleSync(
     log(401);
     return fail(401, 'licence_invalid', 'This server has no licence key configured');
   }
-  const v = verifyLicence(licenceJson, settings.licenceKeys, {
+  const v = verifyLicenceOnce(licenceJson, settings.licenceKeys, {
     allowTestLicence: settings.allowTestLicence,
   });
   if (!v.ok) {

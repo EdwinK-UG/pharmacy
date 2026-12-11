@@ -310,7 +310,17 @@ export async function openBatch(
   keys: SyncKeys,
   bytes: Uint8Array,
   deviceKey: DeviceKeyLookup,
-): Promise<{ header: BatchHeader; ops: ChainedSyncOp[]; atts: Attestation[] }> {
+): Promise<{
+  header: BatchHeader;
+  ops: ChainedSyncOp[];
+  atts: Attestation[];
+  /**
+   * The batch's plaintext size without its signature or attestations: an upper bound for its ops'
+   * JSON (sizing a compaction, which counts the attestations it carries on separately; review
+   * #159).
+   */
+  opsBytes: number;
+}> {
   const { header, plaintext } = await open(keys, bytes);
   if (header.kind !== 'ops') throw new SyncCryptoError('bad_batch', 'Not an op batch');
   let body: BatchPlaintext;
@@ -390,7 +400,9 @@ export async function openBatch(
   if (next !== link.toSeq + 1) {
     throw new SyncCryptoError('bad_batch', 'The batch signatures do not cover it');
   }
-  return { header, ops: body.ops, atts };
+  // The signature or attestations are ASCII (base64, hex, numbers): their JSON length is bytes.
+  const signedPart = JSON.stringify(hasSig ? body.sig : body.atts).length;
+  return { header, ops: body.ops, atts, opsBytes: plaintext.length - signedPart };
 }
 
 /**

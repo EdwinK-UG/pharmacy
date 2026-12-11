@@ -33,7 +33,7 @@ import {
 import { chain } from '@dawa/sync/testkit';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { device, licenceBody } from '../test-helpers.js';
-import { TenantSyncCore, type SyncStorage } from './core.js';
+import { PULL_OWN_SKIP, TenantSyncCore, type SyncStorage } from './core.js';
 import { readQuotas } from './tenant.js';
 import {
   TENANT,
@@ -446,6 +446,61 @@ describe('sync pull', () => {
       expect(res.status).toBe(409);
       expect(await errorOf(res)).toMatchObject({ code: 'cursor_ahead', head: cur(e, total) });
     }
+  });
+
+  it('a long run of own batches takes more pages, each listing a bounded number of rows (R2-P8)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const direct = coreOn(rig);
+    const hashOf = (d: number, i: number) => (d * 100_000 + i).toString(16).padStart(64, '0');
+    const put = async (deviceId: string, d: number, i: number) => {
+      const header = new TextEncoder().encode(
+        JSON.stringify({
+          v: 1,
+          kind: 'ops',
+          t: TENANT,
+          d: deviceId,
+          f: i,
+          to: i,
+          n: 1,
+          p: i === 1 ? '0'.repeat(64) : hashOf(d, i - 1),
+          h: hashOf(d, i),
+          dir: 'up',
+          kid: keys.kid,
+          iv: 'A'.repeat(16),
+        }),
+      );
+      expect(
+        (await direct.push(deviceId, encodeEnvelope(header, new Uint8Array(32)), rig.clock.now)).ok,
+      ).toBe(true);
+    };
+    const ownRun = 2 * (SYNC_LIMITS.pullPageBatches + 1 + PULL_OWN_SKIP) + 10;
+    for (let i = 1; i <= ownRun; i++) await put('dev-1', 1, i);
+    await put('dev-2', 2, 1);
+    await put('dev-2', 2, 2);
+    // Count the rows each pull lists.
+    const st = rig.ns.states.get(`tenant:${TENANT}`)!.storage;
+    const list = st.list.bind(st);
+    const limits: number[] = [];
+    st.list = (o) => {
+      if (o?.limit !== undefined) limits.push(o.limit);
+      return list(o);
+    };
+    const e = await epochOf(rig);
+    let after = '0';
+    const got: string[] = [];
+    let pages = 0;
+    for (;;) {
+      const res = (await (
+        await rig.send(await rig.req({ path: `/v1/sync/pull?after=${after}`, deviceId: 'dev-1' }))
+      ).json()) as PullResponse;
+      pages += 1;
+      got.push(...res.batches.map((b) => b.cursor));
+      after = res.next;
+      if (!res.more) break;
+    }
+    expect(got).toEqual([cur(e, ownRun + 1), cur(e, ownRun + 2)]);
+    expect(pages).toBe(3);
+    expect(Math.max(...limits)).toBe(SYNC_LIMITS.pullPageBatches + 1 + PULL_OWN_SKIP);
   });
 
   it('never serves a row past the head, and a missing part is an error, not a skip', async () => {
