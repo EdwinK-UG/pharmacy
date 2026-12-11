@@ -104,9 +104,12 @@ export {
 export {
   extractDumpHeaderFromText,
   parseDumpGenerationTime,
+  readDumpEntries,
   readDumpHeader,
   readDumpTables,
+  type DumpEntry,
   type DumpRowEvent,
+  type ReadDumpEntriesOptions,
   type ReadDumpOptions,
   type SqlDumpHeader,
   type SqlDumpSource,
