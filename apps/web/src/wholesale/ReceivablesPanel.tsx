@@ -9,12 +9,19 @@ import {
   type OpenInvoiceRow,
 } from '@dawa/core';
 import type { CustomerLedgerTable } from '@dawa/db';
+import { formatKampalaDate } from '@dawa/print';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
+import { formatDay } from '../reports/format.js';
 import type { WsCustomer } from './data.js';
+import { DocumentPreview } from './DocumentPreview.js';
 import { deskContext, errorMessage } from './ledger-ctx.js';
 
-/** Receivables: balances, open invoices (overdue flagged), payments and customer statements. */
+/**
+ * Receivables: balances, open invoices (overdue flagged), payments and customer statements. Any of
+ * the customer's invoices opens again here to view or print the invoice or its delivery note
+ * (R4-S5), so a desk that missed the moment after issuing still has the driver's note.
+ */
 export function ReceivablesPanel({
   customers,
   version,
@@ -33,6 +40,7 @@ export function ReceivablesPanel({
   const [ref, setRef] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [viewDocId, setViewDocId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!customerId) {
@@ -137,6 +145,16 @@ export function ReceivablesPanel({
     }
   };
 
+  if (viewDocId) {
+    return (
+      <DocumentPreview
+        documentId={viewDocId}
+        closeLabel="Close"
+        onClose={() => setViewDocId(null)}
+      />
+    );
+  }
+
   let running = 0;
   return (
     <div className="space-y-4" data-testid="ws-receivables">
@@ -173,7 +191,7 @@ export function ReceivablesPanel({
                 {open.map((o) => (
                   <tr key={o.documentId} className="border-b border-slate-100">
                     <td className="py-1 font-mono">{o.number}</td>
-                    <td>due {o.dueDate ?? '—'}</td>
+                    <td>due {o.dueDate ? formatDay(o.dueDate) : '—'}</td>
                     <td className="text-right font-mono">{formatUgx(ugx(o.outstandingUgx))}</td>
                     <td>
                       {o.overdue && (
@@ -181,6 +199,16 @@ export function ReceivablesPanel({
                           overdue
                         </span>
                       )}
+                    </td>
+                    <td className="text-right">
+                      <button
+                        type="button"
+                        data-testid="ws-recv-view"
+                        onClick={() => setViewDocId(o.documentId)}
+                        className="rounded border border-slate-300 px-2 py-0.5 text-xs"
+                      >
+                        View / print
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -249,6 +277,7 @@ export function ReceivablesPanel({
                   <th className="text-right">Debit</th>
                   <th className="text-right">Credit</th>
                   <th className="text-right">Balance</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
@@ -256,7 +285,7 @@ export function ReceivablesPanel({
                   running += r.debit - r.credit;
                   return (
                     <tr key={r.id} className="border-b border-slate-100">
-                      <td className="py-1">{r.at.slice(0, 10)}</td>
+                      <td className="py-1">{formatKampalaDate(r.at)}</td>
                       <td>{r.kind.replace('_', ' ')}</td>
                       <td className="text-right font-mono">
                         {r.debit > 0 ? formatUgx(ugx(r.debit)) : ''}
@@ -265,6 +294,18 @@ export function ReceivablesPanel({
                         {r.credit > 0 ? formatUgx(ugx(r.credit)) : ''}
                       </td>
                       <td className="text-right font-mono">{formatUgx(ugx(running))}</td>
+                      <td className="text-right">
+                        {r.kind === 'invoice' && (
+                          <button
+                            type="button"
+                            data-testid="ws-stmt-view"
+                            onClick={() => setViewDocId(r.doc_id)}
+                            className="rounded border border-slate-300 px-2 py-0.5 text-xs"
+                          >
+                            View / print
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}

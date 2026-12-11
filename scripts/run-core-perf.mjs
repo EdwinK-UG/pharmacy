@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const MIN_PERF_TESTS = 1;
+export const MIN_PERF_TESTS = 2;
 
 /**
  * The move-in benchmark's budgets (R5-S9): about 3x a local 4-CPU run, not yet a CI one (perf.yml

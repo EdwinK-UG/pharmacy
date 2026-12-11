@@ -72,8 +72,14 @@ export interface SyncQuotas {
 export const UNAUTH_PER_MINUTE = 10;
 /** Large values are split so each stored row stays under the 2 MB row limit. */
 export const CHUNK_BYTES = 1024 * 1024;
-/** Batch rows a pull looks at per page (own batches are skipped, so this bounds the work). */
-const PULL_SCAN = 256;
+/**
+ * Batches a pull may skip in one page, on top of a full page (R2-P8): the rows it lists are then a
+ * full page, one more to know it is full, and this many skipped. A page that ran out of rows says
+ * `more`, so a long run of skipped batches just takes more pages. Normally the skipped batches are
+ * the caller's own; on an `only=own` pull (nothing in the app sends one today) they are the other
+ * devices' batches, so such a scan reads fewer rows per page and takes more pages (review #159).
+ */
+export const PULL_OWN_SKIP = 64;
 /** A WebSocket ticket is good for this long, once. */
 export const TICKET_TTL_MS = 60_000;
 /** A pairing token (in the pairing QR) lets a newly added device fetch its licence this long. */
@@ -843,7 +849,7 @@ export class TenantSyncCore {
     const rows = await this.store.list<BatchRow>({
       prefix: `b:${meta.epoch}:`,
       start: batchKey(meta.epoch, after.n + 1),
-      limit: PULL_SCAN,
+      limit: SYNC_LIMITS.pullPageBatches + 1 + PULL_OWN_SKIP,
     });
     const batches: PulledBatch[] = [];
     let bytes = 0;

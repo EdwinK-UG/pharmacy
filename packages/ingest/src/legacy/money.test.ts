@@ -75,9 +75,10 @@ describe('money & quantity normalisers', () => {
     expect(parseQuantityInt('#VALUE!')).toBeNull();
     expect(parseQuantityInt('')).toBeNull();
 
-    expect(parseQuantity('0.5')).toEqual({ value: 0, exact: 0.5, fractional: true });
-    expect(parseQuantity('0.4')).toEqual({ value: 0, exact: 0.4, fractional: true });
-    expect(parseQuantity('2.5')).toEqual({ value: 2, exact: 2.5, fractional: true });
-    expect(parseQuantity('10')).toEqual({ value: 10, exact: 10, fractional: false });
+    const number = { blank: false, unreadable: false, unitWord: null };
+    expect(parseQuantity('0.5')).toEqual({ value: 0, exact: 0.5, fractional: true, ...number });
+    expect(parseQuantity('0.4')).toEqual({ value: 0, exact: 0.4, fractional: true, ...number });
+    expect(parseQuantity('2.5')).toEqual({ value: 2, exact: 2.5, fractional: true, ...number });
+    expect(parseQuantity('10')).toEqual({ value: 10, exact: 10, fractional: false, ...number });
   });
 });
