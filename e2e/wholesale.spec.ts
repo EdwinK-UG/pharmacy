@@ -9,6 +9,12 @@ import {
   switchTo,
 } from './auth-helpers.js';
 
+// The short-dated guard test failed on CI without a trace of the failing attempt (the config
+// traces only the retry, which passed). Here the first attempt of each test is recorded, and the
+// trace is kept only when it fails, so the next failure shows what happened (CI uploads it in the
+// Playwright report). Set in the file, this also applies when `--trace off` is passed.
+test.use({ trace: 'retain-on-first-failure' });
+
 async function guardExternalRequests(page: Page): Promise<string[]> {
   const external: string[] = [];
   await page.route('**/*', (route) => {

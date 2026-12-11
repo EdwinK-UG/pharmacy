@@ -222,6 +222,17 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: pnpm test:e2e
 
+      # The HTML report holds the traces of failed attempts, also of tests that passed on retry, so
+      # a flaky test's first failure can be looked at. Kept for one day: enough to read a failure.
+      - name: Upload the Playwright report (traces of failed attempts)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 1
+          if-no-files-found: ignore
+
       # PLAN §5.6: the invoice reader is measured on every change. The synthetic set is the only one
       # in git (the real invoices are private); the gate keeps a parser or preprocessing change from
       # silently dropping accuracy. Two floors: `all` (every improvement on) and `default` (what the app

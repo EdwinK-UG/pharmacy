@@ -78,7 +78,9 @@ test.describe('M11 licensing, activation and branding', () => {
     });
     await page.goto('/');
     const screen = page.getByTestId('activation-screen');
-    await expect(screen).toBeVisible();
+    // A fresh install first creates its ledger (about 4 s here, more on a slower CI runner): the
+    // same 30 s first start that openApp allows.
+    await expect(screen).toBeVisible({ timeout: 30_000 });
     await expect(
       screen.getByRole('heading', { name: 'This computer is not activated yet' }),
     ).toBeVisible();
@@ -103,7 +105,8 @@ test.describe('M11 licensing, activation and branding', () => {
     page,
   }) => {
     await page.goto('/');
-    await expect(page.getByTestId('activation-screen')).toBeVisible();
+    // Fresh install: the ledger is created first (see the test above).
+    await expect(page.getByTestId('activation-screen')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('licence-state-message')).toContainText(
       'No licence is installed',
     );
