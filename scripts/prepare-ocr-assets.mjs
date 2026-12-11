@@ -164,9 +164,6 @@ async function ensureModels() {
   }
 }
 
-/** Cloudflare Pages: no file over 25 MiB, so only the CPU runtime is shipped (see vite.config.ts). */
-const pagesBuild = process.env['CF_PAGES'] === '1' || process.env['DAWA_PAGES_BUILD'] === '1';
-
 function copyOrtWasmFiles() {
   const pnpmDir = resolve(repoRoot, 'node_modules/.pnpm');
   const ortPkgDir = readdirSync(pnpmDir).find((entry) => entry.startsWith('onnxruntime-web@'));
@@ -178,17 +175,22 @@ function copyOrtWasmFiles() {
 
   const wanted = (f) =>
     f.startsWith('ort-wasm-simd-threaded') && (f.endsWith('.wasm') || f.endsWith('.mjs'));
-  // Pages: just `ort-wasm-simd-threaded.{wasm,mjs}`; the WebGPU / JSPI / asyncify variants are
-  // 18 to 30 MB and never loaded by the `wasm` backend. Remove copies left by an earlier build.
+  // Every build (desktop, Pages, CI): just `ort-wasm-simd-threaded.{wasm,mjs}`, the CPU runtime the
+  // app's `wasm` backend loads (see vite.config.ts). The WebGPU / JSPI / asyncify variants are 18 to
+  // 30 MB each and never loaded: about 13 MB of every desktop installer and update. Remove copies
+  // left by an earlier build; `pnpm check:dist` fails if one reaches the output.
   const cpuOnly = (f) => /^ort-wasm-simd-threaded\.(?:wasm|mjs)$/.test(f);
-  if (pagesBuild) {
-    for (const f of readdirSync(ortDir)) {
-      if (wanted(f) && !cpuOnly(f)) rmSync(join(ortDir, f));
-    }
+  for (const f of readdirSync(ortDir)) {
+    if (wanted(f) && !cpuOnly(f)) rmSync(join(ortDir, f));
   }
-  const files = readdirSync(distDir).filter((f) => wanted(f) && (!pagesBuild || cpuOnly(f)));
-  if (files.length === 0) {
-    throw new Error(`No ort-wasm-simd-threaded files found in ${distDir}`);
+  const files = readdirSync(distDir).filter((f) => wanted(f) && cpuOnly(f));
+  // Both halves or nothing: a later onnxruntime-web that renamed one would otherwise ship half a
+  // runtime, and check:dist (which refuses extra files) would not notice (PR #173 review).
+  const missing = ['ort-wasm-simd-threaded.wasm', 'ort-wasm-simd-threaded.mjs'].filter(
+    (f) => !files.includes(f),
+  );
+  if (missing.length > 0) {
+    throw new Error(`Missing from ${distDir}: ${missing.join(', ')}`);
   }
   for (const file of files) {
     copyFileSync(join(distDir, file), join(ortDir, file));

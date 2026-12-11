@@ -7,6 +7,7 @@ import {
   RestoreVerificationError,
   WrongKeyError,
 } from '@dawa/backup';
+import { SNAPSHOT_OWED, type BackupStatus } from './status.js';
 
 /**
  * The one sentence this feature must never soften (PLAN §3.4): without the passphrase AND the
@@ -39,4 +40,28 @@ export function describeBackupError(err: unknown): string {
     return 'Google Drive needs you to connect again.';
   }
   return err instanceof Error ? err.message : String(err);
+}
+
+/** The Drive line on the Backups page. Plain and short: it must fit on a phone. */
+export function driveStatusLine(
+  status: Pick<
+    BackupStatus,
+    'driveRunning' | 'driveError' | 'driveErrorKind' | 'drivePending' | 'driveLastOkMs'
+  >,
+  agoText: (iso: string) => string,
+): string {
+  const main = status.driveRunning
+    ? 'Uploading…'
+    : status.driveError
+      ? status.driveErrorKind === SNAPSHOT_OWED
+        ? // The day's changes went up; only the daily backup file is still owed.
+          `Daily backup not in Drive yet: ${status.driveError}. It will try again.`
+        : `Last attempt failed: ${status.driveError}. It will try again.`
+      : status.driveLastOkMs
+        ? `Last upload ${agoText(new Date(status.driveLastOkMs).toISOString())}`
+        : 'Nothing uploaded yet';
+  const waiting = status.drivePending
+    ? ` · ${String(status.drivePending)} changes waiting to upload`
+    : '';
+  return main + waiting;
 }

@@ -164,8 +164,15 @@ building from the same ops holds.
   oversell. The receivables report shows it.
 - **Entity attributes**: per-field last-writer-wins by HLC (unchanged).
 - **Reversals**: the earliest void or refund of a sale (in ledger order) wins everywhere; the other
-  op stays in the ledger (and in the audit) but changes nothing. Two devices reversing the same sale
-  at once is a real-world mistake the audit shows.
+  op stays in the ledger (and in the audit) but changes nothing: no stock comes back a second time
+  and no second cash-out is counted in its shift. Two devices reversing the same sale at once is a
+  real-world mistake, and the second till may really have paid the customer, so the later one is
+  also recorded in `sync_conflicts` (kind `sale_reversal`: the sale, the first and the later
+  reversal ids) and listed under Devices & sync with the amount that till's cash may be short by.
+  (Whole-project review R1-M1: a void used to apply after a refund, so stock came back twice and
+  both drawers counted a cash-out.)
+- **Wholesale returns** of the same goods on two desks: the later one in ledger order keeps its
+  goods (quarantine) but not its money, and is recorded as a `wholesale_return` conflict (ADR-031).
 - **Unique codes**: the earliest claim in ledger order keeps a barcode or shelf code; the later
   claim stays in the ledger, is not applied, and is recorded in the **`sync_conflicts`** projection
   (kind, code, winner, loser), derived from the ops like any projection. `listSyncConflicts` returns
@@ -457,7 +464,11 @@ on Devices & sync replays at once unless a cart is open (the person asked and is
 that is still joining has no till to protect and replays at once.
 
 **Conflicts.** A barcode or shelf code claimed by two products (first claim wins, ADR-025 §2)
-appears under **Needs attention** on Devices & sync, naming both products and the code. Scanning a
+appears under **Needs attention** on Devices & sync, naming both products and the code. So does a
+sale voided or refunded on two devices (first reversal wins), with the receipt number, the device
+that did the later one and the cash its drawer may be short by; nothing in the ledger settles it, so
+it stays listed. The same goods of an invoice taken back on two desks are listed the same way
+(ADR-031). Scanning a
 contested barcode at the till does not add either product, whatever form the scanner sends (the
 EAN-13, the same code as a 14-digit GTIN with a leading 0, or a GS1 element string): it warns that the
 barcode was given to two products and asks the cashier to search the product by name, so a wrongly

@@ -1,5 +1,5 @@
 import type { LedgerDatabase } from '@dawa/db';
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { CompiledQuery, sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import {
   sha256Hex,
   verifyHashChain,
@@ -9,6 +9,7 @@ import {
 } from './hash-chain.js';
 import { mergedCostPerBaseUnit } from './batch-merge.js';
 import { parseHlc } from './hlc.js';
+import { formatUgx, ugx } from './money.js';
 import { canonicalJson } from './canonical.js';
 import {
   ERASED_NAME,
@@ -28,18 +29,76 @@ import {
 
 type DbOrTrx = Kysely<LedgerDatabase> | Transaction<LedgerDatabase>;
 
-function isNewerLww(
-  candidateHlc: string,
-  candidateOpId: string,
-  existingHlc: string,
-  existingOpId: string,
-): boolean {
-  if (candidateHlc !== existingHlc) {
-    return candidateHlc > existingHlc;
+/**
+ * The hot projection statements as SQL text built once per shape and run without Kysely's per-call
+ * build and compile (R1-P2 (b): about 10 us a statement, a large part of a 100k-op replay's time
+ * outside SQLite). Only for statements whose text is fixed by the code: table and column names
+ * are constants, every value is a bound parameter.
+ */
+const SQL_TEXT = new Map<string, string>();
+
+/** `INSERT INTO table (columns) VALUES (?, ...), ... <tail>` for `rows` rows. */
+function insertSql(table: string, columns: readonly string[], rows: number, tail = ''): string {
+  const key = `${table}\u0000${columns.join(',')}\u0000${String(rows)}\u0000${tail}`;
+  let text = SQL_TEXT.get(key);
+  if (!text) {
+    const row = `(${columns.map(() => '?').join(', ')})`;
+    text =
+      `INSERT INTO "${table}" (${columns.map((c) => `"${c}"`).join(', ')}) VALUES ` +
+      Array.from({ length: rows }, () => row).join(', ') +
+      (tail ? ` ${tail}` : '');
+    SQL_TEXT.set(key, text);
   }
-  return candidateOpId > existingOpId;
+  return text;
 }
 
+/** Runs prepared SQL text in the caller's transaction; `undefined` values are bound as NULL. */
+async function runSql<R = Record<string, unknown>>(
+  trx: DbOrTrx,
+  text: string,
+  params: readonly unknown[],
+): Promise<R[]> {
+  const bound = params.map((v) => (v === undefined ? null : v));
+  return (await trx.executeQuery<R>(CompiledQuery.raw(text, bound))).rows;
+}
+
+const LWW_COLUMNS = ['entity_type', 'entity_id', 'field', 'hlc', 'op_id'] as const;
+// The row is written only when the candidate is newer (higher hlc; on a tie, higher op id).
+const LWW_TAIL =
+  'ON CONFLICT ("entity_type", "entity_id", "field") DO UPDATE SET "hlc" = excluded."hlc", ' +
+  '"op_id" = excluded."op_id" WHERE "entity_field_hlc"."hlc" < excluded."hlc" OR ' +
+  '("entity_field_hlc"."hlc" = excluded."hlc" AND "entity_field_hlc"."op_id" < excluded."op_id") ' +
+  'RETURNING "field"';
+
+/**
+ * Per-field last-writer-wins for several fields of one entity: records (hlc, op id) for each field
+ * this op is the newest writer of and returns those fields. A field a newer op (or this same op)
+ * already wrote is left alone. ONE statement for all of an op's fields (R2-P5, R1-P2 (a): it was a
+ * read then a write per field): each row's upsert only updates when the candidate is newer, and
+ * RETURNING says which rows were written. HLCs and op ids are ASCII, so SQLite's text order is the
+ * same as JavaScript's string order.
+ */
+async function winningFields(
+  trx: DbOrTrx,
+  entityType: string,
+  entityId: string,
+  fields: readonly string[],
+  hlc: string,
+  opId: string,
+): Promise<Set<string>> {
+  const won = new Set<string>();
+  for (const chunk of chunked(fields, rowsPerInsert(LWW_COLUMNS.length))) {
+    const rows = await runSql<{ field: string }>(
+      trx,
+      insertSql('entity_field_hlc', LWW_COLUMNS, chunk.length, LWW_TAIL),
+      chunk.flatMap((f) => [entityType, entityId, f, hlc, opId]),
+    );
+    for (const r of rows) won.add(r.field);
+  }
+  return won;
+}
+
+/** `winningFields` for one field. */
 async function shouldApplyField(
   trx: DbOrTrx,
   entityType: string,
@@ -48,36 +107,34 @@ async function shouldApplyField(
   hlc: string,
   opId: string,
 ): Promise<boolean> {
-  const existing = await trx
-    .selectFrom('entity_field_hlc')
-    .select(['hlc', 'op_id'])
-    .where('entity_type', '=', entityType)
-    .where('entity_id', '=', entityId)
-    .where('field', '=', field)
-    .executeTakeFirst();
+  return (await winningFields(trx, entityType, entityId, [field], hlc, opId)).has(field);
+}
 
-  if (existing && !isNewerLww(hlc, opId, existing.hlc, existing.op_id)) {
-    return false;
-  }
-
-  await trx
-    .insertInto('entity_field_hlc')
-    .values({
-      entity_type: entityType,
-      entity_id: entityId,
-      field,
-      hlc,
-      op_id: opId,
-    })
-    .onConflict((oc) =>
-      oc.columns(['entity_type', 'entity_id', 'field']).doUpdateSet({
-        hlc,
-        op_id: opId,
-      }),
-    )
-    .execute();
-
-  return true;
+/**
+ * The column updates an op wins under per-field last-writer-wins, for `[field, column, value]`
+ * entries (an `undefined` value is not part of the op): one statement for all of them.
+ */
+async function lwwUpdates(
+  trx: DbOrTrx,
+  entityType: string,
+  entityId: string,
+  fieldMap: ReadonlyArray<readonly [string, string, unknown]>,
+  hlc: string,
+  opId: string,
+): Promise<Record<string, unknown>> {
+  const present = fieldMap.filter(([, , value]) => value !== undefined);
+  const updates: Record<string, unknown> = {};
+  if (present.length === 0) return updates;
+  const won = await winningFields(
+    trx,
+    entityType,
+    entityId,
+    present.map(([field]) => field),
+    hlc,
+    opId,
+  );
+  for (const [field, column, value] of present) if (won.has(field)) updates[column] = value;
+  return updates;
 }
 
 /**
@@ -117,69 +174,99 @@ export async function scrubPatientOps(
   }
 }
 
-/**
- * Recomputes a single batch's stock_levels row strictly from SUM(stock_movements.qty_base).
- * Stock quantities are NEVER written directly — they are always derived from movements.
- */
-async function syncBatchStockLevel(
-  trx: DbOrTrx,
-  batchId: string,
-  productId: string,
-): Promise<void> {
-  const row = await trx
-    .selectFrom('stock_movements')
-    .select(sql<number>`COALESCE(SUM(qty_base), 0)`.as('total'))
-    .where('batch_id', '=', batchId)
-    .executeTakeFirst();
-
-  const total = Number(row?.total ?? 0);
-  await trx
-    .insertInto('stock_levels')
-    .values({
-      batch_id: batchId,
-      product_id: productId,
-      qty_base: total,
-    })
-    .onConflict((oc) =>
-      oc.column('batch_id').doUpdateSet({
-        product_id: productId,
-        qty_base: total,
-      }),
-    )
-    .execute();
+/** Rows per multi-row INSERT, so a statement never binds more than ~900 values (SQLite floor 999). */
+function rowsPerInsert(columns: number): number {
+  return Math.max(1, Math.floor(900 / columns));
 }
 
-async function recordMovement(
-  trx: DbOrTrx,
-  movement: {
-    id: string;
-    opId: string;
-    batchId: string;
-    productId: string;
-    qtyBase: number;
-    type: string;
-    refType?: string | null;
-    refId?: string | null;
-    reason?: string | null;
-  },
-): Promise<void> {
-  await trx
-    .insertInto('stock_movements')
-    .values({
-      id: movement.id,
-      op_id: movement.opId,
-      batch_id: movement.batchId,
-      product_id: movement.productId,
-      qty_base: movement.qtyBase,
-      type: movement.type,
-      ref_type: movement.refType ?? null,
-      ref_id: movement.refId ?? null,
-      reason: movement.reason ?? null,
-    })
-    .onConflict((oc) => oc.column('id').doNothing())
-    .execute();
+function chunked<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
 
-  await syncBatchStockLevel(trx, movement.batchId, movement.productId);
+interface MovementInput {
+  id: string;
+  opId: string;
+  batchId: string;
+  productId: string;
+  qtyBase: number;
+  type: string;
+  refType?: string | null;
+  refId?: string | null;
+  reason?: string | null;
+}
+
+/**
+ * Records stock movements and keeps `stock_levels` equal to SUM(stock_movements.qty_base) per batch.
+ * Stock quantities are NEVER written directly: a level only ever changes by the movements just
+ * recorded. The movements go in with one multi-row INSERT that returns the ids it really inserted
+ * (a movement already there, an op applied again, changes nothing), then each touched batch's level
+ * is raised by the sum of ITS new movements in one upsert (R1-P5, R2-P5: the old way read
+ * SUM(qty_base) over all of a batch's movements after every movement). Integer additions commute,
+ * so the level is the same in any order, and `verifyLedgerIntegrity` still recomputes every level
+ * from the movements as its check. The level's product is the last new movement's, as before.
+ */
+async function recordMovements(trx: DbOrTrx, movements: readonly MovementInput[]): Promise<void> {
+  if (movements.length === 0) return;
+  const inserted = new Set<string>();
+  for (const chunk of chunked(movements, rowsPerInsert(MOVEMENT_COLUMNS.length))) {
+    const rows = await runSql<{ id: string }>(
+      trx,
+      insertSql('stock_movements', MOVEMENT_COLUMNS, chunk.length, MOVEMENT_TAIL),
+      chunk.flatMap((m) => [
+        m.id,
+        m.opId,
+        m.batchId,
+        m.productId,
+        m.qtyBase,
+        m.type,
+        m.refType ?? null,
+        m.refId ?? null,
+        m.reason ?? null,
+      ]),
+    );
+    for (const r of rows) inserted.add(r.id);
+  }
+  const perBatch = new Map<string, { productId: string; qtyBase: number }>();
+  for (const m of movements) {
+    if (!inserted.delete(m.id)) continue;
+    const level = perBatch.get(m.batchId);
+    if (level) {
+      level.productId = m.productId;
+      level.qtyBase += m.qtyBase;
+    } else {
+      perBatch.set(m.batchId, { productId: m.productId, qtyBase: m.qtyBase });
+    }
+  }
+  for (const chunk of chunked([...perBatch], rowsPerInsert(LEVEL_COLUMNS.length))) {
+    await runSql(
+      trx,
+      insertSql('stock_levels', LEVEL_COLUMNS, chunk.length, LEVEL_TAIL),
+      chunk.flatMap(([batchId, l]) => [batchId, l.productId, l.qtyBase]),
+    );
+  }
+}
+
+const MOVEMENT_COLUMNS = [
+  'id',
+  'op_id',
+  'batch_id',
+  'product_id',
+  'qty_base',
+  'type',
+  'ref_type',
+  'ref_id',
+  'reason',
+] as const;
+const MOVEMENT_TAIL = 'ON CONFLICT ("id") DO NOTHING RETURNING "id"';
+const LEVEL_COLUMNS = ['batch_id', 'product_id', 'qty_base'] as const;
+const LEVEL_TAIL =
+  'ON CONFLICT ("batch_id") DO UPDATE SET "product_id" = excluded."product_id", ' +
+  '"qty_base" = "stock_levels"."qty_base" + excluded."qty_base"';
+
+function recordMovement(trx: DbOrTrx, movement: MovementInput): Promise<void> {
+  return recordMovements(trx, [movement]);
 }
 
 /**
@@ -345,6 +432,206 @@ async function recordSaleReversalCash(
     .execute();
 }
 
+const SALE_REVERSAL_TYPES = ['sale.voided', 'sale.refunded'] as const;
+
+interface StoredOp {
+  id: string;
+  hlc: string;
+  type: string;
+  payload: string;
+}
+
+/** Every void and refund of `saleId` in the ledger, in (hlc, id) order. */
+function saleReversalOps(trx: DbOrTrx, saleId: string): Promise<StoredOp[]> {
+  return storedOpsAbout(trx, SALE_REVERSAL_TYPES, 'originalSaleId', saleId);
+}
+
+function reversalId(row: StoredOp): string | undefined {
+  const p = JSON.parse(row.payload) as { voidId?: unknown; refundId?: unknown };
+  const id = row.type === 'sale.voided' ? p.voidId : p.refundId;
+  return typeof id === 'string' ? id : undefined;
+}
+
+/**
+ * A sale is reversed (voided or refunded) once. Two tills can each reverse the same sale while
+ * offline; after sync the first reversal in (hlc, id) order is the one that counts on every device,
+ * and this later one changes neither stock nor the shift's cash (R1-M1). Its till still paid the
+ * customer, so the clash is recorded for the owner (`sync_conflicts`, kind `sale_reversal`): the
+ * contested "code" is the sale, the winner and loser are the reversal ids (`voidId` / `refundId`).
+ *
+ * Reversals of one sale never commute (footprint `reversal:S` is `rw`), so they are always applied
+ * in (hlc, id) order and the one that set the status is the first stored reversal that sorts before
+ * this op. Applying that first reversal again finds none before it and records nothing. One till's
+ * own ledger never gets here: the command bus refuses a second void or refund of a sale.
+ */
+async function recordSecondSaleReversal(
+  trx: DbOrTrx,
+  op: Op,
+  saleId: string,
+  loserReversalId: string,
+): Promise<void> {
+  const first = (await saleReversalOps(trx, saleId)).find(
+    (r) => r.id !== op.id && compareOpOrder(r, op) < 0,
+  );
+  const winnerId = first ? reversalId(first) : undefined;
+  if (!winnerId) return;
+  await trx
+    .insertInto('sync_conflicts')
+    .values({
+      op_id: op.id,
+      kind: 'sale_reversal',
+      code: saleId,
+      winner_id: winnerId,
+      winner_product_id: null,
+      loser_id: loserReversalId,
+      loser_product_id: null,
+      device_id: op.deviceId,
+      at_hlc: op.hlc,
+    })
+    .onConflict((oc) => oc.column('op_id').doNothing())
+    .execute();
+}
+
+type ReturnPayload = LedgerOpPayloadMap['wholesale.return_posted'];
+
+/** A return line with the invoice line and batch it takes back (lines with neither are skipped). */
+interface ResolvedReturnLine {
+  line: ReturnPayload['lines'][number];
+  original: Selectable<LedgerDatabase['sale_lines']> & { batch_id: string };
+  origBatch: Selectable<LedgerDatabase['batches']>;
+}
+
+/** Base units of `originalLineId` that the credit notes `notes` took back (all others if null). */
+async function takenBack(
+  trx: DbOrTrx,
+  originalLineId: string,
+  creditNoteId: string,
+  notes: readonly string[] | null,
+): Promise<number> {
+  if (notes?.length === 0) return 0;
+  let q = trx
+    .selectFrom('credit_note_lines')
+    .select(sql<number>`COALESCE(SUM(qty_base), 0)`.as('total'))
+    .where('original_line_id', '=', originalLineId)
+    .where('document_id', '!=', creditNoteId);
+  if (notes) q = q.where('document_id', 'in', notes);
+  return Number((await q.executeTakeFirst())?.total ?? 0);
+}
+
+/** The first line of `lines` that goes over what is still returnable, given `notes` (see above). */
+async function firstLineOver(
+  trx: DbOrTrx,
+  creditNoteId: string,
+  lines: readonly ResolvedReturnLine[],
+  notes: readonly string[] | null,
+): Promise<string | null> {
+  const taken = new Map<string, number>();
+  for (const { line, original } of lines) {
+    const already =
+      (taken.get(line.originalLineId) ??
+        (await takenBack(trx, line.originalLineId, creditNoteId, notes))) + line.qtyBase;
+    taken.set(line.originalLineId, already);
+    if (already > original.qty_base) return line.originalLineId;
+  }
+  return null;
+}
+
+/**
+ * Whether this return takes back more of an invoice line than is still returnable (ADR-031): sold,
+ * minus what the returns before it in ledger order took back, minus its own earlier lines. The same
+ * rule as the bus's check (`listReturnableLines`), so a return written on one desk is never over:
+ * only two desks taking back the same goods offline get here. The quick check counts every other
+ * credit note applied so far (in ledger order that is exactly the earlier ones); only when it finds
+ * one over is the answer confirmed against the returns that really sort before this op, so applying
+ * a return again, even after later ones, gives the same answer. Returns the invoice line that went
+ * over and the earlier returns of the invoice, or null.
+ */
+async function overReturn(
+  trx: DbOrTrx,
+  op: Op,
+  p: ReturnPayload,
+  lines: readonly ResolvedReturnLine[],
+): Promise<{ lineId: string; earlier: ReturnPayload[] } | null> {
+  if ((await firstLineOver(trx, p.creditNoteId, lines, null)) === null) return null;
+  const earlier = (
+    await storedOpsAbout(
+      trx,
+      ['wholesale.return_posted'],
+      'originalDocumentId',
+      p.originalDocumentId,
+    )
+  )
+    .filter((r) => r.id !== op.id && compareOpOrder(r, op) < 0)
+    .map((r) => JSON.parse(r.payload) as ReturnPayload);
+  const lineId = await firstLineOver(
+    trx,
+    p.creditNoteId,
+    lines,
+    earlier.map((r) => r.creditNoteId),
+  );
+  return lineId === null ? null : { lineId, earlier };
+}
+
+/** Every stored op of `types` whose payload has `value` at `$.<field>`, in (hlc, id) order. */
+async function storedOpsAbout(
+  trx: DbOrTrx,
+  types: readonly LedgerOpType[],
+  field: string,
+  value: string,
+): Promise<StoredOp[]> {
+  const rows = await trx
+    .selectFrom('ops')
+    .select(['id', 'hlc', 'type', 'payload'])
+    .where('type', 'in', types)
+    .where(sql<boolean>`json_extract(payload, ${`$.${field}`}) = ${value}`)
+    .execute();
+  return rows.sort(compareOpOrder);
+}
+
+/**
+ * A return that went over (ADR-031) is recorded for the owner (`sync_conflicts`, kind
+ * `wholesale_return`): the contested "code" is the invoice, the loser this credit note, and the
+ * winner the return it clashed with: the latest earlier return that took back goods of the same
+ * invoice line and counts in the books (is not itself a loser of such a clash). Earlier returns are
+ * applied first in canonical order, so this is the same on every device and in a rebuild. When
+ * none qualifies, the first earlier return on the line; the return itself when none did (it went
+ * over on its own). The money it did not count is read from its op.
+ */
+async function recordConcurrentReturn(
+  trx: DbOrTrx,
+  op: Op,
+  p: ReturnPayload,
+  over: { lineId: string; earlier: readonly ReturnPayload[] },
+): Promise<void> {
+  const onLine = over.earlier.filter((r) => r.lines.some((l) => l.originalLineId === over.lineId));
+  const losers = new Set(
+    (
+      await trx
+        .selectFrom('sync_conflicts')
+        .select('loser_id')
+        .where('kind', '=', 'wholesale_return')
+        .where('code', '=', p.originalDocumentId)
+        .execute()
+    ).map((r) => r.loser_id),
+  );
+  const first = [...onLine].reverse().find((r) => !losers.has(r.creditNoteId)) ?? onLine[0];
+  await trx
+    .insertInto('sync_conflicts')
+    .values({
+      op_id: op.id,
+      kind: 'wholesale_return',
+      code: p.originalDocumentId,
+      winner_id: first?.creditNoteId ?? p.creditNoteId,
+      winner_product_id: null,
+      loser_id: p.creditNoteId,
+      loser_product_id: null,
+      device_id: op.deviceId,
+      at_hlc: op.hlc,
+    })
+    .onConflict((oc) => oc.column('op_id').doNothing())
+    .execute();
+}
+
 /**
  * Voids one no-stock sale line (Q06). The line is found by `sale_lines.movement_id`, not by
  * quantity. Every `negative_reconcile` movement a delivery already booked against it is
@@ -415,52 +702,54 @@ type SaleCompletedPayload = LedgerOpPayloadMap['sale.completed'];
 
 /** Inserts the `sales` / `sale_lines` / `payments` rows and stock movements for one sale. */
 async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload): Promise<void> {
-  await trx
-    .insertInto('sales')
-    .values({
-      id: p.saleId,
-      number: p.number,
-      branch_id: op.branchId,
-      device_id: op.deviceId,
-      cashier_id: p.cashierId,
-      customer_id: p.customerId ?? null,
-      patient_id: p.patientId ?? null,
-      channel: p.channel,
-      status: 'completed',
-      subtotal: p.subtotalUgx,
-      discount: p.discountUgx,
-      tax: p.taxUgx,
-      total: p.totalUgx,
-      rounding: p.roundingUgx,
-      created_at: p.createdAt,
-      shift_id: p.shiftId ?? null,
-      efris_fdn: p.efrisFdn ?? null,
-    })
-    .onConflict((oc) => oc.column('id').doNothing())
-    .execute();
+  await runSql(trx, insertSql('sales', SALE_COLUMNS, 1, ON_ID_DO_NOTHING), [
+    p.saleId,
+    p.number,
+    op.branchId,
+    op.deviceId,
+    p.cashierId,
+    p.customerId ?? null,
+    p.patientId ?? null,
+    p.channel,
+    'completed',
+    p.subtotalUgx,
+    p.discountUgx,
+    p.taxUgx,
+    p.totalUgx,
+    p.roundingUgx,
+    p.createdAt,
+    p.shiftId ?? null,
+    p.efrisFdn ?? null,
+  ]);
 
+  // One multi-row INSERT per table instead of one per line (R1-P5: each statement is an IPC hop on
+  // the PWA and the desktop). Rows keep the order of the lines.
+  for (const chunk of chunked(p.lines, rowsPerInsert(SALE_LINE_COLUMNS.length))) {
+    await runSql(
+      trx,
+      insertSql('sale_lines', SALE_LINE_COLUMNS, chunk.length, ON_ID_DO_NOTHING),
+      chunk.flatMap((line) => [
+        line.lineId,
+        p.saleId,
+        line.productId,
+        line.batchId,
+        line.unitLevel,
+        line.qty,
+        line.qtyBase,
+        line.unitPriceUgx,
+        line.discountUgx,
+        line.costBaseUgx,
+        line.labelInstructions ?? null,
+        line.movementId,
+      ]),
+    );
+  }
+
+  const movements: MovementInput[] = [];
+  const unallocated: SaleCompletedPayload['lines'] = [];
   for (const line of p.lines) {
-    await trx
-      .insertInto('sale_lines')
-      .values({
-        id: line.lineId,
-        sale_id: p.saleId,
-        product_id: line.productId,
-        batch_id: line.batchId,
-        unit_level: line.unitLevel,
-        qty: line.qty,
-        qty_base: line.qtyBase,
-        unit_price: line.unitPriceUgx,
-        discount: line.discountUgx,
-        cost_base: line.costBaseUgx,
-        label_instructions: line.labelInstructions ?? null,
-        movement_id: line.movementId,
-      })
-      .onConflict((oc) => oc.column('id').doNothing())
-      .execute();
-
     if (line.batchId) {
-      await recordMovement(trx, {
+      movements.push({
         id: line.movementId,
         opId: op.id,
         batchId: line.batchId,
@@ -471,37 +760,81 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
         refId: p.saleId,
       });
     } else {
-      // Unallocated negative-stock sale (Q06): tracked until reconciled on next GRN
-      await trx
-        .insertInto('unallocated_stock_movements')
-        .values({
-          id: line.movementId,
-          op_id: op.id,
-          product_id: line.productId,
-          qty_base: -line.qtyBase,
-          reconciled_batch_id: null,
-          reconciled_op_id: null,
-          created_at: p.createdAt,
-        })
-        .onConflict((oc) => oc.column('id').doNothing())
-        .execute();
+      unallocated.push(line);
     }
   }
+  await recordMovements(trx, movements);
 
-  for (const pay of p.payments) {
-    await trx
-      .insertInto('payments')
-      .values({
-        id: pay.paymentId,
-        sale_id: p.saleId,
-        method: pay.method,
-        amount: pay.amountUgx,
-        ref: pay.ref ?? null,
-      })
-      .onConflict((oc) => oc.column('id').doNothing())
-      .execute();
+  // Unallocated negative-stock sales (Q06): tracked until reconciled on the next GRN.
+  for (const chunk of chunked(unallocated, rowsPerInsert(UNALLOCATED_COLUMNS.length))) {
+    await runSql(
+      trx,
+      insertSql('unallocated_stock_movements', UNALLOCATED_COLUMNS, chunk.length, ON_ID_DO_NOTHING),
+      chunk.flatMap((line) => [
+        line.movementId,
+        op.id,
+        line.productId,
+        -line.qtyBase,
+        null,
+        null,
+        p.createdAt,
+      ]),
+    );
+  }
+
+  for (const chunk of chunked(p.payments, rowsPerInsert(PAYMENT_COLUMNS.length))) {
+    await runSql(
+      trx,
+      insertSql('payments', PAYMENT_COLUMNS, chunk.length, ON_ID_DO_NOTHING),
+      chunk.flatMap((pay) => [pay.paymentId, p.saleId, pay.method, pay.amountUgx, pay.ref ?? null]),
+    );
   }
 }
+
+const ON_ID_DO_NOTHING = 'ON CONFLICT ("id") DO NOTHING';
+const SALE_COLUMNS = [
+  'id',
+  'number',
+  'branch_id',
+  'device_id',
+  'cashier_id',
+  'customer_id',
+  'patient_id',
+  'channel',
+  'status',
+  'subtotal',
+  'discount',
+  'tax',
+  'total',
+  'rounding',
+  'created_at',
+  'shift_id',
+  'efris_fdn',
+] as const;
+const SALE_LINE_COLUMNS = [
+  'id',
+  'sale_id',
+  'product_id',
+  'batch_id',
+  'unit_level',
+  'qty',
+  'qty_base',
+  'unit_price',
+  'discount',
+  'cost_base',
+  'label_instructions',
+  'movement_id',
+] as const;
+const UNALLOCATED_COLUMNS = [
+  'id',
+  'op_id',
+  'product_id',
+  'qty_base',
+  'reconciled_batch_id',
+  'reconciled_op_id',
+  'created_at',
+] as const;
+const PAYMENT_COLUMNS = ['id', 'sale_id', 'method', 'amount', 'ref'] as const;
 
 /** Two shelves were given one code (ADR-025): kept for the owner to rename one. */
 async function recordShelfClash(
@@ -651,21 +984,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         ['efrisCommodityCode', 'efris_commodity_code', payload.fields.efrisCommodityCode],
       ];
 
-      const updates: Record<string, unknown> = {};
-      for (const [fieldKey, colName, val] of fieldMap) {
-        if (val === undefined) continue;
-        const win = await shouldApplyField(
-          trx,
-          'product',
-          payload.productId,
-          fieldKey,
-          op.hlc,
-          op.id,
-        );
-        if (win) {
-          updates[colName] = val;
-        }
-      }
+      const updates = await lwwUpdates(trx, 'product', payload.productId, fieldMap, op.hlc, op.id);
 
       // Switching a product off or on by hand IS discontinuing or reactivating it, so it shares the
       // one `lifecycle` register with those ops (devices converge), and a removed product stays removed.
@@ -860,13 +1179,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         ['active', 'active', p.fields.active === undefined ? undefined : p.fields.active ? 1 : 0],
       ];
 
-      const updates: Record<string, unknown> = {};
-      for (const [fieldKey, colName, val] of fieldMap) {
-        if (val === undefined) continue;
-        if (await shouldApplyField(trx, 'supplier', p.supplierId, fieldKey, op.hlc, op.id)) {
-          updates[colName] = val;
-        }
-      }
+      const updates = await lwwUpdates(trx, 'supplier', p.supplierId, fieldMap, op.hlc, op.id);
       if (Object.keys(updates).length > 0) {
         await trx.updateTable('suppliers').set(updates).where('id', '=', p.supplierId).execute();
       }
@@ -920,13 +1233,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         ['active', 'active', p.fields.active === undefined ? undefined : p.fields.active ? 1 : 0],
       ];
 
-      const updates: Record<string, unknown> = {};
-      for (const [fieldKey, colName, val] of fieldMap) {
-        if (val === undefined) continue;
-        if (await shouldApplyField(trx, 'location', p.locationId, fieldKey, op.hlc, op.id)) {
-          updates[colName] = val;
-        }
-      }
+      const updates = await lwwUpdates(trx, 'location', p.locationId, fieldMap, op.hlc, op.id);
       // A code is unique per branch: if another location already holds it (two devices named two
       // shelves alike while offline), the first in ledger order keeps it (ADR-025).
       if (updates.code !== undefined) {
@@ -1181,7 +1488,9 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .select(['id', 'status'])
         .where('id', '=', p.originalSaleId)
         .executeTakeFirst();
+      // Reversed once: a later void or refund of the same sale (another till, offline) is a clash.
       if (existingSale && existingSale.status !== 'completed') {
+        await recordSecondSaleReversal(trx, op, p.originalSaleId, p.refundId);
         return;
       }
 
@@ -1222,7 +1531,11 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .select(['id', 'status'])
         .where('id', '=', p.originalSaleId)
         .executeTakeFirst();
-      if (existingSale?.status === 'voided') {
+      // Same rule as a refund (R1-M1): only a completed sale is voided. A void that sorts after a
+      // refund of the same sale (two tills, offline) used to apply too: stock came back twice and
+      // both drawers paid out.
+      if (existingSale && existingSale.status !== 'completed') {
+        await recordSecondSaleReversal(trx, op, p.originalSaleId, p.voidId);
         return;
       }
 
@@ -1619,13 +1932,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         ['repUserId', 'rep_user_id', f.repUserId],
         ['active', 'active', f.active === undefined ? undefined : f.active ? 1 : 0],
       ];
-      const updates: Record<string, unknown> = {};
-      for (const [fieldKey, colName, val] of fieldMap) {
-        if (val === undefined) continue;
-        if (await shouldApplyField(trx, 'customer', p.customerId, fieldKey, op.hlc, op.id)) {
-          updates[colName] = val;
-        }
-      }
+      const updates = await lwwUpdates(trx, 'customer', p.customerId, fieldMap, op.hlc, op.id);
       if (Object.keys(updates).length > 0) {
         await trx.updateTable('customers').set(updates).where('id', '=', p.customerId).execute();
       }
@@ -1656,13 +1963,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         ['kind', 'kind', p.fields.kind],
         ['active', 'active', p.fields.active === undefined ? undefined : p.fields.active ? 1 : 0],
       ];
-      const updates: Record<string, unknown> = {};
-      for (const [fieldKey, colName, val] of fieldMap) {
-        if (val === undefined) continue;
-        if (await shouldApplyField(trx, 'price_list', p.priceListId, fieldKey, op.hlc, op.id)) {
-          updates[colName] = val;
-        }
-      }
+      const updates = await lwwUpdates(trx, 'price_list', p.priceListId, fieldMap, op.hlc, op.id);
       if (Object.keys(updates).length > 0) {
         await trx.updateTable('price_lists').set(updates).where('id', '=', p.priceListId).execute();
       }
@@ -1906,7 +2207,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         .executeTakeFirst();
       if (!doc?.sale_id) return;
 
-      let totalCredit = 0;
+      const resolved: ResolvedReturnLine[] = [];
       for (const line of p.lines) {
         const original = await trx
           .selectFrom('sale_lines')
@@ -1920,8 +2221,16 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           .where('id', '=', original.batch_id)
           .executeTakeFirst();
         if (!origBatch) continue;
+        resolved.push({ line, original: { ...original, batch_id: original.batch_id }, origBatch });
+      }
+      // ADR-031: two desks can take back the same goods while offline. The goods always come
+      // back (below); the money only when no line goes over what is still returnable.
+      const over = await overReturn(trx, op, p, resolved);
+      const credited = over === null;
 
-        const lineCredit = line.creditUgx;
+      let totalCredit = 0;
+      for (const { line, original, origBatch } of resolved) {
+        const lineCredit = credited ? line.creditUgx : 0;
         totalCredit += lineCredit;
 
         // Returned goods are received into a NEW quarantined batch (same product, batch number
@@ -1998,6 +2307,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         })
         .onConflict((oc) => oc.column('id').doNothing())
         .execute();
+
+      if (over) {
+        // No invoice credit, no customer account rows, no cash refund: recorded for the owner.
+        await recordConcurrentReturn(trx, op, p, over);
+        return;
+      }
 
       // The credit reduces what the customer still owes on the original invoice.
       // `appliedToInvoiceUgx` is carried in the payload (order independent); ops written before
@@ -2377,6 +2692,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
     case 'patient.accessed': {
       // The op itself is the record (audit view). No projection holds it.
       validateOpPayload('patient.accessed', op.payload);
+      return;
+    }
+
+    case 'guided_sale.recorded': {
+      // Read straight from `ops` by the coaching report (guided-sale/coaching.ts). No projection.
+      validateOpPayload('guided_sale.recorded', op.payload);
       return;
     }
 
@@ -2913,22 +3234,85 @@ export function rowToOp(row: LedgerDatabase['ops']): Op {
 
 /**
  * Rebuilds every projection table from scratch by replaying all ops in deterministic
- * (hlc ASC, id ASC) order inside a single transaction (PLAN §3.4, HANDOFF §4 rule 2).
+ * (hlc ASC, id ASC) order inside a single transaction (PLAN §3.4, HANDOFF §4 rule 2). Nothing of
+ * a half-done rebuild is ever visible: it commits once, or not at all.
  */
 export async function rebuildProjections(
   db: Kysely<LedgerDatabase>,
   /** Runs inside the rebuild transaction after the replay (a restore uses it to keep its record). */
   afterReplay?: (trx: Transaction<LedgerDatabase>) => Promise<void>,
+  options: {
+    /** See `replayProjections`. */
+    onProgress?: (done: number, total: number) => void;
+    /**
+     * Set the sync projection checkpoint (ADR-025 §7) right after the rebuild commits, so a later
+     * late op from another device replays from here, not from op 1 (R1-P2 (e)). Not inside a
+     * migration's rebuild: `runLedgerMigrations` records the new schema version only after the
+     * rebuild returns, and opening the bus then drops a journal stamped with the old one (review
+     * #164). The app sets it after the bus opens, and only on a device that syncs.
+     */
+    checkpoint?: boolean;
+    /** Replays where the database lives (the PWA's SQLite worker); see `ReplayRunner`. */
+    runner?: ReplayRunner | null;
+  } = {},
 ): Promise<{ replayedOps: number }> {
-  return db.transaction().execute(async (trx) => {
-    const replayedOps = await replayProjections(trx);
+  const result = await db.transaction().execute(async (trx) => {
+    const progress = options.onProgress ? { onProgress: options.onProgress } : {};
+    const replayedOps = options.runner
+      ? await options.runner({ fromCheckpoint: false, ...progress })
+      : await replayProjections(trx, progress);
     if (afterReplay) await afterReplay(trx);
     return { replayedOps };
   });
+  if (options.checkpoint) await takeCheckpoint(db);
+  return result;
 }
+
+/**
+ * Runs `replayProjections` where the database lives, inside the transaction the caller has open on
+ * the same connection, and returns the number of ops replayed (R1-P2 (d)). The PWA's SQLite worker
+ * provides one (`SqliteWasmWorkerExecutor.replayProjections`): a replay is then one message to the
+ * worker instead of hundreds of thousands of statement round trips. Same code, same order, same
+ * result; without a runner the replay runs here, statement by statement.
+ */
+export type ReplayRunner = (options: {
+  fromCheckpoint: boolean;
+  onProgress?: (done: number, total: number) => void;
+}) => Promise<number>;
 
 /** How often (in ops) a replay reports its progress. */
 export const REPLAY_PROGRESS_EVERY = 500;
+
+/**
+ * Ops read per page of a replay (R1-P2 (c)): memory stays about one page of rows instead of the
+ * whole ledger (a 100k-op ledger held ~300 MB), and the replay yields between pages.
+ */
+export const REPLAY_PAGE_OPS = 2_000;
+
+type OpPosition = { hlc: string; id: string };
+
+/**
+ * The next page of ops after `after` in (hlc, id) order (keyset paging on idx_ops_hlc_id). The
+ * row-value comparison `(hlc, id) > (?, ?)` is what SQLite turns into a range on the index; the
+ * equivalent `hlc > ? OR (hlc = ? AND id > ?)` made it walk the index from op 1 for every page, so
+ * reading all pages grew with the square of the ledger (review #164: 15 s against 1 s at 1M ops).
+ */
+function opsPage(
+  trx: DbOrTrx,
+  after: OpPosition | null,
+  limit: number,
+): Promise<Array<LedgerDatabase['ops']>> {
+  let q = trx.selectFrom('ops').selectAll();
+  if (after) {
+    q = q.where((eb) => eb(eb.refTuple('hlc', 'id'), '>', eb.tuple(after.hlc, after.id)));
+  }
+  return q.orderBy('hlc', 'asc').orderBy('id', 'asc').limit(limit).execute();
+}
+
+/** Lets the event loop run (a frame paints, input is handled) between pages of a long replay. */
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
 
 /**
  * Empties every projection table and replays all ops in (hlc ASC, id ASC) order, inside the
@@ -2948,33 +3332,45 @@ export async function replayProjections(
      * ops and at the end, so a long replay can show how far it is.
      */
     onProgress?: (done: number, total: number) => void;
+    /** Ops per page (default `REPLAY_PAGE_OPS`); tests use a small one to cross page boundaries. */
+    pageOps?: number;
   } = {},
 ): Promise<number> {
+  const pageOps = Math.max(1, options.pageOps ?? REPLAY_PAGE_OPS);
   const from = options.fromCheckpoint ? await restoreCheckpoint(trx) : null;
   if (!from) {
     // A replay from op 1 rebuilds everything: no journal of it is kept (the checkpoint goes).
     await dropCheckpoint(trx);
     for (const t of PROJECTION_TABLES) await trx.deleteFrom(t).execute();
   }
-  let q = trx.selectFrom('ops').selectAll();
+  let counted = trx.selectFrom('ops').select((eb) => eb.fn.countAll<number>().as('n'));
   if (from) {
-    q = q.where((eb) =>
-      eb.or([eb('hlc', '>', from.hlc), eb.and([eb('hlc', '=', from.hlc), eb('id', '>', from.id)])]),
-    );
+    counted = counted.where((eb) => eb(eb.refTuple('hlc', 'id'), '>', eb.tuple(from.hlc, from.id)));
   }
-  const rows = await q.orderBy('hlc', 'asc').orderBy('id', 'asc').execute();
+  const total = Number((await counted.executeTakeFirst())?.n ?? 0);
   const report = options.onProgress;
-  report?.(0, rows.length);
+  report?.(0, total);
+  // Page by (hlc, id): the same canonical order as one big read, one page in memory at a time.
+  // Ops a page applies may rewrite later ops' payloads (an erasure scrubs them), and the next page
+  // reads them as they are now, as a fresh replay from that point would.
   let done = 0;
-  for (const row of rows) {
-    await applyOpToProjections(trx, rowToOp(row));
-    done += 1;
-    if (report && done % REPLAY_PROGRESS_EVERY === 0) report(done, rows.length);
+  let after: OpPosition | null = from;
+  for (;;) {
+    const rows = await opsPage(trx, after, pageOps);
+    for (const row of rows) {
+      await applyOpToProjections(trx, rowToOp(row));
+      done += 1;
+      if (report && done % REPLAY_PROGRESS_EVERY === 0) report(done, total);
+    }
+    const last = rows[rows.length - 1];
+    if (!last || rows.length < pageOps) break;
+    after = { hlc: last.hlc, id: last.id };
+    await yieldToEventLoop();
   }
-  if (report && rows.length % REPLAY_PROGRESS_EVERY !== 0) report(rows.length, rows.length);
+  if (report && done % REPLAY_PROGRESS_EVERY !== 0) report(done, total);
   // Every stored op is now shown: a replay sync deferred is no longer due.
   await trx.deleteFrom('sync_local').where('key', '=', 'replay_due').execute();
-  return rows.length;
+  return done;
 }
 
 /**
@@ -3041,8 +3437,13 @@ export const PROJECTION_TABLES = [
 /**
  * The version of the projection rules. Bump it whenever how an op is applied changes: a checkpoint
  * stamped with another version is never used (other rules built it).
+ *  - 2: a void applies only to a completed sale, and a second reversal is a `sale_reversal` clash
+ *    (R1-M1); a wholesale return that takes back more than is still returnable keeps its goods but
+ *    not its money, and is a `wholesale_return` clash (ADR-031). Only ledgers where two tills
+ *    reversed one sale, or two desks returned the same goods, project differently. (Both changes
+ *    ship together: no release between them, so one bump.)
  */
-export const PROJECTION_VERSION = 1;
+export const PROJECTION_VERSION = 2;
 
 const CHECKPOINT_KEY = 'projection_checkpoint';
 
@@ -3415,6 +3816,118 @@ export interface LedgerIntegrityReport {
     projectedQtyBase: number;
     computedQtyBase: number;
   }>;
+  /**
+   * Business invariants the chain and the stock sums cannot see (R1-T5). REPORT-ONLY: they never
+   * make the ledger invalid, so a ledger written before the R1-S1 guards still opens and sells; the
+   * owner is shown them. At most 100 of each kind.
+   */
+  businessWarnings: BusinessWarning[];
+}
+
+export interface BusinessWarning {
+  /**
+   * `sale_subtotal`: a sale's subtotal is not the sum of qty x unit price of its lines.
+   * `movement_product`: a stock movement's product is not its batch's product.
+   * `reversed_more_than_sold`: the voids and refunds of a sale put back more of a batch than the
+   * sale took from it (stock that never existed).
+   */
+  kind: 'sale_subtotal' | 'movement_product' | 'reversed_more_than_sold';
+  /** The sale id (`sale_subtotal`, `reversed_more_than_sold`) or the movement id. */
+  ref: string;
+  /** In plain words, for the owner. */
+  detail: string;
+}
+
+const BUSINESS_WARNING_CAP = 100;
+
+/** The report-only business invariants of `verifyLedgerIntegrity` (R1-T5). */
+async function businessWarnings(db: Kysely<LedgerDatabase>): Promise<BusinessWarning[]> {
+  const out: BusinessWarning[] = [];
+  const subtotals = await sql<{ id: string; number: string; subtotal: number; worth: number }>`
+    SELECT s.id AS id, s.number AS number, s.subtotal AS subtotal,
+           COALESCE(SUM(l.qty * l.unit_price), 0) AS worth
+    FROM sales s LEFT JOIN sale_lines l ON l.sale_id = s.id
+    GROUP BY s.id
+    HAVING s.subtotal <> COALESCE(SUM(l.qty * l.unit_price), 0)
+    ORDER BY s.created_at, s.id
+    LIMIT ${BUSINESS_WARNING_CAP}
+  `.execute(db);
+  for (const r of subtotals.rows) {
+    out.push({
+      kind: 'sale_subtotal',
+      ref: r.id,
+      detail: `Sale ${r.number}: its lines add up to ${formatUgx(ugx(Number(r.worth)))}, but it was recorded as ${formatUgx(ugx(Number(r.subtotal)))}.`,
+    });
+  }
+  const wrongProduct = await sql<{
+    id: string;
+    batch_no: string;
+    moved: string | null;
+    owner: string | null;
+  }>`
+    SELECT m.id AS id, b.batch_no AS batch_no, pm.brand_name AS moved, pb.brand_name AS owner
+    FROM stock_movements m
+    JOIN batches b ON b.id = m.batch_id
+    LEFT JOIN products pm ON pm.id = m.product_id
+    LEFT JOIN products pb ON pb.id = b.product_id
+    WHERE m.product_id <> b.product_id
+    ORDER BY m.id
+    LIMIT ${BUSINESS_WARNING_CAP}
+  `.execute(db);
+  for (const r of wrongProduct.rows) {
+    out.push({
+      kind: 'movement_product',
+      ref: r.id,
+      detail: `A stock change for ${r.moved ?? 'a product'} used batch ${r.batch_no}, which belongs to ${r.owner ?? 'another product'}.`,
+    });
+  }
+  // What each sale took from each batch: its batched lines, plus what deliveries charged to a batch
+  // for its no-stock lines (Q06), which a void puts back into that batch.
+  const overReversed = await sql<{
+    sale_id: string;
+    number: string | null;
+    batch_no: string | null;
+    put_back: number;
+    took: number;
+  }>`
+    WITH rev AS (
+      SELECT json_extract(o.payload, '$.originalSaleId') AS sale_id, m.batch_id AS batch_id,
+             SUM(m.qty_base) AS qty
+      FROM stock_movements m JOIN ops o ON o.id = m.op_id
+      WHERE m.ref_type IN ('sale_refund', 'sale_void')
+      GROUP BY 1, 2
+    ),
+    took AS (
+      -- Only the reversed sales are compared, so only their lines are summed. A reconcile
+      -- movement points at a no-stock line, so the join can use idx_sale_lines_movement.
+      SELECT sale_id, batch_id, SUM(qty) AS qty FROM (
+        SELECT sale_id, batch_id, qty_base AS qty FROM sale_lines
+        WHERE batch_id IS NOT NULL AND sale_id IN (SELECT sale_id FROM rev)
+        UNION ALL
+        SELECT l.sale_id AS sale_id, m.batch_id AS batch_id, -m.qty_base AS qty
+        FROM stock_movements m
+        JOIN sale_lines l ON l.movement_id = m.ref_id AND l.batch_id IS NULL
+        WHERE m.ref_type = 'negative_reconcile'
+      ) GROUP BY sale_id, batch_id
+    )
+    SELECT rev.sale_id AS sale_id, s.number AS number, b.batch_no AS batch_no,
+           rev.qty AS put_back, COALESCE(took.qty, 0) AS took
+    FROM rev
+    LEFT JOIN took ON took.sale_id = rev.sale_id AND took.batch_id = rev.batch_id
+    LEFT JOIN sales s ON s.id = rev.sale_id
+    LEFT JOIN batches b ON b.id = rev.batch_id
+    WHERE rev.qty > COALESCE(took.qty, 0)
+    ORDER BY rev.sale_id, rev.batch_id
+    LIMIT ${BUSINESS_WARNING_CAP}
+  `.execute(db);
+  for (const r of overReversed.rows) {
+    out.push({
+      kind: 'reversed_more_than_sold',
+      ref: r.sale_id,
+      detail: `Sale ${r.number ?? r.sale_id}: a void or refund put back ${String(r.put_back)} of batch ${r.batch_no ?? '?'}, but the sale took ${String(r.took)}.`,
+    });
+  }
+  return out;
 }
 
 /** The hash-chain half of the integrity check (ops only; no projections are read). */
@@ -3563,6 +4076,7 @@ export async function verifyLedgerIntegrity(
     hashChainErrors: chainResult.errors,
     pendingScrubs: chainResult.pendingScrubs,
     stockMismatches,
+    businessWarnings: await businessWarnings(db),
   };
 }
 
@@ -3580,8 +4094,11 @@ export function parsePendingScrub(value: string): { deviceId: string; hash: stri
 
 /**
  * Clashes sync resolved by rule that still matter (ADR-025): a barcode whose losing product has
- * not been given another code of its own, a shelf still carrying its id instead of a code. Newest
- * first. The owner fixes them on the Products / shelves screens; a fix makes the row drop out.
+ * not been given another code of its own, a shelf still carrying its id instead of a code, a sale
+ * voided or refunded on two tills, the same goods of an invoice taken back on two desks (these
+ * two always listed: the owner settles the cash that was paid out). Newest
+ * first. The owner fixes barcodes and shelves on the Products / shelves screens; a fix makes the
+ * row drop out.
  */
 export async function listSyncConflicts(db: DbOrTrx): Promise<LedgerDatabase['sync_conflicts'][]> {
   const rows = await db
@@ -3591,7 +4108,10 @@ export async function listSyncConflicts(db: DbOrTrx): Promise<LedgerDatabase['sy
     .execute();
   const open: LedgerDatabase['sync_conflicts'][] = [];
   for (const r of rows) {
-    if (r.kind === 'barcode_code') {
+    if (r.kind === 'sale_reversal' || r.kind === 'wholesale_return') {
+      // Nothing in the ledger settles these: the owner checks the cash that desk paid out.
+      open.push(r);
+    } else if (r.kind === 'barcode_code') {
       // Keyed by the losing PRODUCT, not the losing barcode id (which never got a row): it is
       // fixed once that product holds a barcode written after the clash (a new one, the losing
       // barcode re-pointed to another code, or the winner's moved to it), or is removed.
@@ -3625,4 +4145,97 @@ export async function listSyncConflicts(db: DbOrTrx): Promise<LedgerDatabase['sy
     }
   }
   return open;
+}
+
+export interface SaleReversalConflictDetails {
+  /** The receipt number, as the till printed it. */
+  saleNumber: string;
+  /** The reversal that counts everywhere. */
+  first: 'void' | 'refund';
+  /** The later one, which changed nothing in the books. */
+  second: 'void' | 'refund';
+  /**
+   * Cash the second till handed back that no shift counts (the sale's cash less change): what its
+   * drawer is short by, if the cashier really paid it out.
+   */
+  uncountedCashUgx: number;
+}
+
+/** What the owner needs to settle a `sale_reversal` clash (R1-M1). */
+export async function saleReversalConflictDetails(
+  db: DbOrTrx,
+  conflict: LedgerDatabase['sync_conflicts'],
+): Promise<SaleReversalConflictDetails> {
+  const sale = await db
+    .selectFrom('sales')
+    .select('number')
+    .where('id', '=', conflict.code)
+    .executeTakeFirst();
+  const reversals = await saleReversalOps(db, conflict.code);
+  const kindOf = (pick: (r: StoredOp) => boolean): 'void' | 'refund' =>
+    reversals.find(pick)?.type === 'sale.voided' ? 'void' : 'refund';
+  return {
+    saleNumber: sale?.number ?? conflict.code,
+    first: kindOf((r) => reversalId(r) === conflict.winner_id),
+    second: kindOf((r) => r.id === conflict.op_id),
+    uncountedCashUgx: await saleNetCashUgx(db, conflict.code),
+  };
+}
+
+export interface WholesaleReturnConflictDetails {
+  invoiceNumber: string;
+  /** The credit note that counts. */
+  firstCreditNoteNumber: string;
+  /** The later one: its goods are in quarantine, its money is not in the books. */
+  laterCreditNoteNumber: string;
+  /** What the later desk paid back to the customer, which no shift or account counts. */
+  paidBackUgx: number;
+  /** How it was paid back (null when nothing was). */
+  paidBackBy: NonNullable<ReturnPayload['refundMethod']> | null;
+  /** The later return's whole credit, which was not given (ADR-031). */
+  notCreditedUgx: number;
+  /**
+   * Whether the first credit note counts in the books. False when it is itself the later one of an
+   * earlier clash on the same invoice (three returns split across lines): then neither counts
+   * (review #162).
+   */
+  firstCounts: boolean;
+}
+
+/** What the owner needs to settle a `wholesale_return` clash (ADR-031). */
+export async function wholesaleReturnConflictDetails(
+  db: DbOrTrx,
+  conflict: LedgerDatabase['sync_conflicts'],
+): Promise<WholesaleReturnConflictDetails> {
+  const number = async (id: string) =>
+    (
+      await db
+        .selectFrom('sales_documents')
+        .select('number')
+        .where('id', '=', id)
+        .executeTakeFirst()
+    )?.number ?? id;
+  const row = await db
+    .selectFrom('ops')
+    .select('payload')
+    .where('id', '=', conflict.op_id)
+    .executeTakeFirst();
+  const p = (row ? JSON.parse(row.payload) : {}) as Partial<ReturnPayload>;
+  const paidBackUgx = p.cashRefundUgx ?? 0;
+  const firstLost = await db
+    .selectFrom('sync_conflicts')
+    .select('loser_id')
+    .where('kind', '=', 'wholesale_return')
+    .where('code', '=', conflict.code)
+    .where('loser_id', '=', conflict.winner_id)
+    .executeTakeFirst();
+  return {
+    invoiceNumber: await number(conflict.code),
+    firstCreditNoteNumber: await number(conflict.winner_id),
+    laterCreditNoteNumber: await number(conflict.loser_id),
+    paidBackUgx,
+    paidBackBy: paidBackUgx > 0 ? (p.refundMethod ?? 'cash') : null,
+    notCreditedUgx: (p.lines ?? []).reduce((a, l) => a + l.creditUgx, 0),
+    firstCounts: firstLost === undefined,
+  };
 }

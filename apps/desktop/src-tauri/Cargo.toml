@@ -18,6 +18,9 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 # In-app updates (UPD1): signed update bundles from the brand's own feed (src/update.rs).
 tauri-plugin-updater = "2"
+# One DawaTill per computer (review R6-M1): a second launch focuses the open window and exits.
+# Pinned exactly: the newest 2.x for Tauri 2 (3.x is for Tauri 3). Licence: Apache-2.0 OR MIT.
+tauri-plugin-single-instance = "=2.5.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -39,3 +42,20 @@ keyring = { version = "3", default-features = false, features = ["apple-native"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["linux-native"] }
+
+# The shipping build (`tauri build`: the Windows installer and its updates). One codegen unit with
+# whole-program LTO and no symbol table make the exe about 4.5 MB (LTO) + 8 MB (symbols, Linux)
+# smaller; on Windows the debug symbols already live in a .pdb that is not shipped. Measured cost:
+# a clean build about +30% (5 min 41 s -> 7 min 23 s on 4 cores), and any rebuild after a web
+# change about 4x the Rust step (49 s -> 3 min 18 s: fat LTO re-optimises the whole program at every
+# link, and each build embeds a fresh dist); on CI about +5 min per installer job. So pull-request
+# installer builds turn LTO and the single codegen unit off (CARGO_PROFILE_RELEASE_* in
+# desktop-windows.yml and publish-installer.yml) and keep `strip`; pushes and releases build
+# exactly this. The workflows read target/release, so this is `release`, not a separately named
+# profile. `cargo test` and `tauri dev` use the dev profile and are unchanged.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+# A panic inside one command must not take the till down with it: keep unwinding (the default).
+panic = "unwind"

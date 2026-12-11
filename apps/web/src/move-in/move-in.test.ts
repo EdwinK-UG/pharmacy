@@ -16,9 +16,10 @@ import { cleanMoveInBundle, readLayoutASqlDump } from '@dawa/ingest/legacy';
 import { unzipSync } from 'fflate';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   applyGuardRefusals,
+  backupGateView,
   buildMoveInPlanInput,
   canProceedPastBackupGate,
   computeMoveInWrittenSummary,
@@ -26,13 +27,21 @@ import {
   evaluateReview,
   hasRecentFileBackup,
   isLiveRunComplete,
+  isoToKampalaDateTimeInput,
+  kampalaDateTimeInputToIso,
   loadSavedColumnMapping,
+  readLastBackupsOrNone,
   saveColumnMapping,
   setIncludeInactiveProducts,
   untickNeedsAttentionGroup,
 } from './model.js';
 import { MoveInDonePanel } from './MoveInView.js';
-import { buildMoveInReportDocument, buildMoveInReportXlsx } from './report.js';
+import {
+  buildMoveInReportDocument,
+  buildMoveInReportXlsx,
+  formatMoveInAsOf,
+  moveInReportFileName,
+} from './report.js';
 
 const REPO_ROOT = resolve(__dirname, '../../../..');
 const SMALL_SQL_PATH = resolve(
@@ -58,6 +67,88 @@ async function openTestLedger() {
 }
 
 describe('Move-In access & backup gates', () => {
+  it('says it is checking until it has read when the last backup was made', () => {
+    const now = Date.parse('2026-06-01T12:00:00.000Z');
+    // Not read yet: never offer "Back up now" (or key setup) for a backup that may already exist.
+    expect(
+      backupGateView({
+        lastBackupsRead: false,
+        lastFileBackupAt: null,
+        backedUpNow: false,
+        keysReady: true,
+        nowMs: now,
+      }),
+    ).toBe('checking');
+    expect(
+      backupGateView({
+        lastBackupsRead: false,
+        lastFileBackupAt: null,
+        backedUpNow: false,
+        keysReady: false,
+        nowMs: now,
+      }),
+    ).toBe('checking');
+    // Read: a backup within the hour is ready; otherwise back up now, or set up keys first.
+    expect(
+      backupGateView({
+        lastBackupsRead: true,
+        lastFileBackupAt: '2026-06-01T11:55:00.000Z',
+        backedUpNow: false,
+        keysReady: true,
+        nowMs: now,
+      }),
+    ).toBe('recent_backup');
+    expect(
+      backupGateView({
+        lastBackupsRead: true,
+        lastFileBackupAt: '2026-06-01T09:00:00.000Z',
+        backedUpNow: false,
+        keysReady: true,
+        nowMs: now,
+      }),
+    ).toBe('back_up_now');
+    expect(
+      backupGateView({
+        lastBackupsRead: true,
+        lastFileBackupAt: null,
+        backedUpNow: false,
+        keysReady: false,
+        nowMs: now,
+      }),
+    ).toBe('set_up_keys');
+    // A backup made on this screen counts at once.
+    expect(
+      backupGateView({
+        lastBackupsRead: true,
+        lastFileBackupAt: null,
+        backedUpNow: true,
+        keysReady: true,
+        nowMs: now,
+      }),
+    ).toBe('recent_backup');
+  });
+
+  it('stops checking when the last backup cannot be read, and offers a backup now', async () => {
+    const now = Date.parse('2026-06-01T12:00:00.000Z');
+    const gate = (b: Awaited<ReturnType<typeof readLastBackupsOrNone>>, keysReady: boolean) =>
+      backupGateView({
+        lastBackupsRead: true,
+        lastFileBackupAt: b.file?.at,
+        backedUpNow: false,
+        keysReady,
+        nowMs: now,
+      });
+    const failed = await readLastBackupsOrNone(() => Promise.reject(new Error('database busy')));
+    expect(failed).toEqual({ file: null, gdrive: null });
+    expect(gate(failed, true)).toBe('back_up_now');
+    expect(gate(failed, false)).toBe('set_up_keys');
+    // A read that works is passed on as it is.
+    const recent = { file: { at: '2026-06-01T11:55:00.000Z', bytes: 2048 }, gdrive: null };
+    const read = await readLastBackupsOrNone(() => Promise.resolve(recent));
+    expect(read).toEqual(recent);
+    expect(gate(read, true)).toBe('recent_backup');
+  });
+
   it('detects whether a file backup was made within the last hour', () => {
     const now = Date.parse('2026-06-01T12:00:00.000Z');
     expect(hasRecentFileBackup('2026-06-01T11:30:00.000Z', now)).toBe(true);
@@ -235,6 +326,20 @@ describe('Move-In review model, blocking rules & count parity', () => {
         expect(headings).toContain('Credit in the old system');
       }
 
+      // The "as of" time reads in Kampala, not UTC: 22:30 UTC on 1 May is 01:30 on 2 May.
+      const lateDoc = buildMoveInReportDocument({
+        bundle,
+        cleaned,
+        state,
+        asOfIso: '2026-05-01T22:30:00.000Z',
+        plan,
+        result,
+      });
+      const summary = lateDoc.tables.find((t) => t.heading === 'Summary');
+      expect(summary?.rows).toContainEqual(['Stock "as of" time (Kampala)', '02/05/2026, 01:30']);
+      expect(lateDoc.subtitle).toContain('stock as of 02/05/2026, 01:30');
+      expect(JSON.stringify(lateDoc)).not.toContain('2026-05-01T22:30');
+
       const meta: ExportMetadata = {
         format: 'dawa-export',
         formatVersion: 1,
@@ -397,5 +502,58 @@ describe('Move-In Done panel with live-run refusal', () => {
     expect(html).toContain('All done');
     expect(html).not.toContain('Try again');
     expect(html).toContain('<strong>4</strong> stock batches');
+  });
+});
+
+describe('move-in report times', () => {
+  it('shows the "as of" time and dates the file in Kampala, not UTC', () => {
+    expect(formatMoveInAsOf('2026-05-01T20:59:00.000Z')).toBe('01/05/2026, 23:59');
+    expect(formatMoveInAsOf('2026-05-01T21:00:00.000Z')).toBe('02/05/2026, 00:00');
+    expect(moveInReportFileName('2026-05-01T20:59:00.000Z')).toBe('Move-in-report-2026-05-01.xlsx');
+    expect(moveInReportFileName('2026-05-01T21:00:00.000Z')).toBe('Move-in-report-2026-05-02.xlsx');
+  });
+
+  it('keeps an unreadable time as it is instead of failing the report', () => {
+    expect(formatMoveInAsOf('not a time')).toBe('not a time');
+    expect(moveInReportFileName('not a time')).toBe('Move-in-report-undated.xlsx');
+  });
+});
+
+describe('move-in "as of" input on a computer set to New York time', () => {
+  const savedTz = process.env.TZ;
+  beforeAll(() => {
+    process.env.TZ = 'America/New_York';
+  });
+  afterAll(() => {
+    if (savedTz === undefined) delete process.env.TZ;
+    else process.env.TZ = savedTz;
+  });
+
+  it("reads and shows the typed time as Kampala time, not the computer's zone", () => {
+    // The zone switch took effect: 12:00 UTC on 1 May is 08:00 in New York.
+    expect(new Date('2026-05-01T12:00:00.000Z').getHours()).toBe(8);
+
+    // 21:00 typed means 21:00 in Kampala (18:00 UTC), not 21:00 in New York (01:00 UTC next day).
+    expect(kampalaDateTimeInputToIso('2026-05-01T21:00')).toBe('2026-05-01T18:00:00.000Z');
+    expect(kampalaDateTimeInputToIso('2026-05-02T01:30:15')).toBe('2026-05-01T22:30:15.000Z');
+    // A stored time fills the box with its Kampala wall clock, across Kampala midnight too.
+    expect(isoToKampalaDateTimeInput('2026-05-01T18:00:00.000Z')).toBe('2026-05-01T21:00');
+    expect(isoToKampalaDateTimeInput('2026-05-01T22:30:00.000Z')).toBe('2026-05-02T01:30');
+
+    // What is typed, what the box shows and what the report shows all agree.
+    const iso = kampalaDateTimeInputToIso('2026-05-01T21:00');
+    expect(iso).not.toBeNull();
+    expect(isoToKampalaDateTimeInput(iso)).toBe('2026-05-01T21:00');
+    expect(formatMoveInAsOf(iso ?? '')).toBe('01/05/2026, 21:00');
+  });
+
+  it('refuses empty, malformed and impossible times', () => {
+    expect(kampalaDateTimeInputToIso('')).toBeNull();
+    expect(kampalaDateTimeInputToIso('   ')).toBeNull();
+    expect(kampalaDateTimeInputToIso('2026-05-01')).toBeNull();
+    expect(kampalaDateTimeInputToIso('2026-04-31T10:00')).toBeNull();
+    expect(kampalaDateTimeInputToIso('2026-05-01T24:00')).toBeNull();
+    expect(isoToKampalaDateTimeInput(null)).toBe('');
+    expect(isoToKampalaDateTimeInput('not a time')).toBe('');
   });
 });

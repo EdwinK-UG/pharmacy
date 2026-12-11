@@ -149,13 +149,26 @@ export async function readLicence(
   deviceId: string,
   nowMs: number,
 ): Promise<LicenceReadout> {
-  const stored = await readStoredLicence(db);
-  const verification = stored
-    ? verifyLicenceCached(
-        stored.rawJson,
-        policy.trustedPublicKeys,
-        policy.allowTestLicence === true,
-      )
+  // The licence and the EULA acceptance in one statement (R1-P5: an enforced till runs this on
+  // every op, and each statement is a round trip to the SQLite worker or over Tauri IPC).
+  const version = policy.requiredEulaVersion;
+  const row = await db
+    .selectFrom('licence_state')
+    .select((eb) => [
+      'raw_json',
+      eb
+        .exists(
+          eb
+            .selectFrom('eula_acceptances')
+            .select('id')
+            .where('eula_version', '=', version ?? ''),
+        )
+        .as('eula'),
+    ])
+    .where('id', '=', 'current')
+    .executeTakeFirst();
+  const verification = row
+    ? verifyLicenceCached(row.raw_json, policy.trustedPublicKeys, policy.allowTestLicence === true)
     : null;
   const status = evaluateLicence({
     verification,
@@ -163,8 +176,7 @@ export async function readLicence(
     deviceId,
     devicePublicKey: policy.devicePublicKey ?? null,
   });
-  const eulaAccepted =
-    !policy.requiredEulaVersion || (await hasAcceptedEula(db, policy.requiredEulaVersion));
+  const eulaAccepted = !version || (row ? Boolean(row.eula) : await hasAcceptedEula(db, version));
   return { status, eulaAccepted, licence: verification?.ok ? verification.licence : null };
 }
 

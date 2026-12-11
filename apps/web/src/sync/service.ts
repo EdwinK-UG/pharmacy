@@ -18,15 +18,18 @@ import {
   type CommandBus,
 } from '@dawa/core';
 import {
+  POLL_QUIET_AFTER_MS,
+  POLL_QUIET_MS,
   SyncEngine,
   type HeadFinding,
   type OpRelay,
   type PairingStatus,
+  type RemoteOpsSummary,
   type RemovalRequestInfo,
   type SyncBlock,
 } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
-import { cartIsOpen, tillIsIdle, watchActivity } from './activity.js';
+import { cartIsOpen, quietForMs, tillIsIdle, watchActivity } from './activity.js';
 import {
   REMOVAL_ASK_SKEW_MS,
   verifyRemovalAsk,
@@ -209,7 +212,7 @@ const NUDGE_MS = 1_500;
 
 let status: SyncStatus = OFF;
 const listeners = new Set<() => void>();
-const changeListeners = new Set<() => void>();
+const changeListeners = new Set<(change: RemoteOpsSummary | null) => void>();
 
 function publish(next: Partial<SyncStatus>): void {
   status = { ...status, ...next };
@@ -231,15 +234,18 @@ export function useSyncStatus(): SyncStatus {
   );
 }
 
-/** Called after other devices' changes commit to the local projections. */
-export function onRemoteChanges(listener: () => void): () => void {
+/**
+ * Called after other devices' changes commit to the local projections. `change` says what a pulled
+ * page touched (op types, products, batches); null when unknown (a replay rebuilt everything).
+ */
+export function onRemoteChanges(listener: (change: RemoteOpsSummary | null) => void): () => void {
   changeListeners.add(listener);
   return () => changeListeners.delete(listener);
 }
 
 /** Refresh listeners once the cloud or LAN pull (or a deferred replay) applies changes locally. */
-export function notifyRemoteChanges(): void {
-  for (const l of changeListeners) l();
+export function notifyRemoteChanges(change: RemoteOpsSummary | null = null): void {
+  for (const l of changeListeners) l(change ?? null);
 }
 
 /** Device ids that must never sync: the fixed fallback used when the browser keeps no data. */
@@ -260,6 +266,8 @@ export interface SyncServiceDeps {
   manual?: boolean;
   /** When a deferred replay may run (default: the till is idle, `activity.ts`). */
   isIdle?: () => boolean;
+  /** How long nobody has used this device (default: `activity.ts`), R2-P7. */
+  quietMs?: () => number;
   /**
    * The cloud refused this device's licence as an older revision than one it has seen (the vendor
    * re-issued it, e.g. to add a phone). Fetch and install the newest; true when it did.
@@ -365,6 +373,17 @@ export const UNPROVEN_REMOVAL_MESSAGE =
 export const REMOVED_DEVICE_MESSAGE =
   "This device is no longer on the pharmacy's licence, so it cannot sync. Changes made here and not yet sent stay on this device. To use it again, add it from another device with Add a phone or another computer, or ask DawaTill.";
 
+/**
+ * Whether the background timer starts a round now. On a device nobody has used for
+ * `POLL_QUIET_AFTER_MS`, a round every `POLL_QUIET_MS` is enough: every request costs the relay
+ * row writes (R2-P7). News from another device still comes at once (the relay's message or a
+ * nudge), and a local change nudges a round of its own.
+ */
+export function timedRoundDue(now: number, quietMs: number, lastRoundAt: number | null): boolean {
+  if (quietMs < POLL_QUIET_AFTER_MS || lastRoundAt === null) return true;
+  return now - lastRoundAt >= POLL_QUIET_MS;
+}
+
 export class SyncService {
   readonly engine: SyncEngine;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -378,6 +397,8 @@ export class SyncService {
   /** The key change this device owes after a removal, as kept on disk (S8, N15–N17). */
   private keyChange: KeyChangeState | null = null;
   private headsCheckedAt: number | null = null;
+  /** When the last round started (the timer skips rounds on an unattended device, R2-P7). */
+  private roundStartedAt: number | null = null;
 
   constructor(private readonly deps: SyncServiceDeps) {
     this.engine = new SyncEngine(deps.db, deps.bus, deps.deviceId, deps.relay, {
@@ -394,7 +415,10 @@ export class SyncService {
     if (this.deps.manual) return;
     watchActivity();
     this.timer = setInterval(() => {
-      if (document.visibilityState === 'visible' && navigator.onLine) void this.run();
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      const now = (this.deps.now ?? Date.now)();
+      if (!timedRoundDue(now, (this.deps.quietMs ?? quietForMs)(), this.roundStartedAt)) return;
+      void this.run();
     }, INTERVAL_MS);
     // A due replay is checked often: it waits for the till to be free, not for the next round.
     const replayTimer = setInterval(() => {
@@ -465,6 +489,7 @@ export class SyncService {
   }
 
   async run(): Promise<void> {
+    this.roundStartedAt = (this.deps.now ?? Date.now)();
     try {
       await this.round();
     } finally {

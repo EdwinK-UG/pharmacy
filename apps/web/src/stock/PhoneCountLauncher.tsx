@@ -9,10 +9,12 @@ import { PhoneCountImport } from './PhoneCountImport.js';
 /** The two entry points of the phone count on the count screen: send a pack out, bring a count in. */
 export function PhoneCountLauncher({
   catalogVersion,
+  storeVersion,
   onNewProduct,
   onCatalogMutated,
 }: {
   catalogVersion: number;
+  storeVersion: number;
   onNewProduct: (prefill?: QuickAddPrefill, onSaved?: (saved: QuickAddSaved) => void) => void;
   onCatalogMutated: () => void;
 }) {
@@ -38,6 +40,7 @@ export function PhoneCountLauncher({
       {panel === 'import' && (
         <PhoneCountImport
           catalogVersion={catalogVersion}
+          storeVersion={storeVersion}
           onNewProduct={onNewProduct}
           onCatalogMutated={onCatalogMutated}
           onClose={() => setPanel(null)}

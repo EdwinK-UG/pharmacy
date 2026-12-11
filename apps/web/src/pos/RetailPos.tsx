@@ -35,7 +35,10 @@ import {
   type WarningCode,
 } from '@dawa/print';
 import type { SearchHit } from '@dawa/search';
+import { flushSync } from 'react-dom';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -45,7 +48,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { batchNosEqual } from '@dawa/ingest';
-import { getAppLedger } from '../db/client.js';
+import { getAppLedger, type DawaLedgerDb } from '../db/client.js';
 import { isWholesaleDraftId } from '../db/draft-ids.js';
 import { useClearApproverOnUserChange, usableCarriedApprover } from '../auth/approver.js';
 import { useAuth } from '../auth/context.js';
@@ -92,6 +95,24 @@ import { useTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
 import { getPosCatalogue } from './catalogue-app.js';
 import { decodeBarcodeFromBlob } from './zxing-scanner.js';
+import { guideModeFor } from '../guided-sale/flag.js';
+import {
+  claimGuidedDraft,
+  parkGuidedDraft,
+  resumeGuidedDraft,
+  takeGuidedDraft,
+} from '../guided-sale/draft-store.js';
+
+// Experimental guided sale (docs/design/guided-sale/PLAN.md): loaded only when the owner has
+// switched it on and the person at the till has a guide, so the till pays nothing while it is off.
+const GuidedSalePanel = lazy(() => import('../guided-sale/GuidedSalePanel.js'));
+import {
+  ACTIVE_DRAFT_CART_ID,
+  loadDraftToRestore,
+  trackSaleInFlight,
+  writeActiveDraft,
+} from './active-draft.js';
+import { applyLineDiscount } from './line-discount.js';
 
 export interface PosUnitOption {
   level: string;
@@ -163,10 +184,59 @@ interface RecentSaleRecord {
   createdAt: string;
 }
 
-const ACTIVE_DRAFT_CART_ID = 'active-draft-cart';
+/** A field that takes typed text (a scan typed into it belongs to it, not to the cart). */
+function isEditableField(el: Element | null): boolean {
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return true;
+  if (el instanceof HTMLInputElement) {
+    return ![
+      'button',
+      'checkbox',
+      'radio',
+      'submit',
+      'reset',
+      'file',
+      'image',
+      'range',
+      'color',
+    ].includes(el.type);
+  }
+  return el instanceof HTMLElement && el.isContentEditable;
+}
+
+/** The label of a parked cart: "Customer #n (k items)". */
+const parkedLabel = (seq: number, lineCount: number) =>
+  `Customer #${String(seq)} (${String(lineCount)} items)`;
+
+/** Writes a parked cart, inside the caller's transaction. */
+async function insertParkedCart(
+  trx: DawaLedgerDb,
+  deviceId: string,
+  lines: CartLine[],
+  label: string,
+): Promise<string> {
+  const id = `park-${generateUlid()}`;
+  await trx
+    .insertInto('parked_carts')
+    .values({
+      id,
+      label,
+      branch_id: 'br-main',
+      device_id: deviceId,
+      payload_json: JSON.stringify(lines),
+      updated_at: new Date().toISOString(),
+    })
+    .execute();
+  return id;
+}
 
 export interface RetailPosProps {
+  /** Catalogue edits made on this device (other devices' changes are not counted here). */
   catalogVersion: number;
+  /**
+   * Catalogue edits that arrived from other devices so far: each one is loaded once the cart is
+   * empty, never in the middle of a customer (review R3-M4).
+   */
+  remoteCatalogueEdits?: number;
   onCartActiveChange: (active: boolean) => void;
   onCatalogMutated: () => void;
   /** Opens the add-product dialog ("No match? Add product"), optionally filled from the NDA register. */
@@ -177,6 +247,7 @@ export interface RetailPosProps {
 
 export function RetailPos({
   catalogVersion,
+  remoteCatalogueEdits = 0,
   onCartActiveChange,
   onCatalogMutated,
   onAddProduct,
@@ -259,31 +330,52 @@ export function RetailPos({
       mounted.current = false;
     };
   }, []);
+  /**
+   * Scans and searches that arrived while the catalogue was being read, in order. They all run once
+   * it is current: a second scan during a reload is queued, never thrown away (review R3-M4). Each
+   * keeps its cart: one that would land in another cart (the sale was paid, the cart parked) or for
+   * another user is not added, and the cashier is reminded to scan it again.
+   */
+  const catalogueQueue = useRef<
+    { action: () => void | Promise<void>; generation: number; user: unknown }[]
+  >([]);
+  // The newest catalogue version: the queue waits for it, never for an older one it started with
+  // (a queued scan checks the newest one, and would otherwise queue itself again).
+  const catalogVersionRef = useRef(catalogVersion);
+  useLayoutEffect(() => {
+    catalogVersionRef.current = catalogVersion;
+  }, [catalogVersion]);
   const afterCatalogueRefresh = useCallback(
     (action: () => void | Promise<void>) => {
-      if (catalogueActionPending.current || cartChanging.current) {
+      if (cartChanging.current) {
         setRescanRequired(true);
         return;
       }
       const user = getCurrentUser();
       if (!user) return;
-      const generation = cartGeneration.current;
+      catalogueQueue.current.push({ action, generation: cartGeneration.current, user });
+      // Already waiting for the catalogue: this one runs after the ones before it.
+      if (catalogueActionPending.current) return;
       catalogueActionPending.current = true;
       setSafetyAlert(null);
       setStatusBanner('Updating the catalogue…');
       void (async () => {
         try {
-          do {
-            await catalogue.ensureCurrent(catalogVersion);
-          } while (!catalogue.isCurrent(catalogVersion));
-          if (!mounted.current) return;
-          setStatusBanner(null);
-          if (getCurrentUser() === user && cartGeneration.current === generation) {
-            await action();
-          } else {
-            setRescanRequired(true);
+          for (let next = catalogueQueue.current.shift(); next; ) {
+            do {
+              await catalogue.ensureCurrent(catalogVersionRef.current);
+            } while (!catalogue.isCurrent(catalogVersionRef.current));
+            if (!mounted.current) return;
+            if (getCurrentUser() === next.user && cartGeneration.current === next.generation) {
+              await next.action();
+            } else {
+              setRescanRequired(true);
+            }
+            next = catalogueQueue.current.shift();
           }
+          if (mounted.current) setStatusBanner(null);
         } catch {
+          catalogueQueue.current = [];
           if (mounted.current) {
             setStatusBanner(null);
             setSafetyAlert('Could not update the catalogue. Scan or search again.');
@@ -293,7 +385,7 @@ export function RetailPos({
         }
       })();
     },
-    [catalogue, catalogVersion],
+    [catalogue],
   );
 
   const canChangeCart = useCallback(() => {
@@ -328,24 +420,71 @@ export function RetailPos({
 
   // Overrides (negative stock, discounts, voids, refunds) go through the shared approval dialog:
   // no PIN is asked of someone who holds the permission; otherwise a second person approves.
-  const { requestApproval, approvalOpen, service: authService, user: signedInUser } = useAuth();
+  const {
+    requestApproval,
+    approvalOpen,
+    service: authService,
+    user: signedInUser,
+    guidedSale,
+  } = useAuth();
+  const guideMode = useMemo(
+    () => guideModeFor(guidedSale, signedInUser?.id),
+    [guidedSale, signedInUser?.id],
+  );
+  // A different person at the till clears the guide notes, even when they have no guide
+  // themselves (in-memory only: nothing runs on the sale path).
+  useEffect(() => {
+    if (signedInUser?.id) claimGuidedDraft(signedInUser.id);
+  }, [signedInUser?.id]);
   const cartApproverRef = useRef<string | null>(null);
-  // A manager's approval belongs to one person's session: a user switch or lock drops it.
-  useClearApproverOnUserChange(signedInUser?.id ?? null, () => {
-    cartApproverRef.current = null;
-  });
+  /**
+   * Asks for approval, then runs the approved action. Whatever the action throws (the core refuses
+   * a void already done on another till, a closed shift, a read-only licence...) is shown: never a
+   * silent failure the cashier takes for success (review R3-S3). `showError` picks where: the page
+   * banner by default, the Shift dialog's own banner for actions taken inside it.
+   */
   const askApproval = useCallback(
-    (req: ApprovalRequest, onApprove: (o: ApprovalOutcome) => Promise<void> | void) => {
-      void requestApproval(req).then(async (o) => {
-        if (o) await onApprove(o);
-      });
+    (
+      req: ApprovalRequest,
+      onApprove: (o: ApprovalOutcome) => Promise<void> | void,
+      showError: (message: string) => void = setSafetyAlert,
+    ) => {
+      void requestApproval(req)
+        .then(async (o) => {
+          if (o) await onApprove(o);
+        })
+        .catch((err: unknown) => {
+          if (mounted.current) showError(err instanceof Error ? err.message : String(err));
+        });
     },
     [requestApproval],
   );
-  // An approval given for one cart never carries over to the next customer.
+
+  // The tender lines (cash notes, MoMo amounts and references) belong to ONE customer's cart. They
+  // are cleared whenever the cart on screen changes hands: sold, parked, swapped for a parked one,
+  // emptied, or the till changes user (review R3-M3). Otherwise customer A's MoMo payment would be
+  // counted, and recorded, on customer B's sale.
+  const resetTender = useCallback(() => {
+    setPayments([]);
+    setMomoMethod('momo_mtn');
+    setMomoAmountStr('');
+    setMomoRef('');
+    setTenderError(null);
+  }, []);
+  // A manager's approval belongs to one person's session: a user switch or lock drops it. The next
+  // person never inherits an open tender or its lines either.
+  useClearApproverOnUserChange(signedInUser?.id ?? null, () => {
+    cartApproverRef.current = null;
+    resetTender();
+    setTenderOpen(false);
+  });
+  // An approval given for one cart never carries over to the next customer, nor do tender lines.
   useEffect(() => {
-    if (cart.length === 0) cartApproverRef.current = null;
-  }, [cart.length]);
+    if (cart.length === 0) {
+      cartApproverRef.current = null;
+      resetTender();
+    }
+  }, [cart.length, resetTender]);
 
   // Shift & Z-report state
   const [activeShiftId, setActiveShiftId] = useState<string | null>(null);
@@ -427,42 +566,90 @@ export function RetailPos({
     );
   }, []);
 
+  // The cart as it is right now, for async work that must not act on a copy taken earlier.
+  const cartRef = useRef(cart);
+  useLayoutEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+  /** Set once the cart on this screen changed (a scan, a sale, a park...): the restore then stays out. */
+  const cartTouchedRef = useRef(false);
+  /**
+   * The id the sale being made from this cart will have, from just before it is written until it
+   * settles. Every save of the cart in that time carries it (review R3-M1, see active-draft.ts).
+   */
+  const pendingSaleIdRef = useRef<string | null>(null);
+
+  /** Saves the cart on screen (best effort: a failure only means a crash would lose it). */
+  const persistActiveDraft = useCallback(async (lines: CartLine[]) => {
+    // Read now, not after the await: a save asked for during a sale carries that sale's id.
+    const saleId = pendingSaleIdRef.current;
+    try {
+      const { db, deviceId } = await getAppLedger();
+      await writeActiveDraft(db, deviceId, lines, saleId);
+    } catch {
+      // Non-fatal: the cart on screen is unchanged; only its copy for a restart is missing.
+    }
+  }, []);
+
+  const updateCart = useCallback(
+    (updater: (prev: CartLine[]) => CartLine[]) => {
+      cartTouchedRef.current = true;
+      setCart((prev) => {
+        const next = updater(prev);
+        void persistActiveDraft(next);
+        return next;
+      });
+    },
+    [persistActiveDraft],
+  );
+
   /**
    * The saved draft cart, restored against today's stock, expiry and prices (needs the catalogue).
    * Once per mount, when the screen opens: the draft is what a restart or a desk switch left behind.
-   * Later view refreshes (after a shift, a sale, a park) must never restore it: such a read can be
-   * queued behind other database work and arrive after the sale it predates, which would put the
-   * sold cart back on screen.
+   * The row is read at restore time, never taken from an older view read: a read queued behind
+   * other database work could predate a sale and put the sold cart back on screen. A draft that
+   * became a sale (its sale exists) is dropped, never restored (review R3-M1), and nothing is
+   * restored over a cart this screen has already changed (review #19).
    */
-  const draftRestoredRef = useRef(false);
-  const restoreDraft = useCallback(
-    (view: Awaited<ReturnType<typeof readPosView>> | null) => {
-      if (!view || draftRestoredRef.current) return;
-      draftRestoredRef.current = true;
-      const draftRow = view.parkedRows.find((r) => r.id === ACTIVE_DRAFT_CART_ID);
-      if (!draftRow) return;
-      try {
-        const parsed = JSON.parse(draftRow.payload_json) as CartLine[];
-        const current = catalogue.snapshot().productsById;
-        // A restored cart is checked against today's stock, expiry and prices (final review A, 5)
-        const re = reallocateCart(
-          parsed,
-          current,
-          toKampalaIsoDate(Date.now()),
-          () => `restored-${generateUlid()}`,
+  const draftRestoreRef = useRef<'idle' | 'running' | 'done'>('idle');
+  const restoreDraft = useCallback(async () => {
+    if (draftRestoreRef.current !== 'idle') return;
+    draftRestoreRef.current = 'running';
+    let saved: Awaited<ReturnType<typeof loadDraftToRestore<CartLine>>>;
+    try {
+      await catalogue.ensureCurrent(catalogVersion);
+      const { db } = await getAppLedger();
+      saved = await loadDraftToRestore<CartLine>(db);
+    } catch {
+      // Not read: a later successful shift check ("Retry shift check") tries again.
+      draftRestoreRef.current = 'idle';
+      return;
+    }
+    draftRestoreRef.current = 'done';
+    if (!mounted.current) return;
+    if (saved.kind === 'sold') {
+      setStatusBanner(`Sale ${saved.receiptNumber} is already completed: its cart was cleared.`);
+      return;
+    }
+    if (saved.kind !== 'restore' || cartTouchedRef.current || cartRef.current.length > 0) return;
+    try {
+      // A restored cart is checked against today's stock, expiry and prices (final review A, 5)
+      const re = reallocateCart(
+        saved.lines,
+        catalogue.snapshot().productsById,
+        toKampalaIsoDate(Date.now()),
+        () => `restored-${generateUlid()}`,
+      );
+      updateCart((prev) => (prev.length === 0 ? re.cart : prev));
+      if (re.changed) {
+        setStatusBanner(
+          'Stock or prices changed since this cart was saved: its batches were checked again.',
         );
-        setCart((prev) => (prev.length === 0 ? re.cart : prev));
-        if (re.changed) {
-          setStatusBanner(
-            'Stock or prices changed since this cart was saved: its batches were checked again.',
-          );
-        }
-      } catch {
-        // ignore corrupt draft
       }
-    },
-    [catalogue],
-  );
+    } catch {
+      // ignore corrupt draft
+    }
+  }, [catalogue, catalogVersion, updateCart]);
 
   const loadPosView = useCallback(async () => {
     applyPosView(await readPosView());
@@ -473,6 +660,17 @@ export function RetailPos({
     await catalogue.reloadAll();
     await loadPosView();
   }, [catalogue, loadPosView]);
+
+  // A catalogue edit from another device (a new product, a price) is loaded when the cart is empty,
+  // never in the middle of a customer: a full read of a big shelf holds up every scan for 1.5 to 2 s
+  // (review R3-M4). Until then the till sells from what it has; the command bus checks each sale when
+  // it is written. Declared before the mount effect, so a reload owed at mount is part of it.
+  const cartEmpty = cart.length === 0;
+  useEffect(() => {
+    if (!cartEmpty || !catalogue.remoteEditOwed) return;
+    catalogue.applyRemoteEdit();
+    void catalogue.ensureCurrent(catalogVersion).catch(() => undefined);
+  }, [cartEmpty, remoteCatalogueEdits, catalogue, catalogVersion]);
 
   // On mount and when the catalogue was edited: make sure the app-level catalogue is current. When
   // it was loaded at start-up (behind the PIN screen) and nothing was edited, this is instant.
@@ -485,56 +683,9 @@ export function RetailPos({
         setViewError(err instanceof Error ? err.message : String(err));
       });
       await catalogue.ensureCurrent(catalogVersion);
-      restoreDraft(await viewRead.catch(() => null));
+      await restoreDraft();
     })().catch(() => setSafetyAlert('Could not update the catalogue. Scan or search again.'));
   }, [catalogue, readPosView, applyPosView, restoreDraft, catalogVersion]);
-
-  const persistActiveDraft = useCallback(async (lines: CartLine[]) => {
-    try {
-      const { db, deviceId } = await getAppLedger();
-      if (lines.length === 0) {
-        await db.deleteFrom('parked_carts').where('id', '=', ACTIVE_DRAFT_CART_ID).execute();
-      } else {
-        const nowIso = new Date().toISOString();
-        await db
-          .insertInto('parked_carts')
-          .values({
-            id: ACTIVE_DRAFT_CART_ID,
-            label: 'Active Draft',
-            branch_id: 'br-main',
-            device_id: deviceId,
-            payload_json: JSON.stringify(lines),
-            updated_at: nowIso,
-          })
-          .onConflict((oc) =>
-            oc.column('id').doUpdateSet({
-              payload_json: JSON.stringify(lines),
-              updated_at: nowIso,
-            }),
-          )
-          .execute();
-      }
-    } catch {
-      // Non-fatal during initial boot
-    }
-  }, []);
-
-  const updateCart = useCallback(
-    (updater: (prev: CartLine[]) => CartLine[]) => {
-      setCart((prev) => {
-        const next = updater(prev);
-        void persistActiveDraft(next);
-        return next;
-      });
-    },
-    [persistActiveDraft],
-  );
-
-  // The cart as it is right now, for async work that must not act on a copy taken earlier.
-  const cartRef = useRef(cart);
-  useLayoutEffect(() => {
-    cartRef.current = cart;
-  }, [cart]);
 
   // Live async search via Web Worker on query change
   useEffect(() => {
@@ -692,6 +843,10 @@ export function RetailPos({
     },
     [catalogue, catalogVersion, afterCatalogueRefresh, updateCart, askApproval],
   );
+  const addGuidedProduct = useCallback(
+    (productId: string) => addProductToCart(productId),
+    [addProductToCart],
+  );
 
   const handleBarcodeOrGs1Scan = useCallback(
     function handleScan(raw: string, focusSearch = true): void {
@@ -801,14 +956,70 @@ export function RetailPos({
     [catalogue, catalogVersion, afterCatalogueRefresh, addProductToCart],
   );
 
-  // Attach global HID barcode scanner listener
-  useEffect(() => {
-    return attachHidScannerListener({
-      onScan: (raw) => {
+  // The USB/Bluetooth scanner (a keyboard to the browser). Its handlers are read through a ref, so
+  // the listener is attached once per mount: re-attaching on a re-render would cut a scan in two.
+  const scannerRef = useRef<{
+    onScan: (raw: string, typed: string) => void;
+    isScan: (payload: string) => boolean;
+  }>({ onScan: () => undefined, isScan: () => true });
+  useLayoutEffect(() => {
+    scannerRef.current = {
+      onScan: (raw, typed) => {
+        // The start of the scan that reached the search box before it was taken for a scanner comes
+        // out again. A scan the scanner itself paused in (its start already in the box) is joined
+        // back together when that makes a known code (review R3-M6).
+        const box = searchInputRef.current?.value ?? '';
+        const rest = typed && box.endsWith(typed) ? box.slice(0, box.length - typed.length) : box;
+        const known = catalogue.snapshot().barcodeToProductId;
+        const joined = rest.trim() + raw;
+        if (rest.trim() && !known.has(raw) && known.has(joined)) {
+          setQuery('');
+          handleBarcodeOrGs1Scan(joined);
+          return;
+        }
+        if (typed) setQuery(rest);
         handleBarcodeOrGs1Scan(raw);
       },
-    });
-  }, [handleBarcodeOrGs1Scan]);
+      // A fast run of letters only is a word typed fast (a search), not a barcode.
+      isScan: (payload) => {
+        const { barcodeToProductId, discontinuedBarcodes } = catalogue.snapshot();
+        return (
+          barcodeToProductId.has(payload) ||
+          discontinuedBarcodes.has(payload) ||
+          payload.includes('\u001d') ||
+          /\d/.test(payload)
+        );
+      },
+    };
+  }, [catalogue, handleBarcodeOrGs1Scan]);
+  useEffect(
+    () =>
+      attachHidScannerListener({
+        // A scan is read only for the Sell screen itself: never while the till is locked or a dialog
+        // is open (Add product, a PIN, a prescription...), and never when another field has the focus:
+        // that field gets the scan (review R3-S1).
+        accept: () => {
+          if (!getCurrentUser() || document.querySelector('[aria-modal="true"]')) return false;
+          const el = document.activeElement;
+          const search = searchInputRef.current;
+          if (search && el === search) {
+            // Typing inside the text (or over a selection) is a person editing it.
+            const end = search.value.length;
+            return search.selectionStart === end && search.selectionEnd === end;
+          }
+          return !isEditableField(el);
+        },
+        isScan: (payload) => scannerRef.current.isScan(payload),
+        onScan: (raw, { typed }) => scannerRef.current.onScan(raw, typed),
+        // Characters kept off the screen for a run that was not a scan go back into the box, at
+        // once (flushSync), so an Enter that follows searches for all of them.
+        onRelease: (text) => {
+          if (document.activeElement !== searchInputRef.current) return;
+          flushSync(() => setQuery((q) => q + text));
+        },
+      }),
+    [],
+  );
 
   // Phone link (ADR-023): a barcode scanned on the phone goes where a USB scanner's would. The
   // screens stay mounted (inert) behind the lock screen, so the hub itself refuses items while no
@@ -936,7 +1147,22 @@ export function RetailPos({
           complianceOverrides = [{ ruleId: PHARMACIST_ON_DUTY_RULE_ID, reason: ok.reason || null }];
         }
 
-        const sale = await runWithApproval(
+        // Before the sale is written, the saved cart is marked with the id the sale will have. The
+        // sale and the clearing of the saved cart are two writes: if the app dies between them (or
+        // the clearing fails), the next restore finds this sale and drops the cart instead of
+        // putting a paid cart back on screen to be sold twice (review R3-M1). No mark, no sale.
+        pendingSaleIdRef.current = saleId;
+        try {
+          await writeActiveDraft(db, deviceId, cart, saleId);
+        } catch (err) {
+          throw new Error(
+            `Nothing was sold: the cart could not be saved before the sale (${
+              err instanceof Error ? err.message : String(err)
+            }). Press F9 again.`,
+          );
+        }
+
+        const saleWrite = runWithApproval(
           requestApproval,
           (approverUserId) =>
             bus.dispatch(
@@ -993,6 +1219,8 @@ export function RetailPos({
             ? usableCarriedApprover(cartApproverRef.current, signedInUser?.id ?? null)
             : null,
         );
+        // A Sell screen opened meanwhile (a desk switch) waits for this before restoring anything.
+        const sale = await trackSaleInFlight(saleId, saleWrite);
         if (!sale) {
           setSubmittingSale(false);
           return;
@@ -1070,9 +1298,30 @@ export function RetailPos({
           printNote = ` · Printing could not start: ${err instanceof Error ? err.message : String(err)}`;
         }
 
+        if (guideMode !== 'off') {
+          // Guided sale notes go into the ledger after the sale, off the checkout path; a failure
+          // here never touches the sale.
+          const guidedDraft = takeGuidedDraft();
+          void import('../guided-sale/record-sale.js')
+            .then((m) =>
+              m.recordGuidedSale({
+                draft: guidedDraft,
+                saleId,
+                mode: guideMode,
+                actorUserId: cashier.id,
+              }),
+            )
+            .catch(() => undefined);
+        }
+
+        cartTouchedRef.current = true;
         setCart([]);
-        await persistActiveDraft([]);
-        setPayments([]);
+        // The saved cart is cleared. One retry; if that fails too it is harmless: the row names
+        // this sale, so the next restore drops it.
+        await writeActiveDraft(db, deviceId, [], null).catch(() =>
+          writeActiveDraft(db, deviceId, [], null).catch(() => undefined),
+        );
+        resetTender();
         setCustomerLabel('');
         setPatientId(null);
         setRxId(null);
@@ -1125,6 +1374,7 @@ export function RetailPos({
             .catch(() => undefined);
         }
       } finally {
+        pendingSaleIdRef.current = null;
         cartChanging.current = false;
         setSubmittingSale(false);
       }
@@ -1132,6 +1382,7 @@ export function RetailPos({
     [
       cart,
       updateCart,
+      resetTender,
       submittingSale,
       payments,
       subtotalUgx,
@@ -1146,73 +1397,103 @@ export function RetailPos({
       printSettings,
       productsById,
       getPrintQueue,
-      persistActiveDraft,
       catalogue,
       loadPosView,
       onCatalogMutated,
       requestApproval,
       authService,
       ensureShiftOpen,
+      guideMode,
     ],
   );
 
   const parkCurrentCart = useCallback(async () => {
-    if (!canChangeCart() || cart.length === 0) return;
+    const lines = cartRef.current;
+    if (!canChangeCart() || lines.length === 0) return;
     cartChanging.current = true;
     cartGeneration.current += 1;
     try {
       const { db, deviceId } = await getAppLedger();
-      const id = `park-${generateUlid()}`;
-      const seq = parkSeqRef.current++;
-      const label = `Customer #${String(seq)} (${String(cart.length)} items)`;
-      await db
-        .insertInto('parked_carts')
-        .values({
-          id,
-          label,
-          branch_id: 'br-main',
-          device_id: deviceId,
-          payload_json: JSON.stringify(cart),
-          updated_at: new Date().toISOString(),
-        })
-        .execute();
+      const label = parkedLabel(parkSeqRef.current, lines.length);
+      // Parked and taken off the screen in one write: a crash never leaves it both parked and
+      // saved as the cart on screen (two copies of one customer's cart, sold twice).
+      const parkedId = await db.transaction().execute(async (trx) => {
+        const id = await insertParkedCart(trx, deviceId, lines, label);
+        await writeActiveDraft(trx, deviceId, [], null);
+        return id;
+      });
+      // The guide notes go with the cart, so this customer's guide comes back with it.
+      parkGuidedDraft(parkedId);
+      parkSeqRef.current += 1;
+      cartTouchedRef.current = true;
       setCart([]);
-      await persistActiveDraft([]);
-      await loadPosView();
+      resetTender();
       setStatusBanner(`Parked cart: ${label}`);
+      await loadPosView().catch(() => undefined);
       searchInputRef.current?.focus();
+    } catch (err) {
+      setSafetyAlert(
+        `The cart was not parked: ${err instanceof Error ? err.message : String(err)}`,
+      );
     } finally {
       cartChanging.current = false;
     }
-  }, [canChangeCart, cart, persistActiveDraft, loadPosView]);
+  }, [canChangeCart, loadPosView, resetTender]);
 
+  /**
+   * Opens a parked cart. Several customers are served at once (PLAN §4.3): a cart in progress is
+   * parked first, never thrown away (review R3-M2), all in one write with the switch itself.
+   */
   const resumeParkedCart = useCallback(
     async (parked: ParkedCartRecord) => {
       if (!canChangeCart()) return;
       cartChanging.current = true;
       cartGeneration.current += 1;
       try {
-        const { db } = await getAppLedger();
-        await db.deleteFrom('parked_carts').where('id', '=', parked.id).execute();
+        const { db, deviceId } = await getAppLedger();
+        const current = cartRef.current;
+        const parkedAs =
+          current.length > 0 ? parkedLabel(parkSeqRef.current, current.length) : null;
         const re = reallocateCart(
           parked.lines,
-          productsById,
+          catalogue.snapshot().productsById,
           toKampalaIsoDate(Date.now()),
           () => `restored-${generateUlid()}`,
         );
-        updateCart(() => re.cart);
-        if (re.changed) {
-          setStatusBanner(
-            'Stock or prices changed since this cart was parked: its batches were checked again.',
-          );
-        }
-        await loadPosView();
+        const parkedId = await db.transaction().execute(async (trx) => {
+          const id = parkedAs ? await insertParkedCart(trx, deviceId, current, parkedAs) : null;
+          await trx.deleteFrom('parked_carts').where('id', '=', parked.id).execute();
+          await writeActiveDraft(trx, deviceId, re.cart, null);
+          return id;
+        });
+        if (parkedId) parkGuidedDraft(parkedId);
+        resumeGuidedDraft(parked.id);
+        if (parkedAs) parkSeqRef.current += 1;
+        cartTouchedRef.current = true;
+        setCart(re.cart);
+        resetTender();
+        setStatusBanner(
+          [
+            parkedAs ? `Parked cart: ${parkedAs}.` : null,
+            `Back to ${parked.label}.`,
+            re.changed
+              ? 'Stock or prices changed since this cart was parked: its batches were checked again.'
+              : null,
+          ]
+            .filter(Boolean)
+            .join(' '),
+        );
+        await loadPosView().catch(() => undefined);
         searchInputRef.current?.focus();
+      } catch (err) {
+        setSafetyAlert(
+          `Could not open the parked cart: ${err instanceof Error ? err.message : String(err)}`,
+        );
       } finally {
         cartChanging.current = false;
       }
     },
-    [canChangeCart, updateCart, loadPosView, productsById],
+    [canChangeCart, catalogue, loadPosView, resetTender],
   );
 
   const cycleLineUnit = useCallback(
@@ -1297,12 +1578,18 @@ export function RetailPos({
         discountInput: { maxUgx, initial: String(line.discountUgx || '') },
       },
       (approval) => {
+        // The line is found by its key, not its place: lines can move while the PIN is asked
+        // (a scan, a FEFO regroup), and the discount must not land on another line (review R3-S11).
         const safeDisc = approval.discountUgx ?? 0;
+        if (!applyLineDiscount(cartRef.current, line.lineKey, safeDisc, approval.reason)) {
+          setSafetyAlert(
+            `The cart changed while the PIN was asked: give the discount on ${line.brandName} again.`,
+          );
+          return;
+        }
         if (approval.approverUserId) cartApproverRef.current = approval.approverUserId;
-        updateCart((prev) =>
-          prev.map((l, i) =>
-            i === lineIdx ? { ...l, discountUgx: safeDisc, discountReason: approval.reason } : l,
-          ),
+        updateCart(
+          (prev) => applyLineDiscount(prev, line.lineKey, safeDisc, approval.reason) ?? prev,
         );
         setStatusBanner(`Applied ${formatUgx(ugx(safeDisc))} discount on ${line.brandName}`);
       },
@@ -1312,16 +1599,29 @@ export function RetailPos({
   // Global POS keyboard shortcuts (PLAN §4.3)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      // A locked till takes no POS keys at all (the screen stays mounted behind the lock screen).
+      if (!getCurrentUser()) return;
       if (approvalOpen || shiftModalOpen) {
         if (e.key === 'Escape') {
           setShiftModalOpen(false);
         }
         return;
       }
+      // Another dialog is open (Add product, a prescription...): the keys are its own. F9 must not
+      // sell, nor F4 park, the cart behind it (review R3-S2).
+      if (
+        [...document.querySelectorAll('[aria-modal="true"]')].some(
+          (d) => !d.hasAttribute('data-pos-dialog'),
+        )
+      ) {
+        return;
+      }
 
       if (tenderOpen) {
         if (e.key === 'Escape') {
+          // Same as the dialog's "Cancel (Esc)": its lines are dropped, never kept for later.
           e.preventDefault();
+          resetTender();
           setTenderOpen(false);
           searchInputRef.current?.focus();
         } else if (e.key === 'F9' && tenderSummary.isSettled && !submittingSale) {
@@ -1391,6 +1691,7 @@ export function RetailPos({
     cycleLineUnit,
     adjustLineQty,
     ensureShiftOpen,
+    resetTender,
   ]);
 
   const submitSearch = async (trimmed: string): Promise<void> => {
@@ -1558,6 +1859,8 @@ export function RetailPos({
         const view = await readPosView();
         applyPosView(view);
         shiftId = view.openShift?.id ?? null;
+        // The first read failed, so the saved cart was not brought back either: do it now.
+        void restoreDraft();
       } catch (err) {
         setViewError(err instanceof Error ? err.message : String(err));
         return;
@@ -1566,8 +1869,15 @@ export function RetailPos({
     setShiftError(null);
     setShiftModalOpen(true);
     if (shiftId) {
-      const { db } = await getAppLedger();
-      setZReport(await computeShiftZReport(db, shiftId));
+      try {
+        const { db } = await getAppLedger();
+        setZReport(await computeShiftZReport(db, shiftId));
+      } catch (err) {
+        setZReport(null);
+        setShiftError(
+          `Could not read the shift's figures: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     } else {
       setZReport(null);
     }
@@ -1614,22 +1924,42 @@ export function RetailPos({
     if (!activeShiftId || !zReport) return;
     const counted = Number(countedCashStr);
     if (!Number.isSafeInteger(counted) || counted < 0) return;
-    const { bus, db, deviceId } = await getAppLedger();
-    await bus.dispatch(
-      {
-        type: 'shift.closed',
-        payload: {
-          shiftId: activeShiftId,
-          closedAt: new Date().toISOString(),
-          countedCashUgx: counted,
-          expectedCashUgx: zReport.expectedCashUgx as number,
+    const shiftId = activeShiftId;
+    setShiftError(null);
+    // A refused close is said inside the dialog (it covers the page): never a dialog that just sits
+    // there while the cashier thinks the shift is closed (review R3-S3).
+    try {
+      const { bus, deviceId } = await getAppLedger();
+      await bus.dispatch(
+        {
+          type: 'shift.closed',
+          payload: {
+            shiftId,
+            closedAt: new Date().toISOString(),
+            countedCashUgx: counted,
+            expectedCashUgx: zReport.expectedCashUgx as number,
+          },
         },
-      },
-      { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
-    );
-    setZReport(await computeShiftZReport(db, activeShiftId));
+        { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
+      );
+    } catch (err) {
+      setShiftError(
+        `The shift was not closed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return;
+    }
+    try {
+      const { db } = await getAppLedger();
+      setZReport(await computeShiftZReport(db, shiftId));
+    } catch (err) {
+      setShiftError(
+        `The shift is closed, but its figures could not be read: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
     setActiveShiftId(null);
-    await loadPosView();
+    await loadPosView().catch(() => undefined);
     // A till that is never idle for long still shows the other devices' changes at each shift
     // close (ADR-025): the Z report is done and no cart is open.
     void (async () => {
@@ -1640,9 +1970,31 @@ export function RetailPos({
     })();
   };
 
+  /** After a void or refund is saved: stock, the shift's figures and the sale list are read again. */
+  const afterReversal = async (done: string) => {
+    try {
+      await reloadEverything();
+      if (activeShiftId) {
+        const { db } = await getAppLedger();
+        setZReport(await computeShiftZReport(db, activeShiftId));
+      }
+      setStatusBanner(done);
+    } catch (err) {
+      setShiftError(
+        `${done}, but the screen could not be refreshed (${
+          err instanceof Error ? err.message : String(err)
+        }). Close this dialog and open it again.`,
+      );
+    }
+    onCatalogMutated(); // stock changed: alerts re-check
+  };
+
+  // Voids and refunds are started inside the Shift dialog, which covers the page: their messages,
+  // and above all a refusal, are shown in the dialog itself (review R3-S3).
   const requestVoidSale = (sale: RecentSaleRecord) => {
+    setShiftError(null);
     if (!activeShiftId) {
-      setSafetyAlert('Open a shift first: a void is counted in the shift where it happens.');
+      setShiftError('Open a shift first: a void is counted in the shift where it happens.');
       return;
     }
     askApproval(
@@ -1690,40 +2042,68 @@ export function RetailPos({
             approverUserId,
           },
         );
-        await reloadEverything();
-        if (activeShiftId) {
-          setZReport(await computeShiftZReport(db, activeShiftId));
-        }
-        setStatusBanner(`Voided sale ${sale.number}`);
-        onCatalogMutated(); // stock changed: alerts re-check
+        await afterReversal(`Voided sale ${sale.number}`);
       },
+      (message) => setShiftError(`Sale ${sale.number} was not voided: ${message}`),
     );
   };
 
-  const requestRefundSale = (sale: RecentSaleRecord) => {
+  const requestRefundSale = async (sale: RecentSaleRecord) => {
+    setShiftError(null);
     if (!activeShiftId) {
-      setSafetyAlert('Open a shift first: a refund is counted in the shift where it happens.');
+      setShiftError('Open a shift first: a refund is counted in the shift where it happens.');
+      return;
+    }
+    let refundLines: { movementId: string; batchId: string; productId: string; qtyBase: number }[];
+    let saleLineCount: number;
+    try {
+      const { db } = await getAppLedger();
+      const lines = await db
+        .selectFrom('sale_lines')
+        .selectAll()
+        .where('sale_id', '=', sale.id)
+        .execute();
+      saleLineCount = lines.length;
+      refundLines = lines.flatMap((l) =>
+        l.batch_id === null
+          ? []
+          : [
+              {
+                movementId: `mov-ref-${generateUlid()}`,
+                batchId: l.batch_id,
+                productId: l.product_id,
+                qtyBase: l.qty_base,
+              },
+            ],
+      );
+    } catch (err) {
+      setShiftError(
+        `Sale ${sale.number} was not refunded: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return;
+    }
+    // A refund takes the whole sale back into stock. An item sold with no stock on record has no
+    // batch to go back to, so the refund would quietly leave it out (review R3-N8): such a sale is
+    // not refunded here, and the cashier is told before any PIN is asked. A void reverses all of it.
+    if (refundLines.length < saleLineCount) {
+      setShiftError(
+        `Sale ${sale.number} has an item sold with no stock on record, so it cannot be refunded here. Use Void instead.`,
+      );
+      return;
+    }
+    if (refundLines.length === 0) {
+      setShiftError(`Sale ${sale.number} has no items to refund.`);
       return;
     }
     askApproval(
       {
         permission: 'sale.refund',
         title: `Manager PIN — Refund Sale ${sale.number}`,
-        detail: `Records a customer refund for ${sale.number} (${formatUgx(ugx(sale.totalUgx))}) and restores batched stock.`,
+        detail: `Refunds the whole of sale ${sale.number} (${formatUgx(ugx(sale.totalUgx))}): everything on it goes back to stock.`,
         requireReason: true,
       },
       async ({ reason, approverUserId }) => {
-        const { bus, db, deviceId } = await getAppLedger();
-        const lines = await db
-          .selectFrom('sale_lines')
-          .selectAll()
-          .where('sale_id', '=', sale.id)
-          .execute();
-        const batchedLines = lines.filter((l) => l.batch_id !== null);
-        if (batchedLines.length === 0) {
-          setSafetyAlert(`Sale ${sale.number} has no batched lines to refund; use Void instead.`);
-          return;
-        }
+        const { bus, deviceId } = await getAppLedger();
         await bus.dispatch(
           {
             type: 'sale.refunded',
@@ -1733,12 +2113,7 @@ export function RetailPos({
               reason,
               createdAt: new Date().toISOString(),
               shiftId: activeShiftId,
-              lines: batchedLines.map((l) => ({
-                movementId: `mov-ref-${generateUlid()}`,
-                batchId: l.batch_id ?? '',
-                productId: l.product_id,
-                qtyBase: l.qty_base,
-              })),
+              lines: refundLines,
             },
           },
           {
@@ -1749,13 +2124,9 @@ export function RetailPos({
             approverUserId,
           },
         );
-        await reloadEverything();
-        if (activeShiftId) {
-          setZReport(await computeShiftZReport(db, activeShiftId));
-        }
-        setStatusBanner(`Refunded sale ${sale.number}`);
-        onCatalogMutated(); // stock changed: alerts re-check
+        await afterReversal(`Refunded sale ${sale.number}`);
       },
+      (message) => setShiftError(`Sale ${sale.number} was not refunded: ${message}`),
     );
   };
 
@@ -2018,6 +2389,20 @@ export function RetailPos({
           catalogue={{ search: (q, n) => catalogue.search(q, n), products: productsById }}
           onAddToCart={(matches, id) => void addRxItems(matches, id)}
         />
+      )}
+      {guideMode !== 'off' && signedInUser && (
+        <Suspense fallback={null}>
+          <GuidedSalePanel
+            mode={guideMode}
+            userId={signedInUser.id}
+            cart={cart}
+            productsById={productsById}
+            catalogVersion={catalogVersion}
+            ruleLibraryJson={guidedSale?.ruleLibraryJson ?? ''}
+            onAddProduct={addGuidedProduct}
+            requestApproval={requestApproval}
+          />
+        </Suspense>
       )}
 
       {/* Alerts */}
@@ -2541,7 +2926,7 @@ export function RetailPos({
 
       {/* Tender Modal */}
       {tenderOpen && (
-        <Modal label="Tender Payment" className="space-y-4">
+        <Modal label="Tender Payment" className="space-y-4" data-pos-dialog="tender">
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xl font-bold">Tender Payment</h3>
@@ -2702,8 +3087,7 @@ export function RetailPos({
               <Button
                 size="lg"
                 onClick={() => {
-                  setPayments([]);
-                  setTenderError(null);
+                  resetTender();
                   setTenderOpen(false);
                   // Same as Escape: the cashier is mid-sale, so the field gets the focus
                   // (not on a phone, where that would raise the keyboard).
@@ -2730,7 +3114,7 @@ export function RetailPos({
 
       {/* Shift & Z-Report + Recent Sales Void / Refund Modal */}
       {shiftModalOpen && (
-        <Modal label="Shift & Z-Report">
+        <Modal label="Shift & Z-Report" data-pos-dialog="shift">
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xl font-bold">Shift &amp; Z-Report</h3>
@@ -2839,7 +3223,9 @@ export function RetailPos({
                               variant="tonal"
                               area="wholesale"
                               data-testid="sale-refund-btn"
-                              onClick={() => requestRefundSale(s)}
+                              onClick={() => {
+                                void requestRefundSale(s);
+                              }}
                             >
                               Refund
                             </Button>

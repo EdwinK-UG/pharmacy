@@ -30,9 +30,11 @@ import {
 } from './protocol.js';
 import { FakeSyncServer, TEST_TENANT, chain } from './testkit.js';
 import {
+  POLL_IDLE_MS,
   SyncBatchError,
   SyncHttpError,
   asOpRelay,
+  CATCH_UP_PAGE_OPS,
   createCloudTransport,
   memoryStateStore,
   type CloudInit,
@@ -84,6 +86,10 @@ async function client(
     isScrubbed?: CloudInit['isScrubbed'];
     /** Sleeps resolve at once for the first N calls, then never (stops background loops). */
     sleepsAllowed?: number;
+    /** Called with each sleep before it resolves (a test clock moves on). */
+    onSleep?: (ms: number) => void;
+    now?: () => number;
+    quietMs?: () => number;
   } = {},
 ): Promise<{
   t: CloudSyncTransport;
@@ -100,6 +106,7 @@ async function client(
       fetch: server.fetch,
       sleep: (ms) => {
         sleeps.push(ms);
+        over.onSleep?.(ms);
         return sleeps.length <= (over.sleepsAllowed ?? Infinity)
           ? Promise.resolve()
           : new Promise<void>(() => undefined);
@@ -107,6 +114,8 @@ async function client(
       random: () => 0.5,
       autoRetry: false,
       ...(over.webSocket ? { webSocket: over.webSocket } : {}),
+      ...(over.now ? { now: over.now } : {}),
+      ...(over.quietMs ? { quietMs: over.quietMs } : {}),
     });
   const keys = testKeys[deviceId];
   await t.init({
@@ -542,6 +551,37 @@ describe('cloud transport against an in-memory server', () => {
           },
         };
       }
+
+      it.runIf(route === 'cloud')(
+        'asks for normal pages, not catch-up ones, until the removed history is held (review #160)',
+        async () => {
+          const server = new FakeSyncServer();
+          const retired = await history();
+          await (await client(server, 'till-B')).t.pushOnce(retired);
+          const bound = removedB(retired[2]!.hash);
+          let held = false;
+          const relay = await readerRelay(server, {
+            removedBounds: [bound],
+            hasHistoryBound: (device, seq, hash) =>
+              Promise.resolve(
+                held &&
+                  device === bound.deviceId &&
+                  seq === bound.lastSeq &&
+                  hash === bound.lastHash,
+              ),
+          });
+          // Not held yet: a page can be atomic, so no big pages.
+          expect(relay.catchUpPageSize).toBeUndefined();
+          const page = await relay.pull(null, 30);
+          expect(page.atomic).toBe(true);
+          await Promise.resolve();
+          expect(relay.catchUpPageSize).toBeUndefined();
+          // Once the ledger holds it (checked in the background), catch-up pages again.
+          held = true;
+          expect(relay.catchUpPageSize).toBeUndefined();
+          await vi.waitFor(() => expect(relay.catchUpPageSize).toBe(CATCH_UP_PAGE_OPS));
+        },
+      );
 
       it.each(['zero bound', 'few ops', 'old bound without relay data'] as const)(
         'finishes the joining till’s catch-up after a retirement with %s',
@@ -998,6 +1038,21 @@ describe('cloud transport against an in-memory server', () => {
               {
                 type: 'product.upserted',
                 payload: { productId: 'p-a', fields: { brandName: 'A' } },
+              },
+              local,
+            );
+            // The unit the sales below use (the bus checks it since R1-S1).
+            await a.dispatch(
+              {
+                type: 'product_unit.upserted',
+                payload: {
+                  productId: 'p-a',
+                  level: 'tab',
+                  name: 'Tablet',
+                  baseQty: 1,
+                  sellPriceUgx: 500,
+                  splittable: false,
+                },
               },
               local,
             );
@@ -2085,6 +2140,43 @@ describe('subscribe', () => {
     expect(waits).toHaveLength(5);
     expect(waits.every((r) => r.path === `/v1/sync/wait?after=${c(2)}`)).toBe(true);
     stop();
+  });
+
+  it('polls every 5 minutes once the device has been left alone for 10, and speeds up again (R2-P7)', async () => {
+    const server = new FakeSyncServer();
+    let clock = 1_000_000;
+    let quiet = 11 * 60_000;
+    const a = await client(server, 'till-A', {
+      sleepsAllowed: 10,
+      now: () => clock,
+      onSleep: (ms) => {
+        clock += ms;
+      },
+      quietMs: () => quiet,
+    });
+    const waits = () => server.requests.filter((r) => r.path.startsWith('/v1/sync/wait')).length;
+    const stop = a.t.subscribe(() => undefined);
+    await until(() => a.sleeps.length >= 11);
+    // Asked at 0, 5 and 10 minutes; the minute's sleep goes on in between.
+    expect(waits()).toBe(3);
+    expect(new Set(a.sleeps)).toEqual(new Set([POLL_IDLE_MS]));
+    stop();
+
+    // Someone uses the device: back to every minute.
+    const b = await client(server, 'till-B', {
+      sleepsAllowed: 4,
+      now: () => clock,
+      onSleep: (ms) => {
+        clock += ms;
+        quiet = 0;
+      },
+      quietMs: () => quiet,
+    });
+    const before = waits();
+    const stopB = b.t.subscribe(() => undefined);
+    await until(() => b.sleeps.length >= 5);
+    expect(waits() - before).toBe(5);
+    stopB();
   });
 
   it('falls back to polling after the socket keeps failing', async () => {

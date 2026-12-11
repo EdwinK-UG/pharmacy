@@ -22,6 +22,7 @@ import {
 import { addDeviceToLicence } from './licence-helpers.js';
 import { attachLanShell, lanBridgeBuilt } from './lan-hub-helpers.js';
 import { goTo, hasNavItem } from './nav-helpers.js';
+import { scanLikeAScanner } from './scanner-helpers.js';
 
 const READER = 'https://reader.dawatill.app';
 const CORS = {
@@ -583,6 +584,84 @@ test('both devices sell while offline; after sync both show the same stock (ADR-
   await pair.close();
 });
 
+test("another till's sale reaches a till with a cart open: only its products are read again, and scans go on (R3-M4)", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  for (const page of [pc, phone]) await openShiftOnPos(page);
+  const start = await onHand(pc);
+  const fullLoads = () =>
+    pc.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __DAWA_TEST_POS_STORE__?: { fullLoads: () => number };
+          }
+        ).__DAWA_TEST_POS_STORE__?.fullLoads() ?? Number.NaN,
+    );
+
+  // Till A (the PC) is serving a customer: one pack in the cart.
+  const cdp = await pair.pcCtx.newCDPSession(pc);
+  await pc.getByTestId('pos-search-input').focus();
+  await scanLikeAScanner(cdp, '6161100123463');
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 8,500');
+  const loadsBefore = await fullLoads();
+  expect(loadsBefore).toBeGreaterThan(0);
+
+  // Till B (the phone) sells; the PC's next pull brings the sale while its cart stays open.
+  await sellOnePcm(phone);
+  const sold = start - (await onHand(phone));
+  expect(sold).toBeGreaterThan(0);
+  await expect.poll(() => onHand(pc), { timeout: 90_000, intervals: [2_000] }).toBe(start - sold);
+
+  // The stock on screen followed, the catalogue was not read again in full, the cart is untouched.
+  expect(await fullLoads()).toBe(loadsBefore);
+  await expect(pc.getByTestId('pos-cart-lines').locator(':scope > li')).toHaveCount(1);
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 8,500');
+
+  // Two packs scanned at once: both are added, none is dropped.
+  await pc.getByTestId('pos-search-input').focus();
+  await scanLikeAScanner(cdp, '6161100123456');
+  await scanLikeAScanner(cdp, '6161100123470');
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 26,000');
+  await expect(pc.getByTestId('pos-rescan-reminder')).toHaveCount(0);
+  expect(await fullLoads()).toBe(loadsBefore);
+  await pair.close();
+});
+
+test("a customer added on another device shows on this device's open wholesale desk (review of #185)", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  // The PC's wholesale desk is open on its customer list, and stays open: nothing is done on it.
+  await goTo(pc, 'nav-wholesale');
+  await pc.getByTestId('ws-tab-customers').click();
+  await expect(pc.getByTestId('ws-customers')).toBeVisible();
+
+  // The phone adds a customer and sends it.
+  await goTo(phone, 'nav-wholesale');
+  await phone.getByTestId('ws-tab-customers').click();
+  await phone.getByTestId('ws-cust-name').fill('Test Remote Clinic');
+  await phone.getByTestId('ws-cust-save').click();
+  await expect(phone.getByTestId('ws-cust-saved')).toContainText('Test Remote Clinic');
+  await syncUntilClean(phone);
+
+  // The PC's next pull brings it, and its open desk lists the new customer. Before, a remote change
+  // only re-read the desk's stock, so the customer appeared only after something was done on it.
+  await expect(pc.getByTestId('ws-customer-list')).toContainText('Test Remote Clinic', {
+    timeout: 90_000,
+  });
+  await pair.close();
+});
+
 test('no internet: the PC is the hub and both devices stay in step through it (ADR-027)', async ({
   browser,
 }) => {
@@ -662,6 +741,38 @@ async function quickAdd(page: Page, brand: string, barcode: string): Promise<voi
   await page.getByTestId('qa-submit').click();
   await expect(page.getByTestId('catalogue-list')).toContainText(brand);
 }
+
+test("a product added on another device is found on this device's open opening count (review of #185)", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  // The PC is counting opening stock, and the count screen stays open.
+  await goTo(pc, 'nav-products');
+  await pc.getByTestId('count-opening-stock-btn').click();
+  await pc.getByTestId('oc-start').click();
+  await expect(pc.getByTestId('oc-search')).toBeVisible();
+
+  // The phone adds a product (its counter found one the shop did not have) and sends it.
+  await quickAdd(phone, 'Test Remote Count Syrup', '2000000000039');
+  await syncUntilClean(phone);
+
+  // The PC's next pull brings it, and the open count finds it by name. Before, the count screen
+  // followed only this device's catalogue edits, so it was found only after the screen reopened,
+  // and the counter would add it a second time.
+  const search = pc.getByTestId('oc-search');
+  await expect(async () => {
+    await search.fill('');
+    await search.fill('Test Remote Count');
+    await expect(pc.getByTestId('oc-suggestions')).toContainText('Test Remote Count Syrup', {
+      timeout: 2_000,
+    });
+  }).toPass({ timeout: 90_000 });
+  await pair.close();
+});
 
 test('a barcode given to two products offline: the late change waits for the open cart, then both devices warn (ADR-025 SY4)', async ({
   browser,
@@ -762,5 +873,71 @@ test('a barcode given to two products offline: the late change waits for the ope
   await expect(
     pc.getByTestId('pos-safety-alert').filter({ hasText: 'two different products' }),
   ).toHaveCount(0);
+  await pair.close();
+});
+
+test('one sale refunded on the PC and voided on the phone while offline: stock comes back once and both warn (R1-M1)', async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  for (const page of [pc, phone]) await openShiftOnPos(page);
+  const start = await onHand(pc);
+  await sellOnePcm(pc);
+  const sold = start - (await onHand(pc));
+  expect(sold).toBeGreaterThan(0);
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  await expect.poll(() => onHand(phone), { timeout: 30_000 }).toBe(start - sold);
+
+  // No data bundle on either: the PC refunds the sale, then the phone voids the same sale.
+  pair.pcLink.down = true;
+  pair.phoneLink.down = true;
+  const reverse = async (page: Page, button: 'sale-refund-btn' | 'sale-void-btn') => {
+    await page.getByTestId('shift-zreport-btn').click();
+    const dialog = page.getByRole('dialog', { name: 'Shift & Z-Report' });
+    await dialog.getByTestId(button).first().click();
+    await page.getByTestId('approval-reason').fill('Customer brought it back');
+    await page.getByTestId('approval-submit').click();
+    await expect(page.getByTestId('approval-dialog')).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect.poll(() => onHand(page), { timeout: 30_000 }).toBe(start);
+  };
+  await reverse(pc, 'sale-refund-btn');
+  await reverse(phone, 'sale-void-btn');
+
+  // Back online: the sale counts as reversed once (the refund, which came first), the stock came
+  // back once, and both devices tell the owner the phone's drawer may be short.
+  pair.pcLink.down = false;
+  pair.phoneLink.down = false;
+  await syncUntilClean(phone);
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  for (const page of [pc, phone]) {
+    await expect.poll(() => onHand(page), { timeout: 30_000 }).toBe(start);
+    await goTo(page, 'nav-devices');
+    const conflicts = page.getByTestId('sync-conflicts');
+    await expect(conflicts).toContainText(
+      'was refunded on one device and voided on another while they were offline. Only the first counts.',
+      { timeout: 30_000 },
+    );
+    await expect(conflicts).toContainText('its cash will be short by that much');
+    await expect(conflicts).toContainText('UGX 2,500');
+  }
+  if (process.env['SYNC_SHOTS']) {
+    // Only the card (no header): docs/screenshots/t06, at desktop and phone width.
+    await pc.getByTestId('sync-conflicts').screenshot({
+      path: 'docs/screenshots/t06/sale-reversed-twice-desktop.png',
+    });
+    await phone.setViewportSize({ width: 390, height: 844 });
+    await phone.getByTestId('sync-conflicts').screenshot({
+      path: 'docs/screenshots/t06/sale-reversed-twice-phone.png',
+      // The fixed bottom bar would cover the card's last lines.
+      style: '.ds-bottombar { display: none !important; }',
+    });
+  }
   await pair.close();
 });
