@@ -148,3 +148,42 @@ test('R3-M4: scans that arrive while the catalogue is read again are queued, nev
   await expect(page.getByTestId('pos-cart-lines').locator(':scope > li')).toHaveCount(2);
   await expect(page.getByTestId('pos-rescan-reminder')).toHaveCount(0);
 });
+
+test('a pack scanned twice while the catalogue is read again counts twice on its line (review of #189)', async ({
+  page,
+  context,
+}) => {
+  await installDbFaults(page);
+  await openApp(page);
+  await seedPos(page);
+  const cdp = await context.newCDPSession(page);
+  const total = page.getByTestId('cart-total');
+
+  // One pack already in the cart.
+  await page.getByTestId('pos-search-input').focus();
+  await scanLikeAScanner(cdp, PANADOL);
+  await expect(total).toHaveText('UGX 2,500');
+
+  // The catalogue is read again, slowly (as above).
+  await page.keyboard.press('Alt+n');
+  const dialog = page.getByRole('dialog', { name: 'Quick Add Product' });
+  await dialog.getByTestId('qa-brand').fill('Synthetic Balm');
+  await dialog.getByTestId('qa-price').fill('1000');
+  await armDbFault(page, {
+    sql: 'from "products" where "active"',
+    mode: 'delay',
+    delayMs: 1_500,
+    times: 3,
+  });
+  await dialog.getByTestId('qa-submit').click();
+  await expect(dialog).toHaveCount(0);
+
+  // The same pack twice behind the read: both are let go in one task and both add to its line, so
+  // the second never acts on a cart that lacks the first (the cart is updated at once).
+  await page.getByTestId('pos-search-input').focus();
+  await scanLikeAScanner(cdp, PANADOL);
+  await scanLikeAScanner(cdp, PANADOL);
+  await expect(total).toHaveText('UGX 7,500', { timeout: 15_000 });
+  await expect(page.getByTestId('pos-cart-lines').locator(':scope > li')).toHaveCount(1);
+  await expect(page.getByTestId('pos-rescan-reminder')).toHaveCount(0);
+});

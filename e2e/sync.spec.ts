@@ -500,9 +500,9 @@ async function onHand(page: Page): Promise<number> {
     await search.fill('');
     await search.fill('pcm');
     const text = (await page.getByTestId('pos-search-results').textContent()) ?? '';
-    const m = /(-?\d+) base in stock/.exec(text);
+    const m = /([\d,]+) tablets? in stock/.exec(text);
     expect(m).not.toBeNull();
-    n = Number(m?.[1]);
+    n = Number(m?.[1].replaceAll(',', ''));
   }).toPass({ timeout: 20_000 });
   await search.fill('');
   return n;

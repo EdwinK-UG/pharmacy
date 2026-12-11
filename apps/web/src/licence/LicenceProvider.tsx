@@ -24,7 +24,8 @@ import {
   joinProofFor,
   makeActivationRequestCode,
 } from './device.js';
-import { setLicenceStatus } from './store.js';
+import { keepLicenceStatus } from './same-status.js';
+import { getLicenceStatus, setLicenceStatus } from './store.js';
 import { pendingJoin } from '../sync/sync-key.js';
 
 function licenceIdOf(json: string): string | null {
@@ -182,8 +183,10 @@ export function LicenceProvider({ children }: { children: ReactNode }) {
       }
 
       const users = await handle.db.selectFrom('users').select('id').limit(1).executeTakeFirst();
-      setStatus(next);
-      setLicenceStatus(next);
+      // The same object when nothing changed: the minute's check re-renders nothing (R3-P9).
+      const kept = keepLicenceStatus(getLicenceStatus(), next);
+      setStatus(kept);
+      if (kept !== getLicenceStatus()) setLicenceStatus(kept);
       setEulaAccepted(readout.eulaAccepted);
       setHasUsers(users !== undefined);
       setDeviceId(handle.deviceId);

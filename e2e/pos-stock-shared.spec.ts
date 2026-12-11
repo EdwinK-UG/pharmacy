@@ -25,9 +25,9 @@ test('stock taken by a wholesale invoice shows on the retail POS at once, and th
       await search.fill('');
       await search.fill('pcm');
       const text = (await page.getByTestId('pos-search-results').textContent()) ?? '';
-      const m = /(\d+) base in stock/.exec(text);
+      const m = /([\d,]+) tablets? in stock/.exec(text);
       expect(m).not.toBeNull();
-      n = Number(m?.[1]);
+      n = Number(m?.[1].replaceAll(',', ''));
     }).toPass({ timeout: 20_000 });
     await search.fill('');
     return n;
@@ -174,7 +174,7 @@ test('the first scan after a receiving price change waits for the updated Sell c
   const search = page.getByTestId('pos-search-input');
   const results = page.getByTestId('pos-search-results');
   await search.fill(product);
-  await expect(results).toContainText('8 base in stock');
+  await expect(results).toContainText('8 bottles in stock');
   await expect(results).toContainText('UGX 2,500');
 
   await receive('TEST-RECEIPT-2', '4', '3000', true);
@@ -207,7 +207,7 @@ test('the first scan after a receiving price change waits for the updated Sell c
 
   await page.getByRole('button', { name: 'Decrease quantity' }).click();
   await search.fill(product);
-  await expect(results).toContainText('12 base in stock');
+  await expect(results).toContainText('12 bottles in stock');
   await expect(results).toContainText('UGX 3,800');
   await search.press('Enter');
   await expect(cart).toHaveText('UGX 3,800');
