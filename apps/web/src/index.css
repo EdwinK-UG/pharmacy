@@ -49,6 +49,10 @@
     background: none !important;
     transform: none !important;
   }
+  /* A locked till prints a blank page, as it did before: an open document is not printed then. */
+  html.print-isolate body [inert] .print-target {
+    display: none !important;
+  }
 }
 
 /*

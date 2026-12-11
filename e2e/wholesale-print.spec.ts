@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp } from './auth-helpers.js';
+import { openApp, OWNER, signIn } from './auth-helpers.js';
 import { goTo } from './nav-helpers.js';
 
 /**
@@ -56,6 +56,8 @@ test('a wholesale invoice and delivery note print, in Kampala time, and can be p
   await expect(page.getByTestId('ws-search-hits')).toBeVisible();
   await page.keyboard.press('Enter');
   await page.getByTestId('ws-pay-credit').check();
+  // Kampala's date before and after the checks: a run across midnight there may see either.
+  const dayBefore = kampalaToday();
   await page.getByTestId('ws-issue-btn').click();
 
   const doc = page.getByTestId('ws-document');
@@ -71,10 +73,25 @@ test('a wholesale invoice and delivery note print, in Kampala time, and can be p
     await expect(page.getByTestId('ws-tab-invoice')).toBeHidden();
   });
   // R4-M4: dd/mm/yyyy HH:mm, Kampala; the due date too.
-  await expect(page.getByTestId('ws-doc-date')).toHaveText(
-    new RegExp(`^${kampalaToday().replace(/\//g, '\\/')} \\d{2}:\\d{2}$`),
-  );
+  const docDate = page.getByTestId('ws-doc-date');
+  await expect(docDate).toHaveText(/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/);
+  const issuedDay = ((await docDate.textContent()) ?? '').slice(0, 10);
+  expect([dayBefore, kampalaToday()]).toContain(issuedDay);
   await expect(page.getByTestId('ws-doc-balance')).toContainText(/due \d{2}\/\d{2}\/\d{4}/);
+
+  // A locked till prints a blank page, as it did before: the invoice still open behind the lock
+  // screen stays off the paper. Signed in again, it prints.
+  await page.getByTestId('session-lock').click();
+  await expect(page.getByTestId('lock-screen')).toBeVisible();
+  await printed(page, async () => {
+    await expect(doc).toBeHidden();
+    await expect(page.getByTestId('lock-screen')).toBeHidden();
+  });
+  await signIn(page, OWNER.name, OWNER.pin);
+  await expect(doc).toBeVisible();
+  await printed(page, async () => {
+    await expect(doc).toBeVisible();
+  });
 
   await page.getByTestId('ws-doc-tab-delivery').click();
   await printed(page, async () => {
@@ -84,13 +101,33 @@ test('a wholesale invoice and delivery note print, in Kampala time, and can be p
   await page.getByTestId('ws-doc-close').click();
   await expect(doc).toHaveCount(0);
 
-  // R4-S5: later, the same invoice opens again from Receivables, to view or print.
+  // One pack comes back: a credit note of UGX 2,500 on the invoice.
+  await page.getByTestId('ws-tab-returns').click();
+  await page.getByTestId('ws-ret-customer').selectOption({ label: 'Print Test Clinic' });
+  await page.getByTestId('ws-ret-invoice').selectOption({ label: `${number} · UGX 7,500` });
+  await page.getByTestId('ws-ret-qty').first().fill('1');
+  await page.getByTestId('ws-ret-reason').fill('Damaged in transit');
+  await page.getByTestId('ws-ret-submit').click();
+  await expect(page.getByTestId('ws-ret-notice')).toBeVisible();
+
+  // R4-S5: later, the same invoice opens again from Receivables, to view or print. What is still
+  // on account is the total less what was paid and credited: 7,500 - 0 - 2,500.
   await page.getByTestId('ws-tab-receivables').click();
   await page.getByTestId('ws-recv-customer').selectOption({ label: 'Print Test Clinic' });
+  // R4-M4: the statement's dates are Kampala days too, dd/mm/yyyy.
+  const firstDate = page
+    .getByTestId('ws-statement')
+    .locator('tbody tr')
+    .first()
+    .locator('td')
+    .first();
+  await expect(firstDate).toHaveText(/^\d{2}\/\d{2}\/\d{4}$/);
+  expect([dayBefore, kampalaToday()]).toContain(((await firstDate.textContent()) ?? '').trim());
   await page.getByTestId('ws-recv-view').first().click();
   await expect(doc).toBeVisible();
   await expect(page.getByTestId('ws-doc-number')).toHaveText(number);
-  await expect(page.getByTestId('ws-doc-balance')).toContainText('On account UGX 7,500');
+  await expect(page.getByTestId('ws-doc-credited')).toHaveText('Credit notes UGX 2,500');
+  await expect(page.getByTestId('ws-doc-balance')).toContainText('On account UGX 5,000');
   await printed(page, async () => {
     await expect(doc).toBeVisible();
     await expect(page.getByTestId('ws-recv-customer')).toBeHidden();
@@ -99,7 +136,7 @@ test('a wholesale invoice and delivery note print, in Kampala time, and can be p
   await expect(page.getByTestId('ws-doc-number')).toHaveText(/^DN-/);
   await page.getByTestId('ws-doc-close').click();
   await expect(doc).toHaveCount(0);
-  await expect(page.getByTestId('ws-recv-balance')).toHaveText('UGX 7,500');
+  await expect(page.getByTestId('ws-recv-balance')).toHaveText('UGX 5,000');
 
   // With no document open, printing a screen prints the screen (nothing is blanked).
   await printed(page, async () => {
