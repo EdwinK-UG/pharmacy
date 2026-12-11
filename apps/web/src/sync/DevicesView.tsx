@@ -2,7 +2,7 @@
  * Devices & sync (ADR-025 §6): how this device stands with the others, which devices the licence
  * lists, and "Add a phone or another computer".
  */
-import { listSyncConflicts } from '@dawa/core';
+import { formatUgx, listSyncConflicts, saleReversalConflictDetails, ugx } from '@dawa/core';
 import { mayRemoveDevice, type Licence } from '@dawa/licensing';
 import type { PairingStatus, RemovalRequestInfo } from '@dawa/sync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -86,6 +86,17 @@ async function describeConflicts(): Promise<string[]> {
     if (c.kind === 'barcode_code') {
       out.push(
         `Barcode ${c.code} was given to two products: ${await name(c.winner_product_id)} keeps it, and the till will not add it by scan until this is fixed. Give ${await name(c.loser_product_id)} its own barcode on the Products screen (or move the barcode to it).`,
+      );
+    } else if (c.kind === 'sale_reversal') {
+      // One sale voided or refunded on two devices (R1-M1): stock and the books count it once.
+      const d = await saleReversalConflictDetails(db, c);
+      const done = (k: 'void' | 'refund') => (k === 'void' ? 'voided' : 'refunded');
+      const how =
+        d.first === d.second
+          ? `${done(d.first)} on two devices`
+          : `${done(d.first)} on one device and ${done(d.second)} on another`;
+      out.push(
+        `Sale ${d.saleNumber} was ${how} while they were offline. Only the first counts. If device ${c.device_id} also paid the customer ${formatUgx(ugx(d.uncountedCashUgx))}, its cash will be short by that much.`,
       );
     } else {
       out.push(
@@ -290,8 +301,8 @@ export function DevicesView() {
         <section className="ds-card space-y-2 p-4" data-testid="sync-conflicts">
           <h3 className="text-sm font-semibold text-fg-1">Needs attention</h3>
           <p className="text-xs text-fg-2">
-            Two devices made the same change differently while offline. The first one was kept; fix
-            the other so nothing is sold or put away under the wrong name.
+            Two devices made the same change differently while offline. The first one was kept;
+            check each item below.
           </p>
           <ul className="list-disc space-y-1 pl-5 text-sm">
             {conflicts.map((c) => (

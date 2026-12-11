@@ -5,6 +5,9 @@ import { loadDriveState, loadKeyset } from './keystore.js';
  * What the Backups page and the header chip show about the Drive worker. Kept outside React so the
  * scheduler (which runs while the till is locked) and the views read the same facts.
  */
+/** `driveErrorKind` when this pass's segments went up but the daily snapshot is still owed. */
+export const SNAPSHOT_OWED = 'snapshot-owed';
+
 export interface BackupStatus {
   keysReady: boolean;
   driveRunning: boolean;

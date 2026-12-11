@@ -7,6 +7,7 @@ import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
 import {
   backupToFile,
+  dropHeldDriveSnapshot,
   hasBackupKeys,
   isDriveConnected,
   readBackupSettings,
@@ -21,7 +22,7 @@ import { KeySetup } from './KeySetup.js';
 import { RestoreWizard } from './RestoreWizard.js';
 import { SpeedCheck } from './SpeedCheck.js';
 import { useBackupStatus, publishBackupStatus } from './status.js';
-import { CREDENTIALS_NOTE, describeBackupError, LOSS_WARNING } from './wording.js';
+import { CREDENTIALS_NOTE, describeBackupError, driveStatusLine, LOSS_WARNING } from './wording.js';
 
 const card = 'rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3';
 
@@ -235,23 +236,15 @@ export function BackupView({
                   type="checkbox"
                   data-testid="drive-enabled"
                   checked={settings.drive.enabled}
-                  onChange={(e) =>
-                    void guarded(() => setSetting('backup.drive.enabled', e.target.checked))
-                  }
+                  onChange={(e) => {
+                    if (!e.target.checked) dropHeldDriveSnapshot();
+                    void guarded(() => setSetting('backup.drive.enabled', e.target.checked));
+                  }}
                 />
                 Back up to Google Drive automatically
               </label>
               <p className="text-sm text-slate-700" data-testid="drive-status">
-                {status.driveRunning
-                  ? 'Uploading…'
-                  : status.driveError
-                    ? `Last attempt failed: ${status.driveError}. It will try again.`
-                    : status.driveLastOkMs
-                      ? `Last upload ${ago(new Date(status.driveLastOkMs).toISOString())}`
-                      : 'Nothing uploaded yet'}
-                {status.drivePending
-                  ? ` · ${String(status.drivePending)} changes waiting to upload`
-                  : ''}
+                {driveStatusLine(status, ago)}
               </p>
               <div className="flex flex-wrap items-center gap-3">
                 <button
@@ -275,6 +268,7 @@ export function BackupView({
                   data-testid="drive-disconnect"
                   onClick={() => {
                     clearDriveLink();
+                    dropHeldDriveSnapshot();
                     void guarded(async () => {
                       await setSetting('backup.drive.enabled', false);
                       publishBackupStatus({ changed: Date.now(), driveError: null });
