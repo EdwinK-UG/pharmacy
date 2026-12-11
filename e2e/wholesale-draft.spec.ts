@@ -177,3 +177,90 @@ test('a saved draft that arrives late does not replace what was added meanwhile'
   await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
   await expect(page.getByTestId('ws-order-row')).toContainText('Panadol');
 });
+
+async function addCustomer(page: Page, name: string): Promise<void> {
+  await page.getByTestId('ws-tab-customers').click();
+  await page.getByTestId('ws-cust-name').fill(name);
+  await page.getByTestId('ws-cust-save').click();
+  await expect(page.getByTestId('ws-cust-saved')).toContainText(name);
+}
+
+/** A saved draft: Synthetic Clinic A buying Amoxyl. */
+async function draftForClinicA(page: Page): Promise<void> {
+  await addCustomer(page, 'Synthetic Clinic A');
+  await addCustomer(page, 'Synthetic Clinic B');
+  await page.getByTestId('ws-tab-invoice').click();
+  await page.getByTestId('ws-customer-select').selectOption({ label: 'Synthetic Clinic A' });
+  await addToOrder(page, '1*amoxyl');
+  await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
+  await page.getByTestId('ws-tab-settings').click();
+  await page.getByTestId('ws-tab-invoice').click();
+  await expect(page.getByTestId('ws-order-row')).toContainText('Amoxyl');
+  await expect(page.getByTestId('ws-customer-select')).toHaveValue(/.+/);
+}
+
+const customerShown = (page: Page) =>
+  page.getByTestId('ws-customer-select').evaluate((el) => {
+    const s = el as HTMLSelectElement;
+    return s.options[s.selectedIndex]?.text ?? '';
+  });
+
+test('a walk-in order started while the draft is read never gets the draft’s customer (PR #186 review)', async ({
+  page,
+}) => {
+  await boot(page);
+  await openWholesale(page);
+  await draftForClinicA(page);
+  await reopenOrderWithDraftReadHeld(page);
+  await addToOrder(page, '1*pcm');
+  await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
+  await release(page);
+
+  // The clerk's order wins whole: Panadol, walk-in. Not Clinic A's name with the clerk's items.
+  // One plain line says the saved order was not opened.
+  await expect(page.getByTestId('ws-draft-set-aside')).toBeVisible();
+  await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
+  await expect(page.getByTestId('ws-order-row')).toContainText('Panadol');
+  expect(await customerShown(page)).toBe('Walk-in (cash)');
+  await page.getByTestId('ws-tab-settings').click();
+  await page.getByTestId('ws-tab-invoice').click();
+  await expect(page.getByTestId('ws-order-row')).toContainText('Panadol');
+  expect(await customerShown(page)).toBe('Walk-in (cash)');
+});
+
+test('a customer picked while the draft is read never gets the draft’s items (PR #186 review)', async ({
+  page,
+}) => {
+  await boot(page);
+  await openWholesale(page);
+  await draftForClinicA(page);
+  await reopenOrderWithDraftReadHeld(page);
+  await page.getByTestId('ws-customer-select').selectOption({ label: 'Synthetic Clinic B' });
+  await release(page);
+
+  // Clinic B, and none of Clinic A's lines.
+  await expect.poll(() => customerShown(page)).toBe('Synthetic Clinic B');
+  await expect(page.getByTestId('ws-order-row')).toHaveCount(0);
+});
+
+test('an item added and removed while the draft is read does not come back (PR #186 review)', async ({
+  page,
+}) => {
+  await boot(page);
+  await openWholesale(page);
+  await draftForClinicA(page);
+  await reopenOrderWithDraftReadHeld(page);
+  await addToOrder(page, '1*pcm');
+  await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
+  await page.getByTestId('ws-order-row').getByRole('button', { name: 'Remove item' }).click();
+  await expect(page.getByTestId('ws-order-row')).toHaveCount(0);
+  await page.getByTestId('ws-tab-settings').click();
+  await expect(page.getByTestId('ws-invoice-builder')).toHaveCount(0);
+  await release(page);
+
+  // The clerk emptied the order: nothing comes back, neither Panadol nor the old draft.
+  await page.getByTestId('ws-tab-invoice').click();
+  await expect(page.getByTestId('ws-invoice-builder')).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId('ws-order-row')).toHaveCount(0);
+});

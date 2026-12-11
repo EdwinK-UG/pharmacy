@@ -17,7 +17,7 @@ import {
   type OrderProductInput,
   type PriceBreak,
 } from '@dawa/core';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { useClearApproverOnUserChange, usableCarriedApprover } from '../auth/approver.js';
 import { useAuth } from '../auth/context.js';
 import { actorId } from '../auth/session.js';
@@ -30,6 +30,17 @@ import { deskContext, errorMessage } from './ledger-ctx.js';
 import { parseWholeNumber } from './whole-number.js';
 
 const DRAFT_ID = WHOLESALE_DRAFT_CART_ID;
+
+/**
+ * The order as the builder opens it, before the clerk touches anything. The customer and the items
+ * are one order: a saved draft is taken whole only while the order is still this very object, and
+ * once the clerk has changed anything (added, removed, cleared, picked a customer) the clerk's
+ * order is kept whole and saved, emptied too (T54, PR #186 review).
+ */
+const UNTOUCHED: { customerId: string | null; items: OrderItemInput[] } = {
+  customerId: null,
+  items: [],
+};
 
 type PayMode = 'paid' | 'credit' | 'part';
 /** The number boxes on an order row. */
@@ -56,8 +67,20 @@ export function InvoiceBuilder({
   onActiveChange,
 }: InvoiceBuilderProps) {
   const searchRef = useRef<HTMLInputElement | null>(null);
-  const [customerId, setCustomerId] = useState<string | null>(null);
-  const [items, setItems] = useState<OrderItemInput[]>([]);
+  const [order, setOrder] = useState(UNTOUCHED);
+  const { customerId, items } = order;
+  /** Set by the clerk's own changes (these two setters), never by loading the draft. */
+  const touched = useRef(false);
+  const setItems = useCallback((u: SetStateAction<OrderItemInput[]>) => {
+    touched.current = true;
+    setOrder((o) => ({ ...o, items: typeof u === 'function' ? u(o.items) : u }));
+  }, []);
+  const setCustomerId = useCallback((id: string | null) => {
+    touched.current = true;
+    setOrder((o) => ({ ...o, customerId: id }));
+  }, []);
+  /** A saved draft arrived after the clerk had started a new order, so it was not opened. */
+  const [draftSetAside, setDraftSetAside] = useState(false);
   const [query, setQuery] = useState('');
   const [hitIdx, setHitIdx] = useState(0);
   const [breaks, setBreaks] = useState<Map<string, PriceBreak[]>>(new Map());
@@ -113,9 +136,15 @@ export function InvoiceBuilder({
             customerId: string | null;
             items: OrderItemInput[];
           };
-          // On a slow computer the clerk may already have started an order: that wins (T54).
-          setCustomerId((cur) => cur ?? parsed.customerId);
-          setItems((cur) => (cur.length > 0 ? cur : parsed.items));
+          // On a slow computer the clerk may already have started an order: that wins, whole
+          // (T54): never the draft's customer with the clerk's items, or the other way round.
+          if (touched.current) {
+            setDraftSetAside(true);
+          } else {
+            setOrder((cur) =>
+              cur === UNTOUCHED ? { customerId: parsed.customerId, items: parsed.items } : cur,
+            );
+          }
         }
       } catch {
         // ignore a corrupt draft
@@ -125,10 +154,10 @@ export function InvoiceBuilder({
   }, []);
 
   useEffect(() => {
-    // Before the saved draft is read, an empty order must not be written (it would delete the
-    // draft unread); anything the clerk adds is saved at once, so leaving the order straight away
-    // cannot lose it (T54).
-    if (!draftLoaded && items.length === 0) return;
+    // Before the saved draft is read, the untouched order must not be written (it would delete
+    // the draft unread). Once the clerk has touched the order, what is on screen is saved at once,
+    // an emptied order too, so leaving straight away loses nothing and brings nothing back (T54).
+    if (!draftLoaded && order === UNTOUCHED) return;
     void (async () => {
       try {
         const { db, deviceId } = await getAppLedger();
@@ -156,7 +185,7 @@ export function InvoiceBuilder({
         // non-fatal
       }
     })();
-  }, [items, customerId, draftLoaded]);
+  }, [order, items, customerId, draftLoaded]);
 
   useEffect(() => {
     onActiveChange(items.length > 0 || issuedDocId !== null);
@@ -312,33 +341,36 @@ export function InvoiceBuilder({
     return searchProducts(products, q);
   }, [products, query]);
 
-  const addProduct = useCallback((p: WsProduct, qty: number) => {
-    const unit = p.units[0];
-    if (!unit) {
-      setError(`${p.brandName} has no selling units`);
-      return;
-    }
-    setError(null);
-    setItems((prev) => {
-      const existing = prev.find((i) => i.productId === p.id && i.unitLevel === unit.level);
-      if (existing) {
-        return prev.map((i) => (i.key === existing.key ? { ...i, qty: i.qty + qty } : i));
+  const addProduct = useCallback(
+    (p: WsProduct, qty: number) => {
+      const unit = p.units[0];
+      if (!unit) {
+        setError(`${p.brandName} has no selling units`);
+        return;
       }
-      return [
-        ...prev,
-        {
-          key: `it-${generateUlid()}`,
-          productId: p.id,
-          unitLevel: unit.level,
-          qty,
-          discountUgx: 0,
-        },
-      ];
-    });
-    setQuery('');
-    setHitIdx(0);
-    searchRef.current?.focus();
-  }, []);
+      setError(null);
+      setItems((prev) => {
+        const existing = prev.find((i) => i.productId === p.id && i.unitLevel === unit.level);
+        if (existing) {
+          return prev.map((i) => (i.key === existing.key ? { ...i, qty: i.qty + qty } : i));
+        }
+        return [
+          ...prev,
+          {
+            key: `it-${generateUlid()}`,
+            productId: p.id,
+            unitLevel: unit.level,
+            qty,
+            discountUgx: 0,
+          },
+        ];
+      });
+      setQuery('');
+      setHitIdx(0);
+      searchRef.current?.focus();
+    },
+    [setItems],
+  );
 
   const patchItem = (key: string, patch: Partial<OrderItemInput>) =>
     setItems((prev) => prev.map((i) => (i.key === key ? { ...i, ...patch } : i)));
@@ -591,6 +623,11 @@ export function InvoiceBuilder({
 
   return (
     <div className="space-y-4" data-testid="ws-invoice-builder">
+      {draftSetAside && (
+        <p className="text-sm text-slate-600" data-testid="ws-draft-set-aside">
+          A saved order was not opened because you had already started a new one.
+        </p>
+      )}
       <div className="grid gap-3 md:grid-cols-3">
         <label className="text-sm">
           <span className="text-xs uppercase tracking-wider text-slate-500">Customer</span>
