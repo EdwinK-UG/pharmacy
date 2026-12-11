@@ -7,6 +7,7 @@
  * Types, constants and the crypto envelope only: no secret lives here, because this package ships
  * inside the desktop and web apps.
  */
+import { fromB64u, toB64u } from './base64.js';
 
 /** What the PC's device proof signs when it opens a session (so a proof for a read is useless here). */
 export const LINK_PROOF_PURPOSE = 'phone-link';
@@ -63,26 +64,9 @@ export interface LinkHello {
   pharmacy: string;
 }
 
-// ---- Base64url (no padding) -----------------------------------------------------------------
+// ---- Base64url (no padding): see base64.ts --------------------------------------------------
 
-export function toB64u(bytes: Uint8Array): string {
-  let bin = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-export function fromB64u(text: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]*$/.test(text)) throw new Error('not base64url');
-  const padded =
-    text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (text.length % 4)) % 4);
-  const bin = atob(padded);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
+export { fromB64u, toB64, toB64u } from './base64.js';
 
 export function randomB64u(byteLength: number): string {
   const bytes = new Uint8Array(byteLength);
