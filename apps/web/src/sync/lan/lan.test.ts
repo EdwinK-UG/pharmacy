@@ -704,6 +704,7 @@ describe('LAN sync service (ADR-027)', () => {
       secretKeyHex: () => pcKey.secretKeyHex,
       shell: tagged(tag),
     });
+    const startSpy = vi.spyOn(LanSyncService.prototype, 'start');
     try {
       setHubSwitch(true);
       // Each step waits for what it needs, not for a fixed time: on a busy runner the service's
@@ -718,12 +719,17 @@ describe('LAN sync service (ADR-027)', () => {
       const round = a.run();
       await vi.waitFor(() => expect(held).toBe(true), settled);
       // As a licence installed by the round would. B starts only once A has stopped, and A stops
-      // only once its round has ended, so the write is released before B can start.
+      // only once its round has ended: while A's write is held, B has not started. One turn of
+      // the event loop gives a B that did not wait the chance to start (no time is waited).
+      startSpy.mockClear();
       const b = startLanService(ctx('B'));
+      await new Promise((r) => setImmediate(r));
+      expect(startSpy).not.toHaveBeenCalled();
       release();
       hold = null;
       await round;
       await vi.waitFor(() => expect(log).toContain('B:start'), settled);
+      expect(startSpy).toHaveBeenCalledTimes(1);
       const after = log.slice(log.indexOf('B:start'));
       expect(after.filter((e) => e.startsWith('A:'))).toEqual([]);
       // The old service is quiet for good: its upkeep and rounds write nothing.
@@ -741,6 +747,7 @@ describe('LAN sync service (ADR-027)', () => {
       await s2;
       expect(b.hubForTests()).toBeNull();
     } finally {
+      startSpy.mockRestore();
       stopLanService();
       setHubSwitch(false);
     }
