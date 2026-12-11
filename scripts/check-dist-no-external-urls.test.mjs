@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ALLOWED_HOSTS, clientNameLeaks, findViolations } from './check-dist-no-external-urls.mjs';
+import {
+  ALLOWED_HOSTS,
+  clientNameLeaks,
+  findViolations,
+  nameScanInputs,
+} from './check-dist-no-external-urls.mjs';
 import { makeRules, phraseHash } from './check-names.mjs';
 
 test('allowed namespace, documentation and runtime hosts pass', () => {
@@ -178,7 +183,7 @@ test('comments, empty strings and source-map lines are not taken for addresses',
 });
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -237,4 +242,22 @@ test('the plain run: a clean production build passes, a leaking one fails, a tes
   assert.equal(wrong.status, 1);
   assert.match(wrong.out, /inconsistent/);
   assert.match(wrong.out, /a PRODUCTION build contains/);
+});
+
+test('the client-name scan reads every text file and every file name of the build', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dist-names-'));
+  mkdirSync(join(dir, 'assets'));
+  writeFileSync(join(dir, 'assets', 'icon.svg'), '<svg><title>Zorblax</title></svg>');
+  writeFileSync(join(dir, 'robots.txt'), 'nothing here');
+  writeFileSync(join(dir, 'assets', 'zorblax-logo.png'), Buffer.from([0x89, 0x00, 0x01]));
+  const inputs = nameScanInputs(dir);
+  // The .svg and .txt are read (the URL scan skips them); the .png's bytes are not, its name is.
+  assert.ok(inputs.some((i) => i.file.endsWith('icon.svg') && i.text.includes('<svg>')));
+  assert.ok(inputs.some((i) => i.file === 'robots.txt' && i.text === 'nothing here'));
+  assert.ok(!inputs.some((i) => i.file.endsWith('.png') && i.text !== i.file));
+  const leaks = clientNameLeaks(inputs, {}, clientRules).map((l) => l.file);
+  assert.deepEqual(
+    leaks.sort(),
+    [join('assets', 'icon.svg'), join('assets', 'zorblax-logo.png')].sort(),
+  );
 });

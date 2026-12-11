@@ -12,7 +12,15 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
  * The guard itself must not hold what it looks for, so it keeps only SHA-256 hashes of normalised
  * phrases (lower case, words of letters and digits joined by one space) and compares them with the
  * hashes of every 1- to 4-word run in the scanned text. A hash keeps the phrase out of plain text;
- * it is not a secret (a common word can be guessed from its hash).
+ * it is not a secret (a common word can be guessed from its hash). Normalising first removes
+ * accents, soft hyphens and zero-width characters and folds full-width letters. A protected single
+ * word is also found joined to other letters (`<word>pos`, an e-mail address or domain, a file
+ * name, a hyphen inside the word): every run of its length in the text's letters is compared,
+ * through a cheap rolling hash first and SHA-256 only on a match.
+ *
+ * It stops a name from being added again by accident; it does not hide one from someone who looks
+ * (the repository's history still holds it). Images (screenshots, icons) are not scanned: only
+ * text files and file names.
  *
  *   node scripts/check-names.mjs              every file tracked by git (CI, Lint/Test job)
  *   node scripts/check-names.mjs --dir <dir>  every text file under a directory (built output)
@@ -29,6 +37,8 @@ export const PROTECTED = [
   {
     n: 1,
     sha256: 'd37f48d804113b47254fe29515b2c084a7e63c3ea81b88c475ce0fe50728962a',
+    len: 8,
+    roll: 2721578603,
     what: 'the client brand word',
   },
   {
@@ -50,6 +60,12 @@ export const PROTECTED = [
     what: 'the client premises licence number',
   },
   {
+    n: 2,
+    sha256: 'f83b7b4184d41461fbfcc5e0aaa30ff30dccc7ef35e2f65d6e44cd03f90e8fcd',
+    first: 'c19e9ee0e1422744502db0754485f5037af9d05fc848acaf9a6e223a9cd9cc7b',
+    what: 'the client premises licence number (its class and number)',
+  },
+  {
     n: 3,
     sha256: '2bba9ca346cfb5d53f7d890dd230978bbb2a9bd3553c4dad978ac254029ebdbc',
     first: 'f8a1fcabd9aded859e845c2e668ba9958facd694a1a5ff9b6dc21aae1963bd53',
@@ -57,10 +73,7 @@ export const PROTECTED = [
   },
 ];
 
-/**
- * Runs that START with a protected word but mean something else (an ingredient in pharmacy data,
- * "… dioxide"): not reported.
- */
+/** Runs that START with a protected word but mean something else in public data: not reported. */
 export const ALLOWED = [
   {
     n: 2,
@@ -74,12 +87,21 @@ export function sha256Hex(text) {
 }
 
 /**
- * The words of a text with their line numbers: Unicode-normalised (NFKC), camelCase split
+ * The text as the guard reads it: compatibility-decomposed (NFKD: full-width letters folded,
+ * accents split off), then without combining marks and invisible format characters (soft hyphen,
+ * zero-width space and joiners), so they cannot hide a name.
+ */
+export function normalise(text) {
+  return text.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '');
+}
+
+/**
+ * The words of a text with their line numbers: normalised (`normalise`), camelCase split
  * (`BrandPos` is "brand pos"), lower case, runs of letters and digits.
  */
 export function words(text) {
   const out = [];
-  const normal = text.normalize('NFKC');
+  const normal = normalise(text);
   let line = 1;
   let last = 0;
   for (const m of normal.matchAll(/[\p{L}\p{N}]+/gu)) {
@@ -92,18 +114,39 @@ export function words(text) {
   return out;
 }
 
+const ROLL_BASE = 257;
+
+/** The cheap 32-bit hash the window scan compares first (a polynomial in the UTF-16 code units). */
+export function rollingHash(text) {
+  let h = 0;
+  for (let i = 0; i < text.length; i++) h = (Math.imul(h, ROLL_BASE) + text.charCodeAt(i)) >>> 0;
+  return h;
+}
+
 /** The hash of a phrase as the guard stores it (normalised the same way as scanned text). */
 export function phraseHash(phrase) {
   const ws = words(phrase).map((w) => w.word);
-  return { n: ws.length, sha256: sha256Hex(ws.join(' ')), first: sha256Hex(ws[0] ?? '') };
+  const out = { n: ws.length, sha256: sha256Hex(ws.join(' ')), first: sha256Hex(ws[0] ?? '') };
+  // A single word is also looked for joined to other letters (the window scan).
+  return ws.length === 1 ? { ...out, len: ws[0].length, roll: rollingHash(ws[0]) } : out;
 }
 
 /** Builds the lookup the scanner uses. Tests pass their own (synthetic) phrases via `phraseHash`. */
 export function makeRules(protectedList = PROTECTED, allowedList = ALLOWED) {
   const sizes = [...new Set(protectedList.map((p) => p.n))].sort((a, b) => a - b);
   const firstOf = (p) => (p.n === 1 ? p.sha256 : p.first);
+  // Single words with a length and a rolling hash, grouped by length, for the window scan.
+  const windows = new Map();
+  for (const p of protectedList) {
+    if (p.n !== 1 || !p.len || p.roll === undefined) continue;
+    const w = windows.get(p.len) ?? { len: p.len, rolls: new Set(), hashes: new Set() };
+    w.rolls.add(p.roll);
+    w.hashes.add(p.sha256);
+    windows.set(p.len, w);
+  }
   return {
     sizes,
+    windows: [...windows.values()],
     starts: new Set([...protectedList, ...allowedList].map(firstOf)),
     single: new Set(protectedList.filter((p) => p.n === 1).map((p) => p.sha256)),
     maxAllowed: Math.max(0, ...allowedList.map((a) => a.n)),
@@ -151,6 +194,39 @@ export function findNames(text, rules = RULES) {
       if (what) hits.push({ line: ws[i].line, what });
     }
   }
+  // A protected word joined to other letters: every run of its length in the letters of the text
+  // (words joined with nothing between them). A run that is exactly one word was handled above,
+  // with the allowed phrases.
+  if (rules.windows.length > 0 && ws.length > 0) {
+    const starts = [];
+    let stream = '';
+    for (const w of ws) {
+      starts.push(stream.length);
+      stream += w.word;
+    }
+    for (const { len, rolls, hashes } of rules.windows) {
+      if (stream.length < len) continue;
+      let pow = 1;
+      for (let k = 1; k < len; k++) pow = Math.imul(pow, ROLL_BASE) >>> 0;
+      let h = rollingHash(stream.slice(0, len));
+      let t = 0;
+      for (let p = 0; ; p++) {
+        while (t + 1 < starts.length && starts[t + 1] <= p) t++;
+        if (rolls.has(h) && !(starts[t] === p && ws[t].word.length === len)) {
+          const run = stream.slice(p, p + len);
+          if (hashes.has(hashOf(run))) {
+            hits.push({
+              line: ws[t].line,
+              what: `${rules.what.get(hashOf(run))} (joined to other letters)`,
+            });
+          }
+        }
+        if (p + len >= stream.length) break;
+        const out = Math.imul(stream.charCodeAt(p), pow);
+        h = (Math.imul((h - out) >>> 0, ROLL_BASE) + stream.charCodeAt(p + len)) >>> 0;
+      }
+    }
+  }
   return hits;
 }
 
@@ -163,9 +239,13 @@ const MAX_BYTES = 64 * 1024 * 1024;
 
 /** A path for the report: any part of it holding a protected word is shown as `***`. */
 export function maskPath(path, rules = RULES) {
-  return path.replace(/[\p{L}\p{N}]+/gu, (part) =>
-    words(part).some((w) => rules.single.has(sha256Hex(w.word))) ? '***' : part,
+  const normal = normalise(path);
+  const masked = normal.replace(/[\p{L}\p{N}]+/gu, (part) =>
+    findNames(part, rules).length > 0 ? '***' : part,
   );
+  if (findNames(masked, rules).length === 0) return masked;
+  // A name split across parts (`zor-blax`) is only found across them: show its extension only.
+  return `***${/\.[a-z0-9]+$/i.exec(normal)?.[0] ?? ''}`;
 }
 
 /**

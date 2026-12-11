@@ -17,7 +17,7 @@ Secrets → New repository secret**. Use **secrets**, not variables: the build l
 |---|---|---|
 | `PILOT_UPDATE_CHANNEL` | yes | The update channel the pilot's installed tills already check: the folder name in their feed address `https://downloads.dawatill.app/updates/<channel>/latest.json`, which is the brand name the pilot was built with before this change. Lower-case letters, digits and `-` only. It cannot be `pilot`. |
 | `PILOT_APP_NAME` | yes | The app name the pilot's installer and Windows shortcut have always had, exactly as before. A different name makes Windows install the next version as a separate program. 1 to 64 characters, none of `< > : " / \ \| ? *`. |
-| `PILOT_SHORT_NAME` | no | The short name in the app's side bar. Empty: "DawaTill". |
+| `PILOT_SHORT_NAME` | no | The short name in the app's side bar. Empty: "DawaTill". To keep the side bar as the pilot had it, set it to the short name the pilot showed before. |
 
 ## Where they are used
 
@@ -52,5 +52,17 @@ Secrets → New repository secret**. Use **secrets**, not variables: the build l
 ## What stays public anyway
 
 Only the repository is neutral. The built pilot installers carry the real app name by design.
-They are kept as workflow artifacts and published on the download host under the real channel.
-Commits made before this change still hold the earlier names in git history.
+They are kept as workflow artifacts for one day and published on the download host under the
+real channel. Commits made before this change still hold the earlier names in git history.
+
+## The name guard
+
+CI checks every change (`scripts/check-names.mjs`) and the built app (`pnpm check:dist`) for the
+pilot's names, using hashes of them kept in the repository. It also finds a name with accents, with
+invisible characters in it, joined to other letters, or split by punctuation, and the licence
+number's class and number without the regulator's prefix. It reads text files and file names, not
+images: screenshots are checked by eye.
+
+It stops a name from being added again **by accident**. It does not hide the name from someone who
+looks for it: git history still holds it, and a guessed word can be checked against its hash. If
+that matters later, the hashes can move into a CI secret.

@@ -10,6 +10,7 @@ import {
   findNames,
   makeRules,
   maskPath,
+  normalise,
   phraseHash,
   report,
   scanFiles,
@@ -22,8 +23,12 @@ const rules = makeRules(
     { ...phraseHash('Zorblax'), what: 'the client brand word' },
     { ...phraseHash('Zorblax Family Chemists Limited'), what: 'the client legal name' },
     { ...phraseHash('NDA/PRE/QQQ/0042'), what: 'the client premises licence number' },
+    {
+      ...phraseHash('QQQ/0042'),
+      what: 'the client premises licence number (its class and number)',
+    },
   ],
-  [phraseHash('Zorblax dioxide')],
+  [phraseHash('Zorblax quintrel')],
 );
 
 test('words are normalised: case, punctuation, camelCase and full-width letters', () => {
@@ -41,6 +46,24 @@ test('words are normalised: case, punctuation, camelCase and full-width letters'
     phraseHash('ZORBLAX  family-chemists, Limited'),
     phraseHash('zorblax family chemists limited'),
   );
+});
+
+test('accents, soft hyphens and zero-width characters cannot hide a word', () => {
+  for (const hidden of [
+    'Zörblax',
+    'Zo\u0308rblax',
+    'Zor\u00adblax',
+    'Zorb\u200blax',
+    'Zorb\u2060lax',
+  ]) {
+    assert.deepEqual(
+      words(hidden).map((w) => w.word),
+      ['zorblax'],
+      JSON.stringify(hidden),
+    );
+    assert.equal(findNames(`made by ${hidden} here`, rules).length, 1, JSON.stringify(hidden));
+  }
+  assert.equal(normalise('Ｚｏｒ\u00adblax'), 'Zorblax');
 });
 
 test('finds the name in prose, ids, paths, file names and camelCase, with the line', () => {
@@ -61,17 +84,44 @@ test('finds a multi-word name across punctuation and line breaks, and the licenc
   const hits = findNames('ZORBLAX\nFAMILY  CHEMISTS, LIMITED · NDA/PRE/QQQ/0042', rules);
   assert.deepEqual(
     hits.map((h) => h.what).sort(),
-    ['the client brand word', 'the client legal name', 'the client premises licence number'].sort(),
+    [
+      'the client brand word',
+      'the client legal name',
+      'the client premises licence number',
+      'the client premises licence number (its class and number)',
+    ].sort(),
   );
-  // The licence number is a phrase: its words alone are fine.
-  assert.deepEqual(findNames('NDA/PRE/WHP/0042 and QQQ', rules), []);
+  // Its class and number without the regulator's prefix are found too ...
+  assert.deepEqual(
+    findNames('licence QQQ-0042', rules).map((h) => h.what),
+    ['the client premises licence number (its class and number)'],
+  );
+  // ... but its words alone, or another number, are fine.
+  assert.deepEqual(findNames('NDA/PRE/ZZZ/0042 and QQQ', rules), []);
 });
 
-test('does not match inside a longer word, and skips an allowed phrase', () => {
-  assert.deepEqual(findNames('zorblaxes and prezorblax and zorblax2', rules), []);
-  assert.deepEqual(findNames('Contains Zorblax dioxide 5%', rules), []);
-  assert.equal(findNames('Zorblax, dioxide-free', rules).length, 0); // still "zorblax dioxide" as words
+test('finds the word joined to other letters, and skips an allowed phrase', () => {
+  for (const joined of [
+    'zorblaxes',
+    'prezorblax',
+    'zorblax2',
+    'ZORBLAXPOS',
+    'info@zorblaxpharmacy.example',
+    'docs/zorblaxlogo.png',
+    'Zorb-lax',
+    'zor.blax',
+  ]) {
+    assert.deepEqual(
+      findNames(joined, rules).map((h) => h.what),
+      ['the client brand word (joined to other letters)'],
+      joined,
+    );
+  }
+  assert.deepEqual(findNames('Contains Zorblax quintrel 5%', rules), []);
+  assert.equal(findNames('Zorblax, quintrel-free', rules).length, 0); // still "zorblax quintrel" as words
   assert.equal(findNames('Zorblax oxide', rules).length, 1);
+  // Split by a space it is still found: the scan joins the words' letters.
+  assert.equal(findNames('zorb lax', rules).length, 1);
 });
 
 test('scans text files, skips binary ones, and reports file and line without the text', () => {
@@ -104,6 +154,9 @@ test('a file NAMED after the client is reported, and the report masks the name',
     { file: '***-logo.png', line: 0, what: 'the client brand word (in the file path)' },
   ]);
   assert.equal(maskPath('docs/ZorblaxTill/zorblax.json', rules), 'docs/***/***.json');
+  assert.equal(maskPath('docs/zorblaxlogo.png', rules), 'docs/***.png');
+  // A name split by punctuation is never shown, even in part.
+  assert.equal(maskPath('docs/zorb-lax/team.png', rules), '***.png');
   assert.equal(maskPath('docs/pilot/pilot-site.md', rules), 'docs/pilot/pilot-site.md');
 });
 
@@ -111,6 +164,11 @@ test('the stored rules are hashes only, and neutral text passes them', () => {
   for (const p of [...PROTECTED, ...ALLOWED]) {
     assert.match(p.sha256, /^[0-9a-f]{64}$/);
     assert.ok(p.n >= 1 && p.n <= 4);
+  }
+  // The single word also keeps its length and a 32-bit rolling hash for the joined-letters scan.
+  for (const p of PROTECTED.filter((x) => x.n === 1)) {
+    assert.ok(Number.isInteger(p.len) && p.len > 0);
+    assert.ok(Number.isInteger(p.roll) && p.roll >= 0 && p.roll < 2 ** 32);
   }
   assert.deepEqual(
     findNames(

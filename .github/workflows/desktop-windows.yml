@@ -87,6 +87,25 @@ jobs:
             exit 1
           fi
 
+      # Tighter build hygiene: other spellings of the private build settings are masked too.
+      - name: Mask the private build settings
+        if: matrix.brand == 'pilot' && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          V1: ${{ secrets.PILOT_UPDATE_CHANNEL }}
+          V2: ${{ secrets.PILOT_APP_NAME }}
+          V3: ${{ secrets.PILOT_SHORT_NAME }}
+        run: |
+          for v in "$V1" "$V2" "$V3"; do
+            [ -n "$v" ] || continue
+            lower="$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')"
+            upper="$(printf '%s' "$v" | tr '[:lower:]' '[:upper:]')"
+            slug="$(printf '%s' "$lower" | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+            for x in "$v" "$lower" "$upper" "$slug" "${slug//-/}" "${slug//-/_}"; do
+              if [ -n "$x" ]; then echo "::add-mask::$x"; fi
+            done
+          done
+
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
@@ -300,6 +319,8 @@ jobs:
           # a smoke build opens a local debug port: its name says so
           name: dawa-pos-windows-installer-${{ matrix.brand }}${{ steps.smoke.outputs.port != '' && '-SMOKE-DO-NOT-SHIP' || '' }}
           path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+          # Shorter artifact retention for the pilot leg.
+          retention-days: ${{ matrix.brand == 'pilot' && 1 || 30 }}
           if-no-files-found: error
 
   lan-probe-windows:

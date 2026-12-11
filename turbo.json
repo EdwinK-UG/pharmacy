@@ -16,6 +16,10 @@
         "CF_PAGES_COMMIT_SHA",
         "LICENCE_PUBLIC_KEYS",
         "VITE_CLOUD_READER_URL",
+        "DAWA_UPDATE_CHANNEL",
+        "DAWA_APP_NAME",
+        "DAWA_SHORT_NAME",
+        "DAWA_RELEASE_BUILD",
         "SITE_*"
       ],
       "passThroughEnv": [

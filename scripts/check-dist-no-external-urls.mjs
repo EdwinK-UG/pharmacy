@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, resolve } from 'node:path';
+import { extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { RULES, findNames } from './check-names.mjs';
+import { RULES, findNames, isText, maskPath } from './check-names.mjs';
 
 /**
  * `pnpm check:dist`: the built web app must not reach any host that was not reviewed (offline-first,
@@ -224,6 +224,25 @@ export function clientNameLeaks(files, env = process.env, rules = RULES) {
   return leaks;
 }
 
+/** Every file under `dir` (the client-name scan reads all of them, not only `TEXT_EXTS`). */
+function walkAll(dir, out = []) {
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) walkAll(full, out);
+    else out.push(full);
+  }
+  return out;
+}
+
+/** What the client-name scan reads: each file's path, and its text when it is a text file. */
+export function nameScanInputs(dir) {
+  return walkAll(dir).flatMap((full) => {
+    const file = relative(dir, full);
+    const buf = readFileSync(full);
+    return [{ file, text: file }, ...(isText(buf) ? [{ file, text: buf.toString('utf8') }] : [])];
+  });
+}
+
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
@@ -302,13 +321,10 @@ function main() {
       `[check-dist] deployment OK: environment ${String(info?.env)}, ${String(listFiles(distDir).length)} files.`,
     );
   }
-  const names = clientNameLeaks(
-    files.map((file) => ({ file, text: readFileSync(file, 'utf8') })),
-    process.env,
-  );
+  const names = clientNameLeaks(nameScanInputs(distDir), process.env);
   if (names.length > 0) {
     console.error('ERROR: apps/web/dist names a client pharmacy (neutral brand naming):');
-    for (const n of names) console.error(`  - ${n.file}:${String(n.line)}: ${n.what}`);
+    for (const n of names) console.error(`  - ${maskPath(n.file)}:${String(n.line)}: ${n.what}`);
     console.error(
       '\nThe built app may carry a client name only from the build settings (docs/pilot/BRAND_OVERRIDE.md).',
     );
