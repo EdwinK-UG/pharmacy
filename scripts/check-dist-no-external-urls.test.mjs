@@ -90,7 +90,115 @@ test('missing Pages files, an oversize file or no build info are all problems', 
   );
 });
 
-import { findUnusedOrtRuntimes } from './check-dist-no-external-urls.mjs';
+// R5-S14: a socket or a protocol-relative address reaches a host just as https:// does.
+test('WebSocket and protocol-relative addresses are checked against the allowlist too', () => {
+  for (const [text, host] of [
+    ['new WebSocket("wss://relay.some-cdn.io/socket")', 'relay.some-cdn.io'],
+    ['new WebSocket("ws://10.0.0.5:9000/x")', '10.0.0.5'],
+    ['<script src="//cdn.some-cdn.io/lib.js"></script>', 'cdn.some-cdn.io'],
+    ['@import url(//fonts.gstatic.com/s/inter.woff2);', 'fonts.gstatic.com'],
+    ['<img src=//tracker.example.org/p.gif>', 'tracker.example.org'],
+    ['<img srcset="a.png 1x, //cdn.other-cdn.net/b.png 2x">', 'cdn.other-cdn.net'],
+    ['<img srcset="a.png 1x,//cdn.next-cdn.net/b.png 2x">', 'cdn.next-cdn.net'],
+    ['.x { background: url( //img.other-cdn.net/f.png) }', 'img.other-cdn.net'],
+  ]) {
+    const v = findViolations(text);
+    assert.equal(v.length, 1, text);
+    assert.match(v[0].reason, new RegExp(`"${host.replaceAll('.', '\\.')}"`), text);
+  }
+  // The same schemes on allowed hosts pass, and a URL is not counted twice.
+  assert.deepEqual(
+    findViolations(
+      [
+        'new WebSocket("ws://127.0.0.1:8787/lan")',
+        'const ns = "//www.w3.org/2000/svg"',
+        'see https://github.com/x/y',
+      ].join('\n'),
+    ),
+    [],
+  );
+  // A scheme only counts where a word starts: `news://` is not a WebSocket address.
+  assert.deepEqual(findViolations('const feed = "news://group.example.org/x"'), []);
+  // A model fetched over a protocol-relative address is still a download.
+  assert.match(findViolations('fetch("//localhost/ocr.onnx")')[0].reason, /served from the app/);
+});
+
+test('comments, empty strings and source-map lines are not taken for addresses', () => {
+  const code = [
+    '// a comment about //things',
+    'a = "//" + b;',
+    'x.replace(/^\\/\\//, "")',
+    '//# sourceMappingURL=index.js.map',
+    'const re = /news:\\/\\/x/',
+  ].join('\n');
+  assert.deepEqual(findViolations(code), []);
+});
+
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  buildInfoProblem,
+  findUnusedOrtRuntimes,
+  needsProductionScan,
+} from './check-dist-no-external-urls.mjs';
+
+test('build info: missing or inconsistent is a problem; the scan is skipped only for a test build', () => {
+  assert.match(buildInfoProblem(null), /missing or unreadable/);
+  assert.match(buildInfoProblem({ env: 'production' }), /inconsistent/);
+  assert.match(buildInfoProblem({ env: 'production', testMode: true }), /inconsistent/);
+  assert.match(buildInfoProblem({ env: 'staging', testMode: 'true' }), /inconsistent/);
+  assert.equal(buildInfoProblem({ env: 'production', testMode: false }), null);
+  assert.equal(buildInfoProblem({ env: 'preview', testMode: true }), null);
+
+  assert.equal(needsProductionScan(null), true);
+  assert.equal(needsProductionScan({ env: 'production', testMode: false }), true);
+  assert.equal(needsProductionScan({ env: 'production', testMode: true }), true);
+  assert.equal(needsProductionScan({ env: 'staging', testMode: true }), false);
+});
+
+/** Runs the real script on a folder made by the test. */
+function runOn(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'check-dist-'));
+  try {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+    const script = fileURLToPath(new URL('./check-dist-no-external-urls.mjs', import.meta.url));
+    const r = spawnSync(process.execPath, [script, '--dir', dir], { encoding: 'utf8', env: {} });
+    return { status: r.status, out: `${r.stdout}${r.stderr}` };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const PROD = JSON.stringify({ env: 'production', testMode: false });
+const PREVIEW = JSON.stringify({ env: 'preview', testMode: true });
+const LEAK = `render("${PRODUCTION_FORBIDDEN[0][0]}")`;
+
+test('the plain run (CI, installer) fails a build with no dawa-build.json and still scans it', () => {
+  const r = runOn({ 'index.js': LEAK });
+  assert.equal(r.status, 1);
+  assert.match(r.out, /dawa-build\.json is missing or unreadable/);
+  assert.match(r.out, /a PRODUCTION build contains/);
+  // Even with nothing to find, no build info is a failure.
+  assert.equal(runOn({ 'index.js': 'render()' }).status, 1);
+});
+
+test('the plain run: a clean production build passes, a leaking one fails, a test build is not scanned', () => {
+  assert.equal(runOn({ 'index.js': 'render()', 'dawa-build.json': PROD }).status, 0);
+  const leak = runOn({ 'index.js': LEAK, 'dawa-build.json': PROD });
+  assert.equal(leak.status, 1);
+  assert.match(leak.out, /test-mode code/);
+  assert.equal(runOn({ 'index.js': LEAK, 'dawa-build.json': PREVIEW }).status, 0);
+  const wrong = runOn({
+    'index.js': LEAK,
+    'dawa-build.json': '{"env":"production","testMode":true}',
+  });
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.out, /inconsistent/);
+  assert.match(wrong.out, /a PRODUCTION build contains/);
+});
 
 test('only the CPU onnxruntime build ships, once, in ort/: other runtimes and copies are refused', () => {
   const cpu = [

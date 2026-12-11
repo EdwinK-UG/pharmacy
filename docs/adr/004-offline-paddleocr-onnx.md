@@ -85,6 +85,11 @@ None. Implements PLAN §5.2 and §5.4 behind the `@dawa/ingest` `Extractor` inte
   photo OCR is invoked, and cached locally once fetched.
 - 14.7 s/page under 4× CPU throttle requires clear non-blocking progress UI during invoice photo
   processing in M06.
+- **As built (December 2026), this is not met yet.** Inference runs on the page's main thread (one
+  PaddleOCR engine per screen, receiving and pack scan: `apps/web/src/receiving/ocr-extractor.ts`,
+  `apps/web/src/packscan/pack-ocr.ts`), so the screen cannot update or respond while an inference
+  step runs. Moving inference into a Web Worker is planned (review item PERF-3); until then this
+  ADR's "non-blocking" is a goal, not a description of the code.
 
 ### Follow-up / Validation
 - In M06, add `0`/`O` normalization heuristics for strengths (`50OMG` → `500MG`) and cache model
