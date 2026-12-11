@@ -1,5 +1,6 @@
 import {
   baseQty,
+  batchNosEqual,
   isNonMedicine,
   checkBatchSellable,
   toKampalaIsoDate,
@@ -44,7 +45,8 @@ export interface SearchPort {
   /** Start restoring a saved index in the background (optional; the build below falls back safely). */
   restore?(): void;
   build(products: IndexedProduct[]): Promise<void>;
-  updateStock(updates: Array<{ id: string; inStock: boolean }>): Promise<void>;
+  /** In-stock flags, and (after a sale) the products' sales frequency (see `salesFreqOf`). */
+  updateStock(updates: Array<{ id: string; inStock: boolean; salesFreq?: number }>): Promise<void>;
   search(query: string, limit: number): Promise<SearchHit[]>;
   dispose(): void;
 }
@@ -64,8 +66,7 @@ function chunk<T>(xs: readonly T[], n: number): T[][] {
 
 /**
  * Batches with their stock level, one row per batch (`stock_levels.batch_id` is its primary key),
- * in one read: half the rows to move and decode compared with two reads and a map. The same
- * query serves the full load and the per-product refresh, so the two always agree.
+ * in one read: half the rows to move and decode compared with two reads and a map.
  */
 function batchesWithStock(db: Db) {
   return db
@@ -83,6 +84,20 @@ function batchesWithStock(db: Db) {
     .orderBy('b.id', 'asc');
 }
 type BatchRow = Awaited<ReturnType<ReturnType<typeof batchesWithStock>['execute']>>[number];
+
+/**
+ * The batches the till works from: those holding stock, plus any batch set aside by hand
+ * (recalled, quarantined, damaged, marked expired), which are few and keep "all stock of X is
+ * recalled" exact. Not the years of sold-out deliveries (review R3-P6): the rows read at start and
+ * on every refresh are bounded by the stock on the shelf, not by history. A scanned GS1 lot that
+ * is not here is looked up on demand (`findBatch`). The same query serves the full load and the
+ * per-product refresh, so the two always agree.
+ */
+function liveBatches(db: Db) {
+  return batchesWithStock(db).where((eb) =>
+    eb.or([eb('s.qty_base', '>', 0), eb('b.status', '!=', 'available')]),
+  );
+}
 
 function batchCandidate(b: BatchRow): BatchCandidate {
   return {
@@ -102,6 +117,43 @@ function sellableBase(batches: readonly BatchCandidate[], todayIso: string): num
     .reduce((acc, b) => acc + (b.qtyBase as number), 0);
 }
 
+/** How far back the search's "best seller" ranking looks (review R3-S5). */
+const SALES_FREQ_DAYS = 90;
+
+/**
+ * How many sales (not voided) included each product in the last 90 days: the search ranks a best
+ * seller first among equal text matches (PLAN §4.2, review R3-S5). Sales, not base units: 1 bottle
+ * and 100 tablets are both one sale at the counter. One grouped query (sales are indexed by date).
+ */
+async function salesPerProduct(
+  db: Db,
+  todayIso: string,
+  productIds?: readonly string[],
+): Promise<Map<string, number>> {
+  const since = new Date(
+    Date.parse(`${todayIso}T00:00:00.000Z`) - SALES_FREQ_DAYS * 86_400_000,
+  ).toISOString();
+  let q = db
+    .selectFrom('sale_lines as l')
+    .innerJoin('sales as s', 's.id', 'l.sale_id')
+    .select((eb) => ['l.product_id', eb.fn.count<number>('l.sale_id').distinct().as('n')])
+    .where('s.created_at', '>=', since)
+    .where('s.status', '!=', 'voided')
+    .groupBy('l.product_id');
+  if (productIds) q = q.where('l.product_id', 'in', productIds);
+  const rows = await q.execute();
+  return new Map(rows.map((r) => [r.product_id, Number(r.n)]));
+}
+
+/**
+ * The frequency the search index is given: the count rounded down to a power of two (0, 1, 2, 4,
+ * 8...). The ranking already reads it on a log scale, and the saved index (whose fingerprint
+ * includes it) stays reusable from one start to the next until a product moves a whole step.
+ */
+export function salesFreqOf(sales: number): number {
+  return sales < 1 ? 0 : 2 ** Math.floor(Math.log2(sales));
+}
+
 /** Everything the POS shows and searches, from the database, for ALL products. */
 export async function loadWholeCatalogue(
   db: Db,
@@ -109,7 +161,7 @@ export async function loadWholeCatalogue(
 ): Promise<{ catalogue: PosCatalogue; searchable: IndexedProduct[] }> {
   // Only the columns the POS reads: the rows cross from the SQLite worker by structured clone and
   // are decoded on the main thread, so unused columns cost start-up time on a 20,000-product shelf.
-  const [products, generics, units, barcodes, batches, inactive] = await Promise.all([
+  const [products, generics, units, barcodes, batches, inactive, sales] = await Promise.all([
     db
       .selectFrom('products')
       .select([
@@ -131,13 +183,14 @@ export async function loadWholeCatalogue(
       .execute(),
     db.selectFrom('product_barcodes').select(['code', 'product_id']).execute(),
     // Same query as `loadBatchesOf`, so an incremental refresh equals a full load.
-    batchesWithStock(db).execute(),
+    liveBatches(db).execute(),
     // Discontinued products (a removed one has no barcodes left): only their names, to answer a scan of their barcode.
     db
       .selectFrom('products')
       .select(['id', 'brand_name'])
       .where('lifecycle', '=', 'discontinued')
       .execute(),
+    salesPerProduct(db, todayIso),
   ]);
 
   const inactiveName = new Map(inactive.map((p) => [p.id, p.brand_name]));
@@ -209,7 +262,7 @@ export async function loadWholeCatalogue(
       dosageForm: p.dosage_form ?? (isNonMedicine(p.kind) ? '' : 'tablet'),
       barcodes: pBarcodes,
       inStock: totalSellableBase > 0,
-      salesFreq: 1,
+      salesFreq: salesFreqOf(sales.get(p.id) ?? 0),
     });
   }
   return {
@@ -225,7 +278,7 @@ async function loadBatchesOf(
 ): Promise<Map<string, BatchCandidate[]>> {
   const out = new Map<string, BatchCandidate[]>();
   for (const ids of chunk(productIds, ID_CHUNK)) {
-    const batches = await batchesWithStock(db).where('b.product_id', 'in', ids).execute();
+    const batches = await liveBatches(db).where('b.product_id', 'in', ids).execute();
     for (const b of batches) {
       const list = out.get(b.product_id) ?? [];
       list.push(batchCandidate(b));
@@ -468,10 +521,17 @@ export class PosCatalogueStore {
   private pushStock(
     map: ReadonlyMap<string, PosProductRecord>,
     ids: readonly string[],
+    sales?: ReadonlyMap<string, number>,
   ): Promise<void> {
     return (
       this.search_
-        ?.updateStock(ids.map((id) => ({ id, inStock: (map.get(id)?.totalSellableBase ?? 0) > 0 })))
+        ?.updateStock(
+          ids.map((id) => ({
+            id,
+            inStock: (map.get(id)?.totalSellableBase ?? 0) > 0,
+            ...(sales ? { salesFreq: salesFreqOf(sales.get(id) ?? 0) } : {}),
+          })),
+        )
         .catch(() => undefined) ?? Promise.resolve()
     );
   }
@@ -486,8 +546,13 @@ export class PosCatalogueStore {
     if (ids.length === 0) return Promise.resolve(this.current);
     return this.enqueue(async () => {
       const db = await this.deps.getDb();
-      const batches = await loadBatchesOf(db, ids);
       const today = this.today();
+      const batches = await loadBatchesOf(db, ids);
+      // Their sales too: a product that just sold climbs the search as it does (review R3-S5).
+      const sales = new Map<string, number>();
+      for (const part of chunk(ids, ID_CHUNK)) {
+        for (const [id, n] of await salesPerProduct(db, today, part)) sales.set(id, n);
+      }
       const next = new Map(this.current.productsById);
       for (const id of ids) {
         const prod = next.get(id);
@@ -496,9 +561,21 @@ export class PosCatalogueStore {
         next.set(id, { ...prod, batches: b, totalSellableBase: sellableBase(b, today) });
       }
       this.set({ ...this.current, productsById: next });
-      await this.pushStock(next, ids);
+      await this.pushStock(next, ids, sales);
       return this.current;
     });
+  }
+
+  /**
+   * A batch of this product by its number (as printed on the pack, compared the forgiving way),
+   * from the database: for a scanned GS1 lot that the snapshot does not hold because it has no
+   * stock (review R3-P6). Null when the product has no batch of that number.
+   */
+  async findBatch(productId: string, batchNo: string): Promise<BatchCandidate | null> {
+    const db = await this.deps.getDb();
+    const rows = await batchesWithStock(db).where('b.product_id', '=', productId).execute();
+    const row = rows.find((b) => batchNosEqual(b.batch_no, batchNo));
+    return row ? batchCandidate(row) : null;
   }
 
   search(query: string, limit: number): Promise<SearchHit[]> {

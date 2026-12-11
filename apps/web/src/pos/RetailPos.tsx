@@ -969,7 +969,31 @@ export function RetailPos({
             }
           }
 
-          if (parsed.batchNo && (!matchedBatch || (matchedBatch.qtyBase as number) <= 0)) {
+          if (parsed.batchNo && !matchedBatch) {
+            // The till holds only batches with stock or set aside (review R3-P6): a lot that sold
+            // out (or was never received here) is read now, so a recalled or expired one is still
+            // blocked and an empty one still says so.
+            const batchNo = parsed.batchNo;
+            const user = getCurrentUser();
+            const brandName = prod?.brandName ?? prodId;
+            const report = (found: BatchCandidate | null) => {
+              if (!mounted.current || getCurrentUser() !== user) return;
+              if (found) {
+                const check = checkBatchSellable(found, todayIso);
+                if (!check.sellable && check.reason !== 'empty') {
+                  setSafetyAlert(
+                    `SAFETY BLOCK: Batch ${found.batchNo} cannot be sold (${check.reason}).`,
+                  );
+                  return;
+                }
+              }
+              setUnknownBatch({ productId: prodId, brandName, batchNo, stockless: Boolean(found) });
+            };
+            void catalogue.findBatch(prodId, batchNo).then(report, () => report(null));
+            return;
+          }
+
+          if (parsed.batchNo && matchedBatch && (matchedBatch.qtyBase as number) <= 0) {
             setUnknownBatch({
               productId: prodId,
               brandName: prod?.brandName ?? prodId,
