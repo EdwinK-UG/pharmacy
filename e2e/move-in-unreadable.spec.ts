@@ -20,6 +20,9 @@ const CSV = [
 async function passBackupGate(page: Page, testInfo: TestInfo): Promise<void> {
   const step = page.getByTestId('move-in-step-before');
   await expect(step).toBeVisible();
+  // Judge the gate only once it has read when the last backup was made: until then it says
+  // "Checking your last backup…" and offers neither key setup, "Back up now" nor Continue.
+  await expect(step.getByTestId('move-in-backup-checking')).toHaveCount(0);
   const continueBtn = step.getByTestId('move-in-continue-before');
   if (await continueBtn.isEnabled()) {
     await continueBtn.click();
