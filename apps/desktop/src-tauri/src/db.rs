@@ -120,9 +120,11 @@ impl Serialize for Cell {
 }
 
 /// The rows of a result, kept as the column names once and the values row after row. On the wire
-/// they are exactly what they always were, an array of objects keyed by column name (when two
-/// columns share a name the later one wins, as it did), but written straight from here: no map per
-/// row and no copy of every column name for every value (PERF-3; the web side is unchanged).
+/// they are an array of objects keyed by column name, with the same values as before, written
+/// straight from here: no map per row and no copy of every column name for every value (PERF-3;
+/// the web side is unchanged). Two differences in the text, which nothing reads: the keys come in
+/// column order (the old map wrote them alphabetically), as the PWA's sqlite-wasm rows do; and a
+/// column name used twice is written twice, which `JSON.parse` reads as the later value, as before.
 #[derive(Debug, Default)]
 pub struct Rows {
     columns: Vec<String>,
@@ -234,19 +236,25 @@ pub fn run_execute(
     let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
     // A statement returns rows when SQLite says it has result columns, however it is spelt: an
     // INSERT ... RETURNING after a line break, a VALUES list, an indented SELECT (R6-N1).
-    let width = stmt.column_count();
-    if width > 0 {
-        let columns: Vec<String> = stmt
-            .column_names()
-            .into_iter()
-            .map(str::to_string)
-            .collect();
+    if stmt.column_count() > 0 {
+        let mut columns: Vec<String> = Vec::new();
         let mut cells = Vec::new();
         let mut rows = stmt
             .query(params_from_iter(sql_params.iter()))
             .map_err(|e| e.to_string())?;
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-            for idx in 0..width {
+            if columns.is_empty() {
+                // Read after the first step, never before: SQLite re-prepares a cached statement
+                // in that step after a schema change, so a `SELECT *` read before it would carry
+                // the old table's columns (PR #174 review).
+                columns = row
+                    .as_ref()
+                    .column_names()
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
+            }
+            for idx in 0..columns.len() {
                 cells.push(Cell::from(row.get_ref(idx).map_err(|e| e.to_string())?));
             }
         }
@@ -257,9 +265,17 @@ pub fn run_execute(
         });
     }
     let before = conn.last_insert_rowid();
-    let affected = stmt
+    let total_before = conn.total_changes();
+    let changed = stmt
         .execute(params_from_iter(sql_params.iter()))
         .map_err(|e| e.to_string())?;
+    // `execute` gives sqlite3_changes(), which a statement that changes no rows (DDL, a PRAGMA)
+    // leaves at the previous insert's count: only a statement that changed rows reports them.
+    let affected = if conn.total_changes() != total_before {
+        changed
+    } else {
+        0
+    };
     // Only a statement that made a new rowid has one to report. SQLite leaves last_insert_rowid()
     // as it was after an insert into a WITHOUT ROWID table, an insert that inserted nothing, or
     // anything that is not an insert, so it would be the previous insert's (R6-N2). (An insert
@@ -553,6 +569,96 @@ pub(crate) mod tests {
         assert_eq!(b.insert_id, Some(2));
     }
 
+    /// PR #174 review: a cached statement is re-prepared by SQLite on its first step after a schema
+    /// change, so its column names must be read after that step, never before.
+    #[test]
+    fn a_cached_select_star_follows_a_schema_change() {
+        let conn = memory();
+        conn.execute_batch("CREATE TABLE t (a TEXT, b TEXT); INSERT INTO t VALUES ('A', 'B');")
+            .expect("setup");
+        let first = wire(&run_execute(&conn, "SELECT * FROM t", &[]).expect("first"));
+        assert_eq!(first["rows"], json!([{ "a": "A", "b": "B" }]));
+
+        // Rebuilt with its columns the other way round.
+        conn.execute_batch(
+            "CREATE TABLE t2 (b TEXT, a TEXT); INSERT INTO t2 (b, a) SELECT b, a FROM t;
+             DROP TABLE t; ALTER TABLE t2 RENAME TO t;",
+        )
+        .expect("rebuild");
+        let swapped = run_execute(&conn, "SELECT * FROM t", &[]).expect("after rebuild");
+        assert_eq!(swapped.rows.columns, vec!["b", "a"]);
+        assert_eq!(wire(&swapped)["rows"], json!([{ "b": "B", "a": "A" }]));
+
+        // A column added, then one dropped.
+        conn.execute_batch("ALTER TABLE t ADD COLUMN c INTEGER DEFAULT 3")
+            .expect("add");
+        let added = wire(&run_execute(&conn, "SELECT * FROM t", &[]).expect("after add"));
+        assert_eq!(added["rows"], json!([{ "b": "B", "a": "A", "c": 3 }]));
+        conn.execute_batch("ALTER TABLE t DROP COLUMN a")
+            .expect("drop");
+        let dropped = wire(&run_execute(&conn, "SELECT * FROM t", &[]).expect("after drop"));
+        assert_eq!(dropped["rows"], json!([{ "b": "B", "c": 3 }]));
+    }
+
+    #[test]
+    fn a_cached_returning_star_follows_a_schema_change() {
+        let conn = memory();
+        conn.execute_batch("CREATE TABLE r (id INTEGER PRIMARY KEY, v TEXT)")
+            .expect("setup");
+        let sql = "INSERT INTO r (v) VALUES (?) RETURNING *";
+        let one = wire(&run_execute(&conn, sql, &[json!("x")]).expect("first"));
+        assert_eq!(one["rows"], json!([{ "id": 1, "v": "x" }]));
+        conn.execute_batch("ALTER TABLE r ADD COLUMN w INTEGER DEFAULT 7")
+            .expect("add");
+        let two = wire(&run_execute(&conn, sql, &[json!("y")]).expect("after add"));
+        assert_eq!(two["rows"], json!([{ "id": 2, "v": "y", "w": 7 }]));
+    }
+
+    /// PR #174 review: DDL and PRAGMA statements change no rows; they must not report the count
+    /// of the insert before them.
+    #[test]
+    fn only_a_statement_that_changed_rows_reports_them() {
+        let conn = memory();
+        conn.execute_batch("CREATE TABLE r (id INTEGER PRIMARY KEY, v TEXT)")
+            .expect("setup");
+        let ins = run_execute(&conn, "INSERT INTO r (v) VALUES ('a')", &[]).expect("insert");
+        assert_eq!(ins.num_affected_rows, 1);
+        for sql in [
+            "PRAGMA foreign_keys = ON",
+            "PRAGMA user_version = 7",
+            "CREATE TABLE s (x INTEGER)",
+            "CREATE INDEX s_x ON s (x)",
+        ] {
+            let res = run_execute(&conn, sql, &[]).expect(sql);
+            assert_eq!(res.num_affected_rows, 0, "{sql}");
+            assert_eq!(res.insert_id, None, "{sql}");
+        }
+        let upd = run_execute(&conn, "UPDATE r SET v = 'b' WHERE id = 99", &[]).expect("update");
+        assert_eq!(upd.num_affected_rows, 0, "an update that matched nothing");
+    }
+
+    /// PR #174 review: a write that finds the database busy fails through the cached statement,
+    /// and the same statement works once the other writer has committed.
+    #[test]
+    fn a_busy_write_through_the_cached_path_fails_then_works() {
+        let dir = temp_dir("busy-cached");
+        let path = dir.join("busy.sqlite3");
+        let (a, _) = open_connection(&path).expect("open a");
+        let (b, _) = open_connection(&path).expect("open b");
+        b.execute_batch("PRAGMA busy_timeout = 50")
+            .expect("short timeout");
+        a.execute_batch("CREATE TABLE t (x INTEGER); BEGIN IMMEDIATE; INSERT INTO t VALUES (1);")
+            .expect("a writes");
+        let err = run_execute(&b, "INSERT INTO t VALUES (2)", &[]).expect_err("busy");
+        assert!(err.contains("database is locked"), "{err}");
+        a.execute_batch("COMMIT").expect("a commits");
+        let ok = run_execute(&b, "INSERT INTO t VALUES (2)", &[]).expect("then works");
+        assert_eq!(ok.num_affected_rows, 1);
+        drop(a);
+        drop(b);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn rows_cross_in_the_same_json_shape() {
         let conn = memory();
@@ -710,9 +816,16 @@ pub(crate) mod tests {
 
     const KILL_CHILD_ENV: &str = "DAWA_KILL_TEST_DB";
 
-    /// Review R6 test item 1: a till that loses power (here: the process is killed outright at a
-    /// random moment, mid-transaction or mid-commit) must reopen to an intact ledger that still
-    /// holds every commit it was told had succeeded.
+    /// Rounds of the kill test. With 12, a writer that acknowledged before COMMIT was caught in
+    /// only about 2 runs of 3; with 60 (about 20 ms a round) it is caught every time (PR #174
+    /// review: 10 of 10 there, and 20 of 20 here).
+    const KILL_ROUNDS: i64 = 60;
+
+    /// Review R6 test item 1: a till whose DawaTill process dies at any moment (here: killed
+    /// outright at a random point, mid-transaction or mid-commit) must reopen to an intact ledger
+    /// that still holds every commit it was told had succeeded. This proves the commits are atomic
+    /// when the process dies; it is not a power-cut test: a killed process leaves the OS's
+    /// unwritten pages in place, so it does not test that they reach the disk (fsync).
     #[test]
     fn a_killed_writer_never_loses_an_acknowledged_commit() {
         use std::io::{BufRead, BufReader};
@@ -734,7 +847,7 @@ pub(crate) mod tests {
             seed
         };
         let mut acked: i64 = 0;
-        for round in 0..12 {
+        for round in 0..KILL_ROUNDS {
             let mut child = Command::new(&exe)
                 .args([
                     "--exact",
@@ -789,7 +902,7 @@ pub(crate) mod tests {
                 "round {round}: a commit was lost"
             );
         }
-        assert!(acked >= 12 * 5);
+        assert!(acked >= KILL_ROUNDS * 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
