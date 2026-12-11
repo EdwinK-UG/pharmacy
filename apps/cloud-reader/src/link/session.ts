@@ -126,7 +126,8 @@ export class LinkSession {
         const body = new Uint8Array(await request.arrayBuffer());
         const r = await this.core.putItem(hash, id, body, now);
         if (!r.ok) return failure(r);
-        if (!r.duplicate) this.tellPc({ op: 'item', ...r.item });
+        if (r.duplicate) return reply(200, { seq: r.seq });
+        this.tellPc({ op: 'item', ...r.item });
         return reply(200, { seq: r.item.seq });
       }
       if (request.method === 'GET' && op === 'status') {

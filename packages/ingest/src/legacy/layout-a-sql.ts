@@ -16,6 +16,8 @@ import {
   parseQuantity,
   parseSellPriceUgx,
   parseWholesalePriceUgx,
+  quantityNote,
+  unreadableQuantityWarning,
 } from './money.js';
 import { IncrementalSha256 } from './sha256.js';
 import {
@@ -421,16 +423,22 @@ export async function readLayoutASqlDump(
   const lots: LegacyLot[] = [];
   const negativeStock: LegacyNegativeStockRecord[] = [];
   let zeroStockRowCount = 0;
+  let blankStockRowCount = 0;
 
-  for (const inv of rawInventoryRows) {
+  for (const [i, inv] of rawInventoryRows.entries()) {
+    // Blank, zero and unreadable are told apart (review R5-M1): only a real zero is "zero stock".
     const parsedQty = parseQuantity(inv.qtyRaw);
-    if (parsedQty.exact === null || parsedQty.exact === 0) {
+    if (parsedQty.blank) {
+      blankStockRowCount += 1;
+      continue;
+    }
+    if (parsedQty.exact === 0) {
       zeroStockRowCount += 1;
       continue;
     }
     const prod = inv.sno && inv.sno !== '0' ? (rawProductsBySno.get(inv.sno) ?? null) : null;
 
-    if (parsedQty.exact < 0) {
+    if (parsedQty.exact !== null && parsedQty.exact < 0) {
       negativeStock.push({
         legacyProductKey: prod?.legacyKey ?? null,
         productName: prod?.brandName ?? `(Unlinked sno ${inv.sno || '0'})`,
@@ -440,11 +448,18 @@ export async function readLayoutASqlDump(
       continue;
     }
 
-    // exact > 0 -> active lot (preserve fractional quantities for owner review!)
-    const qtyWhole = Math.floor(parsedQty.exact);
+    // exact > 0 -> active lot (preserve fractional quantities for owner review!). A value that is
+    // not a quantity keeps its row, at 0 until the owner types the quantity in the review.
+    const qtyRaw = inv.qtyRaw === null || inv.qtyRaw === undefined ? '' : String(inv.qtyRaw);
+    if (parsedQty.unreadable) {
+      warnings.push(unreadableQuantityWarning(i + 1, 'qty', qtyRaw, 'inventory'));
+    }
+    const exactQty = parsedQty.exact ?? 0;
+    const qtyWhole = Math.floor(exactQty);
     const cost = parseCostUgx(inv.costRaw);
     const expiry = normalizeLegacyExpiry(inv.expiryRaw);
     const flags: LegacyLotFlag[] = [];
+    if (parsedQty.unitWord) flags.push('quantity_had_unit');
     if (expiry.repaired) flags.push('expiry_repaired');
     if (expiry.isoDate === null) flags.push('expiry_invalid');
 
@@ -457,10 +472,11 @@ export async function readLayoutASqlDump(
       expiryRepaired: expiry.repaired,
       expiryRepairNote: expiry.note,
       quantity: qtyWhole,
-      exactQuantity: parsedQty.fractional ? parsedQty.exact : null,
+      exactQuantity: parsedQty.fractional ? exactQty : null,
       fractionalQuantity: parsedQty.fractional,
+      ...quantityNote(parsedQty, qtyRaw),
       costPerBaseUnitUgx: cost.costUgx,
-      costRawTotalExact: parsedQty.exact * cost.exactCost,
+      costRawTotalExact: exactQty * cost.exactCost,
       shelf: prod?.shelf ?? null,
       supplierName: null,
       flags,
@@ -494,6 +510,7 @@ export async function readLayoutASqlDump(
     warnings,
     negativeStock,
     zeroStockRowCount,
+    blankStockRowCount,
     wholesaleCredit12m,
   };
 }

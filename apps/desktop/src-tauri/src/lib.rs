@@ -53,11 +53,31 @@ fn save_download(app: AppHandle, request: Request<'_>) -> Result<String, String>
     Ok(saved.to_string_lossy().into_owned())
 }
 
+/// Brings the window that is already open to the front (a second launch of DawaTill lands here).
+fn show_existing_window(app: &AppHandle) {
+    let window = app
+        .get_webview_window("main")
+        .or_else(|| app.webview_windows().into_values().next());
+    if let Some(window) = window {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // FIRST, before anything else starts: a second launch (the owner clicks the icon again while
+        // a slow PC is still starting) brings the open window to the front and exits, so two
+        // processes never share the ledger, the hub store or the sync loop (review R6-M1). The
+        // lock on dawa.lock (db.rs) stands behind it.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            show_existing_window(app)
+        }))
         .plugin(tauri_plugin_opener::init())
         .manage(db::DbState(Mutex::new(None)))
+        .manage(db::LedgerLock(Mutex::new(None)))
         .manage(update::UpdateState::default())
         .manage(lan::LanState::default())
         .setup(|app| update::register(app))

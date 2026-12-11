@@ -192,6 +192,18 @@ export async function seed(t: Till): Promise<void> {
       type: 'product.upserted',
       payload: { productId: p, fields: { brandName: `Test ${p}`, regClass: 'OTC' } },
     });
+    // The unit `sell` uses (the bus checks qty x unit size = qtyBase since R1-S1).
+    await run(t, {
+      type: 'product_unit.upserted',
+      payload: {
+        productId: p,
+        level: 'tab',
+        name: 'Tablet',
+        baseQty: 1,
+        sellPriceUgx: 500,
+        splittable: false,
+      },
+    });
     await run(t, {
       type: 'batch.received',
       payload: {
