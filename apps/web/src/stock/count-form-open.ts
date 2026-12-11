@@ -8,7 +8,8 @@
  * - it never moves the cursor. The person may already be typing the expiry, the batch or the cost;
  *   a jump to Quantity at that moment put what they typed into the quantity ("106/2028" refused
  *   the line; "1" then a cost of "9000" would have saved a quantity of 19000);
- * - it is dropped when the form has been closed or another item opened in the meantime.
+ * - it is dropped when another item has been opened in the meantime (after a close it is shown
+ *   to no one: the warning needs an open form, and the next open clears it).
  */
 
 export interface OpenCountFormSteps<S> {
@@ -35,8 +36,11 @@ export async function openCountForm<S>(steps: OpenCountFormSteps<S>): Promise<vo
   let state: S;
   try {
     state = await steps.load();
-  } catch {
-    return; // no warning is better than no form: the count itself does not need it
+  } catch (err) {
+    // No warning is better than no form: the count itself does not need it. Logged, so a missing
+    // "already counted" warning can be traced.
+    console.warn('[dawa] opening count: could not read what is already held:', err);
+    return;
   }
   if (steps.isCurrent()) steps.apply(state);
 }

@@ -212,11 +212,13 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      # Not named "update-…": a publish run downloads every "update-*" artifact as a brand's in-app
+      # update files, and this workflow runs inside it as the release gate.
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: update-test-report
+          name: desktop-update-test-report
           path: |
             playwright-report/
             test-results/

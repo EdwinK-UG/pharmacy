@@ -108,3 +108,14 @@ test('release gate: a matching start-up check lets the run go on to the feed che
   assert.match(r.out, /Release gate: OK/);
   assert.match(r.out, /Could not check the 'default' feed/);
 });
+
+test('release gate: another artifact of the run (a test report) is not taken for a brand', () => {
+  const f = fixture({ check: { brand: 'default', version: '0.5.0', sha256: SHA, ok: true } });
+  mkdirSync(join(f.UPDATES_IN, 'desktop-update-test-report'));
+  writeFileSync(join(f.UPDATES_IN, 'desktop-update-test-report', 'index.html'), '<html></html>');
+  const r = run({ ...f, ...SECRETS, BASE_URL: 'http://127.0.0.1:9' });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /Release gate: OK/);
+  assert.doesNotMatch(r.out, /desktop-update-test-report/);
+  assert.match(r.out, /Could not check the 'default' feed/);
+});

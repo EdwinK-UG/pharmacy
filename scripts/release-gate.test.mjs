@@ -56,6 +56,8 @@ test('the upload job needs the release gate and checks it before uploading anyth
     upload,
     /check-launch --meta release\/latest\.json --check updates-in\/update-default\/launch-check\.json/,
   );
+  // Every brand's start-up record, in the same step: before the first upload.
+  assert.match(upload, /check-launch-all --dir updates-in/);
   assert.match(upload, /RELEASES_LIVE: \$\{\{ vars\.RELEASES_LIVE \}\}/);
 });
 
@@ -90,5 +92,29 @@ test('the update test is callable as the gate, runs nightly, and publishes nothi
   // Nothing in it can publish: no R2, no real keys.
   for (const banned of ['wrangler', 'CLOUDFLARE', 'TAURI_SIGNING_PRIVATE_KEY', 'r2 object put']) {
     assert.ok(!updateTest.includes(banned), `desktop-update-test.yml has no ${banned}`);
+  }
+});
+
+test("no other artifact of the run is taken for a brand's update files", () => {
+  // The upload job downloads every artifact matching its pattern as a brand's update folder. The
+  // gate workflow runs inside the same run, so its artifacts must not match (a report named
+  // "update-…" once failed every real release after the public installer was uploaded).
+  const upload = job(publish, 'upload');
+  const pattern = /^ {10}pattern: (\S+)$/m.exec(upload)?.[1];
+  assert.equal(pattern, 'update-*');
+  const matches = (name) =>
+    new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`).test(
+      name,
+    );
+  const names = (text) =>
+    [...text.matchAll(/uses: actions\/upload-artifact@\S+\n(?: {8,}.*\n)*? {10}name: (\S+)/g)].map(
+      (m) => m[1],
+    );
+  const gateNames = names(updateTest);
+  assert.ok(gateNames.length >= 2, gateNames.join(', '));
+  for (const name of gateNames) assert.ok(!matches(name), `"${name}" would be taken for a brand`);
+  // In the publish workflow itself, only the brands' own artifacts match.
+  for (const name of names(publish)) {
+    assert.equal(matches(name), name.startsWith('update-${{'), name);
   }
 });

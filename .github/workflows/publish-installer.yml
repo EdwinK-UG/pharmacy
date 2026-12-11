@@ -10,8 +10,9 @@ name: Publish public installer
 # The pharmacy's name comes from its LICENCE, not from the installer. A client-branded installer
 # (with the client's logo) is still built per client with the brand-pack flow of the other workflow.
 #
-# Two jobs, so the Cloudflare token never meets the Windows build (third-party actions, the signing
-# certificate):
+# Besides the plan and the release gate (update-test: the update and start-up test of this very
+# commit), two jobs, so the Cloudflare token never meets the Windows build (third-party actions, the
+# signing certificate):
 #   publish  (Windows)  builds the installer and keeps the release files as a run artifact.
 #   upload   (Linux)    runs ONLY for the repository's default branch, inside the GitHub Environment
 #                       "public-installer" (whose secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID
@@ -25,11 +26,12 @@ name: Publish public installer
 # signed in the Linux upload job with the PRIVATE update key (the environment secrets
 # TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD), which the Windows build never
 # sees; the app only trusts the matching PUBLIC key (apps/desktop/updater/pubkey.txt). Until that
-# secret exists the update files are skipped with a warning and the run stays green. Set the
+# secret exists the update files are skipped with a warning and the run stays green, unless the
+# repository variable RELEASES_LIVE is "true": then a missing secret or key FAILS the run. Set the
 # repository variable UPDATE_BRANDS (comma separated brand names) to publish only some brands.
 # A manual run from any other branch builds and keeps the artifact but publishes NOTHING. While the
 # secrets are missing the upload is skipped with a warning (CI stays green before the one-off setup in
-# docs/hosting/CLOUDFLARE.md, "Public installer"). A version that is already published is not
+# docs/hosting/CLOUDFLARE.md, "Public installer"), unless RELEASES_LIVE is "true": then it fails. A version that is already published is not
 # overwritten unless the run is started with "republish" ticked.
 
 on:
@@ -388,6 +390,9 @@ jobs:
           fi
           node scripts/publish-updates.mjs check-gate --gate release-gate/gate.json --commit "$GITHUB_SHA"
           node scripts/publish-updates.mjs check-launch --meta release/latest.json --check updates-in/update-default/launch-check.json
+          # Every brand's installer too, before the first upload: a bad record must never leave the
+          # public installer published and the in-app updates not.
+          node scripts/publish-updates.mjs check-launch-all --dir updates-in
 
       # Never silently replace a version that is already published with a different build.
       - name: Is this version already published?
@@ -415,7 +420,7 @@ jobs:
           fi
 
       # The token reaches this step only. latest.json goes LAST so it never points at a file that is
-      # not there yet. Missing secrets: a warning, not a failure.
+      # not there yet. Missing secrets: a warning, not a failure, unless RELEASES_LIVE is "true".
       - name: Upload to Cloudflare R2
         if: steps.decide.outputs.publish == 'true'
         env:
@@ -443,7 +448,8 @@ jobs:
 
       # In-app updates: sign each brand's installer with the PRIVATE update key and publish it to
       # that brand's own feed (updates/<brand>/latest.json, written LAST). The key reaches this step
-      # only. Missing key: a warning, the run stays green (scripts/upload-updates.sh).
+      # only. Missing key: a warning, the run stays green, unless RELEASES_LIVE is "true"
+      # (scripts/upload-updates.sh).
       - name: Sign and upload the in-app updates
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
