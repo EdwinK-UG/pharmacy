@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { assertPerfResult } from './run-core-perf.mjs';
+import { fileURLToPath } from 'node:url';
+import { assertPerfResult, perfTestFiles } from './run-core-perf.mjs';
+
+test('runs only the test files that hold a "perf:" test', () => {
+  const src = mkdtempSync(join(tmpdir(), 'perf-files-'));
+  mkdirSync(join(src, 'nested'));
+  writeFileSync(join(src, 'a.test.ts'), "it('perf: searches within budget', () => {});");
+  writeFileSync(join(src, 'b.test.ts'), "it('finds a patient', () => {});");
+  writeFileSync(join(src, 'nested', 'c.test.ts'), 'it(`perf: rebuild`, () => {});');
+  writeFileSync(join(src, 'd.ts'), "const label = 'perf: not a test file';");
+  assert.deepEqual(perfTestFiles(src), ['src/a.test.ts', 'src/nested/c.test.ts']);
+});
+
+test("core's perf gates are found where they are", () => {
+  const files = perfTestFiles(fileURLToPath(new URL('../packages/core/src', import.meta.url)));
+  assert.ok(files.includes('src/patients.test.ts'), files.join(', '));
+});
 
 test('passes when at least one perf test passed and none failed', () => {
   assertPerfResult({ numPassedTests: 1, numFailedTests: 0, numPendingTests: 51 });
