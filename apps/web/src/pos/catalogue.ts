@@ -257,6 +257,8 @@ export class PosCatalogueStore {
   private fullLoadCount = 0;
   /** Another device edited the catalogue: a full load is owed, at a moment with no cart open. */
   private remoteEdit = false;
+  /** Counts `markRemoteEdit` calls: a full load clears the owed one only if none came during it. */
+  private remoteEditSeq = 0;
 
   constructor(
     private readonly deps: {
@@ -310,6 +312,7 @@ export class PosCatalogueStore {
   private async loadAll(version: number): Promise<PosCatalogue> {
     // A change that lands during the read must also reach the next snapshot.
     const revision = this.revision;
+    const remoteEditSeq = this.remoteEditSeq;
     const db = await this.deps.getDb();
     perfMark('catalogue-load-start');
     // The saved search index (if any) is restored and built in the search worker WHILE the database
@@ -330,6 +333,8 @@ export class PosCatalogueStore {
     this.fullLoadCount += 1;
     this.fullFor = version;
     this.loadedRevision = revision;
+    // This load read every remote edit made before it started: none is owed any more.
+    if (this.remoteEditSeq === remoteEditSeq) this.remoteEdit = false;
     this.set(catalogue);
     return catalogue;
   }
@@ -386,6 +391,7 @@ export class PosCatalogueStore {
    */
   markRemoteEdit(): void {
     this.remoteEdit = true;
+    this.remoteEditSeq += 1;
   }
 
   get remoteEditOwed(): boolean {

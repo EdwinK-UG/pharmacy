@@ -311,6 +311,50 @@ describe("other devices' changes (review R3-M4)", () => {
   });
 });
 
+describe('one store, several screens (review of #185)', () => {
+  it('a version below the one it was loaded for never reloads; a local edit marks it stale, which always does', async () => {
+    const { l, store } = await setup();
+    // Another screen opened the shared store with a higher version than Sell's.
+    await store.ensureCurrent(2);
+    await l.addProduct('p-new', 'Quick Added', '6161100999999');
+    await store.ensureCurrent(1);
+    expect(store.snapshot().productsById.has('p-new')).toBe(false);
+    // What every local catalogue edit now does (Quick Add included):
+    store.markStale();
+    await store.ensureCurrent(1);
+    expect(store.snapshot().barcodeToProductId.get('6161100999999')).toBe('p-new');
+  });
+
+  it('a full load made for any reason clears an owed remote edit, unless another came during it (review NIT)', async () => {
+    const { l } = await setup();
+    let release: () => void = () => undefined;
+    let hold: Promise<void> | null = null;
+    let reading: () => void = () => undefined;
+    const started = new Promise<void>((r) => (reading = r));
+    const store = new PosCatalogueStore({
+      getDb: async () => {
+        reading();
+        if (hold) await hold;
+        return l.db;
+      },
+      createSearch: () => new MemorySearch(),
+      today: () => TODAY,
+    });
+    await store.ensureLoaded();
+    store.markRemoteEdit();
+    await store.reloadAll(0); // e.g. after a void, or on another screen
+    expect(store.remoteEditOwed).toBe(false);
+
+    hold = new Promise<void>((r) => (release = r));
+    const running = store.reloadAll(0);
+    await started; // the load has begun reading
+    store.markRemoteEdit(); // ...when another device's edit arrives: still owed afterwards
+    release();
+    await running;
+    expect(store.remoteEditOwed).toBe(true);
+  });
+});
+
 describe('discontinued products at the till (P1c)', () => {
   it('a discontinued product leaves the catalogue and search; its barcode is answered as discontinued', async () => {
     const { l, store, search } = await setup();

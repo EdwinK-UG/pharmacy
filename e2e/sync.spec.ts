@@ -633,6 +633,35 @@ test("another till's sale reaches a till with a cart open: only its products are
   await pair.close();
 });
 
+test("a customer added on another device shows on this device's open wholesale desk (review of #185)", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  // The PC's wholesale desk is open on its customer list, and stays open: nothing is done on it.
+  await goTo(pc, 'nav-wholesale');
+  await pc.getByTestId('ws-tab-customers').click();
+  await expect(pc.getByTestId('ws-customers')).toBeVisible();
+
+  // The phone adds a customer and sends it.
+  await goTo(phone, 'nav-wholesale');
+  await phone.getByTestId('ws-tab-customers').click();
+  await phone.getByTestId('ws-cust-name').fill('Test Remote Clinic');
+  await phone.getByTestId('ws-cust-save').click();
+  await expect(phone.getByTestId('ws-cust-saved')).toContainText('Test Remote Clinic');
+  await syncUntilClean(phone);
+
+  // The PC's next pull brings it, and its open desk lists the new customer. Before, a remote change
+  // only re-read the desk's stock, so the customer appeared only after something was done on it.
+  await expect(pc.getByTestId('ws-customer-list')).toContainText('Test Remote Clinic', {
+    timeout: 90_000,
+  });
+  await pair.close();
+});
+
 test('no internet: the PC is the hub and both devices stay in step through it (ADR-027)', async ({
   browser,
 }) => {

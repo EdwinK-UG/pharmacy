@@ -340,3 +340,54 @@ test('Sell can retry after the search worker script fails to load', async ({ pag
     await page.evaluate(() => (window as Window & { posWorkers?: number }).posWorkers),
   ).toBeGreaterThan(failedAttempts);
 });
+
+test('after another device changed something and the opening count was opened, a product added here is found at Sell (review of #185)', async ({
+  page,
+}) => {
+  await openApp(page);
+  const barcode = '2000000000015';
+  const product = 'Test Shared Syrup';
+  // Another device's change arrives, through the app's own listener (as a sync pull calls it).
+  // Nothing for the till here (a patient), but every screen's catalogue version moves on.
+  await page.evaluate(() => {
+    const hook = (
+      window as unknown as {
+        __DAWA_TEST_POS_CATALOGUE__?: {
+          remoteChange: (c: {
+            opTypes: string[];
+            productIds: string[];
+            batchIds: string[];
+          }) => void;
+        };
+      }
+    ).__DAWA_TEST_POS_CATALOGUE__;
+    if (!hook) throw new Error('__DAWA_TEST_POS_CATALOGUE__ not available');
+    hook.remoteChange({ opTypes: ['patient.upserted'], productIds: [], batchIds: [] });
+  });
+  // The opening count shares the Sell catalogue store and loads it when it opens.
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('count-opening-stock-btn').click();
+  await expect(page.getByTestId('opening-count')).toBeVisible();
+  // A product is added on this device, then scanned at the till.
+  await page.getByTestId('nav-products').click();
+  await page.getByTestId('quick-add-product-btn').click();
+  await page.getByTestId('qa-brand').fill(product);
+  await page.getByTestId('qa-generic').selectOption('gen-paracetamol');
+  await page.getByTestId('qa-strength').fill('125');
+  await page.getByTestId('qa-form').selectOption('syrup');
+  await page.getByTestId('qa-price').fill('2500');
+  await page.getByTestId('qa-barcode').fill(barcode);
+  await page.getByTestId('qa-submit').click();
+  await expect(page.getByTestId('catalogue-item').filter({ hasText: product })).toBeVisible();
+
+  await page.getByTestId('nav-retail-pos').click();
+  await openShiftOnPos(page);
+  const search = page.getByTestId('pos-search-input');
+  await search.focus();
+  await search.fill(barcode);
+  await search.press('Enter');
+  // The till knows the product: it has no stock yet, so selling it needs a manager's approval.
+  // Before, Sell asked the shared store for a version it was already "loaded for": the new product
+  // was never read, and the scan said the barcode was not in the catalogue.
+  await expect(page.getByRole('dialog', { name: /Negative Stock/ })).toContainText(product);
+});

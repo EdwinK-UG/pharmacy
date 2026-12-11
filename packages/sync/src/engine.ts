@@ -131,9 +131,10 @@ export interface SyncEngineOptions {
   /**
    * After a pull commits changes to the projections, before any further relay requests. `change`
    * says what the page held (op types, and the products and batches its ops name), so a screen can
-   * refresh just those instead of everything (R3-M4). A callback that takes no argument still works.
+   * refresh just those instead of everything (R3-M4). `null` when the page made a replay rebuild
+   * every projection (anything may have changed). A callback that takes no argument still works.
    */
-  onProjectionsCommitted?: (change: RemoteOpsSummary) => void;
+  onProjectionsCommitted?: (change: RemoteOpsSummary | null) => void;
   /**
    * `defer` (default): a needed projection replay is left due for an idle moment
    * (`CommandBus.replayIfDue`), never run in the middle of a sale. `now`: replay during the pull.
@@ -559,7 +560,8 @@ export class SyncEngine {
                 }),
           });
           if (res.inserted > 0 && !res.replayDue) {
-            this.onProjectionsCommitted?.(summariseRemoteOps(accept));
+            // A replay rebuilt every projection: what changed is not only this page's ops.
+            this.onProjectionsCommitted?.(res.replayed ? null : summariseRemoteOps(accept));
           }
           report.inserted += res.inserted;
           if (res.replayDue) report.replayDue = true;

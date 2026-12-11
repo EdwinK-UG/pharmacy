@@ -93,7 +93,9 @@ export function WholesaleDesk({
     return () => clearTimeout(t);
   }, [run, loadAccounts, catalogVersion]);
 
-  // Stock moved: only the stocked batches are read again, not 20,000 products and their units.
+  // Stock moved, here or on another device: only the stocked batches are read again, not 20,000
+  // products and their units. The accounts too (cheap): another device's change can be a customer,
+  // a credit limit, a payment or a setting, which bumps only this version (review of #185).
   const stockSeen = useRef(stockVersion);
   useEffect(() => {
     if (stockSeen.current === stockVersion) return;
@@ -101,6 +103,7 @@ export function WholesaleDesk({
     const t = setTimeout(
       () =>
         void run(async () => {
+          await loadAccounts();
           if (!productsRef.current) return;
           const p = await reloadWholesaleStock(productsRef.current, toKampalaIsoDate(Date.now()));
           productsRef.current = p;
@@ -109,7 +112,7 @@ export function WholesaleDesk({
       RELOAD_DEBOUNCE_MS,
     );
     return () => clearTimeout(t);
-  }, [run, stockVersion]);
+  }, [run, loadAccounts, stockVersion]);
 
   // Something was done on this desk (an invoice, a payment, a return, a customer, a price list,
   // settings): its accounts are read again now; its stock follows `stockVersion`, which the app bumps.
