@@ -15,7 +15,7 @@ import {
   type QuickAddProductInput,
 } from '@dawa/core';
 import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ScreenBoundary } from './components/ScreenBoundary.js';
 import type { QuickAddPrefill } from './components/QuickAddProductModal.js';
 import { savedFromQuickAdd, type QuickAddSaved } from './receiving/quick-add-prefill.js';
@@ -33,6 +33,7 @@ import { actorId, actorIdOr } from './auth/session.js';
 import { hashCosts } from './auth/storage.js';
 import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
+import { remoteCatalogueEffect } from './pos/remote-change.js';
 import { isTauriRuntime, useServiceWorker } from './pwa.js';
 import { prefetchQuickAddSoon, prefetchScreensLater } from './screens-prefetch.js';
 import { BrandMark } from './brand/BrandMark.js';
@@ -269,37 +270,68 @@ function AppShell() {
   // A replay of other devices' changes waits while either desk has a sale in progress (ADR-025).
   useEffect(() => setDeskActive(posActive), [posActive]);
   const [catalogVersion, setCatalogVersion] = useState(0);
+  /**
+   * The catalogue was edited on THIS device (a product added, a price changed, sample data): every
+   * screen re-reads it, and the shared Sell catalogue store is marked stale, so the next screen that
+   * opens it reads everything again whatever version it was last loaded for (review of #185).
+   */
+  const catalogueEditedHere = useCallback(() => {
+    getPosCatalogue().markStale();
+    setCatalogVersion((v) => v + 1);
+  }, []);
   // Alerts and the Drive backup scheduler run above the sign-in (`BackgroundServices`), so they
   // work while the till is locked. Alerts follow stock: re-checked when the catalogue changes,
   // every ten minutes and on reconnect. `stockVersion` bumps on every stock-moving action at the
   // counter (sale, void, refund, wholesale invoice or return).
   const { alerts, stockVersion, onStockChanged, reportCatalogVersion } = useBackground();
   useEffect(() => reportCatalogVersion(catalogVersion), [catalogVersion, reportCatalogVersion]);
-  // Test builds: the catalogue version (each bump makes Sell read its whole catalogue again) and
-  // whether Sell's catalogue is loaded for it, so a browser test can tell what reloads it. Set
-  // before paint: current as soon as the screen is.
+  // The expiry warning on every screen (EX1): read from the projections when stock or the
+  // catalogue changes and when the date does, never on render.
+  const expiry = useExpiryBanner(catalogVersion + stockVersion, auth.user !== null);
+  // Other devices' changes arrived (ADR-025). The other screens refresh as before. The Sell screen
+  // never reloads the whole catalogue mid-cart for them (review R3-M4): a stock change re-reads only
+  // the products it names, and a catalogue edit is loaded once the till's cart is empty. So the
+  // version the Sell screen follows leaves these remote bumps out (`remoteCatalog.bumps`).
+  const [remoteCatalog, setRemoteCatalog] = useState({ bumps: 0, edits: 0 });
+  /**
+   * The one version every user of the shared Sell catalogue store passes it (Sell, Opening count,
+   * phone count import): local edits only. Two callers counting differently would push the store's
+   * "loaded for" version past what Sell asks for, and a product added here would never be loaded
+   * (review of #185). Remote edits reach the store through `markRemoteEdit` instead.
+   */
+  const posCatalogVersion = catalogVersion - remoteCatalog.bumps;
+  // Test builds: the catalogue version Sell asks for (each bump makes Sell read its whole catalogue
+  // again) and whether Sell's catalogue is loaded for it, so a browser test can tell what reloads
+  // it. Set before paint: current as soon as the screen is.
   useLayoutEffect(() => {
     if (!__DAWA_ENABLE_SPIKES__) return;
     const win = window as unknown as {
       __DAWA_TEST_POS_CATALOGUE__?: () => { version: number; current: boolean };
     };
     win.__DAWA_TEST_POS_CATALOGUE__ = () => ({
-      version: catalogVersion,
-      current: getPosCatalogue().isCurrent(catalogVersion),
+      version: posCatalogVersion,
+      current: getPosCatalogue().isCurrent(posCatalogVersion),
     });
     return () => {
       delete win.__DAWA_TEST_POS_CATALOGUE__;
     };
-  }, [catalogVersion]);
-  // The expiry warning on every screen (EX1): read from the projections when stock or the
-  // catalogue changes and when the date does, never on render.
-  const expiry = useExpiryBanner(catalogVersion + stockVersion, auth.user !== null);
-  // Other devices' changes arrived (ADR-025): refresh stock, the catalogue and the till's index.
+  }, [posCatalogVersion]);
   useEffect(
     () =>
-      onRemoteChanges(() => {
+      onRemoteChanges((change) => {
+        const effect = remoteCatalogueEffect(change);
+        const pos = getPosCatalogue();
+        if (effect === 'catalogue') pos.markRemoteEdit();
+        // The products the ops name are read again now (stock on screen stays true while a full
+        // load is owed). If the few rows cannot be read, the next scan reads everything instead.
+        if (effect !== 'none' && change) {
+          void pos.refreshStock(change).catch(() => pos.markStale());
+        }
+        setRemoteCatalog((r) => ({
+          bumps: r.bumps + 1,
+          edits: r.edits + (effect === 'catalogue' ? 1 : 0),
+        }));
         setCatalogVersion((v) => v + 1);
-        getPosCatalogue().markStale();
         onStockChanged();
       }),
     [onStockChanged],
@@ -570,7 +602,7 @@ function AppShell() {
           },
           { ...ctx, nowMs: baseNow + offset },
         );
-      setCatalogVersion((v) => v + 1);
+      catalogueEditedHere();
     };
     // E2E only: a Class B product with a long-dated and a short-dated batch (wholesale guards).
     win.__DAWA_TEST_SEED_WHOLESALE__ = async () => {
@@ -627,7 +659,7 @@ function AppShell() {
           { ...ctx, nowMs: baseNow + 10 * (i + 1) },
         );
       }
-      setCatalogVersion((v) => v + 1);
+      catalogueEditedHere();
     };
     // E2E only: a batch 20 days from expiry (critical under the built-in 6/3/1-month rule) and a
     // product whose stock sits below a 5-box minimum rule the test sets through the UI.
@@ -862,7 +894,7 @@ function AppShell() {
         deviceId: 'dev-perf-seed',
         actorUserId: actorIdOr('usr-e2e-seed'),
       });
-      setCatalogVersion((v) => v + 1);
+      catalogueEditedHere();
       // Products that can really be sold today: an available, in-date batch that covers one scan.
       const horizon = toKampalaIsoDate(Date.now() + 90 * 86_400_000);
       const rows = await handle.db
@@ -973,7 +1005,7 @@ function AppShell() {
           { ...ctx, nowMs: baseNow + i * 40 + 20 },
         );
       }
-      setCatalogVersion((v) => v + 1);
+      catalogueEditedHere();
     };
     // EX1: one batch per expiry-banner tier (made-up products), dated from today in Kampala.
     win.__DAWA_TEST_SEED_EXPIRY__ = async (tiers) => {
@@ -1037,7 +1069,7 @@ function AppShell() {
         );
         i += 1;
       }
-      setCatalogVersion((v) => v + 1);
+      catalogueEditedHere();
     };
     // EX1 tests: takes a seeded expiry batch off the shelf from outside the screen (a sale or a
     // quarantine on another till), so a test can see the banner clear while someone is on Sell.
@@ -1093,7 +1125,7 @@ function AppShell() {
         },
         { ...ctx, nowMs: baseNow + 20 },
       );
-      setCatalogVersion((v) => v + 1);
+      catalogueEditedHere();
     };
     return () => {
       delete win.__DAWA_TEST_SEED_NOEXPIRY__;
@@ -1111,7 +1143,7 @@ function AppShell() {
       delete win.__DAWA_TEST_LEDGER_STATS__;
       delete win.__DAWA_TEST_BATCHES__;
     };
-  }, [auth, onStockChanged]);
+  }, [auth, onStockChanged, catalogueEditedHere]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -1161,7 +1193,7 @@ function AppShell() {
       deviceId,
       actorUserId: actorId(),
     });
-    setCatalogVersion((v) => v + 1);
+    catalogueEditedHere();
     quickAddOnSavedRef.current?.(savedFromQuickAdd(productId, input));
   }
 
@@ -1292,8 +1324,7 @@ function AppShell() {
       {__DAWA_DEMO__ && (
         <DemoBootstrap
           onLoaded={() => {
-            setCatalogVersion((v) => v + 1);
-            getPosCatalogue().markStale();
+            catalogueEditedHere();
             onStockChanged();
           }}
         />
@@ -1447,7 +1478,8 @@ function AppShell() {
                 {!showSpikeHarness &&
                   (desk === 'retail_pos' ? (
                     <RetailPos
-                      catalogVersion={catalogVersion}
+                      catalogVersion={posCatalogVersion}
+                      remoteCatalogueEdits={remoteCatalog.edits}
                       onCartActiveChange={setPosActive}
                       onAddProduct={(prefill) => openQuickAdd(prefill)}
                       canAddProduct={auth.can('catalogue.edit')}
@@ -1467,17 +1499,13 @@ function AppShell() {
                       {...(auth.can('stock.adjust')
                         ? { onCountOpeningStock: () => setDesk('opening_count') }
                         : {})}
-                      onCatalogChanged={() => {
-                        getPosCatalogue().markStale();
-                        setCatalogVersion((v) => v + 1);
-                      }}
+                      onCatalogChanged={catalogueEditedHere}
                       footer={
                         // The demo loads its sample data by itself (DemoBootstrap): no button.
                         __DAWA_TEST_MODE__ && !__DAWA_DEMO__ && SampleDataPanel ? (
                           <SampleDataPanel
                             onLoaded={async () => {
-                              setCatalogVersion((v) => v + 1);
-                              getPosCatalogue().markStale();
+                              catalogueEditedHere();
                               onStockChanged();
                             }}
                           />
@@ -1489,6 +1517,7 @@ function AppShell() {
                       <Suspense fallback={null}>
                         <OpeningCountView
                           catalogVersion={catalogVersion}
+                          storeVersion={posCatalogVersion}
                           onNewProduct={openQuickAdd}
                           onCatalogMutated={() => {
                             getPosCatalogue().markStale();
@@ -1563,8 +1592,7 @@ function AppShell() {
                         // A move-in writes products, prices and stock: the till's catalogue must be
                         // read again, as for every other catalogue writer (review R3-M5).
                         onMovedIn={() => {
-                          getPosCatalogue().markStale();
-                          setCatalogVersion((v) => v + 1);
+                          catalogueEditedHere();
                           onStockChanged();
                         }}
                         onOpenProducts={() => setDesk('products')}
@@ -1578,14 +1606,12 @@ function AppShell() {
                     <ReceivingView
                       catalogVersion={catalogVersion}
                       onNewProduct={openQuickAdd}
-                      onGrnPosted={() => {
-                        getPosCatalogue().markStale();
-                        setCatalogVersion((v) => v + 1);
-                      }}
+                      onGrnPosted={catalogueEditedHere}
                     />
                   ) : (
                     <WholesaleDesk
-                      catalogVersion={catalogVersion}
+                      catalogVersion={catalogVersion - remoteCatalog.bumps + remoteCatalog.edits}
+                      stockVersion={stockVersion}
                       onActiveChange={setPosActive}
                       onCatalogMutated={() => {
                         // wholesale and retail share one stock pool: the POS must read it again
