@@ -232,6 +232,76 @@ describe('a compaction is owed after an erasure (R2-M2)', () => {
     expect(await erasureCompactionDue(a.db, T0 + 3 * ERASE_COMPACT_FALLBACK_MS, own)).toBeNull();
   });
 
+  it('a till that was off while another till erased and compacted: the erasure, first seen after starting over on the newer epoch, is covered (review #183)', async () => {
+    const a = await till();
+    const b = await till('dev-2');
+    // A follows e1, then is shut for the night.
+    expect(await erasureCompactionDue(a.db, T0, own)).toBeNull();
+    // B erases and compacts: the relay moves to e2.
+    await addPatient(b, 'pat-b');
+    await erase(b, 'pat-b');
+    // A comes back, starts over on e2 (no epoch between its pages), and only then sees the erasure.
+    expect(await erasureCompactionDue(a.db, T0 + 3600_000, { ...own, epoch: null })).toBeNull();
+    await ingestAll(a, b);
+    const e2 = { ...own, epoch: 'e2' };
+    expect(await erasureCompactionDue(a.db, T0 + 3600_000 + 5_000, e2)).toBeNull();
+    // Nothing is owed a day later: no fallback compaction for what the relay already purged.
+    expect(await erasureCompactionDue(a.db, T0 + 3 * ERASE_COMPACT_FALLBACK_MS, e2)).toBeNull();
+  });
+
+  it('an erasure kept from a start-over page before the position has an epoch is judged once it has one (review #183)', async () => {
+    const a = await till();
+    const b = await till('dev-2');
+    expect(await erasureCompactionDue(a.db, T0, own)).toBeNull();
+    await addPatient(b, 'pat-b');
+    await erase(b, 'pat-b');
+    // A page with a refused op is kept without moving the position: no epoch yet.
+    await ingestAll(a, b);
+    expect(await erasureCompactionDue(a.db, T0 + 5_000, { ...own, epoch: null })).toBeNull();
+    const e2 = { ...own, epoch: 'e2' };
+    expect(await erasureCompactionDue(a.db, T0 + 10_000, e2)).toBeNull();
+    expect(await erasureCompactionDue(a.db, T0 + 3 * ERASE_COMPACT_FALLBACK_MS, e2)).toBeNull();
+  });
+
+  it("another till's erasure first seen on the epoch this device already followed is still owed as a fallback (review #183)", async () => {
+    const a = await till();
+    const b = await till('dev-2');
+    expect(await erasureCompactionDue(a.db, T0, own)).toBeNull();
+    await addPatient(b, 'pat-b');
+    await erase(b, 'pat-b');
+    await ingestAll(a, b);
+    const newest = await newestErasure(a.db);
+    expect(await erasureCompactionDue(a.db, T0 + 5_000, own)).toBeNull(); // first seen, on e1
+    expect(await erasureCompactionDue(a.db, T0 + 5_000 + ERASE_COMPACT_FALLBACK_MS, own)).toBe(
+      newest,
+    );
+  });
+
+  it("erasures that came in with a join's last pages are covered once the join ends (review #183)", async () => {
+    const a = await till();
+    const b = await till('dev-2');
+    // The last check while joining saw nothing new yet.
+    expect(await erasureCompactionDue(a.db, T0, { ...own, joining: true })).toBeNull();
+    await addPatient(b, 'pat-b');
+    await erase(b, 'pat-b');
+    await ingestAll(a, b);
+    // The join has ended; the next check is the first to see B's erasure.
+    expect(await erasureCompactionDue(a.db, T0 + 5_000, own)).toBeNull();
+    expect(await erasureCompactionDue(a.db, T0 + 3 * ERASE_COMPACT_FALLBACK_MS, own)).toBeNull();
+  });
+
+  it("this device's own erasure, first seen after the epoch moved on, is still compacted after the debounce (review #183)", async () => {
+    const a = await till();
+    expect(await erasureCompactionDue(a.db, T0, own)).toBeNull();
+    await addPatient(a, 'pat-a');
+    await erase(a, 'pat-a');
+    const e2 = { ...own, epoch: 'e2' };
+    expect(await erasureCompactionDue(a.db, T0 + 5_000, e2)).toBeNull(); // first seen
+    expect(await erasureCompactionDue(a.db, T0 + 5_000 + ERASE_COMPACT_DEBOUNCE_MS, e2)).toBe(
+      await newestErasure(a.db),
+    );
+  });
+
   it('an erasure synced in late with an older HLC is still owed (review #183)', async () => {
     const a = await till();
     // Till B was offline: its erasure is older (by HLC) than the one A compacted for.

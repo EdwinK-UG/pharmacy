@@ -9,14 +9,15 @@
  * - after a `patient.erased` is written HERE, a compaction is owed. It runs at an idle moment,
  *   once nothing new has been erased for `ERASE_COMPACT_DEBOUNCE_MS` (several erasures make one
  *   compaction). An erasure that came from another till is that till's to compact: it is covered
- *   once the relay moves to a newer epoch (another till compacted or changed the key), or ingested
- *   while this device joined. Only if neither happens within `ERASE_COMPACT_FALLBACK_MS` does this
- *   device compact for it (review #183);
+ *   once the relay moves to a newer epoch (another till compacted or changed the key), or when it
+ *   came in while this device joined or started over on a newer epoch (it was off or offline while
+ *   another till compacted). Only if none of these happens within `ERASE_COMPACT_FALLBACK_MS` does
+ *   this device compact for it (review #183);
  * - a compaction never crowds out a key change: the sync service skips it while a key change is
  *   owed; a refusal for the day's allowance, or a line too slow to finish, waits for tomorrow
  *   (UTC, as the relay counts); other failures back off (a quarter of an hour, doubling, at most a
- *   day); and at most `ERASE_COMPACT_ATTEMPTS_PER_DAY` are begun a day, so the relay's daily
- *   allowance always keeps room for a key change.
+ *   day); and each till begins at most `ERASE_COMPACT_ATTEMPTS_PER_DAY` a day, so one till's
+ *   erasures leave room in the relay's daily allowance for a key change.
  *
  * Erasures are tracked in the order this ledger received them (the `ops` rowid), not by HLC: an
  * erasure synced in late with an older HLC is still owed (review #183). What is owed is kept in
@@ -55,6 +56,12 @@ interface ErasureCompactionState {
   /** Compactions begun on this UTC day (`YYYY-MM-DD`). */
   day?: string;
   begun?: number;
+  /**
+   * What the previous check saw: the relay epoch this device last followed (a null epoch, while it
+   * starts over, does not replace it), and whether it was joining (review #183).
+   */
+  lastEpoch?: string;
+  lastJoining?: boolean;
 }
 
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -144,6 +151,8 @@ async function readState(db: Kysely<LedgerDatabase>): Promise<ErasureCompactionS
       ...(num(s.failures) !== undefined ? { failures: num(s.failures) } : {}),
       ...(typeof s.day === 'string' ? { day: s.day } : {}),
       ...(num(s.begun) !== undefined ? { begun: num(s.begun) } : {}),
+      ...(typeof s.lastEpoch === 'string' ? { lastEpoch: s.lastEpoch } : {}),
+      ...(s.lastJoining === true ? { lastJoining: true } : {}),
     };
   } catch {
     return none;
@@ -175,7 +184,8 @@ export interface ErasureCompactionContext {
  * Whether a compaction is owed for an erasure and may run now (see the module comment). Returns
  * the newest erasure it would cover (pass it to `erasureCompacted` once done), or null. Notes when
  * a new erasure was first seen, and marks other tills' erasures covered when a newer epoch or a
- * join covers them.
+ * join covers them: one ingested while joining, in a join's last pages, or while this device
+ * started over on a newer epoch (it was off or offline while another till compacted).
  */
 export async function erasureCompactionDue(
   db: Kysely<LedgerDatabase>,
@@ -183,19 +193,45 @@ export async function erasureCompactionDue(
   ctx: ErasureCompactionContext,
 ): Promise<number | null> {
   const newest = await newestErasure(db);
-  const state = await readState(db);
+  let state = await readState(db);
+  // What the previous check saw, then this check's context kept for the next one.
+  const prevEpoch = state.lastEpoch ?? null;
+  const prevJoining = state.lastJoining === true;
+  const joining = ctx.joining === true;
+  const lastEpoch = ctx.epoch ?? prevEpoch;
+  if (lastEpoch !== prevEpoch || joining !== prevJoining) {
+    const { lastEpoch: _e, lastJoining: _j, ...rest } = state;
+    state = {
+      ...rest,
+      ...(lastEpoch !== null ? { lastEpoch } : {}),
+      ...(joining ? { lastJoining: true } : {}),
+    };
+    await writeState(db, state);
+  }
   if (newest === null || newest <= state.done) return null;
-  if (ctx.joining) {
+  if (joining) {
     // Ingested while joining: the relay it came from was compacted by whoever owed it.
     await writeState(db, { ...state, done: newest, seen: null });
     return null;
   }
+  const own = await newestErasure(db, ctx.deviceId);
+  const ownOwed = own !== null && own > state.done;
   if (state.seen !== newest) {
+    // First seen. Another till's erasure that came in with a join's last pages, or while this
+    // device started over on a newer epoch, is covered like one ingested while joining: whoever
+    // owed it compacted the relay it came from (review #183). This device's own are never.
+    const startedOver = ctx.epoch !== null && prevEpoch !== null && ctx.epoch !== prevEpoch;
+    if (!ownOwed && (prevJoining || startedOver)) {
+      await writeState(db, { ...state, done: newest, seen: null });
+      return null;
+    }
+    // Another till's, with no epoch to judge it by yet (between pages of a start-over): noted
+    // once there is one.
+    if (!ownOwed && ctx.epoch === null) return null;
     await writeState(db, { ...state, seen: newest, seenAt: now, seenEpoch: ctx.epoch });
     return null;
   }
-  const own = await newestErasure(db, ctx.deviceId);
-  if (own !== null && own > state.done) {
+  if (ownOwed) {
     if (now - state.seenAt < ERASE_COMPACT_DEBOUNCE_MS) return null;
   } else {
     // Only other tills' erasures: theirs to compact. A newer epoch since they were seen covers

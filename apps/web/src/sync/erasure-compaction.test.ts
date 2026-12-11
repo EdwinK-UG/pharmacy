@@ -9,7 +9,12 @@ import { NodeSqliteExecutor } from '@dawa/db/node';
 import { ERASE_COMPACT_DEBOUNCE_MS, MemoryRelay } from '@dawa/sync';
 import { describe, expect, it, vi } from 'vitest';
 import { readKeyChange, writeKeyChange } from './remove-device.js';
-import { SyncService, type LiveRelay } from './service.js';
+import {
+  getSyncStatus,
+  KEY_CHANGE_FAILED_MESSAGE,
+  SyncService,
+  type LiveRelay,
+} from './service.js';
 
 const T0 = Date.UTC(2026, 11, 10, 9, 0, 0);
 
@@ -243,26 +248,17 @@ describe('a key change owed after a removal and the relay allowance (review #183
     return { db, service, at: (t: number) => (now = t) };
   }
 
-  it.each([
-    [
-      'the base bytes used up',
-      () =>
+  it('the base bytes used up: tried again tomorrow, and never ends the key change', async () => {
+    let calls = 0;
+    const t = await owing(() => {
+      calls += 1;
+      return Promise.reject(
         Object.assign(new Error('Too much was compacted today'), {
           name: 'SyncHttpError',
           status: 429,
           code: 'quota_exceeded',
         }),
-    ],
-    [
-      'a line too slow to finish',
-      () =>
-        Object.assign(new Error('could not finish in time'), { name: 'CompactionTooSlowError' }),
-    ],
-  ])('%s: tried again tomorrow, and never ends the key change', async (_what, error) => {
-    let calls = 0;
-    const t = await owing(() => {
-      calls += 1;
-      return Promise.reject(error());
+      );
     });
     // Three days of refusals: more than the 24 hours after which a key change is given up.
     for (const day of [10, 11, 12]) {
@@ -274,6 +270,38 @@ describe('a key change owed after a removal and the relay allowance (review #183
     expect(s.failed).toBeNull();
     expect(s.due).toMatchObject({ tries: 0, next: Date.UTC(2026, 11, 13) });
     expect(s.due?.since).toBeUndefined();
+    expect(getSyncStatus().keyChangeWarning).toBeNull();
+  });
+
+  it('a line too slow to finish: tried again tomorrow, and counted, so the owner is told', async () => {
+    let calls = 0;
+    const t = await owing(() => {
+      calls += 1;
+      return Promise.reject(
+        Object.assign(new Error('could not finish in time'), { name: 'CompactionTooSlowError' }),
+      );
+    });
+    const day10 = Date.UTC(2026, 11, 10, 9, 0, 0);
+    t.at(day10);
+    await t.service.run();
+    expect((await readKeyChange(t.db)).due).toMatchObject({
+      tries: 1,
+      since: day10,
+      next: Date.UTC(2026, 11, 11),
+    });
+    // Not before tomorrow (UTC).
+    t.at(Date.UTC(2026, 11, 10, 23, 0, 0));
+    await t.service.run();
+    expect(calls).toBe(1);
+    expect(getSyncStatus().keyChangeWarning).toBeNull();
+    // Still too slow 24 hours later: given up, and Devices tells the owner to change the key.
+    t.at(Date.UTC(2026, 11, 11, 9, 0, 0));
+    await t.service.run();
+    expect(calls).toBe(2);
+    const s = await readKeyChange(t.db);
+    expect(s.due).toBeNull();
+    expect(s.failed).not.toBeNull();
+    expect(getSyncStatus().keyChangeWarning).toBe(KEY_CHANGE_FAILED_MESSAGE);
   });
 
   it("this device's own background compaction holding the lock is not counted", async () => {

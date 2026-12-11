@@ -317,11 +317,10 @@ function batchError(err: unknown): { code: string } | null {
   return e?.name === 'SyncBatchError' ? { code: String(e.reason?.code ?? 'unknown') } : null;
 }
 
-/** An HTTP refusal from the relay (`SyncHttpError` of the cloud transport), told apart by shape. */
 /**
- * A compaction (or a rekey's) refusal that only another day can change: the relay's day's
- * allowance is used (`daily_limit`, or 429 `quota_exceeded` for the base bytes), or the line is too
- * slow to finish one (review #183).
+ * An erasure compaction's refusal that only another day can change: the relay's day's allowance
+ * is used (`daily_limit`, or 429 `quota_exceeded` for the base bytes), or the line is too slow to
+ * finish one (review #183). A key change counts its own refusals (`rekeyIfDue`).
  */
 function compactionBudgetRefusal(err: unknown): boolean {
   const e = err as { name?: unknown; code?: unknown; status?: unknown };
@@ -332,6 +331,7 @@ function compactionBudgetRefusal(err: unknown): boolean {
   );
 }
 
+/** An HTTP refusal from the relay (`SyncHttpError` of the cloud transport), told apart by shape. */
 function httpRefusal(
   err: unknown,
 ): { status: number; code: string; message: string; notice?: unknown } | null {
@@ -1212,8 +1212,8 @@ export class SyncService {
    * backoff (a minute, doubling, at most an hour); a dropped line, a server error or another
    * till compacting (this one's background compaction included) is not counted. The day's key
    * changes used up: tried again tomorrow, counted (#131 review M2; the relay says so before the
-   * history is read). The day's base bytes used up, or a line too slow to finish: tried again
-   * tomorrow, not counted (review #183).
+   * history is read). A line too slow to finish: tried again tomorrow, counted (review #183). The
+   * day's base bytes used up: tried again tomorrow, not counted (review #183).
    * Failing for `REKEY_GIVE_UP_MS` it is given up and the owner is told on this device to change
    * the key by hand (each try re-sends the whole history under a new key, N17); that warning
    * clears once the key changes, on any device (#131 review S3). A TEST licence's key is never
@@ -1253,19 +1253,17 @@ export class SyncService {
       const http = err.name === 'SyncHttpError';
       const day = new Date(now);
       const tomorrow = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1);
-      // The day's base bytes are used (by compactions too), or the line is too slow to finish:
-      // tried again tomorrow (UTC, as the relay counts), and not counted toward giving up
+      // The day's base bytes are used (by compactions too): tried again tomorrow (UTC, as the
+      // relay counts), and not counted toward giving up, as tomorrow's allowance is fresh
       // (review #183).
-      if (
-        err.name === 'CompactionTooSlowError' ||
-        (http && err.status === 429 && err.code === 'quota_exceeded')
-      ) {
+      if (http && err.status === 429 && err.code === 'quota_exceeded') {
         await this.saveKeyChange({ ...s, due: { ...due, next: tomorrow } });
         return;
       }
-      // The day's key changes (or compaction begins) are used up: tried again tomorrow, and
-      // counted (#131 review M2).
-      const daily = http && err.code === 'daily_limit';
+      // The day's key changes (or compaction begins) are used up (#131 review M2), or the line is
+      // too slow to finish one (review #183): tried again tomorrow, and counted, so a line that
+      // stays slow ends in the owner being told.
+      const daily = (http && err.code === 'daily_limit') || err.name === 'CompactionTooSlowError';
       // A dropped line, a server error, another till compacting, too many requests this minute:
       // tried again with a backoff (a minute, doubling, at most an hour), never counted toward
       // giving up.
