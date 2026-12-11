@@ -205,6 +205,10 @@ jobs:
           # drives opens WebView2's debug port (apps/desktop/scripts/brand-overlay.mjs). A build
           # with a real licence key never does.
           DAWA_SMOKE_DEBUG_PORT: ${{ steps.smoke.outputs.port }}
+          # Pull requests build without whole-program LTO (about 5 min less per installer); pushes
+          # and releases build the shipping profile in apps/desktop/src-tauri/Cargo.toml.
+          CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'false' || 'fat' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
         run: pnpm --filter @dawa/desktop build:windows
 
       # The installer bundles this dist (built by the step above): it must reach only reviewed hosts
