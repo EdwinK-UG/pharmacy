@@ -21,11 +21,19 @@ import type {
  * non-negative number ("2.5", "-2", "1O") is never turned into another number: it reads as 0 with
  * an issue, so the cell is amber and the line cannot be posted until the clerk types it.
  */
+/** "-", "–" or "—" alone in a cell, with any spaces around it. */
+const LONE_DASH = /^\s*[-\u2013\u2014]\s*$/;
+/** Currency text before or after the amount: UGX, USh, UShs, Sh, Shs, with or without a dot. */
+const CURRENCY_BEFORE = /^(?:UGX|USHS?|SHS?)\.?\s*/i;
+const CURRENCY_AFTER = /\s*(?:UGX|USHS?|SHS?)\.?$/i;
+
 export function readInvoiceQty(raw: string): {
   qty: number;
   issue: QtyReadIssue | null;
   unitWord: boolean;
 } {
+  // A lone dash means none (Excel's Accounting format saves a zero as " - "): 0, no hold.
+  if (LONE_DASH.test(raw)) return { qty: 0, issue: null, unitWord: false };
   const q = parseQuantity(raw);
   if (q.blank) return { qty: 0, issue: null, unitWord: false };
   if (q.exact === null)
@@ -48,11 +56,16 @@ export function readInvoiceQty(raw: string): {
  * `normalizeUgxCell`. Null when the cell still cannot be read.
  */
 export function readInvoiceMoney(raw: string): number | null {
-  const t = raw
+  // A lone dash means none, as in a quantity cell (PR #170 review).
+  if (LONE_DASH.test(raw)) return 0;
+  // "USh. 1000", "1000 UGX", "UShs 2,500", "500/= UGX" (PR #170 review, as R5-N2 on move-in).
+  const label = raw
     .trim()
-    .replace(/^(?:UGX|USH|SHS?\.?)\s*/i, '')
+    .replace(CURRENCY_BEFORE, '')
     .replace(/\/[=-]+$/, '')
-    .replace(/\s+/g, '');
+    .replace(CURRENCY_AFTER, '')
+    .replace(/\/[=-]+$/, '');
+  const t = label.replace(/\s+/g, '');
   if (/^\d+(?:[.,]\d+)*$/.test(t)) {
     const toWhole = (text: string): number | null => {
       const n = Math.round(Number(text));
@@ -70,10 +83,14 @@ export function readInvoiceMoney(raw: string): number | null {
     if (sep === null) return toWhole(t);
     const grouped = sep === '.' ? /^\d{1,3}(?:\.\d{3})+$/ : /^\d{1,3}(?:,\d{3})+$/;
     if (grouped.test(t)) return toWhole(t.split(sep).join(''));
-    // One separator that is not thousands grouping: a decimal point.
-    if (t.indexOf(sep) === t.lastIndexOf(sep)) return toWhole(t.replace(sep, '.'));
+    // One separator that is not thousands grouping: a decimal point. A comma before 3 or more
+    // digits ("1,2500") is neither a decimal an Excel number writes nor thousands: held.
+    if (t.indexOf(sep) === t.lastIndexOf(sep)) {
+      if (sep === ',' && t.length - t.indexOf(',') - 1 >= 3) return null;
+      return toWhole(t.replace(sep, '.'));
+    }
   }
-  return normalizeUgxCell(raw);
+  return normalizeUgxCell(label);
 }
 
 /**
