@@ -2,6 +2,7 @@ import {
   dropCheckpoint,
   finishPendingErasures,
   rebuildProjections,
+  type ReplayRunner,
   SYSTEM_PRINCIPAL_ID,
   verifyLedgerIntegrity,
   verifyOpChain,
@@ -69,6 +70,10 @@ export async function replaceDatabase(
    * op is appended afterwards and fills the same rows idempotently.
    */
   record?: RestoreStamp,
+  options: {
+    /** Replays where the database lives (the PWA's SQLite worker, R1-P2 (d)); see `ReplayRunner`. */
+    replayRunner?: ReplayRunner | null;
+  } = {},
 ): Promise<ReplaceSummary> {
   const { meta } = snap;
   const redacted = new Map(Object.entries(meta.redactedOps));
@@ -177,7 +182,7 @@ export async function replaceDatabase(
     // An older backup: the ops are intact and verified below; projections are re-derived.
     // The rebuild empties the restore rows (they are projections of an op that is not appended yet):
     // write them again inside the rebuild's own transaction.
-    await rebuildProjections(db, stamp);
+    await rebuildProjections(db, stamp, { runner: options.replayRunner ?? null });
     const integrity = await verifyLedgerIntegrity(db, {
       linkOnlyOps: redacted,
       allowUnfinishedRestore: true,

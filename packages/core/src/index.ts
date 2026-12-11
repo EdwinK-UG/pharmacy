@@ -341,11 +341,13 @@ export {
   saleReversalConflictDetails,
   wholesaleReturnConflictDetails,
   replayProjections,
+  REPLAY_PAGE_OPS,
   rowToOp,
   verifyLedgerIntegrity,
   unfinishedRestoreIds,
   verifyOpChain,
   type LedgerIntegrityReport,
+  type ReplayRunner,
   type SaleReversalConflictDetails,
   type WholesaleReturnConflictDetails,
 } from './projections.js';

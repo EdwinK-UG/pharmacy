@@ -33,6 +33,8 @@ async function setup(): Promise<TestHarness> {
 }
 
 async function openShift(h: TestHarness, id = 'shift-1'): Promise<void> {
+  const open = await h.db.selectFrom('shifts').select('id').where('id', '=', id).executeTakeFirst();
+  if (open) return;
   await h.bus.dispatch(
     {
       type: 'shift.opened',
@@ -47,13 +49,17 @@ async function openShift(h: TestHarness, id = 'shift-1'): Promise<void> {
   );
 }
 
-/** An invoice of `qty` boxes: `paid` UGX settled at the desk, the rest on credit. */
+/**
+ * An invoice of `qty` boxes: `paid` UGX settled at the desk in cash, the rest on credit. Cash goes
+ * into this till's open shift (review R4-M3), so it is on that shift's Z-report.
+ */
 async function issue(
   h: TestHarness,
   id: string,
   opts: { customerId: string | null; qty: number; paid: number },
 ): Promise<void> {
   const total = opts.qty * BOX;
+  if (opts.paid > 0) await openShift(h);
   await h.bus.dispatch(
     {
       type: 'wholesale.invoice_issued',
@@ -65,7 +71,7 @@ async function issue(
         customerId: opts.customerId,
         customerName: opts.customerId ? 'Acme' : 'Walk-in',
         cashierId: 'usr-clerk',
-        shiftId: null,
+        shiftId: opts.paid > 0 ? 'shift-1' : null,
         subtotalUgx: total,
         discountUgx: 0,
         taxUgx: 0,
@@ -178,9 +184,9 @@ describe('M14 Q23: wholesale return excess is paid back by default', () => {
         appliedToInvoiceUgx: 0,
         cashRefundUgx: BOX,
       });
-      // the till paid it out: the Z-report nets it
+      // the till took the invoice's cash and paid the refund out: the Z-report nets both
       const z = await computeShiftZReport(h.db, 'shift-1');
-      expect(z.expectedCashUgx).toBe(50_000 - BOX);
+      expect(z.expectedCashUgx).toBe(50_000 + 2 * BOX - BOX);
       // account balance: credit note and the refund cancel out
       expect(await ledgerOf(h)).toEqual(
         expect.arrayContaining([
@@ -191,7 +197,9 @@ describe('M14 Q23: wholesale return excess is paid back by default', () => {
       const before = JSON.stringify(await ledgerOf(h));
       await rebuildProjections(h.db);
       expect(JSON.stringify(await ledgerOf(h))).toBe(before);
-      expect((await computeShiftZReport(h.db, 'shift-1')).expectedCashUgx).toBe(50_000 - BOX);
+      expect((await computeShiftZReport(h.db, 'shift-1')).expectedCashUgx).toBe(
+        50_000 + 2 * BOX - BOX,
+      );
     } finally {
       h.close();
     }
@@ -267,7 +275,8 @@ describe('M14 Q23: wholesale return excess is paid back by default', () => {
       );
       expect(op.payload).toMatchObject({ excessHandling: 'pay_back', refundMethod: 'momo_mtn' });
       expect(await h.db.selectFrom('wholesale_cash_refunds').selectAll().execute()).toHaveLength(0);
-      expect((await computeShiftZReport(h.db, 'shift-1')).expectedCashUgx).toBe(50_000);
+      // the drawer holds the float and the invoice's cash; the mobile-money refund took nothing
+      expect((await computeShiftZReport(h.db, 'shift-1')).expectedCashUgx).toBe(50_000 + 2 * BOX);
       expect(await ledgerOf(h)).toEqual(
         expect.arrayContaining([{ kind: 'refund', debit: BOX, credit: 0 }]),
       );

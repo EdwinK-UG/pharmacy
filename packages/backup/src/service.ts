@@ -3,6 +3,7 @@ import {
   generateUlid,
   readErasedPatientIds,
   rebuildProjections,
+  type ReplayRunner,
   SYSTEM_PRINCIPAL_ID,
   type CommandBus,
 } from '@dawa/core';
@@ -162,6 +163,11 @@ export interface RestoreInput {
   tenantId?: string;
   branchId?: string;
   nowMs?: number;
+  /**
+   * Replays where the database lives (the PWA's SQLite worker, R1-P2 (d)): the rebuild of an older
+   * backup or after Drive segments is then one message to the worker, not one per statement.
+   */
+  replayRunner?: ReplayRunner | null;
   /** Op segments newer than the snapshot (Drive), chosen after the snapshot manifest is known. */
   segmentsFor?: (
     meta: SnapshotMeta,
@@ -198,14 +204,19 @@ export async function restoreFromBackup(input: RestoreInput): Promise<RestoreRes
   const keyCheck = dataKeyCheck(opened.dataKey);
   // Erasures made on this PC must survive a backup that is older than them (ADR-024 section 6).
   const carriedErasures = await readErasedPatientIds(input.db);
-  const summary = await replaceDatabase(input.db, snap, {
-    restoreId,
-    restoredAtMs: nowMs,
-    destination: input.destination,
-    keyCheck,
-    keyring,
-    carriedErasures,
-  });
+  const summary = await replaceDatabase(
+    input.db,
+    snap,
+    {
+      restoreId,
+      restoredAtMs: nowMs,
+      destination: input.destination,
+      keyCheck,
+      keyring,
+      carriedErasures,
+    },
+    { replayRunner: input.replayRunner ?? null },
+  );
   const bus = await input.makeBus();
   const segs = input.segmentsFor ? await input.segmentsFor(snap.meta, opened.dataKey) : [];
   const segmentReport = segs.length > 0 ? await applySegments(bus, segs, nowMs, restoreId) : null;
@@ -221,8 +232,10 @@ export async function restoreFromBackup(input: RestoreInput): Promise<RestoreRes
       keyring,
       carriedErasures,
     };
-    await rebuildProjections(input.db, (trx) =>
-      writeRestoreRows(trx, snap.meta, stamp, segmentReport.redactedOps),
+    await rebuildProjections(
+      input.db,
+      (trx) => writeRestoreRows(trx, snap.meta, stamp, segmentReport.redactedOps),
+      { runner: input.replayRunner ?? null },
     );
   }
   await recordRestore(input.db, bus, {
