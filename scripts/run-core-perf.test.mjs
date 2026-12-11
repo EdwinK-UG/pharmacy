@@ -21,8 +21,8 @@ test("core's perf gates are found where they are", () => {
   assert.ok(files.includes('src/patients.test.ts'), files.join(', '));
 });
 
-test('passes when at least one perf test passed and none failed', () => {
-  assertPerfResult({ numPassedTests: 1, numFailedTests: 0, numPendingTests: 51 });
+test('passes when every perf test passed and none failed', () => {
+  assertPerfResult({ numPassedTests: 2, numFailedTests: 0, numPendingTests: 51 });
 });
 test('fails when every test was skipped (the gate did not run)', () => {
   assert.throws(
@@ -34,7 +34,7 @@ test('fails when nothing was collected at all', () => {
   assert.throws(() => assertPerfResult({}), /did not run/);
 });
 test('fails when a perf test failed', () => {
-  assert.throws(() => assertPerfResult({ numPassedTests: 1, numFailedTests: 1 }), /failed/);
+  assert.throws(() => assertPerfResult({ numPassedTests: 2, numFailedTests: 1 }), /failed/);
 });
 
 test('reads the move-in benchmark lines', async () => {

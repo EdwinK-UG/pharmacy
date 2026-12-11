@@ -1,12 +1,97 @@
 import * as XLSX from 'xlsx';
-import { normalizeBatchNo, normalizeExpiry, normalizePack, normalizeUgx } from './normalizers.js';
+import { parseQuantity } from './legacy/money.js';
+import {
+  normalizeBatchNo,
+  normalizeExpiry,
+  normalizePack,
+  normalizeUgxCell,
+} from './normalizers.js';
 import type {
   CellConfidence,
   CsvColumnMap,
   DraftInvoice,
   DraftInvoiceLine,
   ExtractionTier,
+  QtyReadIssue,
 } from './types.js';
+
+/**
+ * A quantity cell of a supplier CSV/Excel invoice, read as the number it is (review R5-M2):
+ * "10.00" is ten (it was 1,000), "12 tabs" is 12. Blank is 0. Anything that is not a whole,
+ * non-negative number ("2.5", "-2", "1O") is never turned into another number: it reads as 0 with
+ * an issue, so the cell is amber and the line cannot be posted until the clerk types it.
+ */
+/** "-", "–" or "—" alone in a cell, with any spaces around it. */
+const LONE_DASH = /^\s*[-\u2013\u2014]\s*$/;
+/** Currency text before or after the amount: UGX, USh, UShs, Sh, Shs, with or without a dot. */
+const CURRENCY_BEFORE = /^(?:UGX|USHS?|SHS?)\.?\s*/i;
+const CURRENCY_AFTER = /\s*(?:UGX|USHS?|SHS?)\.?$/i;
+
+export function readInvoiceQty(raw: string): {
+  qty: number;
+  issue: QtyReadIssue | null;
+  unitWord: boolean;
+} {
+  // A lone dash means none (Excel's Accounting format saves a zero as " - "): 0, no hold.
+  if (LONE_DASH.test(raw)) return { qty: 0, issue: null, unitWord: false };
+  const q = parseQuantity(raw);
+  if (q.blank) return { qty: 0, issue: null, unitWord: false };
+  if (q.exact === null)
+    return { qty: 0, issue: { raw, reason: 'unreadable', parsedAs: 0 }, unitWord: false };
+  if (q.exact < 0)
+    return { qty: 0, issue: { raw, reason: 'negative', parsedAs: 0 }, unitWord: false };
+  const whole = Math.round(q.exact);
+  if (Math.abs(q.exact - whole) >= 1e-6) {
+    return { qty: 0, issue: { raw, reason: 'not_whole', parsedAs: 0 }, unitWord: false };
+  }
+  return { qty: whole, issue: null, unitWord: q.unitWord !== null };
+}
+
+/**
+ * A price or amount cell of a supplier CSV/Excel invoice, as whole UGX (PR #170 review). Unlike a
+ * photo, a spreadsheet cell holds the number itself, so a plain decimal is a decimal:
+ * "2083.3333333333335" (an Excel `=25000/12`) is 2,083 and "1234.567" is 1,235, never 1,000 times
+ * that. Thousands grouping ("18.500", "1,250", "1.234.567") is read as thousands; with both "," and
+ * "." in the cell the last one is the decimal point. Anything else goes through the OCR repairs of
+ * `normalizeUgxCell`. Null when the cell still cannot be read.
+ */
+export function readInvoiceMoney(raw: string): number | null {
+  // A lone dash means none, as in a quantity cell (PR #170 review).
+  if (LONE_DASH.test(raw)) return 0;
+  // "USh. 1000", "1000 UGX", "UShs 2,500", "500/= UGX" (PR #170 review, as R5-N2 on move-in).
+  const label = raw
+    .trim()
+    .replace(CURRENCY_BEFORE, '')
+    .replace(/\/[=-]+$/, '')
+    .replace(CURRENCY_AFTER, '')
+    .replace(/\/[=-]+$/, '');
+  const t = label.replace(/\s+/g, '');
+  if (/^\d+(?:[.,]\d+)*$/.test(t)) {
+    const toWhole = (text: string): number | null => {
+      const n = Math.round(Number(text));
+      return Number.isSafeInteger(n) ? n : null;
+    };
+    const lastDot = t.lastIndexOf('.');
+    const lastComma = t.lastIndexOf(',');
+    if (lastDot >= 0 && lastComma >= 0) {
+      // Both kinds: the last one is the decimal point, the other groups thousands.
+      const point = Math.max(lastDot, lastComma);
+      const intPart = t.slice(0, point).replace(/[.,]/g, '');
+      return toWhole(`${intPart}.${t.slice(point + 1)}`);
+    }
+    const sep = lastDot >= 0 ? '.' : lastComma >= 0 ? ',' : null;
+    if (sep === null) return toWhole(t);
+    const grouped = sep === '.' ? /^\d{1,3}(?:\.\d{3})+$/ : /^\d{1,3}(?:,\d{3})+$/;
+    if (grouped.test(t)) return toWhole(t.split(sep).join(''));
+    // One separator that is not thousands grouping: a decimal point. A comma before 3 or more
+    // digits ("1,2500") is neither a decimal an Excel number writes nor thousands: held.
+    if (t.indexOf(sep) === t.lastIndexOf(sep)) {
+      if (sep === ',' && t.length - t.indexOf(',') - 1 >= 3) return null;
+      return toWhole(t.replace(sep, '.'));
+    }
+  }
+  return normalizeUgxCell(label);
+}
 
 /**
  * RFC-4180 compliant CSV parser supporting quoted fields, embedded commas, and CRLF/LF.
@@ -149,16 +234,21 @@ export function extractInvoiceFromTableRows(
     const expiryDate = expRaw ? normalizeExpiry(expRaw) : null;
 
     const qtyRaw = cell(columnMap.invoicedQty);
-    const invoicedQty = Math.max(0, Number.parseInt(qtyRaw.replace(/[^\d]/g, ''), 10) || 0);
+    const qty = readInvoiceQty(qtyRaw);
+    const invoicedQty = qty.qty;
     const freeRaw = cell(columnMap.freeQty);
-    const freeQty = Math.max(0, Number.parseInt(freeRaw.replace(/[^\d]/g, ''), 10) || 0);
+    const free = readInvoiceQty(freeRaw);
+    // Free goods that cannot be read are left at 0 with their own issue: the line is held until
+    // the clerk types them (PR #170 review), so they are never lost on posting.
+    const freeQty = free.qty;
+    // Prices as whole UGX, reading decimals, dot thousands ("18.500") and the "/-" suffix (R5-M2,
+    // R5-S2, PR #170 review).
     const costRaw = cell(columnMap.unitCostUgx);
-    const unitCostUgx = normalizeUgx(costRaw) ?? 0;
+    const cost = costRaw.length > 0 ? readInvoiceMoney(costRaw) : null;
+    const unitCostUgx = cost ?? 0;
     const totalRaw = cell(columnMap.lineTotalUgx);
-    const lineTotalUgx =
-      totalRaw.length > 0
-        ? (normalizeUgx(totalRaw) ?? invoicedQty * unitCostUgx)
-        : invoicedQty * unitCostUgx;
+    const total = totalRaw.length > 0 ? readInvoiceMoney(totalRaw) : null;
+    const lineTotalUgx = total ?? invoicedQty * unitCostUgx;
 
     const lineIndex = lines.length;
     lines.push({
@@ -175,6 +265,12 @@ export function extractInvoiceFromTableRows(
       freeQty,
       unitCostUgx,
       lineTotalUgx,
+      ...(qty.issue ? { qtyIssue: qty.issue } : {}),
+      ...(free.issue ? { freeQtyIssue: free.issue } : {}),
+      ...(costRaw && cost === null ? { costIssue: { raw: costRaw, parsedAs: unitCostUgx } } : {}),
+      ...(totalRaw && total === null
+        ? { amountIssue: { raw: totalRaw, parsedAs: lineTotalUgx } }
+        : {}),
       verified: false,
     });
 
@@ -183,12 +279,29 @@ export function extractInvoiceFromTableRows(
       { lineIndex, field: 'pack', confidence: packRaw ? 1 : 0.7, rawText: packRaw },
       { lineIndex, field: 'batchNo', confidence: batchNo ? 1 : 0.6, rawText: batchRaw },
       { lineIndex, field: 'expiryDate', confidence: expiryDate ? 1 : 0.5, rawText: expRaw },
-      { lineIndex, field: 'invoicedQty', confidence: invoicedQty > 0 ? 1 : 0.5, rawText: qtyRaw },
-      { lineIndex, field: 'unitCostUgx', confidence: unitCostUgx > 0 ? 1 : 0.5, rawText: costRaw },
+      {
+        lineIndex,
+        field: 'invoicedQty',
+        // amber (under 0.85) when the quantity was not read, or read through a unit word
+        confidence: qty.issue ? 0 : invoicedQty <= 0 ? 0.5 : qty.unitWord ? 0.8 : 1,
+        rawText: qtyRaw,
+      },
+      {
+        lineIndex,
+        field: 'freeQty',
+        confidence: free.issue ? 0 : 1,
+        rawText: freeRaw,
+      },
+      {
+        lineIndex,
+        field: 'unitCostUgx',
+        confidence: costRaw && cost === null ? 0 : unitCostUgx > 0 ? 1 : 0.5,
+        rawText: costRaw,
+      },
       {
         lineIndex,
         field: 'lineTotalUgx',
-        confidence: 1,
+        confidence: totalRaw && total === null ? 0 : 1,
         rawText: totalRaw || String(lineTotalUgx),
       },
     );

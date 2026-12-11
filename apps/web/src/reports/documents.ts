@@ -11,6 +11,7 @@ import {
   type StockValuationReport,
   type SupplierPriceReport,
 } from '@dawa/core';
+import { formatKampalaTimestamp } from '@dawa/print';
 import { formatCell, formatDay, formatMonth } from './format.js';
 import type { ReportDocument } from './model.js';
 
@@ -126,7 +127,8 @@ export function dayCloseDocument(r: DayCloseReport): ReportDocument {
       ],
       rows: r.shifts.map((s) => [
         s.userName,
-        s.openedAt.slice(0, 16).replace('T', ' '),
+        // Stored in UTC: shown as the Kampala wall clock, dd/mm/yyyy HH:mm (review R4-M4).
+        formatKampalaTimestamp(s.openedAt),
         s.openingFloatUgx as number,
         s.netSalesUgx as number,
         s.expectedCashUgx as number,

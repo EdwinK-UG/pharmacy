@@ -10,7 +10,7 @@ import type { LedgerCommand } from './command-bus.js';
 import { removeBatchStock } from './expiry-banner.js';
 import type { LedgerOpPayloadMap, Op } from './ops.js';
 import type { Role } from './permissions.js';
-import { requiredPermissions } from './permissions.js';
+import { DEFAULT_ROLE_PERMISSIONS, requiredPermissions } from './permissions.js';
 import {
   applyOpToProjections,
   listSyncConflicts,
@@ -87,6 +87,18 @@ async function reversedOnTwoTills(
   await strictDispatch(a, {
     type: 'product.upserted',
     payload: { productId: 'p1', fields: { brandName: 'Sim Tabs 500', regClass: 'OTC' } },
+  });
+  // The sale is in tablets, a unit of the product (the till checks the unit since R1-S1).
+  await strictDispatch(a, {
+    type: 'product_unit.upserted',
+    payload: {
+      productId: 'p1',
+      level: 'tab',
+      name: 'Tablet',
+      baseQty: 1,
+      sellPriceUgx: 100,
+      splittable: false,
+    },
   });
   await strictDispatch(a, {
     type: 'batch.received',
@@ -644,6 +656,64 @@ describe('R1-M3: every stock move entered by hand keeps the zero floor and the a
     await expect(big()).rejects.toMatchObject({ code: 'approval_required' });
     await big(owner);
     expect(await level(h, 'b-big')).toBe(899);
+  });
+
+  it('a large write-off is approved only by someone who may write off stock', async () => {
+    // The owner lets the clerk write off, and keeps write-offs from pharmacists (who can still
+    // adjust stock). Default roles are not affected: a pharmacist may write off by default.
+    await h.bus.dispatch(
+      {
+        type: 'role.permissions_set',
+        payload: {
+          role: 'stock_clerk',
+          allow: [
+            'catalogue.edit',
+            'stock.receive',
+            'stock.adjust',
+            'stock.writeoff',
+            'alerts.use',
+          ],
+          request: ['stock.release'],
+        },
+      },
+      h.ctx({ actorUserId: owner }),
+    );
+    await h.bus.dispatch(
+      {
+        type: 'role.permissions_set',
+        payload: {
+          role: 'pharmacist',
+          allow: DEFAULT_ROLE_PERMISSIONS.pharmacist.allow.filter((p) => p !== 'stock.writeoff'),
+          request: [...DEFAULT_ROLE_PERMISSIONS.pharmacist.request],
+        },
+      },
+      h.ctx({ actorUserId: owner }),
+    );
+    const big = (movementType: 'expire_writeoff' | 'adjust', approverUserId?: string) =>
+      h.bus.dispatch(
+        {
+          type: 'stock.moved',
+          payload: {
+            movementId: `mv-wo-${String((n += 1))}`,
+            batchId: 'b-big',
+            productId: 'p1',
+            qtyBase: -101, // UGX 50,500 at cost
+            movementType,
+            reason: 'Expired',
+          },
+        },
+        h.ctx({ actorUserId: clerk, ...(approverUserId ? { approverUserId } : {}) }),
+      );
+    await expect(big('expire_writeoff', manager)).rejects.toMatchObject({
+      code: 'approval_required',
+      approvalPermission: 'stock.writeoff',
+    });
+    expect(await level(h, 'b-big')).toBe(1_000);
+    await big('expire_writeoff', owner);
+    expect(await level(h, 'b-big')).toBe(899);
+    // A large adjustment is still approved with the adjust permission.
+    await big('adjust', manager);
+    expect(await level(h, 'b-big')).toBe(798);
   });
 
   it('the expiry flow still takes a whole batch out (owner, or a clerk with an approver)', async () => {

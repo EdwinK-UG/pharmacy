@@ -1,8 +1,14 @@
 import { loadSettings, toKampalaIsoDate, cloneDefaultSettings, type AppSettings } from '@dawa/core';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { CustomersPanel } from './CustomersPanel.js';
-import { loadCustomers, loadWholesaleCatalogue, type WsCustomer, type WsProduct } from './data.js';
+import {
+  loadCustomers,
+  loadWholesaleCatalogue,
+  reloadWholesaleStock,
+  type WsCustomer,
+  type WsProduct,
+} from './data.js';
 import { InvoiceBuilder } from './InvoiceBuilder.js';
 import { PriceListsPanel } from './PriceListsPanel.js';
 import { ReceivablesPanel } from './ReceivablesPanel.js';
@@ -21,13 +27,20 @@ const TABS: readonly [Tab, string][] = [
   ['settings', 'Settings'],
 ];
 
+/** Changes that arrive together (another device's, a page at a time) are read once. */
+const RELOAD_DEBOUNCE_MS = 300;
+
 /** Wholesale desk: B2B invoices, accounts, receivables, returns, price lists and settings. */
 export function WholesaleDesk({
   catalogVersion,
+  stockVersion = 0,
   onActiveChange,
   onCatalogMutated,
 }: {
+  /** Bumps when products, units, prices or generics change (here or on another device). */
   catalogVersion: number;
+  /** Bumps when stock moves (an invoice, a sale on the till, another device's sale). */
+  stockVersion?: number;
   onActiveChange: (active: boolean) => void;
   onCatalogMutated: () => void;
 }) {
@@ -38,26 +51,74 @@ export function WholesaleDesk({
   const [customers, setCustomers] = useState<WsCustomer[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    try {
-      const { db } = await getAppLedger();
-      const [s, p, c] = await Promise.all([
-        loadSettings(db),
-        loadWholesaleCatalogue(toKampalaIsoDate(Date.now())),
-        loadCustomers(),
-      ]);
-      setSettings(s);
-      setProducts(p);
-      setCustomers(c);
-      setLoadError(null);
-    } catch (err) {
+  // Reads run one after another, so an older one never overwrites a newer one.
+  const chain = useRef<Promise<unknown>>(Promise.resolve());
+  const productsRef = useRef<WsProduct[] | null>(null);
+  const run = useCallback((work: () => Promise<void>) => {
+    const next = chain.current.then(work).catch((err: unknown) => {
       setLoadError(err instanceof Error ? err.message : String(err));
-    }
+    });
+    chain.current = next;
+    return next;
   }, []);
 
+  /** Settings and customer accounts (cheap): after anything done on this desk. */
+  const loadAccounts = useCallback(async () => {
+    const { db } = await getAppLedger();
+    const [s, c] = await Promise.all([loadSettings(db), loadCustomers()]);
+    setSettings(s);
+    setCustomers(c);
+  }, []);
+
+  // Products, units and prices: on opening, and when the catalogue was edited. Debounced, because
+  // another device's changes arrive a page at a time (review R4-P5).
+  const loaded = useRef(false);
   useEffect(() => {
-    void refresh();
-  }, [refresh, catalogVersion, version]);
+    const load = () =>
+      void run(async () => {
+        const [p] = await Promise.all([
+          loadWholesaleCatalogue(toKampalaIsoDate(Date.now())),
+          loadAccounts(),
+        ]);
+        productsRef.current = p;
+        setProducts(p);
+        setLoadError(null);
+      });
+    if (!loaded.current) {
+      loaded.current = true;
+      load();
+      return;
+    }
+    const t = setTimeout(load, RELOAD_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [run, loadAccounts, catalogVersion]);
+
+  // Stock moved, here or on another device: only the stocked batches are read again, not 20,000
+  // products and their units. The accounts too (cheap): another device's change can be a customer,
+  // a credit limit, a payment or a setting, which bumps only this version (review of #185).
+  const stockSeen = useRef(stockVersion);
+  useEffect(() => {
+    if (stockSeen.current === stockVersion) return;
+    stockSeen.current = stockVersion;
+    const t = setTimeout(
+      () =>
+        void run(async () => {
+          await loadAccounts();
+          if (!productsRef.current) return;
+          const p = await reloadWholesaleStock(productsRef.current, toKampalaIsoDate(Date.now()));
+          productsRef.current = p;
+          setProducts(p);
+        }),
+      RELOAD_DEBOUNCE_MS,
+    );
+    return () => clearTimeout(t);
+  }, [run, loadAccounts, stockVersion]);
+
+  // Something was done on this desk (an invoice, a payment, a return, a customer, a price list,
+  // settings): its accounts are read again now; its stock follows `stockVersion`, which the app bumps.
+  useEffect(() => {
+    if (version > 0) void run(loadAccounts);
+  }, [run, loadAccounts, version]);
 
   const changed = useCallback(() => {
     setVersion((v) => v + 1);

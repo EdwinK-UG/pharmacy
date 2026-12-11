@@ -18,6 +18,9 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 # In-app updates (UPD1): signed update bundles from the brand's own feed (src/update.rs).
 tauri-plugin-updater = "2"
+# One DawaTill per computer (review R6-M1): a second launch focuses the open window and exits.
+# Pinned exactly: the newest 2.x for Tauri 2 (3.x is for Tauri 3). Licence: Apache-2.0 OR MIT.
+tauri-plugin-single-instance = "=2.5.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
