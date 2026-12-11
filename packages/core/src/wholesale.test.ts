@@ -65,7 +65,10 @@ async function setup(): Promise<Harness> {
     nowMs: NOW + seq() * 10,
     ...extra,
   });
-  return { db, bus, ctx, seq, close: () => void db.destroy() };
+  const h = { db, bus, ctx, seq, close: () => void db.destroy() };
+  // Cash taken on an invoice goes into this till's open shift (review R4-M3).
+  await openTestShift(h);
+  return h;
 }
 
 const UNITS = [
@@ -166,6 +169,7 @@ function invoicePayload(
     customerId,
     customerName: customerId ? `Customer ${customerId}` : 'Walk-in',
     cashierId: 'usr-clerk',
+    shiftId: paid > 0 ? 'shift-t' : null,
     subtotalUgx: subtotal,
     discountUgx: discount,
     taxUgx: 0,

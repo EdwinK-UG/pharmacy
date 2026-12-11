@@ -276,11 +276,14 @@ describe('M07 carry-over: cash refunds in the shift Z-report', () => {
         },
         h.ctx(),
       );
+      // cash on the invoice goes into this till's open shift
+      await openShift(h);
       const inv = invoice('1', {
         customerId: 'c1',
         batchId: 'b-long',
         batchNo: 'B-LONG',
         expiry: '2028-12-31',
+        shiftId: 'shift-1',
       });
       await h.bus.dispatch({ type: 'wholesale.invoice_issued', payload: inv }, h.ctx());
       // paid in full, so nothing is outstanding on the invoice: the owner-chosen "keep as account
@@ -320,11 +323,13 @@ describe('M07 carry-over: minimum shelf life is enforced by the command layer', 
         expiryDate: '2027-02-28',
         qtyBase: 1000,
       });
+      await openShift(h);
       const base = {
         customerId: null,
         batchId: 'b-short',
         batchNo: 'B-SHORT',
         expiry: '2027-02-28',
+        shiftId: 'shift-1',
       };
       await expect(
         h.bus.dispatch({ type: 'wholesale.invoice_issued', payload: invoice('1', base) }, h.ctx()),
@@ -357,7 +362,8 @@ describe('M07 carry-over: minimum shelf life is enforced by the command layer', 
         expiryDate: '2027-02-28',
         qtyBase: 1000,
       });
-      const base = { batchId: 'b-mid', batchNo: 'B-MID', expiry: '2027-02-28' };
+      await openShift(h);
+      const base = { batchId: 'b-mid', batchNo: 'B-MID', expiry: '2027-02-28', shiftId: 'shift-1' };
       // customer accepts 2 months: fine without a reason
       await h.bus.dispatch(
         {

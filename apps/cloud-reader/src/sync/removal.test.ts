@@ -123,6 +123,8 @@ function clientVia(
     const body = r.body ? new Uint8Array(await r.arrayBuffer()) : null;
     const headers = new Headers(r.headers);
     if (body) headers.set('content-length', String(body.length));
+    // This relay rewrites JSON pages: it asks the real one for JSON, not the binary page.
+    headers.delete('accept');
     const init: RequestInit = { method: r.method, headers };
     if (body) init.body = body as Uint8Array<ArrayBuffer>;
     const res = await rig.send(new Request(r.url, init));
