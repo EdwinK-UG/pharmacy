@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { focusQtyUnlessInForm, openCountForm, type OpenCountFormSteps } from './count-form-open.js';
 
 /** A promise the test settles when it chooses: the order of events is the test's, not the clock's. */
@@ -126,11 +126,18 @@ describe('openCountForm', () => {
     expect(h.log).toEqual([]);
   });
 
-  it('a failed read keeps the form open with no warning', async () => {
-    const h = harness(() => Promise.reject(new Error('database busy')));
-    await expect(h.open()).resolves.toBeUndefined();
-    h.runTimers();
-    expect(h.log).toEqual(['show#1', 'apply:null', 'focus']);
+  it('a failed read keeps the form open with no warning, and is logged', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const err = new Error('database busy');
+      const h = harness(() => Promise.reject(err));
+      await expect(h.open()).resolves.toBeUndefined();
+      h.runTimers();
+      expect(h.log).toEqual(['show#1', 'apply:null', 'focus']);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('opening count'), err);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

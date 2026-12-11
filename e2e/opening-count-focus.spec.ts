@@ -66,8 +66,10 @@ test('count screen: the item details arriving late leave the cursor where the pe
   });
   // The database has answered (Panadol has stock from the seed) ...
   await expect(page.getByTestId('oc-double-warning')).toContainText('already holds');
-  // ... and anything the screen queued on that answer has run.
-  await page.evaluate(() => new Promise((resolve) => window.setTimeout(resolve, 50)));
+  // ... and anything the screen queued on that answer has run. An ordering yield, not a wait:
+  // timers with the same delay run in the order they were queued, and the old screen queued its
+  // cursor move before the warning could show.
+  await page.evaluate(() => new Promise((resolve) => window.setTimeout(resolve, 0)));
   await page.keyboard.insertText('06/2028');
 
   await expect(page.getByTestId('oc-expiry')).toBeFocused();
