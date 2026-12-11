@@ -23,7 +23,7 @@ export function memoizeVerifyLicence(
   return (raw, trustedPublicKeys, options = {}) => {
     const key = [
       options.allowTestLicence === true ? 'test' : 'prod',
-      trustedPublicKeys.join(','),
+      JSON.stringify(trustedPublicKeys),
       bytesToHex(sha256(utf8.encode(raw))),
     ].join('|');
     let answer = seen.get(key);

@@ -81,7 +81,7 @@ describe('compressed op batches (R2-P2)', () => {
     const ends = (x: typeof a.atts) => x.map(({ sig: _sig, ...range }) => range);
     expect(ends(b.atts)).toEqual(ends(a.atts));
     // The size a compaction plans with is the plaintext's, not the compressed size.
-    expect(b.plainBytes).toBe(a.plainBytes);
+    expect(b.opsBytes).toBe(a.opsBytes);
   });
 
   it('a segment is compressed the same way', async () => {

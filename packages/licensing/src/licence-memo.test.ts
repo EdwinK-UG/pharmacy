@@ -40,6 +40,13 @@ describe('memoizeVerifyLicence (R2-S4)', () => {
     expect(calls).toHaveLength(3);
   });
 
+  it('keys on the list of trusted keys, not on their text joined (review #159)', () => {
+    const { calls, verify } = counted();
+    verify(good, ['a,b']);
+    verify(good, ['a', 'b']);
+    expect(calls).toHaveLength(2);
+  });
+
   it('keeps at most `max` answers, dropping the least recently used', () => {
     const { calls, verify } = counted();
     const a = good;
