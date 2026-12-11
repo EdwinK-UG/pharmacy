@@ -364,7 +364,11 @@ function AppShell() {
   useEffect(() => {
     if (!__DAWA_ENABLE_SPIKES__) return;
     const win = window as unknown as {
-      __DAWA_TEST_SEED_POS__?: (opts?: { openShift?: boolean }) => Promise<void>;
+      __DAWA_TEST_SEED_POS__?: (opts?: {
+        openShift?: boolean;
+        /** Also a sold-out lot and an empty recalled lot of the paracetamol (R3-P6 tests). */
+        emptyLots?: boolean;
+      }) => Promise<void>;
       __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
       __DAWA_TEST_SEED_ALERTS__?: () => Promise<void>;
       __DAWA_TEST_SEED_NOEXPIRY__?: () => Promise<void>;
@@ -588,6 +592,58 @@ function AppShell() {
           { ...ctx, nowMs: baseNow + offset },
         );
         offset += 10;
+      }
+      // Older lots of the paracetamol that hold no stock: one sold out, one recalled after it sold
+      // out. The till does not load them; a scan of their lot is looked up on demand (R3-P6).
+      if (opts?.emptyLots) {
+        for (const lot of [
+          { id: 'batch-e2e-pcm-old', no: 'PCM-OLD', qty: 30, recalled: false },
+          { id: 'batch-e2e-pcm-rcl', no: 'PCM-RCL', qty: 20, recalled: true },
+        ]) {
+          await bus.dispatch(
+            {
+              type: 'batch.received',
+              payload: {
+                batchId: lot.id,
+                productId: 'prod-e2e-pcm',
+                batchNo: lot.no,
+                expiryDate: '2028-06-30',
+                gtin: '06161100123456',
+                costPerBaseUnit: 100,
+                receivedAt: new Date(baseNow).toISOString(),
+                qtyBase: lot.qty,
+                movementId: `mov-rcv-${lot.id}`,
+              },
+            },
+            { ...ctx, nowMs: baseNow + offset },
+          );
+          offset += 10;
+          await bus.dispatch(
+            {
+              type: 'stock.moved',
+              payload: {
+                movementId: `mov-out-${lot.id}`,
+                batchId: lot.id,
+                productId: 'prod-e2e-pcm',
+                qtyBase: -lot.qty,
+                movementType: 'adjust',
+                reason: 'Sold out (test)',
+              },
+            },
+            { ...ctx, nowMs: baseNow + offset },
+          );
+          offset += 10;
+          if (lot.recalled) {
+            await bus.dispatch(
+              {
+                type: 'batch.status_changed',
+                payload: { batchId: lot.id, status: 'recalled', reason: 'Test recall' },
+              },
+              { ...ctx, nowMs: baseNow + offset },
+            );
+            offset += 10;
+          }
+        }
       }
       // A sale needs an open shift on this till (final review A, item 6): the seeded till has one
       // unless a test asks for a till with none (`{ openShift: false }`).
