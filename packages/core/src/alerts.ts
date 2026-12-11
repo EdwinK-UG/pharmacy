@@ -452,6 +452,13 @@ export interface AlertPassMark {
   opId: string;
   movementRowid: number;
   movementId: string | null;
+  /**
+   * The pending projection replay when the pass began (`sync_local.replay_due`), or null. Ops
+   * stored for a deferred replay are in the ledger before the tables show them, so a pass that ran
+   * while one was due read stale tables: once that replay has run, the next pass looks at
+   * everything (PR #172 review).
+   */
+  replayDue?: string | null;
 }
 
 /**
@@ -492,9 +499,11 @@ async function readPassMark(db: Db): Promise<AlertPassMark | null> {
     op_id: string | null;
     mv_rowid: number | null;
     mv_id: string | null;
+    replay_due: string | null;
   }>`
     SELECT ops.rowid AS op_rowid, ops.id AS op_id,
-           stock_movements.rowid AS mv_rowid, stock_movements.id AS mv_id
+           stock_movements.rowid AS mv_rowid, stock_movements.id AS mv_id,
+           (SELECT value FROM sync_local WHERE key = 'replay_due') AS replay_due
     FROM (SELECT 1)
     LEFT JOIN ops ON ops.rowid = (SELECT max(rowid) FROM ops)
     LEFT JOIN stock_movements
@@ -507,6 +516,7 @@ async function readPassMark(db: Db): Promise<AlertPassMark | null> {
     opId: row.op_id,
     movementRowid: row.mv_rowid === null ? 0 : Number(row.mv_rowid),
     movementId: row.mv_id,
+    replayDue: row.replay_due,
   };
 }
 
@@ -542,6 +552,10 @@ async function changesBetween(
   deviceId: string,
 ): Promise<PassScope> {
   if (now.opRowid < since.opRowid || now.movementRowid < since.movementRowid) {
+    return { kind: 'all' };
+  }
+  // The last pass read tables still waiting for a replay, and that replay has run since.
+  if ((since.replayDue ?? null) !== null && since.replayDue !== (now.replayDue ?? null)) {
     return { kind: 'all' };
   }
   const r = await sql<{
@@ -587,8 +601,9 @@ async function storedAlertsOf(
   productIds: readonly string[],
 ): Promise<Map<string, StoredAlertState>> {
   const stored = new Map<string, StoredAlertState>();
-  for (let i = 0; i < productIds.length; i += 500) {
-    const ids = productIds.slice(i, i + 500);
+  // 400 ids bind 800 values: under the 999 limit of older SQLite builds (as notifications.ts).
+  for (let i = 0; i < productIds.length; i += 400) {
+    const ids = productIds.slice(i, i + 400);
     const rows = await sql<{ dedupe_key: string; status: string; tier: number }>`
       SELECT alerts.dedupe_key, alerts.status, alerts.tier
       FROM batches JOIN alerts ON alerts.dedupe_key = 'expiry:' || batches.id

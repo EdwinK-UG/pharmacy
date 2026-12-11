@@ -22,6 +22,7 @@ import {
 } from './alerts.js';
 import { CommandBus, type CommandContext } from './command-bus.js';
 import { rebuildProjections, verifyLedgerIntegrity } from './projections.js';
+import { allOps } from './sync-sim.testkit.js';
 import { addProduct, openTestShift, receiveBatch, type TestHarness } from './test-harness.js';
 
 // 2026-11-28 12:00 in Kampala (09:00Z)
@@ -94,16 +95,16 @@ afterEach(() => {
   for (const l of open.splice(0)) l.close();
 });
 
-async function ledger(): Promise<Ledger> {
+async function ledger(deviceId = 'dev-till-1'): Promise<Ledger> {
   const rec = new RecordingExecutor(new NodeSqliteExecutor(':memory:'));
   const db = createDawaDb<LedgerDatabase>(rec);
   await runLedgerMigrations(db);
-  const bus = await CommandBus.open(db, 'dev-till-1', 'unenforced');
+  const bus = await CommandBus.open(db, deviceId, 'unenforced');
   let n = 0;
   const ctx = (extra: Partial<CommandContext> = {}): CommandContext => ({
     tenantId: 'ten-pilot',
     branchId: 'br-main',
-    deviceId: 'dev-till-1',
+    deviceId,
     actorUserId: 'usr-clerk',
     nowMs: T0 + (n += 1) * 10,
     ...extra,
@@ -348,6 +349,46 @@ describe('the alerts pass after a sale (R1-P3, R3-P4)', () => {
     await sell(l, 'p-low', 60);
     const after = await pass(l, first.ev.mark);
     expect(after.ev.raised.map((r) => r.desired.dedupeKey)).toEqual(['low_stock:p-low']);
+  });
+});
+
+describe('changes another device made, replayed late (PR #172 review)', () => {
+  it('a pass after a deferred replay sees what the replay changed', async () => {
+    const a = await ledger('dev-till-1');
+    await openTestShift(a);
+    await stocked(a, 'p-recall', 100, SOON);
+    await stocked(a, 'p-other', 100);
+    const first = await pass(a);
+    expect(await openAlerts(a.db)).toContain('expiry:b-p-recall');
+
+    // Another till recalls the batch.
+    const b = await ledger('dev-till-2');
+    await b.bus.ingestRemoteOps(await allOps(a.db), T0 + 1_000);
+    await b.bus.dispatch(
+      { type: 'batch.status_changed', payload: { batchId: 'b-p-recall', status: 'recalled' } },
+      b.ctx({ nowMs: T0 + 2_000 }),
+    );
+
+    // This till is busy, so the recall is stored but its replay waits.
+    await a.db
+      .insertInto('sync_local')
+      .values({ key: 'replay_due', value: new Date(T0).toISOString() })
+      .execute();
+    const have = new Set((await allOps(a.db)).map((o) => o.id));
+    await a.bus.ingestRemoteOps(
+      (await allOps(b.db)).filter((o) => !have.has(o.id)),
+      T0 + 3_000,
+      { replay: 'defer' },
+    );
+    // A sale, and its pass, while the replay waits: the tables do not show the recall yet.
+    await sell(a, 'p-other', 1);
+    const during = await pass(a, first.ev.mark);
+    expect(await openAlerts(a.db)).toContain('expiry:b-p-recall');
+
+    // The replay runs (it writes no op); the next pass must see the recall.
+    expect(await a.bus.replayIfDue()).toBe(true);
+    await pass(a, during.ev.mark);
+    expect(await openAlerts(a.db)).not.toContain('expiry:b-p-recall');
   });
 });
 
