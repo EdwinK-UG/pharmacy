@@ -49,8 +49,14 @@
     background: none !important;
     transform: none !important;
   }
-  /* A locked till prints a blank page, as it did before: an open document is not printed then. */
-  html.print-isolate body [inert] .print-target {
+  /*
+   * A locked till prints a blank page, as it did before: the app stays on the page behind the lock
+   * screen (inert), and none of it is printed, whether a document is open or not; nor is the lock
+   * screen itself (`print-never`). Last in this block: the second selector wins over `:has()` above.
+   */
+  html body [inert],
+  html.print-isolate body [inert],
+  html body .print-never {
     display: none !important;
   }
 }

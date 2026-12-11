@@ -142,6 +142,18 @@ test('a wholesale invoice and delivery note print, in Kampala time, and can be p
   await printed(page, async () => {
     await expect(page.getByTestId('ws-recv-balance')).toBeVisible();
   });
+  // Locked with no document open, the till prints a blank page: neither the screen behind the
+  // lock (a customer's balance here) nor the lock screen goes on paper. Signed in again, it prints.
+  await page.getByTestId('session-lock').click();
+  await expect(page.getByTestId('lock-screen')).toBeVisible();
+  await printed(page, async () => {
+    await expect(page.getByTestId('ws-recv-balance')).toBeHidden();
+    await expect(page.getByTestId('lock-screen')).toBeHidden();
+  });
+  await signIn(page, OWNER.name, OWNER.pin);
+  await printed(page, async () => {
+    await expect(page.getByTestId('ws-recv-balance')).toBeVisible();
+  });
 });
 
 test('the recovery key sheet still prints on its own', async ({ page }) => {
