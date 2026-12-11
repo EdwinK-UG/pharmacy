@@ -188,6 +188,31 @@ const KNOWN_TYPES: ReadonlySet<string> = new Set(Object.keys(OP_PAYLOAD_SCHEMAS)
 /** Ops applied in one transaction while a big page is applied in steps (R2-P3). */
 export const INGEST_STEP_OPS = 500;
 
+/** `sync_local` key (`<key>:<relayId>`) of this device's latest download of a relay's history. */
+export const HISTORY_DOWNLOAD_KEY = 'history_download';
+
+/**
+ * The ops this device took in while it downloaded a relay's history from the start: a join (a
+ * pull from no position) or a start-over (a page with `reset`, the relay moved to a newer epoch).
+ * `from` and `to` are `ops` rowids: rows after `from`, up to `to` (null: still downloading). The
+ * erasure compaction treats another till's erasure among them as covered (review #183).
+ */
+export interface HistoryDownload {
+  from: number;
+  to: number | null;
+}
+
+function parseHistoryDownload(value: string | undefined): HistoryDownload | null {
+  if (value === undefined) return null;
+  try {
+    const v = JSON.parse(value) as { from?: unknown; to?: unknown };
+    if (typeof v.from !== 'number' || !Number.isFinite(v.from)) return null;
+    return { from: v.from, to: typeof v.to === 'number' && Number.isFinite(v.to) ? v.to : null };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * A page cut into steps of at most `INGEST_STEP_OPS` ops (whole batches; one bigger batch is a
  * step of its own), each with the cursor of its last batch; the last step takes the page's own
@@ -256,6 +281,8 @@ export class SyncEngine {
   private provisionalSeq: number | null = null;
   /** The route `provisionalSeq` came through. */
   private provisionalVia: Pick<OpRelay, 'push'> | null = null;
+  /** `historyDownload()` as kept on disk (undefined: not read yet). */
+  private download: HistoryDownload | null | undefined;
 
   constructor(
     private readonly db: Kysely<LedgerDatabase>,
@@ -294,6 +321,43 @@ export class SyncEngine {
       pushedSeq: row?.pushed_seq ?? 0,
       syncedAt: row?.synced_at ?? null,
     };
+  }
+
+  /**
+   * This device's latest download of this relay's history from the start (a join or a start-over),
+   * with the `ops` rows it took in; null if none. Kept on disk, so a download that a restart cut
+   * short is still one when it goes on (review #183).
+   */
+  async historyDownload(): Promise<HistoryDownload | null> {
+    if (this.download === undefined) {
+      const row = await this.db
+        .selectFrom('sync_local')
+        .select('value')
+        .where('key', '=', `${HISTORY_DOWNLOAD_KEY}:${this.relay.relayId}`)
+        .executeTakeFirst();
+      this.download = parseHistoryDownload(row?.value);
+    }
+    return this.download;
+  }
+
+  /** A download from the start begins (`start`) or has caught up (`end`): noted with the ops row. */
+  private async noteHistoryDownload(phase: 'start' | 'end'): Promise<void> {
+    const current = await this.historyDownload();
+    const open = current !== null && current.to === null;
+    if (phase === 'start' ? open : !open) return;
+    const { rows } = await sql<{ n: number | null }>`SELECT MAX(rowid) AS n FROM ops`.execute(
+      this.db,
+    );
+    const at = Number(rows[0]?.n ?? 0);
+    const next: HistoryDownload =
+      phase === 'start' ? { from: at, to: null } : { from: current?.from ?? at, to: at };
+    const value = JSON.stringify(next);
+    await this.db
+      .insertInto('sync_local')
+      .values({ key: `${HISTORY_DOWNLOAD_KEY}:${this.relay.relayId}`, value })
+      .onConflict((oc) => oc.column('key').doUpdateSet({ value }))
+      .execute();
+    this.download = next;
   }
 
   /** Own ops the relay has not accepted yet ("12 changes waiting"). */
@@ -562,6 +626,11 @@ export class SyncEngine {
         deferredHistory,
       });
       catchingUp = page.more;
+      // A join (no position yet) or a start-over (`reset`): what comes in until this device has
+      // caught up is the relay's history as whoever compacted it left it (review #183).
+      if ((page.reset || pullCursor === null) && (page.ops.length > 0 || page.more)) {
+        await this.noteHistoryDownload('start');
+      }
       if (page.reset) checkpoint = undefined;
       checkpoint ??= page.checkpoint;
       if (page.historyIssue) {
@@ -586,7 +655,10 @@ export class SyncEngine {
         if (commitCursor !== pullCursor && (checkpoint !== '0' || page.reset)) {
           await this.savePosition({ pullCursor: commitCursor });
         }
-        if (!page.more) return historyIssue;
+        if (!page.more) {
+          await this.noteHistoryDownload('end');
+          return historyIssue;
+        }
         pullCursor = page.cursor;
         continue;
       }
@@ -613,7 +685,10 @@ export class SyncEngine {
       }
       this.onProgress?.({ pulled: report.pulled, inserted: report.inserted });
       if (block) return block;
-      if (!page.more) return historyIssue;
+      if (!page.more) {
+        await this.noteHistoryDownload('end');
+        return historyIssue;
+      }
       pullCursor = page.cursor;
     }
   }

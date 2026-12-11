@@ -20,7 +20,9 @@ import {
   ledgerScrub,
   newestErasure,
 } from './erasure-compaction.js';
-import type { ChainedSyncOp } from './index.js';
+import { SyncEngine } from './engine.js';
+import type { ChainedSyncOp, OpRelay } from './index.js';
+import { MemoryRelay } from './memory-relay.js';
 
 const T0 = Date.UTC(2026, 11, 1, 8, 0, 0);
 const dbs: Kysely<LedgerDatabase>[] = [];
@@ -232,32 +234,14 @@ describe('a compaction is owed after an erasure (R2-M2)', () => {
     expect(await erasureCompactionDue(a.db, T0 + 3 * ERASE_COMPACT_FALLBACK_MS, own)).toBeNull();
   });
 
-  it('a till that was off while another till erased and compacted: the erasure, first seen after starting over on the newer epoch, is covered (review #183)', async () => {
+  it("another till's erasure seen before the position has an epoch is noted once it has one, so a newer epoch still covers it (review #183)", async () => {
     const a = await till();
     const b = await till('dev-2');
-    // A follows e1, then is shut for the night.
-    expect(await erasureCompactionDue(a.db, T0, own)).toBeNull();
-    // B erases and compacts: the relay moves to e2.
     await addPatient(b, 'pat-b');
     await erase(b, 'pat-b');
-    // A comes back, starts over on e2 (no epoch between its pages), and only then sees the erasure.
-    expect(await erasureCompactionDue(a.db, T0 + 3600_000, { ...own, epoch: null })).toBeNull();
     await ingestAll(a, b);
-    const e2 = { ...own, epoch: 'e2' };
-    expect(await erasureCompactionDue(a.db, T0 + 3600_000 + 5_000, e2)).toBeNull();
-    // Nothing is owed a day later: no fallback compaction for what the relay already purged.
-    expect(await erasureCompactionDue(a.db, T0 + 3 * ERASE_COMPACT_FALLBACK_MS, e2)).toBeNull();
-  });
-
-  it('an erasure kept from a start-over page before the position has an epoch is judged once it has one (review #183)', async () => {
-    const a = await till();
-    const b = await till('dev-2');
-    expect(await erasureCompactionDue(a.db, T0, own)).toBeNull();
-    await addPatient(b, 'pat-b');
-    await erase(b, 'pat-b');
-    // A page with a refused op is kept without moving the position: no epoch yet.
-    await ingestAll(a, b);
-    expect(await erasureCompactionDue(a.db, T0 + 5_000, { ...own, epoch: null })).toBeNull();
+    expect(await erasureCompactionDue(a.db, T0, { ...own, epoch: null })).toBeNull();
+    expect(await erasureCompactionDue(a.db, T0 + 5_000, own)).toBeNull(); // first seen, on e1
     const e2 = { ...own, epoch: 'e2' };
     expect(await erasureCompactionDue(a.db, T0 + 10_000, e2)).toBeNull();
     expect(await erasureCompactionDue(a.db, T0 + 3 * ERASE_COMPACT_FALLBACK_MS, e2)).toBeNull();
@@ -274,31 +258,6 @@ describe('a compaction is owed after an erasure (R2-M2)', () => {
     expect(await erasureCompactionDue(a.db, T0 + 5_000, own)).toBeNull(); // first seen, on e1
     expect(await erasureCompactionDue(a.db, T0 + 5_000 + ERASE_COMPACT_FALLBACK_MS, own)).toBe(
       newest,
-    );
-  });
-
-  it("erasures that came in with a join's last pages are covered once the join ends (review #183)", async () => {
-    const a = await till();
-    const b = await till('dev-2');
-    // The last check while joining saw nothing new yet.
-    expect(await erasureCompactionDue(a.db, T0, { ...own, joining: true })).toBeNull();
-    await addPatient(b, 'pat-b');
-    await erase(b, 'pat-b');
-    await ingestAll(a, b);
-    // The join has ended; the next check is the first to see B's erasure.
-    expect(await erasureCompactionDue(a.db, T0 + 5_000, own)).toBeNull();
-    expect(await erasureCompactionDue(a.db, T0 + 3 * ERASE_COMPACT_FALLBACK_MS, own)).toBeNull();
-  });
-
-  it("this device's own erasure, first seen after the epoch moved on, is still compacted after the debounce (review #183)", async () => {
-    const a = await till();
-    expect(await erasureCompactionDue(a.db, T0, own)).toBeNull();
-    await addPatient(a, 'pat-a');
-    await erase(a, 'pat-a');
-    const e2 = { ...own, epoch: 'e2' };
-    expect(await erasureCompactionDue(a.db, T0 + 5_000, e2)).toBeNull(); // first seen
-    expect(await erasureCompactionDue(a.db, T0 + 5_000 + ERASE_COMPACT_DEBOUNCE_MS, e2)).toBe(
-      await newestErasure(a.db),
     );
   });
 
@@ -346,5 +305,173 @@ describe('a compaction is owed after an erasure (R2-M2)', () => {
     await erasureCompactionDue(t.db, T0, own);
     const rows = await t.db.selectFrom('sync_local').select(['key', 'value']).execute();
     expect(JSON.stringify(rows)).not.toMatch(/Sim Patient Test|\+256700000009|pat-1/);
+  });
+});
+
+describe("a till that downloads the relay's history from the start, through the sync engine (review #183)", () => {
+  const LATER = T0 + 10 * 24 * 3600_000;
+  const DAY = 24 * 3600_000;
+
+  /**
+   * A till syncing through `relay` with the real `SyncEngine`, served at most `pageSize` ops a
+   * page; `between`, when set, runs before each pull, as the 5-second idle check would run
+   * between the pages of a long download.
+   */
+  async function syncing(relay: MemoryRelay, id: string, pageSize = 1_000) {
+    const t = await till(id);
+    const hooks: { between: (() => Promise<void>) | null } = { between: null };
+    const view = relay.view(id);
+    const paged: OpRelay = {
+      kind: view.kind,
+      relayId: view.relayId,
+      push: (d, ops) => view.push(d, ops),
+      pull: async (cursor, limit, options) => {
+        if (hooks.between) await hooks.between();
+        return view.pull(cursor, Math.min(limit, pageSize), options);
+      },
+    };
+    const engineFor = () => new SyncEngine(t.db, t.bus, id, paged, { now: () => LATER });
+    const engine = engineFor();
+    /** The check as the sync service runs it. */
+    const check = async (at: number, e: SyncEngine = engine) => {
+      const cursor = (await e.position()).pullCursor;
+      return erasureCompactionDue(t.db, at, {
+        deviceId: id,
+        epoch: cursor?.includes(':') ? (cursor.split(':')[0] ?? null) : null,
+        downloaded: await e.historyDownload(),
+      });
+    };
+    return { ...t, engine, engineFor, hooks, check };
+  }
+
+  async function products(t: Awaited<ReturnType<typeof till>>, n: number, from = 0) {
+    for (let i = from; i < from + n; i += 1) {
+      await t.bus.dispatch(
+        {
+          type: 'product.upserted',
+          payload: {
+            productId: `prd-${String(i)}`,
+            fields: { brandName: `Sim Item ${String(i)}` },
+          },
+        },
+        t.ctx(),
+      );
+    }
+  }
+
+  /** B's shop with 6 products, which A downloads (its join), then A is shut. */
+  async function shop(pageSize: number) {
+    const relay = new MemoryRelay();
+    const b = await syncing(relay, 'dev-b');
+    const a = await syncing(relay, 'dev-a', pageSize);
+    await products(b, 6);
+    await b.engine.syncOnce();
+    expect((await a.engine.syncOnce()).blocked).toBeNull();
+    expect(await a.check(T0)).toBeNull();
+    return { relay, a, b };
+  }
+
+  it('a till that was off while another till erased and compacted: its start-over spans pages with a check between each; nothing is owed a day later', async () => {
+    const { relay, a, b } = await shop(3);
+    // B erases a patient, adds a little more, and compacts: the relay moves to a newer epoch.
+    await addPatient(b, 'pat-b');
+    await erase(b, 'pat-b');
+    await products(b, 4, 6);
+    await b.engine.syncOnce();
+    relay.rebuild();
+    // A comes back and starts over, 3 ops a page, checked between the pages.
+    let at = T0 + 8 * 3600_000;
+    const seen: Array<{ epoch: string; erasure: boolean; due: number | null }> = [];
+    a.hooks.between = async () => {
+      at += 5_000;
+      const epoch = ((await a.engine.position()).pullCursor ?? '').split(':')[0] ?? '';
+      const due = await a.check(at);
+      seen.push({ epoch, erasure: (await newestErasure(a.db)) !== null, due });
+    };
+    expect((await a.engine.syncOnce()).blocked).toBeNull();
+    a.hooks.between = null;
+    // Several checks ran during the download. The engine saved the newer epoch with the first
+    // page, so the check that first saw the erasure was on the same epoch as the check before it.
+    expect(seen.length).toBeGreaterThanOrEqual(4);
+    const first = seen.findIndex((s) => s.erasure);
+    expect(first).toBeGreaterThan(1);
+    expect(seen[first]!.epoch).toBe(seen[first - 1]!.epoch);
+    expect(seen[first]!.epoch).not.toBe(seen[0]!.epoch);
+    expect(seen.every((s) => s.due === null)).toBe(true);
+    expect(await a.check(at + 5_000)).toBeNull();
+    // Nothing owed a day later: no fallback compaction for what the relay already purged.
+    expect(await a.check(at + 2 * DAY)).toBeNull();
+    expect(await a.check(at + 4 * DAY)).toBeNull();
+  });
+
+  it('the erasure in the last page of a start-over, with no check while it ran, is covered too', async () => {
+    const { relay, a, b } = await shop(3);
+    await products(b, 4, 6);
+    await addPatient(b, 'pat-b');
+    await erase(b, 'pat-b');
+    await b.engine.syncOnce();
+    relay.rebuild();
+    expect((await a.engine.syncOnce()).blocked).toBeNull();
+    const d = await a.engine.historyDownload();
+    expect(d?.to).not.toBeNull(); // caught up: the download is closed
+    expect(await a.check(T0 + 8 * 3600_000)).toBeNull();
+    expect(await a.check(T0 + 3 * DAY)).toBeNull();
+  });
+
+  it('a start-over cut short by a restart is still one when it goes on', async () => {
+    const { relay, a, b } = await shop(3);
+    await addPatient(b, 'pat-b');
+    await products(b, 4, 6);
+    await erase(b, 'pat-b');
+    await b.engine.syncOnce();
+    relay.rebuild();
+    // The line drops after the first page.
+    let pulls = 0;
+    a.hooks.between = () => {
+      pulls += 1;
+      if (pulls === 2) relay.offline = true;
+      return Promise.resolve();
+    };
+    await expect(a.engine.syncOnce()).rejects.toThrow(/offline/);
+    a.hooks.between = null;
+    relay.offline = false;
+    expect(await newestErasure(a.db)).toBeNull(); // the erasure has not come in yet
+    // The app restarts: a new engine on the same ledger goes on from the saved position.
+    const again = a.engineFor();
+    expect((await again.syncOnce()).blocked).toBeNull();
+    expect(await newestErasure(a.db)).not.toBeNull();
+    expect(await a.check(T0 + 8 * 3600_000, again)).toBeNull();
+    expect(await a.check(T0 + 3 * DAY, again)).toBeNull();
+  });
+
+  it("this till's own erasure written during a start-over is still compacted after the debounce", async () => {
+    const { relay, a, b } = await shop(3);
+    await products(b, 4, 6);
+    await b.engine.syncOnce();
+    relay.rebuild();
+    let pulls = 0;
+    a.hooks.between = async () => {
+      pulls += 1;
+      if (pulls === 2) {
+        await addPatient(a, 'pat-a');
+        await erase(a, 'pat-a');
+      }
+    };
+    expect((await a.engine.syncOnce()).blocked).toBeNull();
+    a.hooks.between = null;
+    const at = T0 + 8 * 3600_000;
+    expect(await a.check(at)).toBeNull(); // first seen
+    expect(await a.check(at + ERASE_COMPACT_DEBOUNCE_MS)).toBe(await newestErasure(a.db));
+  });
+
+  it("after the download has caught up, another till's erasure from an ordinary pull is still owed as a fallback", async () => {
+    const { a, b } = await shop(3);
+    await addPatient(b, 'pat-b');
+    await erase(b, 'pat-b');
+    await b.engine.syncOnce();
+    expect((await a.engine.syncOnce()).blocked).toBeNull(); // an ordinary pull: no reset
+    const at = T0 + 8 * 3600_000;
+    expect(await a.check(at)).toBeNull(); // first seen
+    expect(await a.check(at + ERASE_COMPACT_FALLBACK_MS)).toBe(await newestErasure(a.db));
   });
 });

@@ -6,7 +6,7 @@
 import { CommandBus, type CommandContext } from '@dawa/core';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
 import { NodeSqliteExecutor } from '@dawa/db/node';
-import { ERASE_COMPACT_DEBOUNCE_MS, MemoryRelay } from '@dawa/sync';
+import { ERASE_COMPACT_DEBOUNCE_MS, MemoryRelay, SyncEngine } from '@dawa/sync';
 import { describe, expect, it, vi } from 'vitest';
 import { readKeyChange, writeKeyChange } from './remove-device.js';
 import {
@@ -316,5 +316,123 @@ describe('a key change owed after a removal and the relay allowance (review #183
     const s = await readKeyChange(t.db);
     expect(s.due).toMatchObject({ tries: 0, drops: 1 });
     expect(s.due?.next).toBe(T0 + 60_000);
+  });
+});
+
+describe("another till's erasure that comes in while this till starts over (review #183)", () => {
+  const DAY = 24 * 3600_000;
+
+  async function ledger(id: string, clock: { now: number }) {
+    const db = createDawaDb<LedgerDatabase>(new NodeSqliteExecutor(':memory:'));
+    await runLedgerMigrations(db);
+    const bus = await CommandBus.open(db, id, 'unenforced');
+    const ctx = (): CommandContext => ({
+      tenantId: 'ten-local',
+      branchId: 'br-main',
+      deviceId: id,
+      actorUserId: 'usr-1',
+      nowMs: (clock.now += 1_000),
+    });
+    return { db, bus, ctx };
+  }
+
+  it('is not compacted again here a day later, with the idle check running between the pages', async () => {
+    const relay = new MemoryRelay();
+    // Till B: another till, syncing with the sync package's engine.
+    const bClock = { now: T0 };
+    const b = await ledger('dev-web-tillb01', bClock);
+    const bEngine = new SyncEngine(b.db, b.bus, 'dev-web-tillb01', relay.view('dev-web-tillb01'), {
+      now: () => bClock.now,
+    });
+    const products = async (from: number, n: number) => {
+      for (let i = from; i < from + n; i += 1) {
+        await b.bus.dispatch(
+          {
+            type: 'product.upserted',
+            payload: {
+              productId: `prd-${String(i)}`,
+              fields: { brandName: `Sim Item ${String(i)}` },
+            },
+          },
+          b.ctx(),
+        );
+      }
+    };
+    // This till: the sync service, served 3 ops a page; `between` runs before each pull.
+    const clock = { now: T0 };
+    const a = await ledger('dev-web-pc000001', clock);
+    const compactions: number[] = [];
+    let between: (() => Promise<void>) | null = null;
+    const view = relay.view('dev-web-pc000001');
+    const live: LiveRelay = {
+      kind: view.kind,
+      relayId: view.relayId,
+      push: (d, ops) => view.push(d, ops),
+      pull: async (cursor, limit, options) => {
+        if (between) await between();
+        return view.pull(cursor, Math.min(limit, 3), options);
+      },
+      compactErased: () => {
+        compactions.push(clock.now);
+        return Promise.resolve();
+      },
+    };
+    const service = new SyncService({
+      db: a.db,
+      bus: a.bus,
+      deviceId: 'dev-web-pc000001',
+      relay: live,
+      manual: true,
+      now: () => clock.now,
+      isIdle: () => true,
+    });
+    await products(0, 6);
+    await bEngine.syncOnce();
+    await service.run(); // this till joins
+    expect(await service.compactIfDue()).toBe(false);
+    // This till is shut for the night. B erases a patient and compacts (a newer epoch).
+    await b.bus.dispatch(
+      {
+        type: 'patient.upserted',
+        payload: {
+          patientId: 'pat-b',
+          createdAt: new Date(bClock.now).toISOString(),
+          fields: { name: 'Sim Patient Other', phone: '+256700000078' },
+        },
+      },
+      b.ctx(),
+    );
+    await b.bus.dispatch(
+      {
+        type: 'patient.erased',
+        payload: {
+          patientId: 'pat-b',
+          erasedAt: new Date(bClock.now).toISOString(),
+          basis: 'patient_request',
+          scrubbedOps: {},
+        },
+      },
+      b.ctx(),
+    );
+    await products(6, 4);
+    await bEngine.syncOnce();
+    relay.rebuild();
+    // This till comes back and starts over; the 5-second check runs between its pages.
+    clock.now = T0 + 8 * 3600_000;
+    let checks = 0;
+    between = async () => {
+      clock.now += 5_000;
+      checks += 1;
+      await service.compactIfDue();
+    };
+    await service.run();
+    between = null;
+    expect(checks).toBeGreaterThanOrEqual(4);
+    // B's erasure came in with the start-over: B compacted for it; nothing is owed here.
+    clock.now += 2 * DAY;
+    expect(await service.compactIfDue()).toBe(false);
+    clock.now += 2 * DAY;
+    expect(await service.compactIfDue()).toBe(false);
+    expect(compactions).toHaveLength(0);
   });
 });

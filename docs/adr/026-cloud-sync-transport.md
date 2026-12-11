@@ -316,10 +316,14 @@ but the relay still held the original ciphertext. A **compaction** replaces the 
 **When the app compacts (R2-M2).** Every compaction and every rekey passes each op through the
 ledger's scrub. After an erasure, the till that **wrote** it compacts at an idle moment, once nothing
 more has been erased for two minutes. An erasure synced in from another till is that till's to
-compact: it is covered once the relay moves to a newer epoch, or when it came in during a join or
-while this till started over on a newer epoch (it was off or offline while another till compacted),
-and only if none of these happens within a day does this till compact for it. Erasures are tracked in the
-order the ledger received them, not by HLC, so one synced in late is still owed. **A compaction never
+compact: it is covered once the relay moves to a newer epoch, or when it came in while this till
+downloaded the relay's history from the start: a join, or a start-over on a newer epoch after it was
+off or offline while another till compacted. The sync engine records which ledger rows such a
+download took in (from its first page, a pull from no position or with `reset`, until a pull ends
+caught up), kept on disk per relay, so this holds however the checks fall between its pages and
+across a restart. Only if none of these happens within a day does this till compact for it.
+Erasures are tracked in the order the ledger received them, not by HLC, so one synced in late is
+still owed. **A compaction never
 crowds out a key change:** none runs while a key change is owed or while the device is offline; a
 refusal for the day's allowance (`daily_limit`, 429 `quota_exceeded`) or a line too slow to finish
 waits for the next UTC day; other failures back off (a quarter of an hour, doubling, at most a day);

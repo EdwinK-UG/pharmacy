@@ -118,10 +118,12 @@ export interface RelayPullResult {
 }
 
 export {
+  HISTORY_DOWNLOAD_KEY,
   MAX_AHEAD_MS,
   SyncEngine,
   SyncRoundTimeoutError,
   summariseRemoteOps,
+  type HistoryDownload,
   type RemoteOpsSummary,
   type SyncBlock,
   type SyncBlockReason,

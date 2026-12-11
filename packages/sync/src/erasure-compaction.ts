@@ -10,9 +10,10 @@
  *   once nothing new has been erased for `ERASE_COMPACT_DEBOUNCE_MS` (several erasures make one
  *   compaction). An erasure that came from another till is that till's to compact: it is covered
  *   once the relay moves to a newer epoch (another till compacted or changed the key), or when it
- *   came in while this device joined or started over on a newer epoch (it was off or offline while
- *   another till compacted). Only if none of these happens within `ERASE_COMPACT_FALLBACK_MS` does
- *   this device compact for it (review #183);
+ *   came in while this device downloaded the relay's history from the start: a join, or a
+ *   start-over on a newer epoch after it was off or offline while another till compacted (the
+ *   engine records the ops rows of that download, `SyncEngine.historyDownload`). Only if none of
+ *   these happens within `ERASE_COMPACT_FALLBACK_MS` does this device compact for it (review #183);
  * - a compaction never crowds out a key change: the sync service skips it while a key change is
  *   owed; a refusal for the day's allowance, or a line too slow to finish, waits for tomorrow
  *   (UTC, as the relay counts); other failures back off (a quarter of an hour, doubling, at most a
@@ -28,6 +29,7 @@ import { isScrubPlaceholder } from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import type { CloudSyncTransport } from './cloud/transport.js';
+import type { HistoryDownload } from './engine.js';
 import type { ChainedSyncOp } from './index.js';
 
 export const ERASE_COMPACTION_KEY = 'erase_compaction';
@@ -56,12 +58,6 @@ interface ErasureCompactionState {
   /** Compactions begun on this UTC day (`YYYY-MM-DD`). */
   day?: string;
   begun?: number;
-  /**
-   * What the previous check saw: the relay epoch this device last followed (a null epoch, while it
-   * starts over, does not replace it), and whether it was joining (review #183).
-   */
-  lastEpoch?: string;
-  lastJoining?: boolean;
 }
 
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -151,8 +147,6 @@ async function readState(db: Kysely<LedgerDatabase>): Promise<ErasureCompactionS
       ...(num(s.failures) !== undefined ? { failures: num(s.failures) } : {}),
       ...(typeof s.day === 'string' ? { day: s.day } : {}),
       ...(num(s.begun) !== undefined ? { begun: num(s.begun) } : {}),
-      ...(typeof s.lastEpoch === 'string' ? { lastEpoch: s.lastEpoch } : {}),
-      ...(s.lastJoining === true ? { lastJoining: true } : {}),
     };
   } catch {
     return none;
@@ -178,14 +172,25 @@ export interface ErasureCompactionContext {
   epoch: string | null;
   /** This device is joining (downloading the pharmacy): what it ingests is already covered. */
   joining?: boolean;
+  /**
+   * This device's latest download of the relay's history from the start, a join or a start-over on
+   * a newer epoch (`SyncEngine.historyDownload`): another till's erasure among the ops it took in
+   * is covered (review #183).
+   */
+  downloaded?: HistoryDownload | null;
+}
+
+/** Whether ops row `n` came in during `d` (rows after `from`, up to `to`; still open: any later). */
+function inDownload(n: number, d: HistoryDownload | null | undefined): boolean {
+  return d !== null && d !== undefined && n > d.from && (d.to === null || n <= d.to);
 }
 
 /**
  * Whether a compaction is owed for an erasure and may run now (see the module comment). Returns
  * the newest erasure it would cover (pass it to `erasureCompacted` once done), or null. Notes when
  * a new erasure was first seen, and marks other tills' erasures covered when a newer epoch or a
- * join covers them: one ingested while joining, in a join's last pages, or while this device
- * started over on a newer epoch (it was off or offline while another till compacted).
+ * download of the relay's history from the start (a join, or a start-over on a newer epoch)
+ * covers them.
  */
 export async function erasureCompactionDue(
   db: Kysely<LedgerDatabase>,
@@ -193,40 +198,26 @@ export async function erasureCompactionDue(
   ctx: ErasureCompactionContext,
 ): Promise<number | null> {
   const newest = await newestErasure(db);
-  let state = await readState(db);
-  // What the previous check saw, then this check's context kept for the next one.
-  const prevEpoch = state.lastEpoch ?? null;
-  const prevJoining = state.lastJoining === true;
-  const joining = ctx.joining === true;
-  const lastEpoch = ctx.epoch ?? prevEpoch;
-  if (lastEpoch !== prevEpoch || joining !== prevJoining) {
-    const { lastEpoch: _e, lastJoining: _j, ...rest } = state;
-    state = {
-      ...rest,
-      ...(lastEpoch !== null ? { lastEpoch } : {}),
-      ...(joining ? { lastJoining: true } : {}),
-    };
-    await writeState(db, state);
-  }
+  const state = await readState(db);
   if (newest === null || newest <= state.done) return null;
-  if (joining) {
+  if (ctx.joining) {
     // Ingested while joining: the relay it came from was compacted by whoever owed it.
     await writeState(db, { ...state, done: newest, seen: null });
     return null;
   }
   const own = await newestErasure(db, ctx.deviceId);
   const ownOwed = own !== null && own > state.done;
+  // Another till's erasure that came in while this device downloaded the relay's history from the
+  // start (it joined, or was off or offline while another till compacted and started over on the
+  // newer epoch) is covered: whoever owed it compacted the relay it came from (review #183). The
+  // engine records which ops rows that download took in, so it holds however the checks fell
+  // between its pages. This device's own erasures never are.
+  if (!ownOwed && inDownload(newest, ctx.downloaded)) {
+    await writeState(db, { ...state, done: newest, seen: null });
+    return null;
+  }
   if (state.seen !== newest) {
-    // First seen. Another till's erasure that came in with a join's last pages, or while this
-    // device started over on a newer epoch, is covered like one ingested while joining: whoever
-    // owed it compacted the relay it came from (review #183). This device's own are never.
-    const startedOver = ctx.epoch !== null && prevEpoch !== null && ctx.epoch !== prevEpoch;
-    if (!ownOwed && (prevJoining || startedOver)) {
-      await writeState(db, { ...state, done: newest, seen: null });
-      return null;
-    }
-    // Another till's, with no epoch to judge it by yet (between pages of a start-over): noted
-    // once there is one.
+    // Another till's, with no epoch yet to tell a newer one by: noted once there is one.
     if (!ownOwed && ctx.epoch === null) return null;
     await writeState(db, { ...state, seen: newest, seenAt: now, seenEpoch: ctx.epoch });
     return null;

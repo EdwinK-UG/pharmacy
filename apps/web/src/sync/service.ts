@@ -835,6 +835,7 @@ export class SyncService {
       deviceId: this.deps.deviceId,
       epoch: pullCursor?.includes(':') ? (pullCursor.split(':')[0] ?? null) : null,
       joining: isJoining(),
+      downloaded: await this.engine.historyDownload(),
     });
     if (due === null) return false;
     this.compacting = true;
