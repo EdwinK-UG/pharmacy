@@ -14,6 +14,10 @@ const XLSX = requireFromIngest('xlsx') as typeof import('xlsx');
 
 async function createPreImportBackup(page: Page, testInfo: TestInfo): Promise<void> {
   const step = page.getByTestId('move-in-step-before');
+  await expect(step).toBeVisible();
+  // Judge the gate only once it has read when the last backup was made: until then it says
+  // "Checking your last backup…" and offers neither key setup, "Back up now" nor Continue.
+  await expect(step.getByTestId('move-in-backup-checking')).toHaveCount(0);
   const passInput = step.getByTestId('bk-pass');
   await expect(passInput).toBeVisible();
   await expect(step.getByTestId('move-in-continue-before')).toBeDisabled();
@@ -34,6 +38,9 @@ async function createPreImportBackup(page: Page, testInfo: TestInfo): Promise<vo
 async function continueWithRecentBackup(page: Page): Promise<void> {
   const step = page.getByTestId('move-in-step-before');
   await expect(step.getByTestId('move-in-backup-ok')).toBeVisible({ timeout: 20_000 });
+  // The read has landed: the recent backup is shown as ready and "Back up now" is not offered.
+  await expect(step.getByTestId('move-in-backup-checking')).toHaveCount(0);
+  await expect(step.getByTestId('move-in-backup-now')).toHaveCount(0);
   const continueBtn = step.getByTestId('move-in-continue-before');
   await expect(continueBtn).toBeEnabled({ timeout: 20_000 });
   await continueBtn.click();

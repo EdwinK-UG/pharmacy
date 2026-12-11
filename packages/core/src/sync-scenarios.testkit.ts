@@ -31,6 +31,18 @@ async function product(d: SimDevice, id = 'prod-x'): Promise<void> {
     type: 'product.upserted',
     payload: { productId: id, fields: { brandName: 'Sim Paracetamol 500', regClass: 'OTC' } },
   });
+  // The unit the scenarios sell in (the bus checks qty x unit size = qtyBase since R1-S1).
+  await simDispatch(d, {
+    type: 'product_unit.upserted',
+    payload: {
+      productId: id,
+      level: 'tab',
+      name: 'Tablet',
+      baseQty: 1,
+      sellPriceUgx: 500,
+      splittable: false,
+    },
+  });
 }
 
 async function shift(d: SimDevice): Promise<void> {

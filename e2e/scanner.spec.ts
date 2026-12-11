@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, signInOwner, waitForSearchReady } from './auth-helpers.js';
-import { ledgerStats } from './db-faults.js';
+import { armDbFault, installDbFaults, ledgerStats } from './db-faults.js';
 import { scanLikeAScanner } from './scanner-helpers.js';
 
 /**
@@ -115,4 +115,36 @@ test('S1 and S2: behind the Add product dialog, a scan fills its barcode field a
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
   await expect(page.locator('[data-testid^="parked-cart-"]')).toHaveCount(0);
   expect(await ledgerStats(page)).toMatchObject({ sales: 0 });
+});
+
+test('R3-M4: scans that arrive while the catalogue is read again are queued, never dropped', async ({
+  page,
+  context,
+}) => {
+  await installDbFaults(page);
+  await openApp(page);
+  await seedPos(page);
+  const cdp = await context.newCDPSession(page);
+
+  // A product added from the Sell screen: the catalogue is read again, slowly here (a big shelf).
+  await page.keyboard.press('Alt+n');
+  const dialog = page.getByRole('dialog', { name: 'Quick Add Product' });
+  await dialog.getByTestId('qa-brand').fill('Synthetic Balm');
+  await dialog.getByTestId('qa-price').fill('1000');
+  await armDbFault(page, {
+    sql: 'from "products" where "active"',
+    mode: 'delay',
+    delayMs: 1_500,
+    times: 3,
+  });
+  await dialog.getByTestId('qa-submit').click();
+  await expect(dialog).toHaveCount(0);
+
+  // Two packs scanned at once while it reads: the first waits, the second waits behind it.
+  await page.getByTestId('pos-search-input').focus();
+  await scanLikeAScanner(cdp, PANADOL);
+  await scanLikeAScanner(cdp, '6161100123463');
+  await expect(page.getByTestId('cart-total')).toHaveText('UGX 11,000', { timeout: 15_000 });
+  await expect(page.getByTestId('pos-cart-lines').locator(':scope > li')).toHaveCount(2);
+  await expect(page.getByTestId('pos-rescan-reminder')).toHaveCount(0);
 });

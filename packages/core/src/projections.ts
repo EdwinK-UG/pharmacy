@@ -9,6 +9,7 @@ import {
 } from './hash-chain.js';
 import { mergedCostPerBaseUnit } from './batch-merge.js';
 import { parseHlc } from './hlc.js';
+import { formatUgx, ugx } from './money.js';
 import { canonicalJson } from './canonical.js';
 import {
   ERASED_NAME,
@@ -28,18 +29,13 @@ import {
 
 type DbOrTrx = Kysely<LedgerDatabase> | Transaction<LedgerDatabase>;
 
-function isNewerLww(
-  candidateHlc: string,
-  candidateOpId: string,
-  existingHlc: string,
-  existingOpId: string,
-): boolean {
-  if (candidateHlc !== existingHlc) {
-    return candidateHlc > existingHlc;
-  }
-  return candidateOpId > existingOpId;
-}
-
+/**
+ * Per-field last-writer-wins: records (hlc, op id) for this field and returns true when this op is
+ * the newest writer (higher hlc; on a tie, higher op id), false when a newer or the same op already
+ * wrote it. One statement (R2-P5: it was a read then a write): the upsert only updates when the
+ * candidate is newer, and RETURNING says whether a row was written. HLCs and op ids are ASCII, so
+ * SQLite's text order is the same as JavaScript's string order.
+ */
 async function shouldApplyField(
   trx: DbOrTrx,
   entityType: string,
@@ -48,19 +44,7 @@ async function shouldApplyField(
   hlc: string,
   opId: string,
 ): Promise<boolean> {
-  const existing = await trx
-    .selectFrom('entity_field_hlc')
-    .select(['hlc', 'op_id'])
-    .where('entity_type', '=', entityType)
-    .where('entity_id', '=', entityId)
-    .where('field', '=', field)
-    .executeTakeFirst();
-
-  if (existing && !isNewerLww(hlc, opId, existing.hlc, existing.op_id)) {
-    return false;
-  }
-
-  await trx
+  const written = await trx
     .insertInto('entity_field_hlc')
     .values({
       entity_type: entityType,
@@ -70,14 +54,19 @@ async function shouldApplyField(
       op_id: opId,
     })
     .onConflict((oc) =>
-      oc.columns(['entity_type', 'entity_id', 'field']).doUpdateSet({
-        hlc,
-        op_id: opId,
-      }),
+      oc
+        .columns(['entity_type', 'entity_id', 'field'])
+        .doUpdateSet({ hlc, op_id: opId })
+        .where((eb) =>
+          eb.or([
+            eb('entity_field_hlc.hlc', '<', hlc),
+            eb.and([eb('entity_field_hlc.hlc', '=', hlc), eb('entity_field_hlc.op_id', '<', opId)]),
+          ]),
+        ),
     )
-    .execute();
-
-  return true;
+    .returning('field')
+    .executeTakeFirst();
+  return written !== undefined;
 }
 
 /**
@@ -117,69 +106,95 @@ export async function scrubPatientOps(
   }
 }
 
-/**
- * Recomputes a single batch's stock_levels row strictly from SUM(stock_movements.qty_base).
- * Stock quantities are NEVER written directly — they are always derived from movements.
- */
-async function syncBatchStockLevel(
-  trx: DbOrTrx,
-  batchId: string,
-  productId: string,
-): Promise<void> {
-  const row = await trx
-    .selectFrom('stock_movements')
-    .select(sql<number>`COALESCE(SUM(qty_base), 0)`.as('total'))
-    .where('batch_id', '=', batchId)
-    .executeTakeFirst();
-
-  const total = Number(row?.total ?? 0);
-  await trx
-    .insertInto('stock_levels')
-    .values({
-      batch_id: batchId,
-      product_id: productId,
-      qty_base: total,
-    })
-    .onConflict((oc) =>
-      oc.column('batch_id').doUpdateSet({
-        product_id: productId,
-        qty_base: total,
-      }),
-    )
-    .execute();
+/** Rows per multi-row INSERT, so a statement never binds more than ~900 values (SQLite floor 999). */
+function rowsPerInsert(columns: number): number {
+  return Math.max(1, Math.floor(900 / columns));
 }
 
-async function recordMovement(
-  trx: DbOrTrx,
-  movement: {
-    id: string;
-    opId: string;
-    batchId: string;
-    productId: string;
-    qtyBase: number;
-    type: string;
-    refType?: string | null;
-    refId?: string | null;
-    reason?: string | null;
-  },
-): Promise<void> {
-  await trx
-    .insertInto('stock_movements')
-    .values({
-      id: movement.id,
-      op_id: movement.opId,
-      batch_id: movement.batchId,
-      product_id: movement.productId,
-      qty_base: movement.qtyBase,
-      type: movement.type,
-      ref_type: movement.refType ?? null,
-      ref_id: movement.refId ?? null,
-      reason: movement.reason ?? null,
-    })
-    .onConflict((oc) => oc.column('id').doNothing())
-    .execute();
+function chunked<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
 
-  await syncBatchStockLevel(trx, movement.batchId, movement.productId);
+interface MovementInput {
+  id: string;
+  opId: string;
+  batchId: string;
+  productId: string;
+  qtyBase: number;
+  type: string;
+  refType?: string | null;
+  refId?: string | null;
+  reason?: string | null;
+}
+
+/**
+ * Records stock movements and keeps `stock_levels` equal to SUM(stock_movements.qty_base) per batch.
+ * Stock quantities are NEVER written directly: a level only ever changes by the movements just
+ * recorded. The movements go in with one multi-row INSERT that returns the ids it really inserted
+ * (a movement already there, an op applied again, changes nothing), then each touched batch's level
+ * is raised by the sum of ITS new movements in one upsert (R1-P5, R2-P5: the old way read
+ * SUM(qty_base) over all of a batch's movements after every movement). Integer additions commute,
+ * so the level is the same in any order, and `verifyLedgerIntegrity` still recomputes every level
+ * from the movements as its check. The level's product is the last new movement's, as before.
+ */
+async function recordMovements(trx: DbOrTrx, movements: readonly MovementInput[]): Promise<void> {
+  if (movements.length === 0) return;
+  const inserted = new Set<string>();
+  for (const chunk of chunked(movements, rowsPerInsert(9))) {
+    const rows = await trx
+      .insertInto('stock_movements')
+      .values(
+        chunk.map((m) => ({
+          id: m.id,
+          op_id: m.opId,
+          batch_id: m.batchId,
+          product_id: m.productId,
+          qty_base: m.qtyBase,
+          type: m.type,
+          ref_type: m.refType ?? null,
+          ref_id: m.refId ?? null,
+          reason: m.reason ?? null,
+        })),
+      )
+      .onConflict((oc) => oc.column('id').doNothing())
+      .returning('id')
+      .execute();
+    for (const r of rows) inserted.add(r.id);
+  }
+  const perBatch = new Map<string, { productId: string; qtyBase: number }>();
+  for (const m of movements) {
+    if (!inserted.delete(m.id)) continue;
+    const level = perBatch.get(m.batchId);
+    if (level) {
+      level.productId = m.productId;
+      level.qtyBase += m.qtyBase;
+    } else {
+      perBatch.set(m.batchId, { productId: m.productId, qtyBase: m.qtyBase });
+    }
+  }
+  const levels = [...perBatch].map(([batchId, l]) => ({
+    batch_id: batchId,
+    product_id: l.productId,
+    qty_base: l.qtyBase,
+  }));
+  for (const chunk of chunked(levels, rowsPerInsert(3))) {
+    await trx
+      .insertInto('stock_levels')
+      .values(chunk)
+      .onConflict((oc) =>
+        oc.column('batch_id').doUpdateSet({
+          product_id: (eb) => eb.ref('excluded.product_id'),
+          qty_base: sql<number>`stock_levels.qty_base + excluded.qty_base`,
+        }),
+      )
+      .execute();
+  }
+}
+
+function recordMovement(trx: DbOrTrx, movement: MovementInput): Promise<void> {
+  return recordMovements(trx, [movement]);
 }
 
 /**
@@ -639,28 +654,36 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
     .onConflict((oc) => oc.column('id').doNothing())
     .execute();
 
-  for (const line of p.lines) {
+  // One multi-row INSERT per table instead of one per line (R1-P5: each statement is an IPC hop on
+  // the PWA and the desktop). Rows keep the order of the lines.
+  for (const chunk of chunked(p.lines, rowsPerInsert(12))) {
     await trx
       .insertInto('sale_lines')
-      .values({
-        id: line.lineId,
-        sale_id: p.saleId,
-        product_id: line.productId,
-        batch_id: line.batchId,
-        unit_level: line.unitLevel,
-        qty: line.qty,
-        qty_base: line.qtyBase,
-        unit_price: line.unitPriceUgx,
-        discount: line.discountUgx,
-        cost_base: line.costBaseUgx,
-        label_instructions: line.labelInstructions ?? null,
-        movement_id: line.movementId,
-      })
+      .values(
+        chunk.map((line) => ({
+          id: line.lineId,
+          sale_id: p.saleId,
+          product_id: line.productId,
+          batch_id: line.batchId,
+          unit_level: line.unitLevel,
+          qty: line.qty,
+          qty_base: line.qtyBase,
+          unit_price: line.unitPriceUgx,
+          discount: line.discountUgx,
+          cost_base: line.costBaseUgx,
+          label_instructions: line.labelInstructions ?? null,
+          movement_id: line.movementId,
+        })),
+      )
       .onConflict((oc) => oc.column('id').doNothing())
       .execute();
+  }
 
+  const movements: MovementInput[] = [];
+  const unallocated: SaleCompletedPayload['lines'] = [];
+  for (const line of p.lines) {
     if (line.batchId) {
-      await recordMovement(trx, {
+      movements.push({
         id: line.movementId,
         opId: op.id,
         batchId: line.batchId,
@@ -671,10 +694,17 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
         refId: p.saleId,
       });
     } else {
-      // Unallocated negative-stock sale (Q06): tracked until reconciled on next GRN
-      await trx
-        .insertInto('unallocated_stock_movements')
-        .values({
+      unallocated.push(line);
+    }
+  }
+  await recordMovements(trx, movements);
+
+  // Unallocated negative-stock sales (Q06): tracked until reconciled on the next GRN.
+  for (const chunk of chunked(unallocated, rowsPerInsert(7))) {
+    await trx
+      .insertInto('unallocated_stock_movements')
+      .values(
+        chunk.map((line) => ({
           id: line.movementId,
           op_id: op.id,
           product_id: line.productId,
@@ -682,22 +712,24 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
           reconciled_batch_id: null,
           reconciled_op_id: null,
           created_at: p.createdAt,
-        })
-        .onConflict((oc) => oc.column('id').doNothing())
-        .execute();
-    }
+        })),
+      )
+      .onConflict((oc) => oc.column('id').doNothing())
+      .execute();
   }
 
-  for (const pay of p.payments) {
+  for (const chunk of chunked(p.payments, rowsPerInsert(5))) {
     await trx
       .insertInto('payments')
-      .values({
-        id: pay.paymentId,
-        sale_id: p.saleId,
-        method: pay.method,
-        amount: pay.amountUgx,
-        ref: pay.ref ?? null,
-      })
+      .values(
+        chunk.map((pay) => ({
+          id: pay.paymentId,
+          sale_id: p.saleId,
+          method: pay.method,
+          amount: pay.amountUgx,
+          ref: pay.ref ?? null,
+        })),
+      )
       .onConflict((oc) => oc.column('id').doNothing())
       .execute();
   }
@@ -3646,6 +3678,118 @@ export interface LedgerIntegrityReport {
     projectedQtyBase: number;
     computedQtyBase: number;
   }>;
+  /**
+   * Business invariants the chain and the stock sums cannot see (R1-T5). REPORT-ONLY: they never
+   * make the ledger invalid, so a ledger written before the R1-S1 guards still opens and sells; the
+   * owner is shown them. At most 100 of each kind.
+   */
+  businessWarnings: BusinessWarning[];
+}
+
+export interface BusinessWarning {
+  /**
+   * `sale_subtotal`: a sale's subtotal is not the sum of qty x unit price of its lines.
+   * `movement_product`: a stock movement's product is not its batch's product.
+   * `reversed_more_than_sold`: the voids and refunds of a sale put back more of a batch than the
+   * sale took from it (stock that never existed).
+   */
+  kind: 'sale_subtotal' | 'movement_product' | 'reversed_more_than_sold';
+  /** The sale id (`sale_subtotal`, `reversed_more_than_sold`) or the movement id. */
+  ref: string;
+  /** In plain words, for the owner. */
+  detail: string;
+}
+
+const BUSINESS_WARNING_CAP = 100;
+
+/** The report-only business invariants of `verifyLedgerIntegrity` (R1-T5). */
+async function businessWarnings(db: Kysely<LedgerDatabase>): Promise<BusinessWarning[]> {
+  const out: BusinessWarning[] = [];
+  const subtotals = await sql<{ id: string; number: string; subtotal: number; worth: number }>`
+    SELECT s.id AS id, s.number AS number, s.subtotal AS subtotal,
+           COALESCE(SUM(l.qty * l.unit_price), 0) AS worth
+    FROM sales s LEFT JOIN sale_lines l ON l.sale_id = s.id
+    GROUP BY s.id
+    HAVING s.subtotal <> COALESCE(SUM(l.qty * l.unit_price), 0)
+    ORDER BY s.created_at, s.id
+    LIMIT ${BUSINESS_WARNING_CAP}
+  `.execute(db);
+  for (const r of subtotals.rows) {
+    out.push({
+      kind: 'sale_subtotal',
+      ref: r.id,
+      detail: `Sale ${r.number}: its lines add up to ${formatUgx(ugx(Number(r.worth)))}, but it was recorded as ${formatUgx(ugx(Number(r.subtotal)))}.`,
+    });
+  }
+  const wrongProduct = await sql<{
+    id: string;
+    batch_no: string;
+    moved: string | null;
+    owner: string | null;
+  }>`
+    SELECT m.id AS id, b.batch_no AS batch_no, pm.brand_name AS moved, pb.brand_name AS owner
+    FROM stock_movements m
+    JOIN batches b ON b.id = m.batch_id
+    LEFT JOIN products pm ON pm.id = m.product_id
+    LEFT JOIN products pb ON pb.id = b.product_id
+    WHERE m.product_id <> b.product_id
+    ORDER BY m.id
+    LIMIT ${BUSINESS_WARNING_CAP}
+  `.execute(db);
+  for (const r of wrongProduct.rows) {
+    out.push({
+      kind: 'movement_product',
+      ref: r.id,
+      detail: `A stock change for ${r.moved ?? 'a product'} used batch ${r.batch_no}, which belongs to ${r.owner ?? 'another product'}.`,
+    });
+  }
+  // What each sale took from each batch: its batched lines, plus what deliveries charged to a batch
+  // for its no-stock lines (Q06), which a void puts back into that batch.
+  const overReversed = await sql<{
+    sale_id: string;
+    number: string | null;
+    batch_no: string | null;
+    put_back: number;
+    took: number;
+  }>`
+    WITH rev AS (
+      SELECT json_extract(o.payload, '$.originalSaleId') AS sale_id, m.batch_id AS batch_id,
+             SUM(m.qty_base) AS qty
+      FROM stock_movements m JOIN ops o ON o.id = m.op_id
+      WHERE m.ref_type IN ('sale_refund', 'sale_void')
+      GROUP BY 1, 2
+    ),
+    took AS (
+      -- Only the reversed sales are compared, so only their lines are summed. A reconcile
+      -- movement points at a no-stock line, so the join can use idx_sale_lines_movement.
+      SELECT sale_id, batch_id, SUM(qty) AS qty FROM (
+        SELECT sale_id, batch_id, qty_base AS qty FROM sale_lines
+        WHERE batch_id IS NOT NULL AND sale_id IN (SELECT sale_id FROM rev)
+        UNION ALL
+        SELECT l.sale_id AS sale_id, m.batch_id AS batch_id, -m.qty_base AS qty
+        FROM stock_movements m
+        JOIN sale_lines l ON l.movement_id = m.ref_id AND l.batch_id IS NULL
+        WHERE m.ref_type = 'negative_reconcile'
+      ) GROUP BY sale_id, batch_id
+    )
+    SELECT rev.sale_id AS sale_id, s.number AS number, b.batch_no AS batch_no,
+           rev.qty AS put_back, COALESCE(took.qty, 0) AS took
+    FROM rev
+    LEFT JOIN took ON took.sale_id = rev.sale_id AND took.batch_id = rev.batch_id
+    LEFT JOIN sales s ON s.id = rev.sale_id
+    LEFT JOIN batches b ON b.id = rev.batch_id
+    WHERE rev.qty > COALESCE(took.qty, 0)
+    ORDER BY rev.sale_id, rev.batch_id
+    LIMIT ${BUSINESS_WARNING_CAP}
+  `.execute(db);
+  for (const r of overReversed.rows) {
+    out.push({
+      kind: 'reversed_more_than_sold',
+      ref: r.sale_id,
+      detail: `Sale ${r.number ?? r.sale_id}: a void or refund put back ${String(r.put_back)} of batch ${r.batch_no ?? '?'}, but the sale took ${String(r.took)}.`,
+    });
+  }
+  return out;
 }
 
 /** The hash-chain half of the integrity check (ops only; no projections are read). */
@@ -3794,6 +3938,7 @@ export async function verifyLedgerIntegrity(
     hashChainErrors: chainResult.errors,
     pendingScrubs: chainResult.pendingScrubs,
     stockMismatches,
+    businessWarnings: await businessWarnings(db),
   };
 }
 

@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ortCpuOnlyPlugin } from './ort-cpu-only-plugin.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const harnessRoot = resolve(root, 'packages/ingest/eval-web');
@@ -81,7 +82,7 @@ async function buildHarness(outDir) {
     logLevel: 'warn',
     configFile: false,
     publicDir: false,
-    plugins: [rewriteExternalOcrUrlsPlugin()],
+    plugins: [ortCpuOnlyPlugin('dawa-reader-eval-ort-cpu-only'), rewriteExternalOcrUrlsPlugin()],
     build: {
       outDir,
       emptyOutDir: true,
