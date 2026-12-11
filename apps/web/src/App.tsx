@@ -95,6 +95,10 @@ const OpeningCountView = lazy(() =>
   import('./stock/OpeningCountView.js').then((m) => ({ default: m.OpeningCountView })),
 );
 
+// Experimental guided sale (docs/design/guided-sale/PLAN.md): owner screen, loaded on demand.
+const GuidedSaleView = lazy(() =>
+  import('./guided-sale/GuidedSaleView.js').then((m) => ({ default: m.GuidedSaleView })),
+);
 const Gallery = __DAWA_ENABLE_SPIKES__ ? lazy(() => import('./ui/Gallery.js')) : null;
 import { useOnline } from './ui/use-online.js';
 import { LicenceBanner } from './licence/LicenceBanner.js';
@@ -113,6 +117,7 @@ import { refreshContested } from './sync/contested.js';
 import { setDeskActive } from './sync/activity.js';
 import { getSyncService, onRemoteChanges } from './sync/service.js';
 import { getLanService } from './sync/lan/lan-service.js';
+import { guidedSaleExperimentOn } from './guided-sale/flag.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
@@ -132,7 +137,8 @@ type DeskMode =
   | 'reports'
   | 'licence'
   | 'backup'
-  | 'devices';
+  | 'devices'
+  | 'guided_sale';
 
 /**
  * The spike harness (E2E builds only) is a standalone page. Everything else sits behind sign-in:
@@ -233,6 +239,7 @@ function AppShell() {
     return () => window.clearTimeout(t);
   }, [canCheckUpdates]);
 
+  const [guidedSaleExperiment] = useState(guidedSaleExperimentOn);
   const [desk, setDesk] = useState<DeskMode>(() => {
     if (brand.homeScreen === 'wholesale_desk' && wholesaleEnabled) {
       return 'wholesale_desk';
@@ -1212,6 +1219,10 @@ function AppShell() {
         ]
       : []),
   ];
+  // The owner screen shows once the owner switches the feature on, or on a device opened once with
+  // ?experiments=guided-sale (to set it up before switching it on).
+  const showGuidedSale =
+    auth.can('settings.manage') && (auth.guidedSale?.enabled === true || guidedSaleExperiment);
   const moreNav: NavItem[] = [
     { id: 'users', label: 'Users', testId: 'nav-users', area: 'admin', icon: 'users' },
     ...(auth.can('backup.manage')
@@ -1233,6 +1244,17 @@ function AppShell() {
       icon: 'cloud',
     },
     { id: 'licence', label: 'Licence', testId: 'nav-licence', area: 'admin', icon: 'key' },
+    ...(showGuidedSale
+      ? [
+          {
+            id: 'guided_sale',
+            label: 'Guided sale (experimental)',
+            testId: 'nav-guided-sale',
+            area: 'admin' as const,
+            icon: 'doc' as const,
+          },
+        ]
+      : []),
     ...(auth.can('audit.view')
       ? [
           {
@@ -1509,6 +1531,12 @@ function AppShell() {
                     <LicencePanel />
                   ) : desk === 'devices' ? (
                     <DevicesView />
+                  ) : desk === 'guided_sale' ? (
+                    showGuidedSale ? (
+                      <GuidedSaleView key={auth.user?.id ?? 'locked'} />
+                    ) : (
+                      <p className="text-sm text-fg-2">The guided sale is not switched on.</p>
+                    )
                   ) : desk === 'backup' ? (
                     auth.user && auth.can('backup.manage') ? (
                       <BackupView

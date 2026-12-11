@@ -214,8 +214,11 @@ export {
   parseSettingValue,
   SETTING_KEYS,
   settingsFromRows,
+  GuidedSaleUserModeSchema,
   type AppSettings,
   type CreditLimitMode,
+  type GuidedSaleSettings,
+  type GuidedSaleUserMode,
   type ReadingMode,
   type ReturnExcess,
   type SettingChange,
@@ -578,3 +581,9 @@ export {
   type MoveInSupplierInput,
   type PlannedMoveInCommand,
 } from './move-in.js';
+// Experimental guided sale: only what the till and the ledger need is exported here. The screens
+// import the rest from '@dawa/core/guided-sale', so it stays out of the till's main bundle.
+export * from './guided-sale/step-ids.js';
+export * from './guided-sale/mode.js';
+export * from './guided-sale/record.js';
+export * from './guided-sale/guard.js';
