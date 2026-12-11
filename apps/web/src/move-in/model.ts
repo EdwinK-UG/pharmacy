@@ -901,21 +901,35 @@ export function describeLotIssue(issue: LotBlockingIssue | NeedsAttentionGroupKe
   return NEEDS_ATTENTION_LABELS[issue as NeedsAttentionGroupKey] ?? issue;
 }
 
-/** Formats an ISO UTC timestamp for `<input type="datetime-local">` in the browser's local time. */
-export function isoToLocalDateTimeInput(isoUtc: string | null | undefined): string {
+/** Africa/Kampala is UTC+3 all year (no daylight saving). */
+const KAMPALA_OFFSET_MS = 3 * 3_600_000;
+
+const DATE_TIME_INPUT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?$/;
+
+/**
+ * Formats an ISO UTC timestamp for `<input type="datetime-local">` in Kampala time, whatever time
+ * zone this computer is set to, so the time typed and the time shown on the report agree.
+ */
+export function isoToKampalaDateTimeInput(isoUtc: string | null | undefined): string {
   if (!isoUtc) return '';
-  const d = new Date(isoUtc);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${String(d.getFullYear())}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const ms = Date.parse(isoUtc);
+  if (Number.isNaN(ms)) return '';
+  return new Date(ms + KAMPALA_OFFSET_MS).toISOString().slice(0, 16);
 }
 
-/** Parses `<input type="datetime-local">` value back into an ISO-8601 UTC string. */
-export function localDateTimeInputToIso(localValue: string): string | null {
-  if (!localValue.trim()) return null;
-  const d = new Date(localValue);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toISOString();
+/**
+ * Reads an `<input type="datetime-local">` value as Kampala time (not this computer's time zone)
+ * and returns it as an ISO-8601 UTC string, or null when it is empty or not a real date and time.
+ */
+export function kampalaDateTimeInputToIso(localValue: string): string | null {
+  const m = DATE_TIME_INPUT_RE.exec(localValue.trim());
+  if (!m) return null;
+  const [year, month, day, hour, minute, second = '00'] = m.slice(1);
+  const wall = `${year}-${month}-${day}T${hour}:${minute}:${second}.000Z`;
+  const ms = Date.parse(wall);
+  // Date.parse rolls 31 April over to 1 May: refuse anything that does not round-trip.
+  if (Number.isNaN(ms) || new Date(ms).toISOString() !== wall) return null;
+  return new Date(ms - KAMPALA_OFFSET_MS).toISOString();
 }
 
 export interface MoveInWrittenSummary {
