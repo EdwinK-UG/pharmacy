@@ -219,6 +219,9 @@ export function OpeningCountView({
 
   // The catalogue (search index and products) is shared with the till.
   useEffect(() => {
+    // No cart is open on this screen: a full load owed for another device's catalogue edit is made
+    // now, so a product or price changed elsewhere is counted against what it is today.
+    catalogue.applyRemoteEdit();
     void catalogue.ensureCurrent(catalogVersion).catch(() => undefined);
   }, [catalogue, catalogVersion]);
 
