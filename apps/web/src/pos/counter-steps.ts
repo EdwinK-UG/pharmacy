@@ -270,6 +270,25 @@ export function tenderReducer(state: TenderState, event: TenderEvent): TenderSta
   }
 }
 
+/** The part of a dialog element `otherDialogShown` reads. */
+export interface DialogLike {
+  getAttribute(name: string): string | null;
+  getClientRects(): { length: number };
+}
+
+/**
+ * Is a dialog other than the Sell screen's `own` one on screen? Then Escape is that dialog's (an
+ * approval asked over the tender, say). A dialog that is in the page but not shown does not count.
+ */
+export function otherDialogShown(
+  root: { querySelectorAll(selector: string): Iterable<DialogLike> },
+  own: string,
+): boolean {
+  return [...root.querySelectorAll('[aria-modal="true"]')].some(
+    (d) => d.getAttribute('data-pos-dialog') !== own && d.getClientRects().length > 0,
+  );
+}
+
 /** What a key does while the tender is open: Esc cancels it, F9 sells once it is paid in full. */
 export function tenderKeyEvent(
   key: string,
