@@ -68,7 +68,7 @@ if (mode === 'tokenize') {
   const t0 = process.hrtime.bigint();
   let rows = 0;
   let warnings = 0;
-  for await (const _ of legacy.readDumpTables(blob, {
+  for await (const ev of legacy.readDumpTables(blob, {
     // Same tables as LAYOUT_A_TABLES in packages/ingest/src/legacy/layout-a-sql.ts.
     tables: new Set([
       'medicine_list',
@@ -82,7 +82,7 @@ if (mode === 'tokenize') {
       warnings++;
     },
   })) {
-    rows++;
+    if (ev) rows++;
   }
   console.log(
     JSON.stringify({ tokenizeMs: ms(t0), rows, warnings, baseRssMb: baseRss, peakRssMb: rssMb() }),

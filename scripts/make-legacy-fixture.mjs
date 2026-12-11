@@ -759,7 +759,9 @@ const xlsxIdx = args.indexOf('--xlsx');
 if (xlsxIdx >= 0) {
   const outPath = args[xlsxIdx + 1];
   if (!outPath) {
-    console.error('Usage: node scripts/make-legacy-fixture.mjs --xlsx <output.xlsx> [--inventory N]');
+    console.error(
+      'Usage: node scripts/make-legacy-fixture.mjs --xlsx <output.xlsx> [--inventory N]',
+    );
     process.exit(1);
   }
   const inventoryCount = numArg('--inventory', 20000);
