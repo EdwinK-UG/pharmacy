@@ -7,6 +7,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { isPagesBuild, resolveBuildEnv } from '../../scripts/build-env.mjs';
+import { ortCpuOnlyPlugin } from '../../scripts/lib/ort-cpu-only-plugin.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const brandName = process.env['DAWA_BRAND']?.trim() || 'default';
@@ -75,22 +76,20 @@ function rewriteExternalOcrUrlsPlugin(): Plugin {
 }
 
 /**
- * Cloudflare Pages refuses any file over 25 MiB. The default `onnxruntime-web` bundle includes the
- * WebGPU runtime, whose WASM is 29.5 MB; the app only ever uses the CPU `wasm` backend (see
- * `ocr-extractor.ts`), so a Pages build swaps in the package's own CPU-only build
- * (`onnxruntime-web/wasm`, 14.8 MB WASM, same kernels). Other builds (desktop, CI) are unchanged.
+ * The default `onnxruntime-web` bundle includes the WebGPU runtime, whose WASM is 29.5 MB; the app
+ * only ever uses the CPU `wasm` backend (`pack-ocr.ts`, `photo-reader.ts`), so every build swaps in
+ * the package's own CPU-only build (`onnxruntime-web/wasm`, 14.8 MB WASM, same kernels). That keeps
+ * each file under the Cloudflare Pages limit (25 MiB) and about 13 MB out of every desktop
+ * installer and update.
+ *
+ * And its "extern wasm" form (`ort.wasm.min.mjs`, what the package's `onnxruntime-web-use-extern-
+ * wasm` condition selects), not the default `ort.wasm.bundle.min.mjs`: the bundle form references
+ * its WASM by URL, so Vite emits a second 14.8 MB copy into assets/ that is never loaded, because
+ * the app always loads `ort-wasm-simd-threaded.{mjs,wasm}` from `/ort/` (`wasmPaths`; copied there
+ * by prepare-ocr-assets.mjs and cached for offline use by the service worker). `pnpm check:dist`
+ * fails if any other ONNX Runtime file reaches the output. The plugin is shared with the reader
+ * gate's harness (scripts/lib/ort-cpu-only-plugin.mjs).
  */
-function ortCpuOnlyForPagesPlugin(): Plugin {
-  return {
-    name: 'dawa-ort-cpu-only-for-pages',
-    enforce: 'pre',
-    async resolveId(source, importer, options) {
-      if (!pagesBuild || source !== 'onnxruntime-web') return null;
-      return this.resolve('onnxruntime-web/wasm', importer, { ...options, skipSelf: true });
-    },
-  };
-}
-
 /** Icons for both manifests: Chrome needs 192 and 512 px (and a maskable one) to install the page as an app. */
 const MANIFEST_ICONS = [
   { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
@@ -277,7 +276,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     spikeHarnessGatePlugin(),
-    ortCpuOnlyForPagesPlugin(),
+    ortCpuOnlyPlugin(),
     buildInfoPlugin(),
     testPagesPlugin(),
     countManifestPlugin(),
