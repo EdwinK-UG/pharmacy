@@ -8,10 +8,11 @@
 // CPU. This script runs them with their flag set and FAILS if none ran: a renamed test, a changed
 // filter or a missing flag would otherwise leave vitest exiting 0 with "skipped" and the gate a
 // silent no-op. Every core test whose title starts with "perf:" and is gated on DAWA_PERF_CORE=1
-// is a gate here, in any file. (Statement-count and EXPLAIN checks are deterministic: they belong
-// in the normal suite, with no flag, and run in CI's "Unit tests".)
+// is a gate here, in any file. Only the files that hold such a test are run, one file at a time,
+// so two gates never compete for the CPU. (Statement-count and EXPLAIN checks are deterministic:
+// they belong in the normal suite, with no flag, and run in CI's "Unit tests".)
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,15 +20,28 @@ import { fileURLToPath } from 'node:url';
 export const MIN_PERF_TESTS = 1;
 
 /**
- * The move-in benchmark's budgets (R5-S9): about 3x its time on a CI runner. Measured on a 4-CPU
- * Linux machine that runs core's patients perf gate as fast as CI does (520-650 ms there, 457 ms
- * on CI): 700+700 took 2.6-2.9 s and 6,500+700 took 13.4-13.9 s. A budget is only ever tightened
- * (when the importer gets faster), never loosened to make a slower change pass.
+ * The move-in benchmark's budgets (R5-S9): about 3x a local 4-CPU run, not yet a CI one (perf.yml
+ * does not run on pull requests). The machine runs core's patients perf gate as fast as CI does
+ * (520-650 ms there, 457 ms on CI): 700+700 took 2.6-2.9 s and 6,500+700 took 13.4-13.9 s. A
+ * budget is only ever tightened (when the importer gets faster), never loosened to make a slower
+ * change pass.
  */
 export const MOVE_IN_BUDGETS_MS = {
   '700+700': 9_000,
   '6500+700': 42_000,
 };
+
+/** The test files under `srcDir` that hold a "perf:" test, as paths relative to its parent. */
+export function perfTestFiles(srcDir, base = 'src') {
+  const files = [];
+  for (const entry of readdirSync(srcDir, { recursive: true, encoding: 'utf8' })) {
+    if (!/\.test\.tsx?$/.test(entry)) continue;
+    if (/['"`]perf:/.test(readFileSync(join(srcDir, entry), 'utf8'))) {
+      files.push(join(base, entry).split('\\').join('/'));
+    }
+  }
+  return files.sort();
+}
 
 /** Throws unless the vitest JSON report shows at least `min` passed perf tests and nothing failed. */
 export function assertPerfResult(report, min = MIN_PERF_TESTS) {
@@ -121,7 +135,10 @@ function main() {
       console.log(`[test:perf] move-in OK\n  ${lines.join('\n  ')}`);
       return;
     }
-    const r = vitest(['src', '-t', 'perf:'], { DAWA_PERF_CORE: '1' });
+    const files = perfTestFiles(fileURLToPath(new URL('../packages/core/src', import.meta.url)));
+    if (files.length === 0)
+      throw new Error('No core test file has a "perf:" test: the gate did not run.');
+    const r = vitest([...files, '-t', 'perf:', '--no-file-parallelism'], { DAWA_PERF_CORE: '1' });
     if (r.status !== 0) process.exit(r.status ?? 1);
     assertPerfResult(r.report);
     console.log(`[test:perf] OK (${String(r.report.numPassedTests)} gate(s))`);
