@@ -76,9 +76,12 @@ export const SYNC_DEVICE_HEADER = 'x-dawa-device';
  */
 export const SYNC_KID_HEADER = 'x-dawa-kid';
 
+const MAX_BATCH_BYTES = 1024 * 1024;
+const MAX_HEADER_BYTES = 1024;
+
 export const SYNC_LIMITS = {
   /** One sealed op batch (header + ciphertext). */
-  maxBatchBytes: 1024 * 1024,
+  maxBatchBytes: MAX_BATCH_BYTES,
   /** Ops per batch. */
   maxOpsPerBatch: 500,
   /** One sealed blob (a snapshot for bootstrapping a new device). */
@@ -86,7 +89,7 @@ export const SYNC_LIMITS = {
   /** Blobs kept per tenant. */
   maxBlobs: 64,
   /** The cleartext envelope header. */
-  maxHeaderBytes: 1024,
+  maxHeaderBytes: MAX_HEADER_BYTES,
   /** The licence header (base64url of the signed licence JSON). */
   maxLicenceHeaderBytes: 24 * 1024,
   /** Batches returned by one pull page, and their total size. */
@@ -96,7 +99,28 @@ export const SYNC_LIMITS = {
   maxPullOps: 10_000,
   /** Long-poll wait. */
   waitMs: 25_000,
+  /**
+   * An op batch's plaintext, before any compression: the ONE limit both ends use (R2-P2). A writer
+   * refuses to seal more (the run is split instead), and a reader refuses to inflate more, so no
+   * batch a writer seals is one a reader turns away. It leaves room in `maxBatchBytes` for the
+   * header, the framing (6 bytes), the tag (16) and DEFLATE's worst case on data that does not
+   * compress (zlib's bound is under 400 bytes per MB), so a batch at the limit is also one the
+   * relay takes, compressed or not.
+   */
+  maxBatchPlainBytes: MAX_BATCH_BYTES - MAX_HEADER_BYTES - 22 - 1024,
 } as const;
+
+/**
+ * Envelope versions. 1: the plaintext as is. 2 (op batches only): the plaintext is compressed
+ * before it is sealed, and the header says how (`z`, R2-P2). A device writes 2 only once every
+ * till on the licence has said it reads 2 (`SYNC_READER_VERSION`, reported with `heads`).
+ */
+export const ENVELOPE_PLAIN = 1;
+export const ENVELOPE_COMPRESSED = 2;
+/** `z` in a version-2 header: raw DEFLATE (`deflate-raw`), the only one so far. */
+export const COMPRESSION_DEFLATE_RAW = 1;
+/** The newest envelope version this code reads. */
+export const SYNC_READER_VERSION = 2;
 
 export const ENVELOPE_MAGIC = 'DWS1';
 const MAGIC_BYTES = new TextEncoder().encode(ENVELOPE_MAGIC);
@@ -109,7 +133,6 @@ const MAGIC_BYTES = new TextEncoder().encode(ENVELOPE_MAGIC);
 export type SyncDirection = 'up';
 
 interface HeaderBase {
-  v: 1;
   /** Tenant: the licence id. */
   t: string;
   /** Device that sealed it. */
@@ -122,6 +145,8 @@ interface HeaderBase {
 }
 
 export interface BatchHeader extends HeaderBase {
+  /** 1, or 2 when the plaintext is compressed (`z`). */
+  v: 1 | 2;
   kind: 'ops';
   /** First and last seq of the device's ops inside. */
   f: number;
@@ -143,9 +168,16 @@ export interface BatchHeader extends HeaderBase {
    * is still read.) Self-declared by the sender: it stops a lagging honest till, not a hostile one.
    */
   sc?: string | number[];
+  /**
+   * Version 2 only, and then always: how the plaintext was compressed before it was sealed
+   * (`COMPRESSION_DEFLATE_RAW`). The header is the additional data, so this cannot be stripped or
+   * changed without the batch failing to open.
+   */
+  z?: 1;
 }
 
 export interface BlobHeader extends HeaderBase {
+  v: 1;
   kind: 'blob';
   key: string;
   /** The writer's version (a snapshot's cursor or time): the server never lets it go down. */
@@ -207,7 +239,7 @@ export function validateHeader(h: unknown): EnvelopeHeader | null {
   if (typeof h !== 'object' || h === null || Array.isArray(h)) return null;
   const o = h as Record<string, unknown>;
   if (
-    o.v !== 1 ||
+    !(o.v === ENVELOPE_PLAIN || (o.v === ENVELOPE_COMPRESSED && o.kind === 'ops')) ||
     typeof o.t !== 'string' ||
     !LICENCE_ID_RE.test(o.t) ||
     typeof o.d !== 'string' ||
@@ -226,8 +258,12 @@ export function validateHeader(h: unknown): EnvelopeHeader | null {
     if (typeof o.p !== 'string' || !HASH_RE.test(o.p)) return null;
     if (typeof o.h !== 'string' || !HASH_RE.test(o.h)) return null;
     if (o.sc !== undefined && validScrubbed(o.sc, o.n) === null) return null;
+    // Version 2 says how it is compressed; version 1 never does.
+    if (o.v === ENVELOPE_COMPRESSED ? o.z !== COMPRESSION_DEFLATE_RAW : o.z !== undefined) {
+      return null;
+    }
     const keys = Object.keys(o)
-      .filter((k) => k !== 'sc')
+      .filter((k) => k !== 'sc' && k !== 'z')
       .sort()
       .join(',');
     if (keys !== 'd,dir,f,h,iv,kid,kind,n,p,t,to,v') return null;
@@ -621,6 +657,100 @@ export interface PullResponse {
   removalRequests?: RemovalRequestInfo[];
 }
 
+/**
+ * The binary pull page (R2-P4). Asked for with `Accept: PULL_BINARY_TYPE` and answered with that
+ * content type; a relay that does not know it answers JSON, which the client still reads. The
+ * body is `DWP1 | u32 length | JSON (the page without its batches: next, more, head, notices) |
+ * for each batch: u16 length, cursor, u16 length, device, u32 length, envelope` (big-endian).
+ * No base64 (a third more bytes, and the CPU on both ends), and no multi-megabyte JSON string.
+ */
+export const PULL_BINARY_TYPE = 'application/vnd.dawa.pull';
+const PULL_MAGIC = new TextEncoder().encode('DWP1');
+
+/** A pulled batch as raw envelope bytes. */
+export interface RawPulledBatch {
+  cursor: string;
+  device: string;
+  bytes: Uint8Array;
+}
+
+export function encodePullBody(
+  page: Omit<PullResponse, 'batches'>,
+  batches: readonly RawPulledBatch[],
+): Uint8Array {
+  const enc = new TextEncoder();
+  const json = enc.encode(JSON.stringify(page));
+  const parts = batches.map((b) => ({
+    cursor: enc.encode(b.cursor),
+    device: enc.encode(b.device),
+    bytes: b.bytes,
+  }));
+  let size = 8 + json.length;
+  for (const p of parts) size += 8 + p.cursor.length + p.device.length + p.bytes.length;
+  const out = new Uint8Array(size);
+  const view = new DataView(out.buffer);
+  out.set(PULL_MAGIC, 0);
+  view.setUint32(4, json.length);
+  out.set(json, 8);
+  let at = 8 + json.length;
+  for (const p of parts) {
+    if (p.cursor.length > 0xffff || p.device.length > 0xffff) throw new Error('Bad batch label');
+    view.setUint16(at, p.cursor.length);
+    out.set(p.cursor, at + 2);
+    at += 2 + p.cursor.length;
+    view.setUint16(at, p.device.length);
+    out.set(p.device, at + 2);
+    at += 2 + p.device.length;
+    view.setUint32(at, p.bytes.length);
+    out.set(p.bytes, at + 4);
+    at += 4 + p.bytes.length;
+  }
+  return out;
+}
+
+/** Reads a binary pull page; null when it is not one, or is cut short or malformed. */
+export function decodePullBody(
+  bytes: Uint8Array,
+): { page: Record<string, unknown>; batches: RawPulledBatch[] } | null {
+  if (bytes.length < 8) return null;
+  for (let i = 0; i < 4; i++) if (bytes[i] !== PULL_MAGIC[i]) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const dec = new TextDecoder('utf-8', { fatal: true });
+  const jsonEnd = 8 + view.getUint32(4);
+  if (jsonEnd > bytes.length) return null;
+  let page: unknown;
+  try {
+    page = JSON.parse(dec.decode(bytes.subarray(8, jsonEnd)));
+  } catch {
+    return null;
+  }
+  if (typeof page !== 'object' || page === null || Array.isArray(page)) return null;
+  const batches: RawPulledBatch[] = [];
+  let at = jsonEnd;
+  try {
+    while (at < bytes.length) {
+      const label = (): string | null => {
+        if (at + 2 > bytes.length) return null;
+        const end = at + 2 + view.getUint16(at);
+        if (end > bytes.length) return null;
+        const text = dec.decode(bytes.subarray(at + 2, end));
+        at = end;
+        return text;
+      };
+      const cursor = label();
+      const device = cursor === null ? null : label();
+      if (cursor === null || device === null || at + 4 > bytes.length) return null;
+      const end = at + 4 + view.getUint32(at);
+      if (end > bytes.length) return null;
+      batches.push({ cursor, device, bytes: bytes.subarray(at + 4, end) });
+      at = end;
+    }
+  } catch {
+    return null;
+  }
+  return { page: page as Record<string, unknown>, batches };
+}
+
 export interface RemovalRequestInfo {
   /** The device to be removed, and its key. */
   deviceId: string;
@@ -653,6 +783,12 @@ export interface HeadsResponse {
   hashes: Record<string, string>;
   usedBytes: number;
   quotaBytes: number;
+  /**
+   * The newest envelope version each device has said it reads (`heads?rv=`, R2-P2). A device
+   * absent here has not said (an older app): writers keep to version 1 until every till on the
+   * licence reads 2. A relay that does not keep this leaves it out.
+   */
+  readers?: Record<string, number>;
 }
 
 export class ResponseTooLargeError extends Error {}
