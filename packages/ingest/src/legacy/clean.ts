@@ -259,7 +259,12 @@ export type ProductBlockingIssue =
 
 export type ProductSoftNote = LegacyProductFlag | 'merged_duplicates' | 'already_in_dawatill';
 
-export type LotBlockingIssue = 'unlinked_stock' | 'no_expiry_medicine' | 'fractional_quantity';
+export type LotBlockingIssue =
+  | 'unlinked_stock'
+  | 'no_expiry_medicine'
+  | 'fractional_quantity'
+  /** The quantity cell was not a quantity ("1O", "#VALUE!"): the owner types it (review R5-M1). */
+  | 'unreadable_quantity';
 
 export type LotSoftNote = LegacyLotFlag | 'already_has_stock';
 
@@ -315,6 +320,10 @@ export interface CleanedLot {
   quantity: number;
   exactQuantity: number | null;
   fractionalQuantity: boolean;
+  /** The quantity could not be read (`quantity` is 0 until the owner types it). */
+  unreadableQuantity: boolean;
+  /** The quantity cell as it was, when it was not a bare number. */
+  quantityRaw: string | null;
   costPerBaseUnitUgx: number;
   costRawTotalExact: number;
   shelf: string | null;
@@ -357,7 +366,12 @@ export interface MoveInReviewSummary {
   lotsNeedingAttention: number;
   negativeStockRows: number;
   negativeStockProducts: number;
+  /** Rows with a real zero quantity (left out). */
   zeroStockRows: number;
+  /** Rows with an empty quantity cell (no stock; left out). */
+  blankStockRows: number;
+  /** Rows whose quantity could not be read: kept, and the owner types the quantity (R5-M1). */
+  unreadableQuantityRows: number;
   totalStockValueExactUgx: number;
   totalStockValueRoundedUgx: number;
   totalSuppliers: number;
@@ -373,6 +387,7 @@ export interface CleanedMoveIn {
   suppliers: CleanedSupplier[];
   negativeStock: MoveInBundle['negativeStock'];
   zeroStockRowCount: number;
+  blankStockRowCount: number;
   wholesaleCredit12m: MoveInBundle['wholesaleCredit12m'];
   warnings: MoveInBundle['warnings'];
   summary: MoveInReviewSummary;
@@ -518,6 +533,11 @@ export async function cleanMoveInBundle(
     shelf: string | null;
     supplierName: string | null;
     fractionalQuantity: boolean;
+    /** The quantity could not be read: the bucket is this one lot, never merged. */
+    unreadableQuantity: boolean;
+    quantityRaw: string | null;
+    /** Unit cost of an unreadable lot (its parts are empty: the quantity is not known). */
+    unitCostUgx: number;
     exactQtySum: number;
     flags: Set<LegacyLotFlag>;
     parts: Array<{ quantity: number; exactCost: number }>;
@@ -529,11 +549,34 @@ export async function cleanMoveInBundle(
   for (const lot of bundle.lots) {
     const isFractional = Boolean(lot.fractionalQuantity);
     const exactQty = isFractional ? (lot.exactQuantity ?? lot.quantity) : lot.quantity;
-    if (exactQty <= 0) continue;
-
     const remappedProductKey = lot.legacyProductKey
       ? (legacyKeyToPrimaryKey.get(lot.legacyProductKey) ?? lot.legacyProductKey)
       : null;
+
+    // A lot whose quantity could not be read is kept on its own (its quantity is unknown, so it is
+    // never merged with another lot): the owner types the quantity or leaves it out (R5-M1).
+    if (lot.quantityUnreadable) {
+      mergedLotBuckets.push({
+        legacyProductKey: remappedProductKey,
+        orphanSno: remappedProductKey ? null : (lot.orphanSno ?? null),
+        batchNo: lot.batchNo ? lot.batchNo.trim() : null,
+        expiryDate: lot.expiryDate,
+        expiryRaw: lot.expiryRaw,
+        expiryRepaired: lot.expiryRepaired,
+        expiryRepairNote: lot.expiryRepairNote ?? null,
+        shelf: lot.shelf,
+        supplierName: lot.supplierName,
+        fractionalQuantity: false,
+        unreadableQuantity: true,
+        quantityRaw: lot.quantityRaw ?? null,
+        unitCostUgx: lot.costPerBaseUnitUgx,
+        exactQtySum: 0,
+        flags: new Set(lot.flags),
+        parts: [],
+      });
+      continue;
+    }
+    if (exactQty <= 0) continue;
 
     const batchKey = (lot.batchNo ?? '').trim().toLowerCase();
     const expiryKey = lot.expiryDate ?? '';
@@ -568,6 +611,9 @@ export async function cleanMoveInBundle(
         shelf: lot.shelf,
         supplierName: lot.supplierName,
         fractionalQuantity: isFractional,
+        unreadableQuantity: false,
+        quantityRaw: lot.quantityRaw ?? null,
+        unitCostUgx: 0,
         exactQtySum: exactQty,
         flags: new Set(lot.flags),
         parts: [{ quantity: exactQty, exactCost: exactUnitCost }],
@@ -586,6 +632,9 @@ export async function cleanMoveInBundle(
         shelf: lot.shelf,
         supplierName: lot.supplierName,
         fractionalQuantity: isFractional,
+        unreadableQuantity: false,
+        quantityRaw: lot.quantityRaw ?? null,
+        unitCostUgx: 0,
         exactQtySum: exactQty,
         flags: new Set(lot.flags),
         parts: [{ quantity: exactQty, exactCost: exactUnitCost }],
@@ -596,8 +645,12 @@ export async function cleanMoveInBundle(
   // Pre-compute stock quantities per primary product key
   const stockQtyByProductKey = new Map<string, number>();
   const lotCountByProductKey = new Map<string, number>();
+  // Products with a lot whose quantity could not be read may well have stock: never left out as
+  // "out of stock" or "not sold and no stock" because of it.
+  const unreadableStockProductKeys = new Set<string>();
   for (const bucket of mergedLotBuckets) {
     if (!bucket.legacyProductKey) continue;
+    if (bucket.unreadableQuantity) unreadableStockProductKeys.add(bucket.legacyProductKey);
     stockQtyByProductKey.set(
       bucket.legacyProductKey,
       (stockQtyByProductKey.get(bucket.legacyProductKey) ?? 0) + bucket.exactQtySum,
@@ -710,7 +763,9 @@ export async function cleanMoveInBundle(
     }
 
     const totalStockQty = Math.floor(stockQtyByProductKey.get(p.legacyKey) ?? 0);
-    const hasPositiveStock = (stockQtyByProductKey.get(p.legacyKey) ?? 0) > 0;
+    const hasPositiveStock =
+      (stockQtyByProductKey.get(p.legacyKey) ?? 0) > 0 ||
+      unreadableStockProductKeys.has(p.legacyKey);
     const lotCount = lotCountByProductKey.get(p.legacyKey) ?? 0;
 
     // Product selection rule (sections 4.3 & 5.1)
@@ -913,6 +968,9 @@ export async function cleanMoveInBundle(
     if (bucket.fractionalQuantity) {
       blockingIssues.push('fractional_quantity');
     }
+    if (bucket.unreadableQuantity) {
+      blockingIssues.push('unreadable_quantity');
+    }
 
     if (bucket.expiryRepaired) {
       softNotes.add('expiry_repaired');
@@ -947,7 +1005,9 @@ export async function cleanMoveInBundle(
       quantity: totalWholeQty,
       exactQuantity: bucket.fractionalQuantity ? bucket.exactQtySum : null,
       fractionalQuantity: bucket.fractionalQuantity,
-      costPerBaseUnitUgx: weighted.costUgx,
+      unreadableQuantity: bucket.unreadableQuantity,
+      quantityRaw: bucket.quantityRaw,
+      costPerBaseUnitUgx: bucket.unreadableQuantity ? bucket.unitCostUgx : weighted.costUgx,
       costRawTotalExact: weighted.totalExact,
       shelf: bucket.shelf ?? prod?.shelf ?? null,
       supplierName: bucket.supplierName,
@@ -1038,6 +1098,8 @@ export async function cleanMoveInBundle(
     negativeStockRows: bundle.negativeStock.length,
     negativeStockProducts: negProductKeys.size,
     zeroStockRows: bundle.zeroStockRowCount,
+    blankStockRows: bundle.blankStockRowCount,
+    unreadableQuantityRows: bundle.lots.filter((l) => l.quantityUnreadable).length,
     totalStockValueExactUgx,
     totalStockValueRoundedUgx,
     totalSuppliers: cleanedSuppliers.length,
@@ -1053,6 +1115,7 @@ export async function cleanMoveInBundle(
     suppliers: cleanedSuppliers,
     negativeStock: bundle.negativeStock,
     zeroStockRowCount: bundle.zeroStockRowCount,
+    blankStockRowCount: bundle.blankStockRowCount,
     wholesaleCredit12m: bundle.wholesaleCredit12m,
     warnings: bundle.warnings,
     summary,

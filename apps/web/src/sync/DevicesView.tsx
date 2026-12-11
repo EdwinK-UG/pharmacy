@@ -2,7 +2,13 @@
  * Devices & sync (ADR-025 §6): how this device stands with the others, which devices the licence
  * lists, and "Add a phone or another computer".
  */
-import { formatUgx, listSyncConflicts, saleReversalConflictDetails, ugx } from '@dawa/core';
+import {
+  formatUgx,
+  listSyncConflicts,
+  saleReversalConflictDetails,
+  ugx,
+  wholesaleReturnConflictDetails,
+} from '@dawa/core';
 import { mayRemoveDevice, type Licence } from '@dawa/licensing';
 import type { PairingStatus, RemovalRequestInfo } from '@dawa/sync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -17,6 +23,7 @@ import { Banner, Button, Modal } from '../ui/components.js';
 import { LocalNetworkCard } from './lan/LocalNetworkCard.js';
 import { isHistoryProgress } from './history-status.js';
 import { licenceIncludesSync } from './relay.js';
+import { wholesaleReturnConflictText } from './conflict-text.js';
 import { canChangeSyncKey } from './remove-device.js';
 import { ChangeKeyModal, RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
 import { CancelRemovalModal } from './RemovalRequestBanner.js';
@@ -97,6 +104,11 @@ async function describeConflicts(): Promise<string[]> {
           : `${done(d.first)} on one device and ${done(d.second)} on another`;
       out.push(
         `Sale ${d.saleNumber} was ${how} while they were offline. Only the first counts. If device ${c.device_id} also paid the customer ${formatUgx(ugx(d.uncountedCashUgx))}, its cash will be short by that much.`,
+      );
+    } else if (c.kind === 'wholesale_return') {
+      // The same goods of an invoice taken back on two devices (ADR-031): goods kept, money once.
+      out.push(
+        wholesaleReturnConflictText(await wholesaleReturnConflictDetails(db, c), c.device_id),
       );
     } else {
       out.push(

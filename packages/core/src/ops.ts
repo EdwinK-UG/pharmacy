@@ -1,3 +1,4 @@
+import { GuidedSaleRecordedPayloadSchema } from './guided-sale/record.js';
 import { z } from 'zod';
 import { HASH_FORMAT } from './credentials.js';
 import { isValidE164Uganda } from './phone.js';
@@ -1292,6 +1293,8 @@ export const OP_PAYLOAD_SCHEMAS = {
   'role.permissions_set': RolePermissionsSetPayloadSchema,
   'duty.started': DutyStartedPayloadSchema,
   'duty.ended': DutyEndedPayloadSchema,
+  /** Guided sale (experimental, docs/design/guided-sale/PLAN.md §6.2). No projection. */
+  'guided_sale.recorded': GuidedSaleRecordedPayloadSchema,
 } as const;
 
 export type LedgerOpType = keyof typeof OP_PAYLOAD_SCHEMAS;

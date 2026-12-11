@@ -118,11 +118,15 @@ interface FormState {
 
 export function OpeningCountView({
   catalogVersion,
+  storeVersion,
   onNewProduct,
   onCatalogMutated,
   onClose,
 }: {
+  /** Moves with every catalogue change, here or on another device: this screen's own reads. */
   catalogVersion: number;
+  /** The version the shared Sell catalogue store is asked for (local edits only, as Sell's). */
+  storeVersion: number;
   onNewProduct: (prefill?: QuickAddPrefill, onSaved?: (saved: QuickAddSaved) => void) => void;
   /** Stock changed: the till and the alerts read it again. */
   onCatalogMutated: () => void;
@@ -223,8 +227,12 @@ export function OpeningCountView({
 
   // The catalogue (search index and products) is shared with the till.
   useEffect(() => {
-    void catalogue.ensureCurrent(catalogVersion).catch(() => undefined);
-  }, [catalogue, catalogVersion]);
+    // No cart is open on this screen: a full load owed for another device's catalogue edit is made
+    // as soon as one arrives (`catalogVersion` moves with every remote change), so a product added
+    // or changed elsewhere is found here while the screen stays open (review of #185).
+    catalogue.applyRemoteEdit();
+    void catalogue.ensureCurrent(storeVersion).catch(() => undefined);
+  }, [catalogue, catalogVersion, storeVersion]);
 
   // Sections and the settings come from the ledger: a restart finds the count where it was left.
   useEffect(() => {
@@ -400,11 +408,11 @@ export function OpeningCountView({
       if (barcode) prefill.barcode = barcode;
       onNewProduct(prefill, (saved) => {
         void catalogue
-          .ensureCurrent(catalogVersion + 1)
+          .ensureCurrent(storeVersion + 1)
           .finally(() => void startForProduct(saved.productId));
       });
     },
-    [onNewProduct, catalogue, catalogVersion, startForProduct],
+    [onNewProduct, catalogue, storeVersion, startForProduct],
   );
 
   /** Remember the batch / expiry a GS1 scan in the box carries, for the product about to open. */
@@ -650,6 +658,7 @@ export function OpeningCountView({
       {!active && (
         <PhoneCountLauncher
           catalogVersion={catalogVersion}
+          storeVersion={storeVersion}
           onNewProduct={onNewProduct}
           onCatalogMutated={onCatalogMutated}
         />
