@@ -384,31 +384,62 @@ export function localDateTimeToUtcMs(
     return guessUtc;
   }
 
-  const fmt = getTzFormatter(timeZone);
-  const offsetAt = (ms: number): number => {
-    const parts = fmt.formatToParts(new Date(ms));
-    let y = 0;
-    let mo = 0;
-    let d = 0;
-    let h = 0;
-    let mi = 0;
-    let s = 0;
-    for (const p of parts) {
-      if (p.type === 'year') y = Number(p.value);
-      else if (p.type === 'month') mo = Number(p.value);
-      else if (p.type === 'day') d = Number(p.value);
-      else if (p.type === 'hour') h = Number(p.value) % 24;
-      else if (p.type === 'minute') mi = Number(p.value);
-      else if (p.type === 'second') s = Number(p.value);
-    }
-    return Date.UTC(y, mo - 1, d, h, mi, s) - ms;
-  };
-
   // Two-pass offset resolution handles DST transitions cleanly.
-  const off1 = offsetAt(guessUtc);
+  const off1 = zoneOffsetAt(timeZone, guessUtc);
   const adjusted = guessUtc - off1;
-  const off2 = offsetAt(adjusted);
+  const off2 = zoneOffsetAt(timeZone, adjusted);
   return guessUtc - off2;
+}
+
+/** The zone's offset from UTC at `ms`, from the platform's time-zone data (one formatToParts). */
+function rawZoneOffsetAt(fmt: Intl.DateTimeFormat, ms: number): number {
+  const parts = fmt.formatToParts(new Date(ms));
+  let y = 0;
+  let mo = 0;
+  let d = 0;
+  let h = 0;
+  let mi = 0;
+  let s = 0;
+  for (const p of parts) {
+    if (p.type === 'year') y = Number(p.value);
+    else if (p.type === 'month') mo = Number(p.value);
+    else if (p.type === 'day') d = Number(p.value);
+    else if (p.type === 'hour') h = Number(p.value) % 24;
+    else if (p.type === 'minute') mi = Number(p.value);
+    else if (p.type === 'second') s = Number(p.value);
+  }
+  return Date.UTC(y, mo - 1, d, h, mi, s) - ms;
+}
+
+const HOUR_MS = 3_600_000;
+/** Per zone: the offset for each UTC hour, or NaN for an hour in which the offset changes. */
+const zoneOffsetCache = new Map<string, Map<number, number>>();
+
+/**
+ * The zone's offset at `ms` (a whole second), remembered per UTC hour (T27 PERF-2): a dump has a
+ * million sale times, and `formatToParts` twice for each was most of the reading time. An hour is
+ * remembered only when the offset is the same at its first and last second; in an hour where it
+ * changes (a daylight-saving change, a zone change) every time is worked out on its own, so the
+ * answers are exactly those of the uncached code.
+ */
+function zoneOffsetAt(timeZone: string, ms: number): number {
+  let byHour = zoneOffsetCache.get(timeZone);
+  if (!byHour) {
+    byHour = new Map();
+    zoneOffsetCache.set(timeZone, byHour);
+  }
+  const hour = Math.floor(ms / HOUR_MS);
+  let off = byHour.get(hour);
+  if (off === undefined) {
+    const fmt = getTzFormatter(timeZone);
+    const first = rawZoneOffsetAt(fmt, hour * HOUR_MS);
+    const last = rawZoneOffsetAt(fmt, hour * HOUR_MS + HOUR_MS - 1000);
+    off = first === last ? first : Number.NaN;
+    // Bounded: a long dump covers a few tens of thousands of hours at most.
+    if (byHour.size >= 200_000) byHour.clear();
+    byHour.set(hour, off);
+  }
+  return Number.isNaN(off) ? rawZoneOffsetAt(getTzFormatter(timeZone), ms) : off;
 }
 
 export function localDateTimeToUtcIso(
