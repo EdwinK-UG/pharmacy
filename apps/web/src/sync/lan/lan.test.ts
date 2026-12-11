@@ -550,7 +550,10 @@ describe('LAN sync service (ADR-027)', () => {
     expect(getLanStatus().mode).toBe('hub');
     // A settings change restarts it: the first hub's stop is awaited before the second starts.
     const second = startLanService(ctx({}));
-    await until(() => shell.stops === 1 && getLanStatus().mode === 'hub');
+    // ... and until the second hub has its link (the phone below scans it). Until the second
+    // service starts, the app still shows the first hub's "hub" status, so the stop and the mode
+    // alone can be true while the second hub has no link yet ("Invalid URL" on a busy runner).
+    await until(() => shell.stops === 1 && getLanStatus().mode === 'hub' && !!second.status.link);
     expect(shell.stops).toBe(1);
     expect(getLanStatus().mode).toBe('hub');
     // A late round of the stopped service does not touch what the app shows.
