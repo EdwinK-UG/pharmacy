@@ -338,12 +338,14 @@ export {
   takeCheckpoint,
   rebuildProjections,
   listSyncConflicts,
+  saleReversalConflictDetails,
   replayProjections,
   rowToOp,
   verifyLedgerIntegrity,
   unfinishedRestoreIds,
   verifyOpChain,
   type LedgerIntegrityReport,
+  type SaleReversalConflictDetails,
 } from './projections.js';
 export { generateUlid, isValidUlid, ulidTimestamp } from './ulid.js';
 export {
@@ -375,6 +377,7 @@ export {
 
 export { NotificationStateError } from './alert-guards.js';
 export {
+  ALERT_WRITE_CHUNK,
   computeDesiredAlerts,
   DEFAULT_EXPIRY_LEADS,
   expiryTier,
@@ -383,6 +386,7 @@ export {
   resolveRule,
   runAlertEvaluation,
   shapeAlertForViewer,
+  type AlertPassMark,
   type AlertPlan,
   type DesiredAlert,
   type EvaluationResult,

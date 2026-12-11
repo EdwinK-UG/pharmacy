@@ -278,24 +278,25 @@ export async function computeShiftZReport(
   };
 }
 
+type DocumentType = 'RCP' | 'INV' | 'DN' | 'CN' | 'GRN';
+
 /**
  * Generates a monotonic per-device document number in the format
- * `<DOC_TYPE>-<DEVICE_PREFIX>-<SEQ_6>` per PLAN §3.4 / QUESTIONS.md Q08.
+ * `<DOC_TYPE>-<DEVICE_PREFIX>-<SEQ_6>` per PLAN §3.4 / QUESTIONS.md Q08: one more than the
+ * largest SEQ in this till's series. SEQ is zero-padded to six digits and simply grows past
+ * 999,999 (`RCP-A1B2-1000000`).
  */
 export async function nextDocumentNumber(
   db: Kysely<LedgerDatabase>,
-  docType: 'RCP' | 'INV' | 'DN' | 'CN' | 'GRN',
+  docType: DocumentType,
   deviceId: string,
 ): Promise<string> {
   const prefix = await documentPrefix(db, deviceId);
   const seriesPrefix = `${docType}-${prefix}-`;
 
-  const numbers: string[] = await listExistingDocumentNumbers(db, docType, deviceId, seriesPrefix);
-
   let maxSeq = 0;
-  for (const num of numbers) {
-    const suffix = num.slice(seriesPrefix.length);
-    const n = Number.parseInt(suffix, 10);
+  for (const num of await highestNumberOfEachLength(db, docType, deviceId, seriesPrefix)) {
+    const n = Number.parseInt(num.slice(seriesPrefix.length), 10);
     if (Number.isSafeInteger(n) && n > maxSeq) {
       maxSeq = n;
     }
@@ -315,72 +316,87 @@ const shortPrefix = (deviceId: string, len: number): string =>
  * pharmacy sync (ADR-025), so two of them could share those 4 characters and print the same
  * receipt number. When this ledger shows another device with the same 4, this device uses the
  * last 8 instead (its whole random part), so the series stay apart from then on.
+ *
+ * Not cached: a till that syncs in later can change the answer, and a stale answer would print the
+ * same numbers on two tills. It is one statement instead (R3-P3).
  */
 export async function documentPrefix(
   db: Kysely<LedgerDatabase>,
   deviceId: string,
 ): Promise<string> {
   const short = shortPrefix(deviceId, 4);
-  // One index seek per device on (device_id, seq), not a scan of every op: this runs per receipt.
-  let after = '';
-  for (;;) {
-    const next = await db
-      .selectFrom('ops')
-      .select('device_id')
-      .where('device_id', '>', after)
-      .orderBy('device_id', 'asc')
-      .limit(1)
-      .executeTakeFirst();
-    if (!next) return short;
-    if (next.device_id !== deviceId && shortPrefix(next.device_id, 4) === short) {
-      return shortPrefix(deviceId, 8);
-    }
-    after = next.device_id;
+  // Every device that wrote an op, in ONE statement: one index step down (device_id, seq) per
+  // device, not a read of every op. This runs for every receipt, and on the desktop app each
+  // statement is a round trip over the Tauri bridge.
+  const devices = await sql<{ id: string }>`
+    WITH RECURSIVE device(id) AS (
+      SELECT min(device_id) FROM ops
+      UNION ALL
+      SELECT (SELECT min(device_id) FROM ops WHERE device_id > device.id)
+      FROM device WHERE device.id IS NOT NULL
+    )
+    SELECT id FROM device WHERE id IS NOT NULL
+  `.execute(db);
+  for (const d of devices.rows) {
+    if (d.id !== deviceId && shortPrefix(d.id, 4) === short) return shortPrefix(deviceId, 8);
   }
+  return short;
 }
 
-async function listExistingDocumentNumbers(
+/** Where each kind of number is kept. Fixed names: they are written into the SQL text. */
+const NUMBER_COLUMNS: Record<
+  DocumentType,
+  { table: string; column: string; byDevice: boolean; credit?: boolean }
+> = {
+  RCP: { table: 'sales', column: 'number', byDevice: true },
+  INV: { table: 'sales', column: 'number', byDevice: true },
+  DN: { table: 'sales_documents', column: 'delivery_note_no', byDevice: true },
+  CN: { table: 'sales_documents', column: 'number', byDevice: true, credit: true },
+  // A goods-received note carries no device: every GRN in the series counts, as it always has.
+  GRN: { table: 'grns', column: 'grn_no', byDevice: false },
+};
+
+/** The longest SEQ read: the largest safe integer has 16 digits, and a larger one was never used. */
+const MAX_SEQ_DIGITS = 16;
+
+/**
+ * The highest number of each length in the series (one row per length that has any), in ONE
+ * statement. Within one length, numbers whose SEQ is all digits sort in number order, so each is a
+ * single step down the `*_number_series` index (device, length(number), number) of migration 12;
+ * no other row is read. The caller compares them by value, so `RCP-A1B2-1000000` beats
+ * `RCP-A1B2-999999`, and a series never collides with a longer prefix or another document type.
+ * A SEQ that is not all digits is not part of the series (the app never writes one).
+ */
+async function highestNumberOfEachLength(
   db: Kysely<LedgerDatabase>,
-  docType: 'RCP' | 'INV' | 'DN' | 'CN' | 'GRN',
+  docType: DocumentType,
   deviceId: string,
   seriesPrefix: string,
 ): Promise<string[]> {
-  switch (docType) {
-    case 'GRN':
-      return (
-        await db
-          .selectFrom('grns')
-          .select('grn_no')
-          .where('grn_no', 'like', `${seriesPrefix}%`)
-          .execute()
-      ).map((r) => r.grn_no);
-    case 'DN':
-      return (
-        await db
-          .selectFrom('sales_documents')
-          .select('delivery_note_no')
-          .where('device_id', '=', deviceId)
-          .where('delivery_note_no', 'like', `${seriesPrefix}%`)
-          .execute()
-      ).flatMap((r) => (r.delivery_note_no ? [r.delivery_note_no] : []));
-    case 'CN':
-      return (
-        await db
-          .selectFrom('sales_documents')
-          .select('number')
-          .where('kind', '=', 'credit_note')
-          .where('device_id', '=', deviceId)
-          .where('number', 'like', `${seriesPrefix}%`)
-          .execute()
-      ).map((r) => r.number);
-    default:
-      return (
-        await db
-          .selectFrom('sales')
-          .select('number')
-          .where('device_id', '=', deviceId)
-          .where('number', 'like', `${seriesPrefix}%`)
-          .execute()
-      ).map((r) => r.number);
-  }
+  const { table, column, byDevice, credit } = NUMBER_COLUMNS[docType];
+  const t = sql.raw(table);
+  const c = sql.raw(column);
+  // Exactly the texts that start with the series prefix: it ends in '-', and '.' comes next.
+  const upper = `${seriesPrefix.slice(0, -1)}.`;
+  const shortest = sql.lit(seriesPrefix.length + 1);
+  const longest = sql.lit(seriesPrefix.length + MAX_SEQ_DIGITS);
+  const r = await sql<{ number: string }>`
+    WITH RECURSIVE len(n) AS (
+      SELECT ${shortest} UNION ALL SELECT n + 1 FROM len WHERE n < ${longest}
+    )
+    SELECT number FROM (
+      SELECT (
+        SELECT ${c} FROM ${t}
+        WHERE ${byDevice ? sql`device_id = ${deviceId} AND ` : sql``}length(${c}) = len.n
+          AND ${c} >= ${seriesPrefix} AND ${c} < ${upper}
+          AND substr(${c}, ${shortest}) NOT GLOB '*[^0-9]*'
+          ${credit ? sql`AND kind = ${'credit_note'}` : sql``}
+        ORDER BY ${c} DESC
+        LIMIT 1
+      ) AS number
+      FROM len
+    )
+    WHERE number IS NOT NULL
+  `.execute(db);
+  return r.rows.map((x) => x.number);
 }
