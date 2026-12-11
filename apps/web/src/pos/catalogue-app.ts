@@ -29,12 +29,14 @@ function installTestHooks(store: PosCatalogueStore): void {
         fullLoads: () => number;
         remoteChange: (change: RemoteOpsSummary | null) => void;
         productIdOfBarcode: (code: string) => string | null;
+        remoteEditOwed: () => boolean;
       };
     }
   ).__DAWA_TEST_POS_STORE__ = {
     fullLoads: () => store.fullLoads,
     remoteChange: (change) => notifyRemoteChanges(change),
     productIdOfBarcode: (code) => store.snapshot().barcodeToProductId.get(code) ?? null,
+    remoteEditOwed: () => store.remoteEditOwed,
   };
 }
 
