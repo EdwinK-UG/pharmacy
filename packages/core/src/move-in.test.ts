@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import {
   checkMoveInDryRun,
@@ -738,6 +739,11 @@ describe('move-in core writer (planMoveIn / runMoveIn)', () => {
  */
 const BENCH_700_LIMIT_MS = 10_000;
 const BENCH_6500_LIMIT_MS = 50_000;
+/**
+ * Planning against a ledger that already holds 300,000 stock movements (R1-P10, PR #193 review):
+ * T27 measured 83-103 ms with one SUM per product, and 506-687 ms reading every movement.
+ */
+const BENCH_PLAN_300K_LIMIT_MS = 300;
 
 describe.skipIf(!process.env.MOVE_IN_BENCH)('move-in performance benchmark', () => {
   it(
@@ -817,4 +823,39 @@ describe.skipIf(!process.env.MOVE_IN_BENCH)('move-in performance benchmark', () 
     },
     3 * BENCH_6500_LIMIT_MS,
   );
+
+  it('plans 700 lots against 300,000 stock movements in under 300 ms', async () => {
+    const h = await setupHarness();
+    // Synthetic movements, written straight to the table (as move-in-preexisting.test.ts does).
+    await sql`
+      WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 299999)
+      INSERT INTO stock_movements (id, op_id, batch_id, product_id, qty_base, type, ref_type, ref_id)
+      SELECT 'mv-' || i, 'op-' || i, 'b-' || (i % 1000), 'prd_mv_plan_' || (i % 1000), 1, 'adjust',
+        'grn', 'g-' || i
+      FROM n
+    `.execute(h.db);
+    const lots: MoveInPlanInput['lots'] = Array.from({ length: 700 }, (_, i) => ({
+      lotKey: `lot-plan-${String(i)}`,
+      productId: `prd_mv_plan_${String(i * 2)}`,
+      batchNo: `BP-${String(i)}`,
+      expiryDate: '2028-06-30',
+      quantity: 10,
+      costPerBaseUnitUgx: 500,
+    }));
+    const runs: number[] = [];
+    for (let run = 0; run < 3; run++) {
+      const t0 = performance.now();
+      const plan = await planMoveIn(
+        { fileSha256: '3'.repeat(64), asOf: AS_OF, products: [], lots, suppliers: [] },
+        makeDecisions(h),
+        h.db,
+      );
+      runs.push(Math.round(performance.now() - t0));
+      // Products 0-999 all have stock already, so every lot whose product exists is skipped.
+      expect(plan.skipped.filter((s) => s.step === 'opening_stock').length).toBeGreaterThan(0);
+    }
+    const best = Math.min(...runs);
+    console.log(`[MOVE_IN_BENCH plan 300k] runsMs=${runs.join(',')} bestMs=${String(best)}`);
+    expect(best).toBeLessThan(BENCH_PLAN_300K_LIMIT_MS);
+  }, 120_000);
 });

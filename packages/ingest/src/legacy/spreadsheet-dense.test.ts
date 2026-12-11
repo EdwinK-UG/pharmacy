@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   inspectMoveInSpreadsheet,
   readMoveInSheets,
@@ -14,6 +14,12 @@ import {
  * cells must be exactly what the old reader (cell by cell through `encode_cell`) gave, and the
  * bundle and preview exactly as before. Synthetic data only.
  */
+
+// Every call still reaches the real reader; the spy only counts them (PR #193 review).
+vi.mock('xlsx', async (importOriginal) => {
+  const real = await importOriginal<typeof import('xlsx')>();
+  return { ...real, read: vi.fn(real.read) };
+});
 
 /** The old reader, as it was (non-dense workbook, one `encode_cell` lookup per cell). */
 function referenceSheets(data: Uint8Array): RawSheetData[] {
@@ -149,5 +155,22 @@ describe('reading .xlsx once, by row index (T27 PERF-8)', () => {
     expect(await readMoveInSpreadsheet(input, { ...opts, sheets })).toEqual(
       await readMoveInSpreadsheet(input, opts),
     );
+  });
+
+  it('the worker’s steps parse the file once (PR #193 review)', async () => {
+    const data = quirkyWorkbook();
+    const input = { kind: 'xlsx' as const, data };
+    const read = vi.mocked(XLSX.read);
+    read.mockClear();
+    // As `parse.worker.ts` does: the sheets, the preview, then the bundle from the same sheets.
+    const sheets = readMoveInSheets(input);
+    const preview = inspectMoveInSpreadsheet(input, sheets);
+    expect(preview.isLayoutAExcel).toBe(true);
+    await readMoveInSpreadsheet(input, {
+      fileName: 'synthetic.xlsx',
+      asOf: '2026-12-01T15:00:00.000Z',
+      sheets,
+    });
+    expect(read).toHaveBeenCalledTimes(1);
   });
 });
