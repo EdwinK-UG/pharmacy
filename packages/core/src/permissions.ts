@@ -123,7 +123,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'catalogue.remove': 'Remove, discontinue or reactivate a product',
   'stock.receive': 'Receive stock (GRN)',
   'stock.adjust': 'Count and adjust stock, quarantine batches',
-  'stock.writeoff': 'Write off expired or damaged stock',
+  'stock.writeoff': 'Write off expired or damaged stock, or return it to the supplier',
   'stock.release': 'Release a recalled, quarantined, expired or damaged batch back to sale',
   'wholesale.invoice': 'Issue wholesale invoices and delivery notes',
   'wholesale.payment': 'Record payments on account',
@@ -274,7 +274,16 @@ export function selfTarget(type: LedgerOpType, payload: unknown): string | null 
   }
 }
 
-const WRITEOFF_MOVEMENTS: ReadonlySet<string> = new Set(['expire_writeoff', 'damage', 'dispose']);
+/**
+ * Stock that leaves the pharmacy without a sale needs `stock.writeoff`. A return to the supplier
+ * is one too (R1-M3): with only `stock.adjust` a stock clerk could send any amount away unapproved.
+ */
+const WRITEOFF_MOVEMENTS: ReadonlySet<string> = new Set([
+  'expire_writeoff',
+  'damage',
+  'dispose',
+  'return_supplier',
+]);
 
 /**
  * The permissions an op needs, derived from its type and payload. An empty list means any active
@@ -315,6 +324,9 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'batch.status_changed': () => [need('stock.adjust', 'Change a batch status')],
     'stock.moved': () => {
       const p = payload as LedgerOpPayloadMap['stock.moved'];
+      if (p.movementType === 'return_supplier') {
+        return [need('stock.writeoff', 'Return stock to the supplier')];
+      }
       return WRITEOFF_MOVEMENTS.has(p.movementType)
         ? [need('stock.writeoff', 'Write off stock')]
         : [need('stock.adjust', 'Adjust stock')];
@@ -356,6 +368,8 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     },
     'patient.consent_recorded': () => [need('patients.edit', "Record a patient's consent")],
     'patient.accessed': () => [need('patients.view', 'View patient health details or history')],
+    // The record of how the counter guide was used on a sale the same person just made.
+    'guided_sale.recorded': () => [need('sale.create', 'Record a guided sale')],
     'sync.device_code_shown': () => [need('settings.manage', 'Add a phone or another computer')],
     // Owner only on top of this (`guardUserOp`): the owner role is the root of trust.
     'sync.device_removed': () => [need('settings.manage', 'Remove a device')],

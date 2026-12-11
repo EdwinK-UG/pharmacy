@@ -15,7 +15,7 @@ import {
   type QuickAddProductInput,
 } from '@dawa/core';
 import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ScreenBoundary } from './components/ScreenBoundary.js';
 import type { QuickAddPrefill } from './components/QuickAddProductModal.js';
 import { savedFromQuickAdd, type QuickAddSaved } from './receiving/quick-add-prefill.js';
@@ -95,6 +95,10 @@ const OpeningCountView = lazy(() =>
   import('./stock/OpeningCountView.js').then((m) => ({ default: m.OpeningCountView })),
 );
 
+// Experimental guided sale (docs/design/guided-sale/PLAN.md): owner screen, loaded on demand.
+const GuidedSaleView = lazy(() =>
+  import('./guided-sale/GuidedSaleView.js').then((m) => ({ default: m.GuidedSaleView })),
+);
 const Gallery = __DAWA_ENABLE_SPIKES__ ? lazy(() => import('./ui/Gallery.js')) : null;
 import { useOnline } from './ui/use-online.js';
 import { LicenceBanner } from './licence/LicenceBanner.js';
@@ -113,6 +117,7 @@ import { refreshContested } from './sync/contested.js';
 import { setDeskActive } from './sync/activity.js';
 import { getSyncService, onRemoteChanges } from './sync/service.js';
 import { getLanService } from './sync/lan/lan-service.js';
+import { guidedSaleExperimentOn } from './guided-sale/flag.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
@@ -132,7 +137,8 @@ type DeskMode =
   | 'reports'
   | 'licence'
   | 'backup'
-  | 'devices';
+  | 'devices'
+  | 'guided_sale';
 
 /**
  * The spike harness (E2E builds only) is a standalone page. Everything else sits behind sign-in:
@@ -233,6 +239,7 @@ function AppShell() {
     return () => window.clearTimeout(t);
   }, [canCheckUpdates]);
 
+  const [guidedSaleExperiment] = useState(guidedSaleExperimentOn);
   const [desk, setDesk] = useState<DeskMode>(() => {
     if (brand.homeScreen === 'wholesale_desk' && wholesaleEnabled) {
       return 'wholesale_desk';
@@ -268,6 +275,22 @@ function AppShell() {
   // counter (sale, void, refund, wholesale invoice or return).
   const { alerts, stockVersion, onStockChanged, reportCatalogVersion } = useBackground();
   useEffect(() => reportCatalogVersion(catalogVersion), [catalogVersion, reportCatalogVersion]);
+  // Test builds: the catalogue version (each bump makes Sell read its whole catalogue again) and
+  // whether Sell's catalogue is loaded for it, so a browser test can tell what reloads it. Set
+  // before paint: current as soon as the screen is.
+  useLayoutEffect(() => {
+    if (!__DAWA_ENABLE_SPIKES__) return;
+    const win = window as unknown as {
+      __DAWA_TEST_POS_CATALOGUE__?: () => { version: number; current: boolean };
+    };
+    win.__DAWA_TEST_POS_CATALOGUE__ = () => ({
+      version: catalogVersion,
+      current: getPosCatalogue().isCurrent(catalogVersion),
+    });
+    return () => {
+      delete win.__DAWA_TEST_POS_CATALOGUE__;
+    };
+  }, [catalogVersion]);
   // The expiry warning on every screen (EX1): read from the projections when stock or the
   // catalogue changes and when the date does, never on render.
   const expiry = useExpiryBanner(catalogVersion + stockVersion, auth.user !== null);
@@ -1212,6 +1235,10 @@ function AppShell() {
         ]
       : []),
   ];
+  // The owner screen shows once the owner switches the feature on, or on a device opened once with
+  // ?experiments=guided-sale (to set it up before switching it on).
+  const showGuidedSale =
+    auth.can('settings.manage') && (auth.guidedSale?.enabled === true || guidedSaleExperiment);
   const moreNav: NavItem[] = [
     { id: 'users', label: 'Users', testId: 'nav-users', area: 'admin', icon: 'users' },
     ...(auth.can('backup.manage')
@@ -1233,6 +1260,17 @@ function AppShell() {
       icon: 'cloud',
     },
     { id: 'licence', label: 'Licence', testId: 'nav-licence', area: 'admin', icon: 'key' },
+    ...(showGuidedSale
+      ? [
+          {
+            id: 'guided_sale',
+            label: 'Guided sale (experimental)',
+            testId: 'nav-guided-sale',
+            area: 'admin' as const,
+            icon: 'doc' as const,
+          },
+        ]
+      : []),
     ...(auth.can('audit.view')
       ? [
           {
@@ -1509,11 +1547,26 @@ function AppShell() {
                     <LicencePanel />
                   ) : desk === 'devices' ? (
                     <DevicesView />
+                  ) : desk === 'guided_sale' ? (
+                    showGuidedSale ? (
+                      <GuidedSaleView key={auth.user?.id ?? 'locked'} />
+                    ) : (
+                      <p className="text-sm text-fg-2">The guided sale is not switched on.</p>
+                    )
                   ) : desk === 'backup' ? (
                     auth.user && auth.can('backup.manage') ? (
                       <BackupView
                         key={auth.user.id}
+                        // A backup changes no product: Sell's catalogue is left alone, so a sale in
+                        // progress is never held up by a reload.
                         onChanged={onStockChanged}
+                        // A move-in writes products, prices and stock: the till's catalogue must be
+                        // read again, as for every other catalogue writer (review R3-M5).
+                        onMovedIn={() => {
+                          getPosCatalogue().markStale();
+                          setCatalogVersion((v) => v + 1);
+                          onStockChanged();
+                        }}
                         onOpenProducts={() => setDesk('products')}
                       />
                     ) : (

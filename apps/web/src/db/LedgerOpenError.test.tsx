@@ -11,3 +11,14 @@ it('shows private-window guidance and preserves the storage error as smaller det
   );
   expect(html).toContain(`<p class="text-xs text-fg-3">${error}</p>`);
 });
+
+it('another DawaTill already has the data open: says so plainly, with a Try again button (PR #169 review)', () => {
+  const error =
+    'DawaTill is already open on this computer. Use the window that is already open, or close it first.';
+  const html = renderToStaticMarkup(<LedgerOpenError detail={error} />).replaceAll('&#x27;', "'");
+  expect(html).toContain('role="alert"');
+  expect(html).toContain(error);
+  expect(html).not.toContain('Incognito');
+  expect(html).toContain('data-testid="ledger-open-retry"');
+  expect(html).toContain('Try again');
+});

@@ -2,10 +2,12 @@ import {
   AttemptLimiter,
   AuthService,
   buildUserCreatedPayload,
+  DEFAULT_APP_SETTINGS,
   loadSettings,
   resolveRolePermissions,
   type CommandBus,
   type CommandContext,
+  type GuidedSaleSettings,
   type RolePermissionTable,
   type SignInUser,
   type VerifyResult,
@@ -52,6 +54,16 @@ const noAccessSubscription = () => () => {};
 const initialAccessVersion = () => 0;
 const stillMounted = () => true;
 
+function sameGuidedSaleSettings(a: GuidedSaleSettings, b: GuidedSaleSettings): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.defaultMode === b.defaultMode &&
+    a.taperDays === b.taperDays &&
+    a.userModesJson === b.userModesJson &&
+    a.ruleLibraryJson === b.ruleLibraryJson
+  );
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>('loading');
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +85,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [autoLockMinutes, setAutoLockMinutes] = useState(5);
   const [dutyMode, setDutyMode] = useState<AuthContextValue['dutyMode']>('off');
   const [dutyScope, setDutyScope] = useState<AuthContextValue['dutyScope']>('classes_a_b');
+  const [guidedSale, setGuidedSaleState] = useState<GuidedSaleSettings>(
+    DEFAULT_APP_SETTINGS.guidedSale,
+  );
+  // Keep the same object while nothing changed, so a settings refresh does not re-render the till.
+  const setGuidedSale = useCallback((next: GuidedSaleSettings) => {
+    setGuidedSaleState((prev) => (sameGuidedSaleSettings(prev, next) ? prev : next));
+  }, []);
   const [pending, setPending] = useState<PendingApproval | null>(null);
   const [restoreInfo, setRestoreInfo] = useState<{
     owners: SignInUser[];
@@ -99,6 +118,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAutoLockMinutes(st.security.autoLockMinutes);
       setDutyMode(st.compliance.pharmacistOnDuty);
       setDutyScope(st.compliance.pharmacistOnDutyScope);
+      setGuidedSale(st.guidedSale);
       // Right after a restore nobody has a credential (backups never hold them): the backup key
       // holder sets the owner's PIN and password first (ADR-011 §5).
       const restore = await svc.restorePending();
@@ -142,7 +162,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setError(err instanceof Error ? err.message : String(err));
       setPhase('error');
     }
-  }, [apply]);
+  }, [apply, setGuidedSale]);
 
   useEffect(() => {
     void load();
@@ -208,7 +228,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAutoLockMinutes(st.security.autoLockMinutes);
     setDutyMode(st.compliance.pharmacistOnDuty);
     setDutyScope(st.compliance.pharmacistOnDutyScope);
-  }, [permissionBus, refreshPermissions]);
+    setGuidedSale(st.guidedSale);
+  }, [permissionBus, refreshPermissions, setGuidedSale]);
 
   const lock = useCallback(() => {
     const me = userRef.current;
@@ -332,6 +353,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             autoLockMinutes,
             dutyMode,
             dutyScope,
+            guidedSale,
           }
         : null,
     [
@@ -349,6 +371,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       autoLockMinutes,
       dutyMode,
       dutyScope,
+      guidedSale,
     ],
   );
 
