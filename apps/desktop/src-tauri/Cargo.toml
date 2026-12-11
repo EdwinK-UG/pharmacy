@@ -42,9 +42,14 @@ keyring = { version = "3", default-features = false, features = ["linux-native"]
 
 # The shipping build (`tauri build`: the Windows installer and its updates). One codegen unit with
 # whole-program LTO and no symbol table make the exe about 4.5 MB (LTO) + 8 MB (symbols, Linux)
-# smaller; on Windows the debug symbols already live in a .pdb that is not shipped. It costs about
-# a fifth more Rust build time. The workflows read target/release, so this is `release`, not a
-# separately named profile. `cargo test` and `tauri dev` use the dev profile and are unchanged.
+# smaller; on Windows the debug symbols already live in a .pdb that is not shipped. Measured cost:
+# a clean build about +30% (5 min 41 s -> 7 min 23 s on 4 cores), and any rebuild after a web
+# change about 4x the Rust step (49 s -> 3 min 18 s: fat LTO re-optimises the whole program at every
+# link, and each build embeds a fresh dist); on CI about +5 min per installer job. So pull-request
+# installer builds turn LTO and the single codegen unit off (CARGO_PROFILE_RELEASE_* in
+# desktop-windows.yml and publish-installer.yml) and keep `strip`; pushes and releases build
+# exactly this. The workflows read target/release, so this is `release`, not a separately named
+# profile. `cargo test` and `tauri dev` use the dev profile and are unchanged.
 [profile.release]
 lto = "fat"
 codegen-units = 1
