@@ -701,7 +701,10 @@ The workflow **Publish public installer** (the same one as above) now also build
   (`apps/desktop/updater/pubkey.txt`); a wrong key is refused.
 - **A published version is never replaced** unless the run is started with **republish**, and a feed **never moves back** to an older version.
 - Until the secrets exist (U4), the update files are built and kept as run artifacts and the upload is **skipped with a warning**
-  (the run stays green, the public installer upload is unaffected).
+  (the run stays green, the public installer upload is unaffected). Once releases are live, set the repository variable
+  `RELEASES_LIVE=true`: a missing secret or public key then **fails** the run instead (docs/pilot/RUNBOOK.md §15.2).
+- **Release gate.** The upload job needs the update and start-up test of the same commit (`desktop-update-test.yml`, called
+  from this workflow) and a start-up check of each exact installer (matched by SHA-256). Without both, nothing is uploaded.
 - Optional repository variable `UPDATE_BRANDS` (comma separated, for example `default,titanium`) limits which brands are built and published.
 - A throw-away-key test (`.github/workflows/desktop-update-test.yml`, label `run-update-test` or **Run workflow**) installs version N,
   updates it to N+1 from a local feed and checks that the data survived and that an older version is refused. It uses no real keys.

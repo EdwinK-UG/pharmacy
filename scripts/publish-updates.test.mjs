@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -155,4 +155,81 @@ test('decide refuses to overwrite a published feed it cannot read', () => {
   assert.throws(() => run(join(dir, 'empty.json')), /Command failed/);
   assert.equal(run(join(dir, 'ok.json')).toString().trim(), 'publish=true');
   assert.equal(run('none').toString().trim(), 'publish=true');
+});
+
+test('release gate: the start-up check must be of the exact installer being published', async () => {
+  const { launchCheckProblem } = await import('./publish-updates.mjs');
+  const sha = 'a'.repeat(64);
+  const meta = { brand: 'pilot', version: '0.5.0', sha256: sha };
+  const ok = { brand: 'pilot', version: '0.5.0', sha256: sha, ok: true };
+  assert.equal(launchCheckProblem(meta, ok), null);
+  // the public installer's latest.json has no brand: the version and bytes still must match
+  assert.equal(
+    launchCheckProblem({ version: '0.5.0', sha256: sha }, { ...ok, brand: 'default' }),
+    null,
+  );
+  assert.match(launchCheckProblem(meta, null), /no start-up check/);
+  assert.match(launchCheckProblem(meta, { ...ok, ok: false }), /did not pass/);
+  assert.match(launchCheckProblem(meta, { ...ok, sha256: 'b'.repeat(64) }), /different installer/);
+  assert.match(launchCheckProblem(meta, { ...ok, version: '0.4.9' }), /version 0.4.9/);
+  assert.match(launchCheckProblem(meta, { ...ok, brand: 'default' }), /brand "default"/);
+  assert.match(launchCheckProblem({ ...meta, sha256: '' }, ok), /no SHA-256/);
+});
+
+test('release gate: the update and start-up test must have passed for this commit', async () => {
+  const { gateProblem } = await import('./publish-updates.mjs');
+  const gate = { commit: 'c0ffee', passed: true };
+  assert.equal(gateProblem(gate, 'c0ffee'), null);
+  assert.match(gateProblem(null, 'c0ffee'), /did not run/);
+  assert.match(gateProblem({ ...gate, passed: false }, 'c0ffee'), /did not pass/);
+  assert.match(gateProblem(gate, 'deadbeef'), /ran on commit c0ffee, not deadbeef/);
+  assert.match(gateProblem(gate, undefined), /not undefined/);
+});
+
+test('release gate: every brand folder is checked before anything is uploaded', async () => {
+  const { launchChecksProblems } = await import('./publish-updates.mjs');
+  const sha = 'a'.repeat(64);
+  const dir = mkdtempSync(join(tmpdir(), 'launch-all-'));
+  const brandDir = (name, brand, check) => {
+    mkdirSync(join(dir, name));
+    writeFileSync(
+      join(dir, name, 'update-meta.json'),
+      JSON.stringify({ brand, version: '0.5.0', sha256: sha }),
+    );
+    if (check) writeFileSync(join(dir, name, 'launch-check.json'), JSON.stringify(check));
+  };
+  const readJson = (file) => {
+    try {
+      return JSON.parse(readFileSync(file, 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+  assert.deepEqual(launchChecksProblems(dir, readJson), ['no in-app update files were downloaded']);
+  brandDir('update-default', 'default', {
+    brand: 'default',
+    version: '0.5.0',
+    sha256: sha,
+    ok: true,
+  });
+  // A folder that is not a brand's update files (a test report) is not taken for one.
+  mkdirSync(join(dir, 'desktop-update-test-report'));
+  assert.deepEqual(launchChecksProblems(dir, readJson), []);
+  // One brand without its start-up record stops everything, and is named.
+  brandDir('update-pilot', 'pilot', null);
+  const problems = launchChecksProblems(dir, readJson);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /^update-pilot: no start-up check/);
+  const run = () =>
+    execFileSync(
+      process.execPath,
+      ['scripts/publish-updates.mjs', 'check-launch-all', '--dir', dir],
+      { stdio: 'pipe' },
+    );
+  assert.throws(run, /update-pilot: no start-up check/);
+  writeFileSync(
+    join(dir, 'update-pilot', 'launch-check.json'),
+    JSON.stringify({ brand: 'pilot', version: '0.5.0', sha256: sha, ok: true }),
+  );
+  assert.match(String(run()), /Release gate: OK for every brand/);
 });

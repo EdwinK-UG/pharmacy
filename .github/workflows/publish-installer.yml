@@ -10,8 +10,9 @@ name: Publish public installer
 # The pharmacy's name comes from its LICENCE, not from the installer. A client-branded installer
 # (with the client's logo) is still built per client with the brand-pack flow of the other workflow.
 #
-# Two jobs, so the Cloudflare token never meets the Windows build (third-party actions, the signing
-# certificate):
+# Besides the plan and the release gate (update-test: the update and start-up test of this very
+# commit), two jobs, so the Cloudflare token never meets the Windows build (third-party actions, the
+# signing certificate):
 #   publish  (Windows)  builds the installer and keeps the release files as a run artifact.
 #   upload   (Linux)    runs ONLY for the repository's default branch, inside the GitHub Environment
 #                       "public-installer" (whose secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID
@@ -24,11 +25,12 @@ name: Publish public installer
 # signed in the Linux upload job with the PRIVATE update key (the environment secrets
 # TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD), which the Windows build never
 # sees; the app only trusts the matching PUBLIC key (apps/desktop/updater/pubkey.txt). Until that
-# secret exists the update files are skipped with a warning and the run stays green. Set the
+# secret exists the update files are skipped with a warning and the run stays green, unless the
+# repository variable RELEASES_LIVE is "true": then a missing secret or key FAILS the run. Set the
 # repository variable UPDATE_BRANDS (comma separated brand names) to publish only some brands.
 # A manual run from any other branch builds and keeps the artifact but publishes NOTHING. While the
 # secrets are missing the upload is skipped with a warning (CI stays green before the one-off setup in
-# docs/hosting/CLOUDFLARE.md, "Public installer"). A version that is already published is not
+# docs/hosting/CLOUDFLARE.md, "Public installer"), unless RELEASES_LIVE is "true": then it fails. A version that is already published is not
 # overwritten unless the run is started with "republish" ticked.
 
 on:
@@ -169,8 +171,15 @@ jobs:
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          # Repository variable, "true" once installers are meant to be signed: a lost certificate
+          # secret then stops the release instead of shipping unsigned installers.
+          REQUIRE_SIGNED_INSTALLERS: ${{ vars.REQUIRE_SIGNED_INSTALLERS }}
         run: |
           if ([string]::IsNullOrEmpty($env:WINDOWS_CERTIFICATE)) {
+            if ($env:REQUIRE_SIGNED_INSTALLERS -eq 'true') {
+              Write-Host "::error::No WINDOWS_CERTIFICATE secret, but REQUIRE_SIGNED_INSTALLERS=true. Nothing was built for release."
+              exit 1
+            }
             "has_cert=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
             Write-Host "::notice::No WINDOWS_CERTIFICATE secret, so the installer is UNSIGNED and Windows SmartScreen will warn on first run (the download page explains it)."
             exit 0
@@ -210,6 +219,43 @@ jobs:
             echo "The installer file name does not contain DawaTill" >&2
             exit 1
           fi
+
+      # RELEASE GATE, part 2: THIS installer (the very bytes that will be published) installs silently
+      # and the app starts: its window opens and it is still running 20 s later. A shipping build has
+      # no debug port, so this is as far as it can be driven; the full start-up and update flows run
+      # on the test build of the same commit (job update-test). The record goes with the update files
+      # and the upload job refuses an installer without a matching one (SHA-256, version, brand).
+      - name: Start-up check of the exact installer
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem apps/desktop/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer.FullName).Hash.ToLowerInvariant()
+          $version = node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version"
+          $app = Join-Path $env:RUNNER_TEMP 'launch-check\app'
+          $p = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$app" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The installer exited with code $($p.ExitCode)" }
+          $exe = Get-ChildItem $app -Filter *.exe -ErrorAction Stop |
+            Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
+          if (-not $exe) { throw "No application was installed into $app" }
+          $proc = Start-Process -FilePath $exe.FullName -PassThru
+          $deadline = (Get-Date).AddSeconds(120)
+          $opened = $false
+          while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 2
+            $proc.Refresh()
+            if ($proc.HasExited) { throw "The app closed during start-up (exit code $($proc.ExitCode))" }
+            if ($proc.MainWindowHandle -ne [IntPtr]::Zero) { $opened = $true; break }
+          }
+          if (-not $opened) { throw 'The app did not open its window within 120 seconds' }
+          Start-Sleep -Seconds 20
+          $proc.Refresh()
+          if ($proc.HasExited) { throw "The app closed by itself after opening (exit code $($proc.ExitCode))" }
+          Stop-Process -Id $proc.Id -Force
+          $out = Join-Path (Get-Location) "update-out/$env:DAWA_BRAND"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $record = [ordered]@{ brand = $env:DAWA_BRAND; version = "$version".Trim(); sha256 = $sha; ok = $true; commit = $env:GITHUB_SHA }
+          $record | ConvertTo-Json | Out-File -FilePath (Join-Path $out 'launch-check.json') -Encoding utf8NoBOM
+          Write-Host "Start-up check passed for $($env:DAWA_BRAND) $version (installer $sha)"
 
       # The three files that will be published: DawaTill-Setup-<version>.exe, DawaTill-Setup-latest.exe
       # and latest.json {version, file, sha256, size, builtAt, commit}.
@@ -261,9 +307,20 @@ jobs:
             echo "::warning::Not published: this run is on '$GITHUB_REF_NAME', not the default branch."
           fi
 
+  # RELEASE GATE, part 1: the update test (version N updates itself to N+1 and keeps its data) and the
+  # start-up smoke test (first run to restore), on Windows, for THIS commit. The same code as the
+  # published installers; the test build differs only in its throw-away keys, local feed and debug
+  # port, which a shipping build never has. Uploads nothing (desktop-update-test.yml).
+  update-test:
+    name: Release gate (update and start-up test)
+    uses: ./.github/workflows/desktop-update-test.yml
+    with:
+      gate: true
+
   upload:
     name: Upload to Cloudflare R2
-    needs: [plan, publish]
+    # Never without the release gate: GitHub skips this job unless every job it needs passed.
+    needs: [plan, publish, update-test]
     # Only the default branch ever publishes (a manual run from another branch stops here).
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
@@ -271,6 +328,10 @@ jobs:
     # The token lives in this GitHub Environment, which is limited to the default branch
     # (docs/hosting/CLOUDFLARE.md, P6): a workflow edited on another branch cannot read it.
     environment: public-installer
+    env:
+      # Repository variable, "true" once releases reach real tills: a missing secret or public key
+      # then FAILS the run instead of going green while publishing nothing.
+      RELEASES_LIVE: ${{ vars.RELEASES_LIVE }}
     defaults:
       run:
         shell: bash
@@ -303,6 +364,29 @@ jobs:
           pattern: update-*
           path: updates-in
 
+      - name: Fetch the release gate marker
+        uses: actions/download-artifact@v4
+        with:
+          name: release-gate-update-test
+          path: release-gate
+
+      # The release gate, checked here as well (not only by `needs`): the update and start-up test
+      # passed for this very commit, and the public installer is the exact file whose start-up was
+      # checked. Anything else stops the run before a single file is uploaded.
+      - name: Check the release gate
+        env:
+          GATE_RESULT: ${{ needs.update-test.result }}
+        run: |
+          if [ "$GATE_RESULT" != "success" ]; then
+            echo "::error::The release gate (update and start-up test) did not pass: '$GATE_RESULT'. Nothing was published."
+            exit 1
+          fi
+          node scripts/publish-updates.mjs check-gate --gate release-gate/gate.json --commit "$GITHUB_SHA"
+          node scripts/publish-updates.mjs check-launch --meta release/latest.json --check updates-in/update-default/launch-check.json
+          # Every brand's installer too, before the first upload: a bad record must never leave the
+          # public installer published and the in-app updates not.
+          node scripts/publish-updates.mjs check-launch-all --dir updates-in
+
       # Never silently replace a version that is already published with a different build.
       - name: Is this version already published?
         id: decide
@@ -329,7 +413,7 @@ jobs:
           fi
 
       # The token reaches this step only. latest.json goes LAST so it never points at a file that is
-      # not there yet. Missing secrets: a warning, not a failure.
+      # not there yet. Missing secrets: a warning, not a failure, unless RELEASES_LIVE is "true".
       - name: Upload to Cloudflare R2
         if: steps.decide.outputs.publish == 'true'
         env:
@@ -338,6 +422,10 @@ jobs:
           VERSION: ${{ steps.decide.outputs.version }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            if [ "$RELEASES_LIVE" = "true" ]; then
+              echo "::error::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not set (GitHub Environment 'public-installer') but releases are live (RELEASES_LIVE=true): nothing was published, so this run FAILS."
+              exit 1
+            fi
             echo "::warning::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not set (in the GitHub Environment 'public-installer'), so the installer was built but NOT published. Follow docs/hosting/CLOUDFLARE.md, 'Public installer', then run this workflow again."
             exit 0
           fi
@@ -353,7 +441,8 @@ jobs:
 
       # In-app updates: sign each brand's installer with the PRIVATE update key and publish it to
       # that brand's own feed (updates/<brand>/latest.json, written LAST). The key reaches this step
-      # only. Missing key: a warning, the run stays green (scripts/upload-updates.sh).
+      # only. Missing key: a warning, the run stays green, unless RELEASES_LIVE is "true"
+      # (scripts/upload-updates.sh).
       - name: Sign and upload the in-app updates
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
