@@ -43,6 +43,7 @@ const NOTHING_FOR_THE_TILL = new RegExp(
       'duty',
       'eula',
       'expiry',
+      'guided_sale',
       'licence',
       'notification_pref',
       'opening_section',

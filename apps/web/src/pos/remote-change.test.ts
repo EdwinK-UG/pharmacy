@@ -78,8 +78,13 @@ describe('remoteCatalogueEffect (R3-M4)', () => {
           'price_list_item.set',
           'wholesale.payment_received',
           'prescription.dispensed',
+          // the guided sale's coaching notes: read only by its report, no projection (#188)
+          'guided_sale.recorded',
         ]),
       ),
     ).toBe('none');
+    expect(remoteCatalogueEffect(change(['sale.completed', 'guided_sale.recorded'], ['p1']))).toBe(
+      'stock',
+    );
   });
 });
