@@ -440,7 +440,10 @@ export default function GuidedSalePanel(props: GuidedSalePanelProps) {
           <ul className="divide-y divide-[var(--hairline)]">
             {list.map((s, i) => {
               // A rule's note is about the generic: show it on the first product of that generic.
-              const firstOfGeneric = list.findIndex((x) => x.generic === s.generic) === i;
+              const firstOfGeneric =
+                list.findIndex(
+                  (x) => x.ruleId === s.ruleId && x.generic === s.generic && x.note === s.note,
+                ) === i;
               const answer = draft.suggestions.find(
                 (x) => x.ruleId === s.ruleId && x.productId === s.productId,
               )?.outcome;

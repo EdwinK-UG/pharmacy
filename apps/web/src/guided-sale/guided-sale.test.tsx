@@ -269,6 +269,17 @@ describe('guided sale: owner screen helpers', () => {
     expect(picksToText([{ generic: 'Paracetamol', note: null, forms: ['oral'] }])).toBe(
       'Paracetamol',
     );
-    expect(() => textToPicks('Ciprofloxacin | | eyes')).toThrow(/not a form/);
+    expect(textToPicks('Ciprofloxacin | | eyes')).toEqual([
+      { generic: 'Ciprofloxacin', note: null, forms: ['eye'] },
+    ]);
+    expect(textToPicks('Chloramphenicol | eye')).toEqual([
+      { generic: 'Chloramphenicol', note: null, forms: ['eye'] },
+    ]);
+    // A note written with "|" before forms existed stays a note.
+    expect(textToPicks('Paracetamol | with food | not with alcohol')).toEqual([
+      { generic: 'Paracetamol', note: 'with food | not with alcohol' },
+    ]);
+    expect(() => textToPicks('Ciprofloxacin | | eye, nose')).toThrow(/not a form/);
+    expect(switchOnNeedsDefault('off', [], {})).toBe(false);
   });
 });

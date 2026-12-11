@@ -584,7 +584,7 @@ function RulesTab({ save }: { save: Save }) {
           </GlassPanel>
         );
       })}
-      {editing && (
+      {editing && !unreadable && (
         <RuleEditor
           initial={editing}
           onCancel={() => setEditing(null)}
