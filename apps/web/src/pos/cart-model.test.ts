@@ -6,6 +6,7 @@ import {
   groupQtyInUnit,
   lineGroupKey,
   planRequest,
+  quoteForChange,
   reallocateCart,
   replaceGroups,
   requestQuotedPrice,
@@ -379,6 +380,39 @@ describe('review R3-N9, as ruled on #189: open carts keep their price, carts com
     cart = plan(at(3_300), box(3_300), 1, cart);
     expect(total(cart)).toBe(9_000);
     expect(total(cart) / 3).not.toBe(3_150);
+  });
+
+  it('a scanned GS1 lot of a product already in the open cart is planned at its quoted price', () => {
+    // Quoted at UGX 3,000 a box; today's price is 3,300 (the open cart kept its price).
+    const cart = planRequest({
+      prod: repriced(prod([batch('b1', '2027-01-31', 1_000)]), 3_000, 30),
+      targetUnit: { ...BOX, sellPriceUgx: 3_000 },
+      qty: 1,
+      existing: [],
+      asOfIso: TODAY,
+      lineKey: key,
+    }).lines;
+    const lot = { productId: 'p1', unitLevel: 'box', replaceKeys: [], lot: true };
+    expect(quoteForChange(cart, lot)).toBe(3_000);
+    // its lines join the request at that price: the request still has one price, so the note shows
+    const lotLines = planRequest({
+      prod: repriced(prod([batch('b2', '2028-01-31', 1_000)]), 3_300, 33),
+      targetUnit: { ...BOX, sellPriceUgx: 3_000 },
+      qty: 1,
+      existing: [],
+      asOfIso: TODAY,
+      overrideBatchId: 'b2',
+      lineKey: key,
+    }).lines;
+    expect(requestQuotedPrice([...cart, ...lotLines])).toBe(3_000);
+    // a quantity change of the request, the same; a new product or another unit: today's price
+    expect(quoteForChange(cart, { ...lot, replaceKeys: ['p1|box'], lot: false })).toBe(3_000);
+    expect(quoteForChange(cart, { ...lot, productId: 'p2' })).toBe(null);
+    expect(quoteForChange(cart, { ...lot, unitLevel: 'tablet' })).toBe(null);
+    expect(quoteForChange(cart, { ...lot, lot: false })).toBe(null);
+    // lines that disagree are never averaged
+    const mixed = [...cart, { ...(cart[0] as CartLine), lineKey: 'x', quotedPackPriceUgx: 3_300 }];
+    expect(quoteForChange(mixed, lot)).toBe(null);
   });
 
   it('a scan in another unit is a request of its own', () => {

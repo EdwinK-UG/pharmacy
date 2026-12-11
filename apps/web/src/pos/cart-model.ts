@@ -58,6 +58,28 @@ export function rescanRequest(
   return already === null ? null : { key, qty: already + addQty };
 }
 
+/**
+ * The pack price a change to the cart is planned at, so an open cart keeps the price it was scanned
+ * at (R3-N9): the request's quoted price when it is rebuilt in the same unit (a quantity change, a
+ * repeat scan: `replaceKeys`) or when a scanned GS1 lot of that product and unit gets lines of its
+ * own (`lot`). Null, so today's price, for a new request, a change of unit, or lines that disagree.
+ */
+export function quoteForChange(
+  cart: readonly CartLine[],
+  change: { productId: string; unitLevel: string; replaceKeys: readonly string[]; lot: boolean },
+): number | null {
+  const lines =
+    change.replaceKeys.length > 0
+      ? cart.filter((l) => change.replaceKeys.includes(lineGroupKey(l)))
+      : change.lot
+        ? cart.filter((l) => lineGroupKey(l) === `${change.productId}|${change.unitLevel}`)
+        : [];
+  if (lines.length === 0 || !lines.every((l) => requestUnitOf(l) === change.unitLevel)) {
+    return null;
+  }
+  return requestQuotedPrice(lines);
+}
+
 /** Spreads a carried discount over rebuilt lines, never above a line's own gross (item 12). */
 export function distributeDiscount(lines: CartLine[], totalUgx: number): CartLine[] {
   let left = Math.max(0, totalUgx);

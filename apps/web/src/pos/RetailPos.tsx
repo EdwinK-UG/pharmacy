@@ -86,6 +86,7 @@ import {
   groupQtyInUnit,
   lineGroupKey,
   planRequest,
+  quoteForChange,
   requestQuotedPrice,
   reallocateCart,
   rescanRequest,
@@ -826,14 +827,17 @@ export function RetailPos({
       };
 
       try {
-        // A request rebuilt in the same unit (its quantity changed) keeps the price it was quoted at;
-        // only "Use new price" takes today's (review R3-N9: no silent re-pricing).
-        const quoted =
-          !options?.useCatalogPrice &&
-          replaced.length > 0 &&
-          replaced.every((l) => requestUnitOf(l) === targetUnit.level)
-            ? requestQuotedPrice(replaced)
-            : null;
+        // A request rebuilt in the same unit (its quantity changed, a repeat scan) or given a scanned
+        // GS1 lot keeps the price it was quoted at; only "Use new price" takes today's (review
+        // R3-N9: no silent re-pricing).
+        const quoted = options?.useCatalogPrice
+          ? null
+          : quoteForChange(currentCart, {
+              productId,
+              unitLevel: targetUnit.level,
+              replaceKeys,
+              lot: Boolean(overrideBatchId),
+            });
         const plan = planRequest({
           prod,
           targetUnit: quoted === null ? targetUnit : { ...targetUnit, sellPriceUgx: quoted },

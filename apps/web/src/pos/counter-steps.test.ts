@@ -153,6 +153,39 @@ function sale(lines: CartLine[], saleId: string) {
   });
 }
 
+describe('the sale command', () => {
+  const input = (over: { customerLabel: string; patientId: string | null }) => {
+    const lines = [line('l1', 1)];
+    const payments = [{ method: 'cash' as const, amountUgx: ugx(400) }];
+    return saleCompletedCommand({
+      saleId: 'sale-p',
+      receiptNumber: 'RCP-TEST-P',
+      cashierId: 'usr-clerk',
+      shiftId: 'shift-1',
+      summary: calculateTenderSummary(ugx(400), ugx(0), payments),
+      payments,
+      lines,
+      nowMs: NOW,
+      ...over,
+    });
+  };
+  const payloadOf = (c: ReturnType<typeof saleCompletedCommand>) =>
+    c.payload as { customerId: string | null; patientId: string | null };
+
+  it('a picked patient is linked by id: the typed name is not copied into the sale', () => {
+    const p = payloadOf(input({ customerLabel: 'Synthetic Patient', patientId: 'pat-1' }));
+    expect(p.patientId).toBe('pat-1');
+    expect(p.customerId).toBe(null);
+  });
+
+  it('with no patient, a typed name is kept (trimmed), and a blank one is null', () => {
+    expect(payloadOf(input({ customerLabel: '  Walk-in A  ', patientId: null })).customerId).toBe(
+      'Walk-in A',
+    );
+    expect(payloadOf(input({ customerLabel: '   ', patientId: null })).customerId).toBe(null);
+  });
+});
+
 describe('the waiting save of the cart on screen (R3-N1)', () => {
   it('a burst of changes is one save, of the newest cart, 250 ms after the last', () => {
     vi.useFakeTimers();
