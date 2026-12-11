@@ -65,9 +65,12 @@ For a return that is over (option B):
   the later one of such a clash), and `loser_id` is this credit note. Earlier returns are applied
   first in canonical order, so every device and a rebuild name the same one. If no earlier return
   took back goods of that line, the winner is the return itself (it went over on its own; the bus
-  never writes that).
+  never writes that). With three returns split across lines, the only earlier return on a line can
+  itself be the later one of another clash: its goods still count as taken back, so the next
+  return is over too, and it is named, but its money does not count either.
 - **The owner is told.** Devices & sync lists the conflict under **Needs attention**: the invoice,
-  both credit note numbers ("CN-1 counts in the books; CN-2 does not") and what the later device
+  both credit note numbers ("CN-1 counts in the books; CN-2 does not", or "Neither counts in the
+  books" when the first is itself the later one of another clash) and what the later device
   gave that the books do not count. A pay-back: "Device … paid back UGX 2,800 in cash that the
   books do not count: check the cash." (by MoMo or card: "check the payment"). Invoice or account
   credit: "The customer did not get the UGX 1,400 credit of CN-2." A split return names both.
@@ -116,8 +119,7 @@ and the later one is recorded in `sync_conflicts`.
 ## Consequences
 
 ### Positive
-- A customer is never credited, and the books never count a pay-back, for more than was sold, on
-  every device.
+- The books never count a credit or a pay-back for more goods than were sold, on every device.
 - Stock stays true: all goods that came back are in quarantine.
 - The owner sees which desk paid out money the books do not count, and how much.
 

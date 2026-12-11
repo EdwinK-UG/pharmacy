@@ -317,6 +317,7 @@ describe('two desks (ADR-031, option B)', () => {
         paidBackUgx: 2800,
         paidBackBy: 'cash',
         notCreditedUgx: 2800,
+        firstCounts: true,
       });
     }
   });
@@ -349,6 +350,86 @@ describe('two desks (ADR-031, option B)', () => {
         firstCreditNoteNumber: 'CN-cn-y',
         laterCreditNoteNumber: 'CN-cn-z',
       });
+    }
+  });
+
+  it('three returns split across lines: a clash with a return that does not count says neither counts (review #162)', async () => {
+    const { a, b } = await twoDesks();
+    // Offline: desk A takes back both tablets of line 1; desk B, later, takes back line 1 again
+    // and two tablets of line 2; desk A, later still, takes back two tablets of line 2.
+    await run(a, takeBack(a, 'cn-a', [['wl-1', 2]]), 5_000);
+    await run(
+      b,
+      takeBack(b, 'cn-b', [
+        ['wl-1', 2],
+        ['wl-2', 2],
+      ]),
+      60_000,
+    );
+    await run(a, takeBack(a, 'cn-c', [['wl-2', 2]]), 120_000);
+    await syncBothWays(a, b);
+    await expectEqualsRebuild(a);
+    await expectEqualsRebuild(b);
+    for (const d of [a, b]) {
+      // cn-b goes over on line 1. cn-c goes over on line 2, because cn-b's goods count as taken
+      // back; but cn-b itself does not count, so neither of that pair does.
+      // Newest first.
+      const open = await listSyncConflicts(d.db);
+      expect(open).toMatchObject([
+        { kind: 'wholesale_return', code: 'doc-1', winner_id: 'cn-b', loser_id: 'cn-c' },
+        { kind: 'wholesale_return', code: 'doc-1', winner_id: 'cn-a', loser_id: 'cn-b' },
+      ]);
+      expect((await moneyOf(d)).notes).toEqual([
+        { id: 'cn-a', total_ugx: 1400 },
+        { id: 'cn-b', total_ugx: 0 },
+        { id: 'cn-c', total_ugx: 0 },
+      ]);
+      const [later, first] = open;
+      if (!first || !later) throw new Error('two conflicts expected');
+      expect(await wholesaleReturnConflictDetails(d.db, first)).toMatchObject({
+        firstCreditNoteNumber: 'CN-cn-a',
+        laterCreditNoteNumber: 'CN-cn-b',
+        firstCounts: true,
+      });
+      expect(await wholesaleReturnConflictDetails(d.db, later)).toMatchObject({
+        firstCreditNoteNumber: 'CN-cn-b',
+        laterCreditNoteNumber: 'CN-cn-c',
+        firstCounts: false,
+      });
+    }
+  });
+
+  it('three desks returning the same goods: each later clash names the return that counts (review #162)', async () => {
+    const { a, b } = await twoDesks();
+    const c = await device('desk-c', T0 + 11);
+    await c.bus.ingestRemoteOps(await missing(c, a), c.clockMs);
+    await openShift(c);
+    await run(a, takeBack(a, 'cn-a', [['wl-1', 2]]), 5_000);
+    await run(b, takeBack(b, 'cn-b', [['wl-1', 2]]), 60_000);
+    await run(c, takeBack(c, 'cn-c', [['wl-1', 2]]), 120_000);
+    await syncBothWays(a, b);
+    await syncBothWays(b, c);
+    await syncBothWays(a, b);
+    for (const d of [a, b, c]) {
+      await expectEqualsRebuild(d);
+      // cn-c's earlier returns on line 1 are cn-a and cn-b; cn-b does not count, so cn-c names
+      // cn-a (the loser filter).
+      const open = await listSyncConflicts(d.db);
+      expect(open).toMatchObject([
+        { winner_id: 'cn-a', loser_id: 'cn-c' },
+        { winner_id: 'cn-a', loser_id: 'cn-b' },
+      ]);
+      for (const conflict of open) {
+        expect(await wholesaleReturnConflictDetails(d.db, conflict)).toMatchObject({
+          firstCreditNoteNumber: 'CN-cn-a',
+          firstCounts: true,
+        });
+      }
+      expect((await moneyOf(d)).notes).toEqual([
+        { id: 'cn-a', total_ugx: 1400 },
+        { id: 'cn-b', total_ugx: 0 },
+        { id: 'cn-c', total_ugx: 0 },
+      ]);
     }
   });
 
