@@ -1516,7 +1516,8 @@ function AppShell() {
                     auth.can('stock.adjust') ? (
                       <Suspense fallback={null}>
                         <OpeningCountView
-                          catalogVersion={posCatalogVersion}
+                          catalogVersion={catalogVersion}
+                          storeVersion={posCatalogVersion}
                           onNewProduct={openQuickAdd}
                           onCatalogMutated={() => {
                             getPosCatalogue().markStale();

@@ -742,6 +742,38 @@ async function quickAdd(page: Page, brand: string, barcode: string): Promise<voi
   await expect(page.getByTestId('catalogue-list')).toContainText(brand);
 }
 
+test("a product added on another device is found on this device's open opening count (review of #185)", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  // The PC is counting opening stock, and the count screen stays open.
+  await goTo(pc, 'nav-products');
+  await pc.getByTestId('count-opening-stock-btn').click();
+  await pc.getByTestId('oc-start').click();
+  await expect(pc.getByTestId('oc-search')).toBeVisible();
+
+  // The phone adds a product (its counter found one the shop did not have) and sends it.
+  await quickAdd(phone, 'Test Remote Count Syrup', '2000000000039');
+  await syncUntilClean(phone);
+
+  // The PC's next pull brings it, and the open count finds it by name. Before, the count screen
+  // followed only this device's catalogue edits, so it was found only after the screen reopened,
+  // and the counter would add it a second time.
+  const search = pc.getByTestId('oc-search');
+  await expect(async () => {
+    await search.fill('');
+    await search.fill('Test Remote Count');
+    await expect(pc.getByTestId('oc-suggestions')).toContainText('Test Remote Count Syrup', {
+      timeout: 2_000,
+    });
+  }).toPass({ timeout: 90_000 });
+  await pair.close();
+});
+
 test('a barcode given to two products offline: the late change waits for the open cart, then both devices warn (ADR-025 SY4)', async ({
   browser,
 }) => {
