@@ -1510,9 +1510,9 @@ from the owner device after the reset.
    selling on the old system.
 2. In DawaTill (signed in as owner): open **Backups** and make a backup file. Then open
    **Backups → Move in from another system** and choose the exported file.
-   - **Reading takes time.** A 100 MB database file takes about 40 seconds on a fast computer; a
-     300 MB one can take several minutes on an older PC. Leave the screen open and do not close
-     DawaTill while it reads.
+   - **Reading takes a little time.** A 100 MB database file takes about 10 seconds on a fast
+     computer; a 300 MB one can take a minute or two on an older PC. Leave the screen open and do
+     not close DawaTill while it reads.
 3. **Check "Export date and time"** (the stock is counted "as of" this time). The screen fills it
    from the file. A phpMyAdmin export often carries the clock of a server set to another time
    zone, so the time shown can be a few hours off (often **2 hours earlier** than the real time).
@@ -1526,10 +1526,11 @@ from the owner device after the reset.
      report from step 1. A big difference: stop and call the vendor before importing.
    - The **positive stock rows** you noted in step 3 should match the rows in the old export with
      stock above 0 (in Excel: filter the quantity column for more than 0; for a database file, ask
-     your computer helper). Rows whose quantity could not be read are counted there too, and wait
-     for you in Needs attention. The summary's **batches** can be fewer than the rows: rows of the
-     same batch are joined into one, and products that are unticked or already have stock in
-     DawaTill are not brought.
+     your computer helper). The number on the screen can be a little higher: rows whose quantity
+     is written as text (like "12 tabs") or could not be read are counted too; those that could
+     not be read wait for you in Needs attention. The summary's **batches** can be fewer than the
+     rows: rows of the same batch are joined into one, and products that are unticked or already
+     have stock in DawaTill are not brought.
 6. Enter your owner PIN and import. Save the **report** it offers (it lists what came in and what
    was left out, and says how many rows had zero stock).
 7. Next morning, before opening: spot-check 20 fast movers on the shelf and fix any differences
