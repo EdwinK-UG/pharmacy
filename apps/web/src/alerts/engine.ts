@@ -1,6 +1,7 @@
 import {
   deliverDueOutbox,
   loadNotificationCentre,
+  mayQueueEmail,
   queueDueDigests,
   queueImmediateNotifications,
   runAlertEvaluation,
@@ -97,9 +98,12 @@ export function runAlertsCycle(mode: AlertsCycleMode = 'full'): Promise<AlertsCy
     // Mail is queued from what is STORED (not from this pass's list), so a crash between the
     // alert and its e-mail loses nothing: the next pass queues what is still owed.
     mailOwed = true;
-    const imm = await queueImmediateNotifications(db, bus, ctx());
-    const dig = await queueDueDigests(db, bus, ctx());
-    const delivery = await deliverDueOutbox(db, bus, ctx(), getEmailTransport(), {
+    // Only a device that can send queues mail, unless it is the pharmacy's only device (R2-M3).
+    const transport = getEmailTransport();
+    const queueHere = await mayQueueEmail(db, deviceId, (await transport.status()).available);
+    const imm = queueHere ? await queueImmediateNotifications(db, bus, ctx()) : { queued: 0 };
+    const dig = queueHere ? await queueDueDigests(db, bus, ctx()) : { queued: 0 };
+    const delivery = await deliverDueOutbox(db, bus, ctx(), transport, {
       pharmacyName,
     });
     // Unread counts are per person: with nobody signed in there is nobody to count for.

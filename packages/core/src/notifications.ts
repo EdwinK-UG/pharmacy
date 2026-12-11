@@ -181,6 +181,29 @@ function toMessageItem(a: AlertRow): AlertMessageItem {
 }
 
 /**
+ * May this device queue e-mail (review R2-M3)? A message belongs to the device that queued it
+ * first (its dedupe key names no device), and only that device ever sends it. So a device that
+ * cannot send (the browser app, or a PC with no e-mail set up) queues only while it is the
+ * pharmacy's only device: there its outbox is the way to send by hand (Q10, Q27). Once another
+ * device has written to the ledger, mail is queued, and so sent, only where it can be sent: a phone
+ * that queued first would otherwise keep every alert e-mail and digest from the PC, unsent.
+ */
+export async function mayQueueEmail(db: Db, deviceId: string, canSend: boolean): Promise<boolean> {
+  if (canSend) return true;
+  // Two index seeks on (device_id, seq): any op written by a device other than this one.
+  for (const op of ['<', '>'] as const) {
+    const other = await db
+      .selectFrom('ops')
+      .select('device_id')
+      .where('device_id', op, deviceId)
+      .limit(1)
+      .executeTakeFirst();
+    if (other) return false;
+  }
+  return true;
+}
+
+/**
  * Queues e-mail for the open alerts each user has not been told about yet, per preferences:
  * channel, immediate delivery, minimum severity and quiet hours (a message in quiet hours waits
  * for them to end). Alerts that came up together reach a user as one grouped message.

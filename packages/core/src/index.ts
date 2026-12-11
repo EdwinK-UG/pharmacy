@@ -428,6 +428,7 @@ export {
   markOutboxSentManually,
   MAX_ALERTS_PER_MESSAGE,
   MAX_DELIVERY_ATTEMPTS,
+  mayQueueEmail,
   queueDueDigests,
   queueImmediateNotifications,
   renderOutboxMessage,
