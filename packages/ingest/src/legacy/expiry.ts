@@ -412,15 +412,20 @@ function rawZoneOffsetAt(fmt: Intl.DateTimeFormat, ms: number): number {
 }
 
 const HOUR_MS = 3_600_000;
-/** Per zone: the offset for each UTC hour, or NaN for an hour in which the offset changes. */
+/** An hour asked for once so far (offsets are finite). */
+const SEEN_ONCE = Number.POSITIVE_INFINITY;
+/**
+ * Per zone: the offset for each UTC hour, NaN for an hour in which the offset changes, or
+ * SEEN_ONCE. Bounded: a long dump covers a few tens of thousands of hours at most.
+ */
 const zoneOffsetCache = new Map<string, Map<number, number>>();
 
 /**
  * The zone's offset at `ms` (a whole second), remembered per UTC hour (T27 PERF-2): a dump has a
- * million sale times, and `formatToParts` twice for each was most of the reading time. An hour is
- * remembered only when the offset is the same at its first and last second; in an hour where it
- * changes (a daylight-saving change, a zone change) every time is worked out on its own, so the
- * answers are exactly those of the uncached code.
+ * million sale times, and `formatToParts` twice for each was most of the reading time. From the
+ * second time an hour is asked for, it is remembered when the offset is the same at its first and
+ * last second; in an hour where it changes (a daylight-saving change, a zone change) every time is
+ * worked out on its own, so the answers are exactly those of the uncached code.
  */
 function zoneOffsetAt(timeZone: string, ms: number): number {
   let byHour = zoneOffsetCache.get(timeZone);
@@ -431,12 +436,17 @@ function zoneOffsetAt(timeZone: string, ms: number): number {
   const hour = Math.floor(ms / HOUR_MS);
   let off = byHour.get(hour);
   if (off === undefined) {
+    // The first time an hour is asked for, work it out directly (as the uncached code did): a
+    // file of expiry dates asks for each hour once, and checking the hour would cost two more.
+    if (byHour.size >= 200_000) byHour.clear();
+    byHour.set(hour, SEEN_ONCE);
+    return rawZoneOffsetAt(getTzFormatter(timeZone), ms);
+  }
+  if (off === SEEN_ONCE) {
     const fmt = getTzFormatter(timeZone);
     const first = rawZoneOffsetAt(fmt, hour * HOUR_MS);
     const last = rawZoneOffsetAt(fmt, hour * HOUR_MS + HOUR_MS - 1000);
     off = first === last ? first : Number.NaN;
-    // Bounded: a long dump covers a few tens of thousands of hours at most.
-    if (byHour.size >= 200_000) byHour.clear();
     byHour.set(hour, off);
   }
   return Number.isNaN(off) ? rawZoneOffsetAt(getTzFormatter(timeZone), ms) : off;
