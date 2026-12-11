@@ -7,6 +7,7 @@
 import {
   PULL_BINARY_TYPE,
   decodePullBody,
+  encodePullBody,
   fromB64u,
   newSyncKey,
   parseEnvelope,
@@ -60,6 +61,35 @@ describe('envelope versions (R2-P2)', () => {
     for await (const page of phone.pull(null)) got.push(...page.ops.map((o) => o.id));
     expect(got).toEqual(ops.map((o) => o.id));
   });
+  it('a failed reader check is asked once, not retried, and not asked again for a minute (review #160)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const key = newSyncKey();
+    let headsAsked = 0;
+    // The relay cannot answer heads (a dropped line); everything else goes through.
+    const fetch = async (r: Request): Promise<Response> => {
+      if (new URL(r.url).pathname.endsWith('/heads')) {
+        headsAsked += 1;
+        return new Response('{"error":{"code":"unavailable","message":"x"}}', { status: 503 });
+      }
+      const body = r.body ? new Uint8Array(await r.arrayBuffer()) : null;
+      const headers = new Headers(r.headers);
+      if (body) headers.set('content-length', String(body.length));
+      const init: RequestInit = { method: r.method, headers };
+      if (body) init.body = body as Uint8Array<ArrayBuffer>;
+      return rig.send(new Request(r.url, init));
+    };
+    const pc = await rig.client('dev-1', key, undefined, { fetch, maxAttempts: 3 });
+    const ops = await chain('dev-1', 1, 30);
+    await pc.pushOnce(ops.slice(0, 10));
+    expect(headsAsked).toBe(1);
+    await pc.pushOnce(ops.slice(0, 20));
+    expect(headsAsked).toBe(1);
+    rig.clock.now += 60_000 + 1;
+    await pc.pushOnce(ops);
+    expect(headsAsked).toBe(2);
+    // Not knowing what the others read, it wrote version 1.
+    expect(await versionsHeld(rig)).toEqual([1, 1, 1]);
+  });
 });
 
 describe('binary pull pages (R2-P4)', () => {
@@ -90,5 +120,31 @@ describe('binary pull pages (R2-P4)', () => {
     decoded.batches.forEach((b, i) => {
       expect(Buffer.compare(b.bytes, fromB64u(batches[i]!.data))).toBe(0);
     });
+  });
+
+  it('a binary page that says a batch is another device’s is refused (review #160)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const key = newSyncKey();
+    await (await rig.client('dev-1', key)).push(await chain('dev-1', 1, 5));
+    // A relay that relabels the PC's batch as the phone's, in the binary page.
+    const fetch = async (r: Request): Promise<Response> => {
+      const res = await rig.send(r);
+      if (!new URL(r.url).pathname.endsWith('/pull')) return res;
+      expect(res.headers.get('content-type')).toBe(PULL_BINARY_TYPE);
+      const decoded = decodePullBody(new Uint8Array(await res.arrayBuffer()))!;
+      const body = encodePullBody(
+        decoded.page as Omit<PullResponse, 'batches'>,
+        decoded.batches.map((b) => ({ ...b, device: 'dev-2' })),
+      );
+      return new Response(body as Uint8Array<ArrayBuffer>, {
+        status: 200,
+        headers: { 'content-type': PULL_BINARY_TYPE },
+      });
+    };
+    const phone = await rig.client('dev-2', key, undefined, { fetch });
+    const read = async () => {
+      for await (const page of phone.pull(null)) void page;
+    };
+    await expect(read()).rejects.toThrow(/mislabelled/);
   });
 });

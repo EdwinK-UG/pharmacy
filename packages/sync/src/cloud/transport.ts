@@ -378,6 +378,8 @@ export const CATCH_UP_PAGE_OPS = 5_000;
 
 /** How long a till trusts its last look at which envelope version the tills read (R2-P2). */
 export const COMPRESSION_CHECK_MS = 10 * 60_000;
+/** After the reader check failed (a dropped line, a proxy that refuses heads): ask again after this. */
+export const READER_CHECK_RETRY_MS = 60_000;
 
 /** Polling (no WebSocket): how often to ask when nothing is new. */
 export const POLL_IDLE_MS = 60_000;
@@ -586,7 +588,10 @@ export class CloudSyncTransport implements SyncTransport {
   /** When this till last wrote its beacon (kept in the state store: survives a restart). */
   private lastBeaconAt: { at: number; epoch: string } | null = null;
   /** Whether every till reads compressed batches, and when that was last asked (R2-P2). */
-  private compression: { at: number; ok: boolean } | null = null;
+  private compression: { at: number; ok: boolean; failed?: true } | null = null;
+  /** Removed devices (history keys) whose whole history this ledger holds (review #160). */
+  private readonly historyHeld = new Set<string>();
+  private historyCheck: Promise<void> | null = null;
   private beaconLoaded = false;
 
   constructor(private readonly opts: CloudTransportOptions) {
@@ -1027,6 +1032,30 @@ export class CloudSyncTransport implements SyncTransport {
   private get r(): Ready {
     if (!this.ready) throw new Error('The cloud transport is not initialised');
     return this.ready;
+  }
+
+  /**
+   * Whether this ledger already holds the whole history of every removed device the licence
+   * lists. Until it does, a pulled page can be atomic (applied in one transaction), so the engine
+   * asks for normal pages, not catch-up ones, and such a transaction stays small (review #160).
+   * Answers from what is known now, and checks the rest in the background for the next ask.
+   */
+  removedHistoryHeld(): boolean {
+    const r = this.ready;
+    if (!r) return false;
+    const pending = [...r.historyBounds].filter(([key]) => !this.historyHeld.has(key));
+    if (pending.length === 0) return true;
+    this.historyCheck ??= (async () => {
+      for (const [key, bound] of pending) {
+        const held = await r
+          .hasHistoryBound?.(bound.deviceId, bound.lastSeq, bound.lastHash)
+          .catch(() => false);
+        if (held) this.historyHeld.add(key);
+      }
+    })().finally(() => {
+      this.historyCheck = null;
+    });
+    return false;
   }
 
   private key(name: 'pullCursor' | 'ackedSeq' | 'beaconAt'): string {
@@ -1866,11 +1895,13 @@ export class CloudSyncTransport implements SyncTransport {
       const authors = this.historyAuthors();
       let atomic = false;
       for (const batch of page.batches) {
-        const bound = this.r.historyBounds.get(historyKey(this.r.keys.tenant, batch.device));
-        if (
-          bound &&
-          !(await this.r.hasHistoryBound?.(batch.device, bound.lastSeq, bound.lastHash))
-        ) {
+        const key = historyKey(this.r.keys.tenant, batch.device);
+        const bound = this.r.historyBounds.get(key);
+        const boundHeld =
+          bound !== undefined &&
+          (await this.r.hasHistoryBound?.(batch.device, bound.lastSeq, bound.lastHash)) === true;
+        if (boundHeld) this.historyHeld.add(key);
+        if (bound && !boundHeld) {
           failedCursor = batch.cursor;
           const scan = held?.scan ?? { after: page.next, head: page.head };
           held = { after, device: batch.device, batchCursor: batch.cursor, scan };
@@ -2712,9 +2743,14 @@ export class CloudSyncTransport implements SyncTransport {
   }
 
   /** The relay's heads. Says which envelope version this device reads (`rv`, R2-P2). */
-  async heads(): Promise<HeadsResponse> {
+  async heads(attempts = this.maxAttempts): Promise<HeadsResponse> {
     return (await (
-      await this.send('GET', `${SYNC_PATHS.heads}?rv=${String(SYNC_READER_VERSION)}`)
+      await this.send(
+        'GET',
+        `${SYNC_PATHS.heads}?rv=${String(SYNC_READER_VERSION)}`,
+        undefined,
+        attempts,
+      )
     ).json()) as HeadsResponse;
   }
 
@@ -2725,13 +2761,18 @@ export class CloudSyncTransport implements SyncTransport {
    */
   private async compressWrites(): Promise<boolean> {
     const now = this.now();
-    if (this.compression && now - this.compression.at < COMPRESSION_CHECK_MS) {
+    const valid = this.compression?.failed ? READER_CHECK_RETRY_MS : COMPRESSION_CHECK_MS;
+    if (this.compression && now - this.compression.at < valid) {
       return this.compression.ok;
     }
     let readers: Record<string, number> | undefined;
     try {
-      readers = (await this.heads()).readers;
+      // Asked once: a push must not wait for retries of a question it can do without.
+      readers = (await this.heads(1)).readers;
     } catch {
+      // Not asked again for a minute (each ask is a signed request that may fail again): version 1
+      // until then (review #160).
+      this.compression = { at: now, ok: false, failed: true };
       return false;
     }
     const devices = this.r.licence.devices;
@@ -3106,8 +3147,11 @@ export interface CloudOpRelay {
   readonly kind: 'cloud';
   /** Key the engine's sync state by this (see `CloudSyncTransport.relayId`). */
   readonly relayId: string;
-  /** See `OpRelay.catchUpPageSize`. */
-  readonly catchUpPageSize: number;
+  /**
+   * See `OpRelay.catchUpPageSize`. Undefined until this ledger holds every removed device's
+   * history, so an atomic page is never a catch-up page (review #160).
+   */
+  readonly catchUpPageSize: number | undefined;
   /** See `RelayPushResult`: branch on `conflict`. */
   push(deviceId: string, ops: readonly ChainedSyncOp[]): Promise<RelayPushResult>;
   /**
@@ -3132,7 +3176,9 @@ export function asOpRelay(transport: CloudSyncTransport): CloudOpRelay {
     get relayId() {
       return transport.relayId;
     },
-    catchUpPageSize: CATCH_UP_PAGE_OPS,
+    get catchUpPageSize() {
+      return transport.removedHistoryHeld() ? CATCH_UP_PAGE_OPS : undefined;
+    },
     subscribe: (onNew) => transport.subscribe(onNew, { after: () => pulledTo }),
     push: (deviceId, ops) => {
       if (deviceId !== transport.deviceId) {

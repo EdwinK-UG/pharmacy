@@ -34,6 +34,7 @@ import {
   SyncBatchError,
   SyncHttpError,
   asOpRelay,
+  CATCH_UP_PAGE_OPS,
   createCloudTransport,
   memoryStateStore,
   type CloudInit,
@@ -550,6 +551,37 @@ describe('cloud transport against an in-memory server', () => {
           },
         };
       }
+
+      it.runIf(route === 'cloud')(
+        'asks for normal pages, not catch-up ones, until the removed history is held (review #160)',
+        async () => {
+          const server = new FakeSyncServer();
+          const retired = await history();
+          await (await client(server, 'till-B')).t.pushOnce(retired);
+          const bound = removedB(retired[2]!.hash);
+          let held = false;
+          const relay = await readerRelay(server, {
+            removedBounds: [bound],
+            hasHistoryBound: (device, seq, hash) =>
+              Promise.resolve(
+                held &&
+                  device === bound.deviceId &&
+                  seq === bound.lastSeq &&
+                  hash === bound.lastHash,
+              ),
+          });
+          // Not held yet: a page can be atomic, so no big pages.
+          expect(relay.catchUpPageSize).toBeUndefined();
+          const page = await relay.pull(null, 30);
+          expect(page.atomic).toBe(true);
+          await Promise.resolve();
+          expect(relay.catchUpPageSize).toBeUndefined();
+          // Once the ledger holds it (checked in the background), catch-up pages again.
+          held = true;
+          expect(relay.catchUpPageSize).toBeUndefined();
+          await vi.waitFor(() => expect(relay.catchUpPageSize).toBe(CATCH_UP_PAGE_OPS));
+        },
+      );
 
       it.each(['zero bound', 'few ops', 'old bound without relay data'] as const)(
         'finishes the joining till’s catch-up after a retirement with %s',

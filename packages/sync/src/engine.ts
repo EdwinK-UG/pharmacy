@@ -178,6 +178,17 @@ export function ingestSteps(
   return steps;
 }
 
+/** Ops cut into steps of at most `INGEST_STEP_OPS`, none of which moves the cursor. */
+function stepsWithoutCursor(
+  ops: readonly ChainedSyncOp[],
+): Array<{ ops: ChainedSyncOp[]; cursor: null }> {
+  const steps: Array<{ ops: ChainedSyncOp[]; cursor: null }> = [];
+  for (let i = 0; i < ops.length; i += INGEST_STEP_OPS) {
+    steps.push({ ops: ops.slice(i, i + INGEST_STEP_OPS), cursor: null });
+  }
+  return steps;
+}
+
 export class SyncEngine {
   private readonly pageSize: number;
   private readonly pushBatch: number;
@@ -539,11 +550,15 @@ export class SyncEngine {
       if (accept.length > 0) {
         // The cursor moves in the SAME transaction as the ops, and only past whole batches: a
         // whole page, or (a plain page, all of it admitted) a step of about a batch at a time
-        // (R2-P3), so the till waits for one step, not a 5,000-op page. Not past a block.
-        const steps =
-          !block && !page.atomic && checkpoint === undefined && accept.length === page.ops.length
+        // (R2-P3), so the till waits for one step, not a 5,000-op page. Not past a block: the
+        // admitted part of a page with a refused op is kept in steps of at most INGEST_STEP_OPS,
+        // and the cursor stays, so the page comes again (review #160). An atomic page is applied
+        // whole; the relay keeps such pages small (`catchUpPageSize`).
+        const steps = block
+          ? stepsWithoutCursor(accept)
+          : !page.atomic && checkpoint === undefined && accept.length === page.ops.length
             ? ingestSteps(page, commitCursor)
-            : [{ ops: accept, cursor: block ? null : commitCursor }];
+            : [{ ops: accept, cursor: commitCursor }];
         for (const step of steps) {
           const failed = await this.ingestStep(step.ops, step.cursor, report);
           if (failed) return failed;
