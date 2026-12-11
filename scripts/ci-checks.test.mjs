@@ -30,6 +30,8 @@ test('the three required checks keep their exact names', () => {
   // No other job may take the name "Playwright E2E" (the shards carry their number).
   assert.equal(ci.match(/^ {4}name: Playwright E2E$/gm)?.length, 1);
   assert.match(job('e2e-shard'), /name: Playwright E2E \(shard \$\{\{ matrix\.shard \}\} of 4\)/);
+  // The name guard stays in the Lint/Test job.
+  assert.match(job('verify'), /run: node scripts\/check-names\.mjs/);
 });
 
 test('"Playwright E2E" needs every shard and the reader gate, and fails unless all passed', () => {

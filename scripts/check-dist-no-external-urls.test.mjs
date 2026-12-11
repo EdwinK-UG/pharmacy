@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ALLOWED_HOSTS, findViolations } from './check-dist-no-external-urls.mjs';
+import {
+  ALLOWED_HOSTS,
+  clientNameLeaks,
+  findViolations,
+  nameScanInputs,
+} from './check-dist-no-external-urls.mjs';
+import { makeRules, phraseHash } from './check-names.mjs';
 
 test('allowed namespace, documentation and runtime hosts pass', () => {
   const ok = [
@@ -90,6 +96,49 @@ test('missing Pages files, an oversize file or no build info are all problems', 
   );
 });
 
+// Neutral brand naming: a made-up client, passed in by the test.
+const clientRules = makeRules(
+  [
+    { ...phraseHash('Zorblax'), what: 'the client brand word' },
+    { ...phraseHash('Zorblax Family Chemists'), what: 'the client trading name' },
+    { ...phraseHash('Plot 9 Zorb Lane'), what: 'the client street address' },
+  ],
+  [],
+);
+
+test('a built app that names a client pharmacy fails', () => {
+  const files = [
+    {
+      file: 'assets/index.js',
+      text: 'const t="DawaTill";\nconst n="Zorblax Family Chemists POS";',
+    },
+    { file: 'index.html', text: '<title>DawaTill Pilot</title>' },
+  ];
+  assert.deepEqual(
+    clientNameLeaks(files, {}, clientRules).map((l) => [l.file, l.line, l.what]),
+    [
+      ['assets/index.js', 2, 'the client brand word'],
+      ['assets/index.js', 2, 'the client trading name'],
+    ],
+  );
+});
+
+test("a release build may carry the client's OWN app name from the build settings, nothing more", () => {
+  const env = { DAWA_APP_NAME: 'Zorblax Family Chemists POS', DAWA_UPDATE_CHANNEL: 'zorblax' };
+  const own = [{ file: 'assets/index.js', text: 'document.title="Zorblax Family Chemists POS"' }];
+  assert.deepEqual(clientNameLeaks(own, env, clientRules), []);
+  // The address is not part of the app name: still a leak.
+  const more = [
+    { file: 'assets/index.js', text: 'Zorblax Family Chemists POS, Plot 9, Zorb Lane' },
+  ];
+  assert.deepEqual(
+    clientNameLeaks(more, env, clientRules).map((l) => l.what),
+    ['the client street address'],
+  );
+  // Without the settings (a pull request or public build) the same text fails.
+  assert.equal(clientNameLeaks(own, {}, clientRules).length, 2);
+});
+
 // R5-S14: a socket or a protocol-relative address reaches a host just as https:// does.
 test('WebSocket and protocol-relative addresses are checked against the allowlist too', () => {
   for (const [text, host] of [
@@ -135,7 +184,7 @@ test('comments, empty strings and source-map lines are not taken for addresses',
 });
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -198,6 +247,24 @@ test('the plain run: a clean production build passes, a leaking one fails, a tes
   assert.equal(wrong.status, 1);
   assert.match(wrong.out, /inconsistent/);
   assert.match(wrong.out, /a PRODUCTION build contains/);
+});
+
+test('the client-name scan reads every text file and every file name of the build', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dist-names-'));
+  mkdirSync(join(dir, 'assets'));
+  writeFileSync(join(dir, 'assets', 'icon.svg'), '<svg><title>Zorblax</title></svg>');
+  writeFileSync(join(dir, 'robots.txt'), 'nothing here');
+  writeFileSync(join(dir, 'assets', 'zorblax-logo.png'), Buffer.from([0x89, 0x00, 0x01]));
+  const inputs = nameScanInputs(dir);
+  // The .svg and .txt are read (the URL scan skips them); the .png's bytes are not, its name is.
+  assert.ok(inputs.some((i) => i.file.endsWith('icon.svg') && i.text.includes('<svg>')));
+  assert.ok(inputs.some((i) => i.file === 'robots.txt' && i.text === 'nothing here'));
+  assert.ok(!inputs.some((i) => i.file.endsWith('.png') && i.text !== i.file));
+  const leaks = clientNameLeaks(inputs, {}, clientRules).map((l) => l.file);
+  assert.deepEqual(
+    leaks.sort(),
+    [join('assets', 'icon.svg'), join('assets', 'zorblax-logo.png')].sort(),
+  );
 });
 
 test('only the CPU onnxruntime build ships, once, in ort/: other runtimes and copies are refused', () => {

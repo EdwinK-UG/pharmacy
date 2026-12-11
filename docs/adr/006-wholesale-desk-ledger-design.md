@@ -51,7 +51,7 @@ records nothing while off; rule logic lives in a rule pack, not in UI code.
    `batch.status_changed` to release, `stock.moved` (`dispose`) to write off. Per-line credit is
    proportional on the net line value with cumulative half-up rounding and is computed by the
    command layer and carried in the payload, so replays and syncs never disagree by a shilling.
-7. **Pilot E2E runs on the `titanium` brand** (`wholesale_and_retail`, one stock pool, retail
+7. **Pilot E2E runs on the `pilot` brand** (`wholesale_and_retail`, one stock pool, retail
    home screen). The `default` brand is retail-only and hides the wholesale desk.
 
 ## Consequences

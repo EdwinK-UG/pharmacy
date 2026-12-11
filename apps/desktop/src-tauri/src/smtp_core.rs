@@ -172,14 +172,14 @@ mod tests {
             security: Security::Starttls,
             username: "owner@example.ug".into(),
             from_address: "owner@example.ug".into(),
-            from_name: Some("Titanium Family Medicare".into()),
+            from_name: Some("Sample Ridge Pharmacy".into()),
         }
     }
 
     fn msg() -> EmailMessage {
         EmailMessage {
             to: "boss@example.ug".into(),
-            subject: "[Titanium] Alert: 2 batches expiring".into(),
+            subject: "[Sample Ridge] Alert: 2 batches expiring".into(),
             text: "plain".into(),
             html: Some("<b>html</b>".into()),
         }
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn builds_multipart_message_with_sender_name() {
         let raw = String::from_utf8(build_message(&cfg(), &msg()).unwrap().formatted()).unwrap();
-        assert!(raw.contains("From: \"Titanium Family Medicare\" <owner@example.ug>"));
+        assert!(raw.contains("From: \"Sample Ridge Pharmacy\" <owner@example.ug>"));
         assert!(raw.contains("To: boss@example.ug"));
         assert!(raw.contains("multipart/alternative"));
         assert!(raw.contains("text/plain"));
@@ -320,7 +320,7 @@ mod tests {
         let got = server.join().unwrap();
         assert!(got.contains("MAIL FROM:<owner@example.ug>"));
         assert!(got.contains("RCPT TO:<boss@example.ug>"));
-        assert!(got.contains("Subject: [Titanium] Alert: 2 batches expiring"));
+        assert!(got.contains("Subject: [Sample Ridge] Alert: 2 batches expiring"));
         assert!(got.contains("plain"));
     }
 

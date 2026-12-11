@@ -48,7 +48,7 @@ const config = defineConfig({
     // CI builds this exact app once (scripts/e2e-web-build.mjs runs the build part of this
     // command), then each shard only serves it: DAWA_E2E_PREBUILT=1, below.
     command:
-      'pnpm --filter @dawa/licensing build && node scripts/e2e-licence-keys.mjs && DAWA_BRAND=titanium VITE_ENABLE_SPIKES=true VITE_LICENCE_PUBKEYS="$(cat e2e/.keys/public.hex)" pnpm --filter @dawa/web build && pnpm --filter @dawa/web preview --host 127.0.0.1',
+      'pnpm --filter @dawa/licensing build && node scripts/e2e-licence-keys.mjs && DAWA_BRAND=pilot VITE_ENABLE_SPIKES=true VITE_LICENCE_PUBKEYS="$(cat e2e/.keys/public.hex)" pnpm --filter @dawa/web build && pnpm --filter @dawa/web preview --host 127.0.0.1',
     url: 'http://127.0.0.1:4173',
     reuseExistingServer: !process.env['CI'],
     timeout: 120_000,

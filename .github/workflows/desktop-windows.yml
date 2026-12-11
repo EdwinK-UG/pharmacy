@@ -54,9 +54,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A pull request builds the default installer only; the titanium pack is built on push to
+        # A pull request builds the default installer only; the pilot brand pack is built on push to
         # dev/phase-1, on manual runs and on a pull request labelled run-windows.
-        brand: ${{ fromJSON(inputs.brand != '' && format('["{0}"]', inputs.brand) || ((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-windows')) && '["default","titanium"]' || '["default"]')) }}
+        brand: ${{ fromJSON(inputs.brand != '' && format('["{0}"]', inputs.brand) || ((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-windows')) && '["default","pilot"]' || '["default"]')) }}
     defaults:
       run:
         shell: bash
@@ -64,6 +64,15 @@ jobs:
       DAWA_BRAND: ${{ matrix.brand }}
       # Not a secret: the timestamp server used only while signing (build time).
       DAWA_WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
+      # Push and manual runs build installers that ship; a pull request check does not.
+      DAWA_RELEASE_BUILD: ${{ github.event_name != 'pull_request' && '1' || '' }}
+      # The pilot brand's REAL app name and update channel, kept outside this public repository
+      # (docs/pilot/BRAND_OVERRIDE.md). Not credentials: secrets so that the logs mask them. Only for
+      # the pilot brand and only on release builds; a pilot release build without them FAILS
+      # (scripts/brand-identity.mjs), it never falls back to the neutral channel.
+      DAWA_UPDATE_CHANNEL: ${{ matrix.brand == 'pilot' && github.event_name != 'pull_request' && secrets.PILOT_UPDATE_CHANNEL || '' }}
+      DAWA_APP_NAME: ${{ matrix.brand == 'pilot' && github.event_name != 'pull_request' && secrets.PILOT_APP_NAME || '' }}
+      DAWA_SHORT_NAME: ${{ matrix.brand == 'pilot' && github.event_name != 'pull_request' && secrets.PILOT_SHORT_NAME || '' }}
       # The signing certificate secrets are deliberately NOT set here (job-wide): every step, including
       # `pnpm install` lifecycle scripts and cargo build scripts, could read them. They are given to
       # the single step that imports the certificate, and to nothing else. The workflow token is
@@ -77,6 +86,25 @@ jobs:
             echo "Brand must match ^[a-z0-9_-]+$" >&2
             exit 1
           fi
+
+      # Tighter build hygiene: other spellings of the private build settings are masked too.
+      - name: Mask the private build settings
+        if: matrix.brand == 'pilot' && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          V1: ${{ secrets.PILOT_UPDATE_CHANNEL }}
+          V2: ${{ secrets.PILOT_APP_NAME }}
+          V3: ${{ secrets.PILOT_SHORT_NAME }}
+        run: |
+          for v in "$V1" "$V2" "$V3"; do
+            [ -n "$v" ] || continue
+            lower="$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')"
+            upper="$(printf '%s' "$v" | tr '[:lower:]' '[:upper:]')"
+            slug="$(printf '%s' "$lower" | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+            for x in "$v" "$lower" "$upper" "$slug" "${slug//-/}" "${slug//-/_}"; do
+              if [ -n "$x" ]; then echo "::add-mask::$x"; fi
+            done
+          done
 
       - uses: actions/checkout@v4
 
@@ -224,9 +252,10 @@ jobs:
             Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' }
           if ($bad) { Write-Error "Unsigned or invalid signature: $($bad.Name)"; exit 1 }
 
-      - name: Check the installer carries the brand pack's name
+      - name: Check the installer carries the brand's app name
         run: |
-          name="$(node -e "console.log(JSON.parse(require('fs').readFileSync('brand/' + process.env.DAWA_BRAND + '.json','utf8')).appName)")"
+          # The pack's app name, or the pilot's own (the override) on a release build.
+          name="$(node scripts/brand-identity.mjs app-name)"
           ls apps/desktop/src-tauri/target/release/bundle/nsis/
           if ! ls apps/desktop/src-tauri/target/release/bundle/nsis/ | grep -qF "$name"; then
             echo "Installer file name does not contain the brand's app name: $name" >&2
@@ -294,6 +323,8 @@ jobs:
           # a smoke build opens a local debug port: its name says so
           name: dawa-pos-windows-installer-${{ matrix.brand }}${{ steps.smoke.outputs.port != '' && '-SMOKE-DO-NOT-SHIP' || '' }}
           path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+          # Shorter artifact retention for the pilot leg.
+          retention-days: ${{ matrix.brand == 'pilot' && 1 || 30 }}
           if-no-files-found: error
 
   lan-probe-windows:

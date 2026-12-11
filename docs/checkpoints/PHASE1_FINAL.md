@@ -1,6 +1,6 @@
 # Phase 1 final checkpoint (REVIEW_PROTOCOL rule 8)
 
-**Pilot build for Titanium Family Medicare Limited.** All fifteen milestones (M00 to M14) are
+**Pilot build for the pilot pharmacy.** All fifteen milestones (M00 to M14) are
 implemented on the integration branch `dev/phase-1`. This is the document the planning reviewer
 uses for the final review of `dev/phase-1` as a whole (from commit `2b9f3d4`, which Claude had
 already reviewed), and the document the product owner reads before the pilot.
@@ -208,7 +208,7 @@ In order (the RUNBOOK has the exact steps):
 
 1. **Create the licence key** on your own computer, keep the private key offline and backed up, and
    set the public key as the GitHub repository variable `LICENCE_PUBLIC_KEYS` (RUNBOOK §1.1 and §1.2).
-2. **Build the branded installer** (GitHub Actions: Windows Desktop Build, brand `titanium`) and
+2. **Build the branded installer** (GitHub Actions: Windows Desktop Build, brand `pilot`) and
    issue the pilot licence (§1.3 and §1.4).
 3. **Optional, once:** click **Actions, Mirror OCR models, Run workflow** so builds do not depend on
    the original model website (RUNBOOK §1.5).

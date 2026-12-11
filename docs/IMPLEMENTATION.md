@@ -1,8 +1,8 @@
 # Implementation Plan: Phase 0 + Phase 1 (Pilot Build)
 
 > **Status:** Kick-off document (Milestone M00)  
-> **Target pilot:** Titanium Family Medicare Limited (`NDA/PRE/WHP/0020`, Masanafu, Sentema Road, Kampala)  
-> **Source of truth:** [`docs/PLAN.md`](PLAN.md) · **Brief:** [`docs/HANDOFF.md`](HANDOFF.md) · **Pilot config:** [`docs/pilot/titanium-family-medicare.md`](pilot/titanium-family-medicare.md)
+> **Target pilot:** the pilot pharmacy (`<premises licence no.>`, `<address>`; the real values are kept by the owner, outside this repository)  
+> **Source of truth:** [`docs/PLAN.md`](PLAN.md) · **Brief:** [`docs/HANDOFF.md`](HANDOFF.md) · **Pilot config:** [`docs/pilot/pilot-site.md`](pilot/pilot-site.md)
 
 ---
 
@@ -10,15 +10,15 @@
 
 We are building **Dawa** (working name), an **offline-first pharmacy POS and inventory system for Uganda** that is **retail-first with wholesale built in**, delivered from one React/TypeScript codebase as both an installable **PWA** and a **Tauri 2 Windows desktop app**.
 
-### 1.1 Pilot Profile: Titanium Family Medicare Limited
+### 1.1 Pilot Profile: the pilot pharmacy
 
-Phase 1 delivers a working, branded, offline-signed pilot build configured for Titanium Family Medicare Limited on first run:
+Phase 1 delivers a working, branded, offline-signed pilot build configured for the pilot pharmacy on first run:
 
 - **Identity (immutable inside the signed licence):**
-  - Legal name: `TITANIUM FAMILY MEDICARE LIMITED`
-  - Trading name: `Titanium Family Medicare`
-  - Premises licence No.: `NDA/PRE/WHP/0020`
-  - Address: `Masanafu, Sentema Road, Kampala`
+  - Legal name: `<legal name>`
+  - Trading name: `<trading name>`
+  - Premises licence No.: `<premises licence no.>`
+  - Address: `<address>`
   - TIN: `null` (client chose not to provide; **never required or prompted anywhere**)
 - **Operating mode:** `licenceProfile = wholesale_and_retail`, `stock.separateWholesalePool = false` (one premises, one shared stock pool), `ui.homeScreen = retail_pos` with the wholesale desk one key away.
 - **Compliance & wholesale defaults (owner opt-in, all `off`):** `wholesale.buyerLicenceCheck = { classA: off, classB: off, classC2: off, pom: off, otc: off }`, `wholesale.signedOrder = off`, `compliance.preset = off`, `compliance.logOverrides = false`. A "Compliance mode" preset is available in settings to switch a sensible set on.
@@ -78,7 +78,7 @@ Following PLAN §3.5, we will scaffold a **pnpm + Turborepo** monorepo with stri
   /fixtures-private  GIT-IGNORED: real pilot invoices & pack photos exported by the Data Capture Kit
 /docs
   /adr            Architecture Decision Records (000-template.md + numbered ADRs)
-  /pilot          Pilot configuration (titanium-family-medicare.md) and RUNBOOK.md (M14)
+  /pilot          Pilot configuration (pilot-site.md) and RUNBOOK.md (M14)
   /references     Source guidelines/documents supplied by the product owner
 ```
 
@@ -124,7 +124,7 @@ Estimates are indicative engineering effort (1 day ≈ one focused implementatio
 | **M11** | **Licensing & branding** | `dev/m11-licensing-branding` | 4 d | §14 | Ed25519 licence verification in core + Rust layer, offline issuer CLI, CSS-token brand packs, perpetual vs subscription (30-day grace) vs tamper rules (export always open), CI branded Windows installer job |
 | **M12** | **Backup & restore** | `dev/m12-backup-restore` | 3.5 d | §3.4 | Encrypted `.dawabak` (Argon2id + AES-256-GCM + 24-word/QR recovery key), Google Drive (`drive.file`) transport, E2E backup → wipe → restore with DB hash equality |
 | **M13** | **Reports** | `dev/m13-reports` | 3 d | §11.4 | Z-report, batch-cost gross profit, stock valuation (cost/retail), expiry value-at-risk, receivables ageing, unresolved negative-stock variance report; Excel & PDF export |
-| **M14** | **Pilot hardening** | `dev/m14-pilot-hardening` | 3.5 d | §16 | 20k-DB perf CI gate (with 4× Chromium CDP CPU throttle), kill-the-process crash test (`WAL` + `synchronous=FULL`), Windows signing hook, `docs/pilot/RUNBOOK.md` (incl. manual "measure on pilot PC" step), pilot demo script, Titanium first-run profile E2E |
+| **M14** | **Pilot hardening** | `dev/m14-pilot-hardening` | 3.5 d | §16 | 20k-DB perf CI gate (with 4× Chromium CDP CPU throttle), kill-the-process crash test (`WAL` + `synchronous=FULL`), Windows signing hook, `docs/pilot/RUNBOOK.md` (incl. manual "measure on pilot PC" step), pilot demo script, pilot first-run profile E2E |
 
 ### Milestone Notes & Key Interfaces
 

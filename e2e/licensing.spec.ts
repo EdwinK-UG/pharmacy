@@ -156,7 +156,7 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(page.getByRole('heading', { name: 'Acme Health' })).toBeVisible();
     await expect(page.locator('header')).toContainText('ACME HEALTH LIMITED');
     await expect(page.locator('header')).toContainText('NDA/PRE/ACME/0001');
-    await expect(page.locator('header')).not.toContainText('Titanium');
+    await expect(page.locator('header')).not.toContainText('Sample Ridge');
 
     await goTo(page, 'nav-licence');
     await expect(page.getByTestId('licence-legal-name')).toHaveText('ACME HEALTH LIMITED');

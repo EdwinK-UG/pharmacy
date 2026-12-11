@@ -1,8 +1,8 @@
-# Pilot runbook: installing DawaTill at Titanium Family Medicare
+# Pilot runbook: installing DawaTill at the pilot pharmacy
 
 A step-by-step guide for the product owner. **DawaTill** is the product name (the pharmacy POS and
 inventory system); the installer and the Windows shortcut carry the pharmacy's own name (for the
-pilot, "Titanium Family Medicare POS"). You do not need to be technical. Where a step needs a
+pilot, the pilot brand's app name). You do not need to be technical. Where a step needs a
 computer person (the "vendor computer" steps), it says so. Everything else is done at the pilot
 pharmacy, on the pilot PC.
 
@@ -96,7 +96,8 @@ variable**.
 
 Without this the installer is built with a throw-away key and **cannot sell**. The generic `default`
 brand always uses a throw-away key (it is the build that the automatic Windows launch test runs on);
-the pilot installer is the `titanium` one, which uses this variable.
+the pilot installer is the `pilot` one, which uses this variable. It also needs the pilot's own app name and
+update channel as secrets (docs/pilot/BRAND_OVERRIDE.md): without them a pilot release build stops.
 
 ### 1.3 Build the branded installer
 
@@ -109,7 +110,7 @@ the pilot installer is the `titanium` one, which uses this variable.
 GitHub → **Actions → Windows Desktop Build (Tauri 2) → Run workflow**:
 
 - **Use workflow from:** `dev/phase-1` until the final merge (§1 note), the default branch after it.
-- `brand`: `titanium`
+- `brand`: `pilot`
 - leave the other boxes empty (the public key comes from the variable above).
 
 **Version number.** Each build you will install on a PC that already holds data must carry a
@@ -119,12 +120,12 @@ GitHub → **Actions → Windows Desktop Build (Tauri 2) → Run workflow**:
 together before a release build; a check (`pnpm test:scripts`) fails when they disagree.
 
 After about 15 minutes, open the finished run and download the artifact
-**`dawa-pos-windows-installer-titanium`**. (This is the **first** install. Once a pharmacy runs a build
+**`dawa-pos-windows-installer-pilot`**. (This is the **first** install. Once a pharmacy runs a build
 that contains the updater, later versions arrive from inside the app: §15.) Inside is one `.exe` file named after the brand: this is
 the installer. Copy it to a USB stick.
 
 (The logo is still pending: the installer shows the pharmacy name as a text logo. When you have the
-logo, put `icon.ico`/`icon.png` in `brand/titanium/` and build again.)
+logo, put `icon.ico`/`icon.png` in `brand/pilot/` and build again.)
 
 ### 1.4 Issue the pilot licence
 
@@ -132,12 +133,12 @@ logo, put `icon.ico`/`icon.png` in `brand/titanium/` and build again.)
 node packages/licensing/dist/cli.js issue \
   --key ~/dawa-vendor-keys/licence-signing.secret.hex \
   --type perpetual --maintenance-until 2027-12-01 \
-  --legal-name "TITANIUM FAMILY MEDICARE LIMITED" \
-  --trading-name "Titanium Family Medicare" \
-  --premises-licence-no "NDA/PRE/WHP/0020" \
-  --address "Masanafu, Sentema Road, Kampala" \
+  --legal-name "<legal name>" \
+  --trading-name "<trading name>" \
+  --premises-licence-no "<premises licence no.>" \
+  --address "<address>" \
   --profile wholesale_and_retail --seats 3 \
-  --brand brand/titanium.json --out titanium.licence.json
+  --brand brand/pilot.json --out pilot.licence.json
 ```
 
 - **No TIN**: leave `--tin` out. The system never needs one.
@@ -151,10 +152,10 @@ node packages/licensing/dist/cli.js issue \
   (`--type subscription --valid-until DATE`) goes read-only 30 days after it ends; exporting your
   data always works. See `docs/pilot/LICENSING.md` for the full table.
 
-Copy `titanium.licence.json` to the USB stick too. Check it any time:
+Copy `pilot.licence.json` to the USB stick too. Check it any time:
 
 ```bash
-node packages/licensing/dist/cli.js verify --pub <public key> titanium.licence.json
+node packages/licensing/dist/cli.js verify --pub <public key> pilot.licence.json
 ```
 
 It prints the licence status as text with `"canSell": true` and `"state": "active"` (or
@@ -248,7 +249,7 @@ A test build can never be used as a real till: the real app refuses the test lic
    is bad. To continue:
    1. Click **More info**.
    2. Click **Run anyway**.
-4. Follow the installer (Next, Install, Finish). The shortcut **Titanium Family Medicare POS** (the
+4. Follow the installer (Next, Install, Finish). The shortcut with the pilot brand's app name (the
    pharmacy's name and "POS", as the installer file is named) appears on the desktop.
 5. If an antivirus program removes the installer: ask your computer helper to allow it, or sign
    the installer (§13). Never turn the antivirus off for good.
@@ -312,7 +313,7 @@ internet.
    ```bash
    node packages/licensing/dist/cli.js sign-activation \
      --key ~/dawa-vendor-keys/licence-signing.secret.hex \
-     --licence titanium.licence.json --request "<the code>" --out titanium.licence.json
+     --licence pilot.licence.json --request "<the code>" --out pilot.licence.json
    ```
 
    It writes the updated licence and prints it as a code starting `DAWA-LIC-`. Send that code
@@ -588,7 +589,7 @@ Do this once, with someone who can use a Google account. Nothing leaves the PC u
 1. Go to the Google Cloud Console (console.cloud.google.com). Create a project for the pharmacy.
 2. **APIs & Services → Library**: enable the **Google Drive API**.
 3. **OAuth consent screen** (in the newer console: **Google Auth Platform → Branding / Audience /
-   Data Access**): user type **External**, app name "Titanium backups", add only the scope
+   Data Access**): user type **External**, app name "<pharmacy name> backups", add only the scope
    `.../auth/drive.file`.
 4. **Publish the app: Audience → Publish app → In production.** Do not skip this. An app left in
    **Testing** makes Google **expire the sign-in after 7 days**, so the backups would quietly stop
@@ -726,7 +727,7 @@ Notes:
 | "This database is newer than this app" | An older installer was run over newer data. Install the newest installer |
 | DawaTill asks to be activated again, or starts empty, on a PC that already had it | Most often someone signed in to **another Windows account**: sign out and use the shop's usual account, where the records are (§2). Do not activate it on the second account: that takes another seat |
 | Activation says the licence is invalid | The installer's trusted key (§1.2) differs from the key that signed it. Rebuild the installer after setting `LICENCE_PUBLIC_KEYS` |
-| Activation says "All 3 seat(s) are in use. Remove a device first" | A licence allows a fixed number of PCs (`--seats`, 3 for the pilot). Each activated PC takes one, including a test PC or a PC that was reinstalled (it gets a new device identity). To free one: on your computer run `node packages/licensing/dist/cli.js remove-device --key ~/dawa-vendor-keys/licence-signing.secret.hex --licence titanium.licence.json --device-id <the old PC's id> --out titanium.licence.json`. The device ids are listed inside the licence file (`devices`). Then re-sign the new PC's request (§3). Or issue the licence with more seats. |
+| Activation says "All 3 seat(s) are in use. Remove a device first" | A licence allows a fixed number of PCs (`--seats`, 3 for the pilot). Each activated PC takes one, including a test PC or a PC that was reinstalled (it gets a new device identity). To free one: on your computer run `node packages/licensing/dist/cli.js remove-device --key ~/dawa-vendor-keys/licence-signing.secret.hex --licence pilot.licence.json --device-id <the old PC's id> --out pilot.licence.json`. The device ids are listed inside the licence file (`devices`). Then re-sign the new PC's request (§3). Or issue the licence with more seats. |
 | Cannot sell, banner says read-only | A subscription ended more than 30 days ago. Install the renewed licence on the **Licence** page (works even when read-only). Exports still work |
 | "SAFETY BLOCK" on a scan | The batch is expired, recalled, quarantined or damaged. This is deliberate. Take it off the shelf. Releasing a quarantined batch needs a user with the "release stock" permission |
 | Search finds nothing | Check **Caps Lock**, try the generic name, or **Alt+N** to add the product. Newly added products appear at once |
@@ -777,11 +778,11 @@ with the warning; signing is about trust, not function. When you want to remove 
 
 1. **Buy a code-signing certificate** from a certificate authority (an *OV* or *EV* certificate for
    Windows). EV certificates remove the SmartScreen warning immediately; OV certificates build
-   reputation over weeks. Expect an identity check on the company (Titanium Family Medicare
-   Limited) and a yearly fee. The certificate is delivered as a `.pfx` file (or on a hardware
+   reputation over weeks. Expect an identity check on the company (the pilot pharmacy's
+   legal name) and a yearly fee. The certificate is delivered as a `.pfx` file (or on a hardware
    token, which needs a different, local signing step: ask the vendor).
-2. **Encode the file** on your computer: `base64 -w0 titanium.pfx > titanium.pfx.b64` (on Windows
-   PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("titanium.pfx"))`).
+2. **Encode the file** on your computer: `base64 -w0 pilot.pfx > pilot.pfx.b64` (on Windows
+   PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("pilot.pfx"))`).
 3. On GitHub: **Settings → Secrets and variables → Actions → Secrets**, add:
    - `WINDOWS_CERTIFICATE`: the base64 text
    - `WINDOWS_CERTIFICATE_PASSWORD`: the certificate's password
@@ -1170,13 +1171,13 @@ that here instead of the USB stick. -->
 
 ### 15.2 For you (the vendor): releasing an update
 
-Each brand has its **own** feed, so Titanium only ever receives Titanium builds (with the real
+Each brand has its **own** feed, so the pilot pharmacy only ever receives pilot-brand builds (with the real
 licence keys), and the generic installer only generic ones:
 
 | Brand | Feed the app checks |
 |---|---|
 | default (public installer) | `https://downloads.dawatill.app/updates/default/latest.json` |
-| titanium | `https://downloads.dawatill.app/updates/titanium/latest.json` |
+| pilot | `https://downloads.dawatill.app/updates/<channel>/latest.json`, where `<channel>` is the `PILOT_UPDATE_CHANNEL` secret (docs/pilot/BRAND_OVERRIDE.md) |
 | a future brand `<name>` | `https://downloads.dawatill.app/updates/<name>/latest.json` (add `brand/<name>.json`) |
 
 To release:
@@ -1189,7 +1190,7 @@ To release:
    in `brand/`, signs each update with the update key and publishes it to that brand's feed. A version
    that is already published is never replaced unless you start the run with **republish** ticked, and a
    feed never moves back to an older version. (To publish only some brands, set the repository variable
-   `UPDATE_BRANDS`, for example `default,titanium`.)
+   `UPDATE_BRANDS`, for example `default,pilot`.)
 4. The next time a pharmacy opens **Licence → Updates** (or after its quiet check), it finds the new version.
 
 **One-time setup:** the update signing key (docs/hosting/CLOUDFLARE.md, "In-app updates", U1 to U6).
@@ -1215,8 +1216,8 @@ public key makes the release run **fail** instead of going green while publishin
 code-signing certificate is in place (§13), also set `REQUIRE_SIGNED_INSTALLERS` to `true`, so
 a lost certificate stops the release instead of shipping unsigned installers.
 
-**The first time, Titanium still needs one manual install.** A pharmacy can only update itself from a
-build that already contains the updater. So Titanium's till gets one more installer carried on a USB
+**The first time, the pilot pharmacy still needs one manual install.** A pharmacy can only update itself from a
+build that already contains the updater. So the pilot pharmacy's till gets one more installer carried on a USB
 stick (run it over the old one; the data is kept, §12 "newer than this app" explains the rule). After
 that, every later version arrives with **Update now**. The same is true for any other pharmacy that
 installed before 0.3.0.
@@ -1249,7 +1250,7 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
    - **The PC must be online.** Without internet the code still appears, with a warning, but the
      phone cannot fetch its licence by itself: you paste it there in step 4.
 2. On the phone, open the camera and scan the code. DawaTill opens and says **Add this device to
-   Titanium Family Medicare**. It joins only a **new** device (fresh browser or fresh install):
+   <trading name>**. It joins only a **new** device (fresh browser or fresh install):
    - A device that already has its own users, products or sales is refused ("This device already
      has its own data…"); nothing is changed. Use a new device, or ask support.
    - A device that was only started (it holds just the built-in list of medicines) is refused
@@ -1266,7 +1267,7 @@ read the data: it is encrypted on the devices with the pharmacy's own key (ADR-0
    code was already used by another device…"**: show a new code; if nobody else scanned it,
    someone may have photographed it, so tell the owner. Or paste the licence you sent. Then accept
    the agreement.
-5. The phone shows **Getting Titanium Family Medicare's data** with a count, then the sign-in
+5. The phone shows **Getting <trading name>'s data** with a count, then the sign-in
    screen with the pharmacy's people. Everyone uses their usual PIN. To leave the catch-up screen,
    close DawaTill. Reopening resumes the join. If you scanned the wrong code, ask your DawaTill
    administrator before clearing this browser's site data to cancel the join. Clearing site data

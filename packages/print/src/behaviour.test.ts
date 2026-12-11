@@ -75,15 +75,15 @@ describe('identity on every document (PLAN §4.5, s.13(4)(a))', () => {
     expect(lay.slips).toHaveLength(2);
     for (const slip of lay.slips) {
       const t = slip.map((l) => l.text).join('\n');
-      expect(t).toContain('TITANIUM FAMILY MEDICARE');
-      expect(t).toContain('Masanafu, Sentema Road, Kampala');
+      expect(t).toContain('SAMPLE RIDGE PHARMACY');
+      expect(t).toContain('Plot 7, Sample Road, Kampala');
     }
     for (const size of LABEL_SIZES) {
       for (const doc of [...labelDocumentsFromReceipt(pilotReceipt), longDoseLabel]) {
         for (const page of paginateLabel(doc, size)) {
           const t = page.map((l) => l.text).join('\n');
-          expect(t).toContain('TITANIUM FAMILY MEDICARE');
-          expect(t).toContain('Masanafu, Sentema Road, Kampala');
+          expect(t).toContain('SAMPLE RIDGE PHARMACY');
+          expect(t).toContain('Plot 7, Sample Road, Kampala');
         }
       }
     }
@@ -517,7 +517,7 @@ describe('M09 carry-overs fixed in M10: batch splits and long identity headers',
     ...longDoseLabel,
     tradingName: 'The Very Long Named Community Pharmacy And Wholesale Medical Supplies Company',
     address:
-      'Plot 1234, Block 56, Off Some Very Long Road Name Close To The Market, Masanafu, Kampala',
+      'Plot 1234, Block 56, Off Some Very Long Road Name Close To The Market, Sample Town, Kampala',
     phone: '0700 000 000',
     tin: '1000123456',
     instructions: 'Take 1 tablet 3 times a day for 5 days',
@@ -555,8 +555,8 @@ describe('M09 carry-overs fixed in M10: batch splits and long identity headers',
       .flat()
       .map((x) => x.text)
       .join('\n');
-    expect(text).toContain('TITANIUM FAMILY MEDICARE');
-    expect(text).toContain('Masanafu, Sentema Road, Kampala');
+    expect(text).toContain('SAMPLE RIDGE PHARMACY');
+    expect(text).toContain('Plot 7, Sample Road, Kampala');
     expect(text).not.toContain('...');
   });
 
