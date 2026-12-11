@@ -5,7 +5,7 @@ import {
   type Licence,
   type RemovalNotice,
 } from '@dawa/licensing';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SYNC_PATHS, type PullResponse } from '../cloud/protocol.js';
 import { FakeSyncServer, chain } from '../cloud/testkit.js';
 import { deriveSyncKeys, newSyncKey } from '../cloud/crypto.js';
@@ -26,6 +26,29 @@ async function setup(over: Partial<LanHubOptions> = {}) {
   const [pc, a, b] = ph.devices as [TestDevice, TestDevice, TestDevice];
   return { ph, hub, pc, a, b };
 }
+
+/**
+ * The per-minute counters (requests per device and per hub, notices, failed authentications) reset
+ * when the hub's clock enters a new minute. A test that counts requests against one of them gives
+ * the hub a clock that stands still, so it never depends on where the wall clock is in its minute.
+ */
+const frozenClock =
+  (at = Date.now()) =>
+  () =>
+    at;
+
+/**
+ * A wall clock that enters a new minute on every read: what a run that happens to straddle a
+ * minute boundary looks like, made certain. Restored after each test.
+ */
+function wallClockCrossingAMinuteEachRead(): void {
+  const start = Date.now();
+  let reads = 0;
+  vi.spyOn(Date, 'now').mockImplementation(() => start + 60_000 * reads++);
+}
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const code = async (p: Promise<unknown>) => {
   try {
@@ -153,7 +176,11 @@ describe('LanHub: who may use it (v2 proofs, offline licence checks)', () => {
   });
 
   it('a channel whose requests keep failing authentication is refused before the checks', async () => {
-    const { ph, hub, a } = await setup({ limits: { failedPerChannelMinute: 3 } });
+    wallClockCrossingAMinuteEachRead();
+    const { ph, hub, a } = await setup({
+      now: frozenClock(),
+      limits: { failedPerChannelMinute: 3 },
+    });
     const challenge = hub.newChallenge();
     // Signed for another channel, sent on this one: refused, and counted for this channel.
     const bad = await lanClient(hub, ph, a, {
@@ -434,7 +461,11 @@ describe('LanHub: removed devices (M1, M5)', () => {
   });
 
   it('ignores a rule-breaking notice, and caps notices', async () => {
-    const { ph, hub, pc, a } = await setup({ limits: { noticesPerMinute: 2 } });
+    wallClockCrossingAMinuteEachRead();
+    const { ph, hub, pc, a } = await setup({
+      now: frozenClock(),
+      limits: { noticesPerMinute: 2 },
+    });
     // The younger phone "removes" the PC: not allowed.
     expect(await present(hub, ph, a, [notice(ph, a, pc, 0, '')])).toEqual({ accepted: 0 });
     await present(hub, ph, a, []);
@@ -942,8 +973,9 @@ describe('LanHub: resource bounds', () => {
   });
 
   it('limits requests per device per minute', async () => {
+    wallClockCrossingAMinuteEachRead();
     const { ph, a, b } = await setup();
-    const hub = testHub(ph, { limits: { perDeviceMinute: 3 } });
+    const hub = testHub(ph, { now: frozenClock(), limits: { perDeviceMinute: 3 } });
     const ta = await lanClient(hub, ph, a);
     for (let i = 0; i < 3; i++) expect(await code(ta.pullPage(null))).toBe('ok');
     expect(await code(ta.pullPage(null))).toBe('rate_limited');
