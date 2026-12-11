@@ -9,6 +9,8 @@
  * Usage:
  *   node scripts/make-legacy-fixture.mjs                 # writes small fixtures into packages/ingest/test-fixtures/legacy/
  *   node scripts/make-legacy-fixture.mjs --large <path>  # writes a real-size (~25 MB) synthetic dump for benchmarking
+ *     [--products N] [--inventory N] [--sales N]         # other sizes (e.g. 5000 / 20000 / 1000000: ~100 MB)
+ *   node scripts/make-legacy-fixture.mjs --xlsx <path> [--inventory N]  # a Layout A Excel export of N rows
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -547,7 +549,7 @@ INSERT INTO \`wsa_credit_details\` (\`id\`, \`customer\`, \`amount\`, \`datetime
  * Builds the synthetic Layout A Excel inventory export (section 4.3 & 9).
  * Uses the same Sno values as the SQL dump so importing Excel then SQL yields zero duplicates.
  */
-function buildLayoutAExcelBytes(dataset) {
+function buildLayoutAExcelBytes(dataset, { extraRowsUpTo = 41 } = {}) {
   const headers = [
     'Sno',
     'Brand Name',
@@ -693,7 +695,8 @@ function buildLayoutAExcelBytes(dataset) {
   ];
 
   // Add another 35 rows from dataset.inventory so the sheet has ~42 rows
-  for (let i = 6; i < Math.min(dataset.inventory.length, 41); i++) {
+  // (the --xlsx bench option raises extraRowsUpTo to fill the whole sheet).
+  for (let i = 6; i < Math.min(dataset.inventory.length, extraRowsUpTo); i++) {
     const inv = dataset.inventory[i];
     const p = prodBySno.get(inv.sno);
     if (!p) continue;
@@ -747,17 +750,41 @@ function buildLayoutAExcelBytes(dataset) {
 
 // CLI entry point
 const args = process.argv.slice(2);
+const numArg = (name, fallback) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? Number(args[i + 1]) : fallback;
+};
 const largeIdx = args.indexOf('--large');
-if (largeIdx >= 0) {
+const xlsxIdx = args.indexOf('--xlsx');
+if (xlsxIdx >= 0) {
+  const outPath = args[xlsxIdx + 1];
+  if (!outPath) {
+    console.error('Usage: node scripts/make-legacy-fixture.mjs --xlsx <output.xlsx> [--inventory N]');
+    process.exit(1);
+  }
+  const inventoryCount = numArg('--inventory', 20000);
+  const ds = buildSyntheticDataset({
+    productCount: numArg('--products', Math.max(200, Math.ceil(inventoryCount / 2))),
+    inventoryCount,
+    salesCount: 0,
+    seed: 20261201,
+  });
+  const xlsxBytes = buildLayoutAExcelBytes(ds, { extraRowsUpTo: inventoryCount });
+  mkdirSync(dirname(resolve(outPath)), { recursive: true });
+  writeFileSync(resolve(outPath), xlsxBytes);
+  console.log(
+    `Generated synthetic Layout A Excel export: ${resolve(outPath)} (${String(inventoryCount)} rows)`,
+  );
+} else if (largeIdx >= 0) {
   const outPath = args[largeIdx + 1];
   if (!outPath) {
     console.error('Usage: node scripts/make-legacy-fixture.mjs --large <output.sql>');
     process.exit(1);
   }
   const ds = buildSyntheticDataset({
-    productCount: 6500,
-    inventoryCount: 2900,
-    salesCount: 211000,
+    productCount: numArg('--products', 6500),
+    inventoryCount: numArg('--inventory', 2900),
+    salesCount: numArg('--sales', 211000),
     seed: 20261201,
   });
   const sqlBytes = buildSqlDumpBytes(ds);
