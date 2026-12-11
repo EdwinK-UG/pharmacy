@@ -61,6 +61,9 @@ export async function attachLanShell(
   port = 47870,
   debug = !!process.env['DEBUG_LAN'],
 ): Promise<LanShell> {
+  // At once, so a machine with no private address fails here with that reason, not later inside
+  // the page's "turn on" with a vaguer one.
+  const ip = lanIp();
   let child: ChildProcess | null = null;
   let info: Record<string, unknown> | null = null;
   const peers = new Set<number>();
@@ -70,7 +73,7 @@ export async function attachLanShell(
 
   const start = async () => {
     if (info) return { ...info, connected: peers.size };
-    const proc = spawn(LAN_BRIDGE, ['--bind', lanIp(), '--port', String(port)], {
+    const proc = spawn(LAN_BRIDGE, ['--bind', ip, '--port', String(port)], {
       stdio: ['pipe', 'pipe', 'inherit'],
     });
     child = proc;
@@ -125,9 +128,18 @@ export async function attachLanShell(
           }
           return events.splice(0, 512);
         }
-        case 'lan_hub_send':
-          write({ send: Number(headers['x-peer']), data: String(args?.['__b64'] ?? '') });
+        case 'lan_hub_send': {
+          // One message's frames in one call (length-prefixed, as the desktop shell unpacks
+          // them), written to the bridge one by one, in order.
+          const peer = Number(headers['x-peer']);
+          const body = Buffer.from(String(args?.['__b64'] ?? ''), 'base64');
+          for (let at = 0; at + 4 <= body.length; ) {
+            const len = body.readUInt32BE(at);
+            write({ send: peer, data: body.subarray(at + 4, at + 4 + len).toString('base64') });
+            at += 4 + len;
+          }
           return null;
+        }
         case 'lan_hub_close_peer':
           write({ close: Number(args?.['peer']) });
           return null;

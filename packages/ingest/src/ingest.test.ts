@@ -338,7 +338,8 @@ describe('@dawa/ingest M06 Normalisers, Extraction, Matching, Validation & Golde
     expect(result.canPost).toBe(false);
     expect(result.errors.map((e) => e.code)).toContain('DUPLICATE_INVOICE');
     expect(result.errors.map((e) => e.code)).toContain('EXPIRED_STOCK');
-    expect(result.warnings.map((w) => w.code)).toContain('ARITHMETIC_LINE_MISMATCH');
+    // 20,000 against 25,000 is 20 % off: a misread number, so it holds the posting (review R5-M2)
+    expect(result.errors.map((e) => e.code)).toContain('ARITHMETIC_LINE_MISMATCH');
     expect(result.warnings.map((w) => w.code)).toContain('ARITHMETIC_TOTAL_MISMATCH');
     expect(result.warnings.map((w) => w.code)).toContain('SHORT_EXPIRY');
     expect(result.warnings.map((w) => w.code)).toContain('PRICE_CHANGE_ALERT');
