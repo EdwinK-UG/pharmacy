@@ -1,10 +1,11 @@
+import { ocrClient } from '../ocr/ocr-client.js';
 import { packFieldsFromScan, type PackFields } from '../products/scan-code.js';
 import { extractPackFields, withCode, type OcrLine, type PackExtraction } from './pack-extract.js';
 
 /**
  * Reads the text on a photo of a pack with the offline PaddleOCR models the invoice photo reader
- * uses (the same local assets under /ocr-models/ and /ort/: nothing leaves the device). Separate
- * from the invoice reader's loader so that one is untouched.
+ * uses (the same local assets under /ocr-models/ and /ort/: nothing leaves the device), in the same
+ * worker, so the screen keeps working while a pack is read.
  */
 
 interface PaddleItem {
@@ -13,23 +14,6 @@ interface PaddleItem {
   score?: number;
   poly?: Array<[number, number] | number[]>;
   box?: Array<[number, number] | number[]>;
-}
-
-type Predict = (input: Blob) => Promise<Array<{ items: PaddleItem[] }>>;
-
-let cached: { predict: Predict } | null = null;
-
-async function engine(): Promise<{ predict: Predict }> {
-  if (cached) return cached;
-  const { PaddleOCR } = await import('@paddleocr/paddleocr-js');
-  cached = (await PaddleOCR.create({
-    textDetectionModelName: 'PP-OCRv6_tiny_det',
-    textRecognitionModelName: 'PP-OCRv6_tiny_rec',
-    textDetectionModelAsset: { url: '/ocr-models/PP-OCRv6_tiny_det_onnx_infer.tar' },
-    textRecognitionModelAsset: { url: '/ocr-models/PP-OCRv6_tiny_rec_onnx_infer.tar' },
-    ortOptions: { backend: 'wasm', wasmPaths: '/ort/' },
-  })) as unknown as { predict: Predict };
-  return cached;
 }
 
 function toLines(items: readonly PaddleItem[]): OcrLine[] {
@@ -168,11 +152,8 @@ export interface PackReading {
  */
 export async function readPackPhoto(
   file: Blob,
-  recognize: (img: Blob) => Promise<OcrLine[]> = async (img) => {
-    const e = await engine();
-    const res = await e.predict(img);
-    return toLines(res[0]?.items ?? []);
-  },
+  recognize: (img: Blob) => Promise<OcrLine[]> = async (img) =>
+    toLines(await ocrClient().readText(img)),
   decodeCode: (img: Blob) => Promise<string | null> = async (img) => {
     const { decodeDataMatrixFromBlob } = await import('../pos/zxing-scanner.js');
     return decodeDataMatrixFromBlob(img);
