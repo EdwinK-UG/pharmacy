@@ -488,6 +488,10 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
       expect(row.scanMaxMs, 'scan to line, main thread throttled (budget 100 ms)').toBeLessThan(
         100,
       );
+      expect(
+        row.repeatScanMaxMs,
+        'repeat scan, main thread throttled (budget 100 ms)',
+      ).toBeLessThan(100);
     }
   }
 
