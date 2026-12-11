@@ -11,10 +11,10 @@ import { goTo } from './nav-helpers.js';
  */
 
 const CSV = [
-  'Product name,Form / type,Sell price,Quantity,Expiry',
-  'Zentamol 500mg,Tablet,1000,12 tabs,2027-06-30',
-  'Aurexol 250mg,Tablet,500,1O,2027-06-30',
-  'Kovarin Syrup,Syrup,3000,#VALUE!,2027-06-30',
+  'Product name,Form / type,Sell price,Quantity,Cost price,Expiry',
+  'Zentamol 500mg,Tablet,1000,12 tabs,50,2027-06-30',
+  'Aurexol 250mg,Tablet,500,1O,100,2027-06-30',
+  'Kovarin Syrup,Syrup,3000,#VALUE!,200,2027-06-30',
 ].join('\n');
 
 async function passBackupGate(page: Page, testInfo: TestInfo): Promise<void> {
@@ -91,14 +91,25 @@ test('rows whose quantity could not be read are shown, and wait for the owner to
   await expect(group).toContainText('Qty in the file: "1O"');
   await expect(group).toContainText('Qty in the file: "#VALUE!"');
 
-  // The owner types the real quantities: nothing is left waiting.
+  // The owner types the real quantities, key by key (PR #170 review: the first keystroke used to
+  // make the row valid, the row left, and the next keystroke landed in the row below).
   const boxes = group.locator('[data-testid^="move-in-fix-qty-"]');
   await expect(boxes).toHaveCount(2);
-  // a row leaves the group as soon as its quantity is typed
-  await boxes.first().fill('10');
-  await expect(boxes).toHaveCount(1);
-  await boxes.first().fill('4');
-  await expect(page.getByTestId('move-in-group-unreadable_quantity')).toHaveCount(0);
+  await boxes.first().click();
+  await boxes.first().pressSequentially('10');
+  await expect(boxes.first()).toHaveValue('10');
+  await expect(boxes.nth(1)).toHaveValue('');
+  // the row stays in place, ticked
+  await expect(boxes).toHaveCount(2);
+  await expect(group.locator('[data-testid^="move-in-fixed-"]')).toHaveCount(1);
+  await boxes.nth(1).click();
+  await boxes.nth(1).pressSequentially('4');
+  await expect(boxes.nth(1)).toHaveValue('4');
+  await expect(group).toContainText('all done');
+  // nothing is left waiting: the red line is gone, and the stock value counts the typed 10 and 4
+  // (12 x 50 + 10 x 100 + 4 x 200)
+  await expect(page.getByTestId('move-in-unreadable-rows')).toHaveCount(0);
+  await expect(page.getByTestId('move-in-step-review')).toContainText('value UGX 2,400 at cost');
 
   await page.getByTestId('move-in-pin').fill(OWNER.pin);
   await page.getByTestId('move-in-start').click();
