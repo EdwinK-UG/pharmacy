@@ -5,7 +5,16 @@ import {
   type SalesGroupBy,
   type ValuationGroupBy,
 } from '@dawa/core';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useAuth } from '../auth/context.js';
 import { saveDashboardChartPin } from '../dashboard/chart-pins.js';
 import { getAppLedger } from '../db/client.js';
@@ -18,6 +27,7 @@ import {
   type TrendStyle,
 } from './chart-model.js';
 import { formatCell } from './format.js';
+import { DATE_SETTLE_MS, usableReportParams, visibleRows } from './report-inputs.js';
 import type { ExportIdentity, ReportKind, ReportTable } from './model.js';
 import { describeSaved } from '../files/save-file.js';
 import {
@@ -96,15 +106,45 @@ type ReportAnswer =
   | { chart: ReportChart }
   | { error: string };
 
+/** Height of the scrolling box once every row is shown (review R4-P1). */
+const ALL_ROWS_VIEW_PX = 560;
+/** Row height before the first row is measured: text-sm with py-1.5. */
+const ROW_PX_GUESS = 33;
+
 function TableView({ table, index }: { table: ReportTable; index: number }) {
   const [all, setAll] = useState(false);
-  const rows = all ? table.rows : table.rows.slice(0, PAGE_ROWS);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [rowPx, setRowPx] = useState(ROW_PX_GUESS);
+  const firstRow = useRef<HTMLTableRowElement | null>(null);
+  const windowed = all && table.rows.length > PAGE_ROWS;
+  const win = windowed
+    ? visibleRows(table.rows.length, scrollTop, ALL_ROWS_VIEW_PX, rowPx)
+    : { start: 0, end: Math.min(table.rows.length, PAGE_ROWS), padTop: 0, padBottom: 0 };
+  const rows = table.rows.slice(win.start, win.end);
+  useLayoutEffect(() => {
+    if (!windowed || !firstRow.current) return;
+    const h = firstRow.current.getBoundingClientRect().height;
+    if (h > 0 && Math.abs(h - rowPx) > 0.5) setRowPx(h);
+  }, [windowed, rowPx, win.start]);
+  // While every row is shown, cells keep to one line so every row has the measured height.
+  const cell = windowed ? 'whitespace-nowrap ' : '';
+  const spacer = (px: number, key: string) =>
+    px > 0 ? (
+      <tr key={key} aria-hidden="true" style={{ height: px }}>
+        <td colSpan={table.columns.length} className="p-0" />
+      </tr>
+    ) : null;
   return (
     <section className="space-y-1" data-testid={`rpt-table-${String(index)}`}>
       {table.heading && <h4 className="text-sm font-semibold text-slate-800">{table.heading}</h4>}
-      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+      <div
+        className="overflow-x-auto rounded-lg border border-slate-200 bg-white"
+        data-testid={windowed ? 'rpt-all-rows' : undefined}
+        style={windowed ? { maxHeight: ALL_ROWS_VIEW_PX, overflowY: 'auto' } : undefined}
+        onScroll={windowed ? (e) => setScrollTop(e.currentTarget.scrollTop) : undefined}
+      >
         <table className="w-full text-sm">
-          <thead>
+          <thead className={windowed ? 'sticky top-0 z-10' : undefined}>
             <tr className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
               {table.columns.map((c, j) => (
                 <th
@@ -117,19 +157,26 @@ function TableView({ table, index }: { table: ReportTable; index: number }) {
             </tr>
           </thead>
           <tbody>
+            {spacer(win.padTop, 'pad-top')}
             {rows.map((r, i) => (
-              <tr key={i} data-testid="rpt-row" className="border-b border-slate-100 last:border-0">
+              <tr
+                key={win.start + i}
+                ref={i === 0 ? firstRow : undefined}
+                data-testid="rpt-row"
+                className="border-b border-slate-100 last:border-0"
+              >
                 {table.columns.map((c, j) => (
                   <td
                     key={j}
-                    className={`px-3 py-1.5 ${c.kind === 'text' ? 'text-left' : 'text-right font-mono'}`}
+                    className={`${cell}px-3 py-1.5 ${c.kind === 'text' ? 'text-left' : 'text-right font-mono'}`}
                   >
                     {formatCell(c.kind, r[j] ?? null)}
                   </td>
                 ))}
               </tr>
             ))}
-            {rows.length === 0 && (
+            {spacer(win.padBottom, 'pad-bottom')}
+            {table.rows.length === 0 && (
               <tr>
                 <td colSpan={table.columns.length} className="px-3 py-4 text-center text-slate-500">
                   Nothing to show for these dates.
@@ -146,7 +193,7 @@ function TableView({ table, index }: { table: ReportTable; index: number }) {
                 {table.columns.map((c, j) => (
                   <td
                     key={j}
-                    className={`px-3 py-2 ${c.kind === 'text' ? 'text-left' : 'text-right font-mono'}`}
+                    className={`${cell}px-3 py-2 ${c.kind === 'text' ? 'text-left' : 'text-right font-mono'}`}
                   >
                     {formatCell(c.kind, table.totals?.[j] ?? null)}
                   </td>
@@ -183,6 +230,31 @@ export function ReportsView() {
   const available = REPORTS.filter((r) => !r.costOnly || canCosts);
   const [kind, setKind] = useState<ReportKind>(available[0]?.kind ?? 'day-close');
   const [params, setParams] = useState<ReportParams>(() => defaultParams(today));
+  // What the report runs with. A typed date waits until typing settles, and a year still being
+  // typed (0002, 0202) is never run (review R4-S7).
+  const [queryParams, setQueryParams] = useState<ReportParams>(params);
+  const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (settle.current) clearTimeout(settle.current);
+    },
+    [],
+  );
+  const apply = (next: ReportParams, typed = false) => {
+    setParams(next);
+    if (settle.current) clearTimeout(settle.current);
+    settle.current = null;
+    if (!usableReportParams(next, today)) return;
+    if (!typed) {
+      setQueryParams(next);
+      return;
+    }
+    settle.current = setTimeout(() => {
+      settle.current = null;
+      setQueryParams(next);
+    }, DATE_SETTLE_MS);
+  };
+  const datesUsable = usableReportParams(params, today);
   const [showChart, setShowChart] = useState(false);
   const [salesChartMetric, setSalesChartMetric] = useState<SalesChartMetric | null>(null);
   const [trendStyle, setTrendStyle] = useState<TrendStyle>('line');
@@ -199,23 +271,28 @@ export function ReportsView() {
   const actorId = user?.id ?? null;
   const metrics = REPORT_CHART_METRICS[kind];
   const salesMetric =
-    salesChartMetric ?? (params.salesGroupBy === 'product' ? 'top-products' : 'net-sales');
+    salesChartMetric ?? (queryParams.salesGroupBy === 'product' ? 'top-products' : 'net-sales');
   const metric = kind === 'sales' ? salesMetric : metrics?.[0];
   const chartMetric = showChart ? metric : undefined;
   const query = useMemo(
-    () => ({ kind, params, actorId, chartMetric, canCosts, tick }),
-    [kind, params, actorId, chartMetric, canCosts, tick],
+    () => ({ kind, params: queryParams, actorId, chartMetric, canCosts, tick }),
+    [kind, queryParams, actorId, chartMetric, canCosts, tick],
   );
   const [result, setResult] = useState<{ query: typeof query; answer: ReportAnswer } | null>(null);
   const [exportError, setExportError] = useState<{ query: typeof query; text: string } | null>(
     null,
   );
-  const answer = result?.query === query ? result.answer : null;
+  // While a typed date settles, or is not a usable date, the old result is not shown under it.
+  const settling = params !== queryParams;
+  const answer = !settling && result?.query === query ? result.answer : null;
   const table = answer && 'table' in answer ? answer.table : null;
   const doc = table?.doc;
+  // A new run starts its tables at the first page again, even after "Show all" (review R4-P1).
+  const viewKey = useMemo(() => JSON.stringify([query.kind, query.params, query.tick]), [query]);
   const chart = answer && 'chart' in answer ? answer.chart : null;
-  const error =
-    answer && 'error' in answer
+  const error = !datesUsable
+    ? `Pick dates from the year 2000 to ${String(Number(today.slice(0, 4)) + 5)}.`
+    : answer && 'error' in answer
       ? answer.error
       : exportError?.query === query
         ? exportError.text
@@ -227,11 +304,11 @@ export function ReportsView() {
     // Stock valuation, expiry exposure and receivables ageing read the position as it stands now:
     // a day in the past (left over from the day-close report) is moved to today.
     const asOfReport = REPORTS.find((r) => r.kind === k)?.inputs.includes('asOf') ?? false;
-    setParams((p) => ({
-      ...p,
+    apply({
+      ...params,
       ...defaultRange(k, today),
-      ...(asOfReport && p.day < today ? { day: today } : {}),
-    }));
+      ...(asOfReport && params.day < today ? { day: today } : {}),
+    });
   };
 
   useEffect(() => {
@@ -277,7 +354,8 @@ export function ReportsView() {
         };
         // The writers are loaded only now, on the first export.
         const { exportReport, saveExportedFile } = await import('./export/index.js');
-        const run = table ?? (await runReport((await getAppLedger()).db, kind, params, actorId));
+        const run =
+          table ?? (await runReport((await getAppLedger()).db, kind, queryParams, actorId));
         const file = await exportReport(run.doc, format, identity, run.rangeSlug);
         const saved = await saveExportedFile(file);
         setNotice(`Saved ${describeSaved(saved)}`);
@@ -287,16 +365,18 @@ export function ReportsView() {
         setExporting(null);
       }
     },
-    [table, chart, kind, params, actorId, tenant, query],
+    [table, chart, kind, queryParams, actorId, tenant, query],
   );
 
   const set = <K extends keyof ReportParams>(key: K, value: ReportParams[K]) =>
-    setParams((p) => ({ ...p, [key]: value }));
+    apply({ ...params, [key]: value });
+  const typeDate = (key: 'fromDay' | 'toDay' | 'day', value: string) =>
+    apply({ ...params, [key]: value }, true);
   const uses = (i: (typeof REPORTS)[number]['inputs'][number]) => def?.inputs.includes(i) ?? false;
   function pinChart() {
     if (!actorId || !can('reports.view')) return;
     if (chartMetric === 'net-sales' || chartMetric === 'completed-transactions') {
-      const { fromDay, toDay, channel } = params;
+      const { fromDay, toDay, channel } = queryParams;
       const saved = saveDashboardChartPin(actorId, {
         id: 'sales-trend',
         metric: chartMetric,
@@ -307,7 +387,7 @@ export function ReportsView() {
       });
       setPinNotice({ query, saved, message: 'Sales trend pinned to Dashboard.' });
     } else if (chartMetric === 'expiry-batches') {
-      const { day, horizonMonths } = params;
+      const { day, horizonMonths } = queryParams;
       const saved = saveDashboardChartPin(actorId, {
         id: 'near-expiry',
         metric: chartMetric,
@@ -420,7 +500,7 @@ export function ReportsView() {
                     className={`${dateInput} block`}
                     value={params.fromDay}
                     max={params.toDay}
-                    onChange={(e) => e.target.value && set('fromDay', e.target.value)}
+                    onChange={(e) => e.target.value && typeDate('fromDay', e.target.value)}
                   />
                 </label>
                 <label className="text-xs text-slate-600">
@@ -431,7 +511,7 @@ export function ReportsView() {
                     className={`${dateInput} block`}
                     value={params.toDay}
                     min={params.fromDay}
-                    onChange={(e) => e.target.value && set('toDay', e.target.value)}
+                    onChange={(e) => e.target.value && typeDate('toDay', e.target.value)}
                   />
                 </label>
                 <Presets
@@ -439,7 +519,7 @@ export function ReportsView() {
                   from={params.fromDay}
                   to={params.toDay}
                   sales={kind === 'sales'}
-                  onPick={(from, to) => setParams((p) => ({ ...p, fromDay: from, toDay: to }))}
+                  onPick={(from, to) => apply({ ...params, fromDay: from, toDay: to })}
                 />
               </>
             )}
@@ -452,7 +532,7 @@ export function ReportsView() {
                   className={`${dateInput} block`}
                   value={params.day}
                   min={uses('asOf') ? today : undefined}
-                  onChange={(e) => e.target.value && set('day', e.target.value)}
+                  onChange={(e) => e.target.value && typeDate('day', e.target.value)}
                 />
                 {uses('asOf') && (
                   <span
@@ -600,7 +680,7 @@ export function ReportsView() {
                 <p className="text-sm text-slate-600">{doc.subtitle}</p>
               </header>
               {doc.tables.map((t, i) => (
-                <TableView key={`${doc.kind}-${String(i)}`} table={t} index={i} />
+                <TableView key={`${viewKey}-${String(i)}`} table={t} index={i} />
               ))}
               <ul
                 data-testid="rpt-notes"
@@ -626,7 +706,7 @@ export function ReportsView() {
               <ReportChartView key={chart.metric} chart={chart} style={trendStyle} />
             </Suspense>
           )}
-          {!answer && (
+          {!answer && datesUsable && (
             <p role="status" className="text-sm text-slate-500">
               Working it out…
             </p>
