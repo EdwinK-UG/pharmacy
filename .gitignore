@@ -5,6 +5,7 @@ node_modules/
 # Build outputs & build-time staged binary assets (fetched/verified at build time)
 dist/
 dist-eval/
+.crash-dist/
 build/
 .turbo/
 *.tsbuildinfo
