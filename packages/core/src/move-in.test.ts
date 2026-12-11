@@ -732,74 +732,89 @@ describe('move-in core writer (planMoveIn / runMoveIn)', () => {
   });
 });
 
-describe.skipIf(!process.env.MOVE_IN_BENCH)('move-in performance benchmark', () => {
-  it('imports 700 products + 700 lots well under 2 minutes', async () => {
-    const h = await setupHarness();
-    const products: MoveInPlanInput['products'] = Array.from({ length: 700 }, (_, i) => ({
-      productId: `prd_mv_bench_${String(i).padStart(6, '0')}`,
-      brandName: `Zentamol Bench ${String(i)}`,
-      kind: 'medicine' as const,
-      dosageForm: 'tablet',
-      sellingUnit: 'Strip',
-      sellPriceUgx: 1000 + (i % 50) * 100,
-      wholesalePriceUgx: 800 + (i % 50) * 100,
-    }));
-    const lots: MoveInPlanInput['lots'] = products.map((p, i) => ({
-      lotKey: `lot-bench-${String(i)}`,
-      productId: p.productId,
-      batchNo: `B-${String(i)}`,
-      expiryDate: '2028-06-30',
-      quantity: 10 + (i % 20),
-      costPerBaseUnitUgx: 500,
-    }));
-    const t0 = performance.now();
-    const plan = await planMoveIn(
-      { fileSha256: 'e'.repeat(64), asOf: AS_OF, products, lots, suppliers: [] },
-      makeDecisions(h),
-      h.db,
-    );
-    const res = await runMoveIn(plan, h.bus, ctxOf(h), { chunkSize: 200 });
-    const elapsedMs = Math.round(performance.now() - t0);
-    expect(res.finished).toBe(true);
-    expect(res.failed).toEqual([]);
-    console.log(
-      `[MOVE_IN_BENCH 700+700] ops=${String(res.writtenOps)} elapsedMs=${String(elapsedMs)}`,
-    );
-    expect(elapsedMs).toBeLessThan(120_000);
-  }, 120_000);
+/**
+ * Limits about 3x the measured time (R1-T4; T27 measured 2.5-3.8 s and 11.6-17.3 s on a 4-core
+ * cloud machine), so a real slowdown fails the bench instead of hiding under minutes of headroom.
+ */
+const BENCH_700_LIMIT_MS = 10_000;
+const BENCH_6500_LIMIT_MS = 50_000;
 
-  it('imports 6,500 products + 700 lots well under 10 minutes', async () => {
-    const h = await setupHarness();
-    const products: MoveInPlanInput['products'] = Array.from({ length: 6500 }, (_, i) => ({
-      productId: `prd_mv_all_${String(i).padStart(6, '0')}`,
-      brandName: `Zentamol All ${String(i)}`,
-      kind: 'medicine' as const,
-      dosageForm: 'tablet',
-      sellingUnit: 'Strip',
-      sellPriceUgx: 1000 + (i % 50) * 100,
-      wholesalePriceUgx: i % 2 === 0 ? 800 + (i % 50) * 100 : null,
-    }));
-    const lots: MoveInPlanInput['lots'] = products.slice(0, 700).map((p, i) => ({
-      lotKey: `lot-all-${String(i)}`,
-      productId: p.productId,
-      batchNo: `BA-${String(i)}`,
-      expiryDate: '2028-06-30',
-      quantity: 10 + (i % 20),
-      costPerBaseUnitUgx: 500,
-    }));
-    const t0 = performance.now();
-    const plan = await planMoveIn(
-      { fileSha256: '2'.repeat(64), asOf: AS_OF, products, lots, suppliers: [] },
-      makeDecisions(h),
-      h.db,
-    );
-    const res = await runMoveIn(plan, h.bus, ctxOf(h), { chunkSize: 200 });
-    const elapsedMs = Math.round(performance.now() - t0);
-    expect(res.finished).toBe(true);
-    expect(res.failed).toEqual([]);
-    console.log(
-      `[MOVE_IN_BENCH 6500+700] ops=${String(res.writtenOps)} elapsedMs=${String(elapsedMs)}`,
-    );
-    expect(elapsedMs).toBeLessThan(600_000);
-  }, 600_000);
+describe.skipIf(!process.env.MOVE_IN_BENCH)('move-in performance benchmark', () => {
+  it(
+    'imports 700 products + 700 lots in under 10 seconds',
+    async () => {
+      const h = await setupHarness();
+      const products: MoveInPlanInput['products'] = Array.from({ length: 700 }, (_, i) => ({
+        productId: `prd_mv_bench_${String(i).padStart(6, '0')}`,
+        brandName: `Zentamol Bench ${String(i)}`,
+        kind: 'medicine' as const,
+        dosageForm: 'tablet',
+        sellingUnit: 'Strip',
+        sellPriceUgx: 1000 + (i % 50) * 100,
+        wholesalePriceUgx: 800 + (i % 50) * 100,
+      }));
+      const lots: MoveInPlanInput['lots'] = products.map((p, i) => ({
+        lotKey: `lot-bench-${String(i)}`,
+        productId: p.productId,
+        batchNo: `B-${String(i)}`,
+        expiryDate: '2028-06-30',
+        quantity: 10 + (i % 20),
+        costPerBaseUnitUgx: 500,
+      }));
+      const t0 = performance.now();
+      const plan = await planMoveIn(
+        { fileSha256: 'e'.repeat(64), asOf: AS_OF, products, lots, suppliers: [] },
+        makeDecisions(h),
+        h.db,
+      );
+      const res = await runMoveIn(plan, h.bus, ctxOf(h), { chunkSize: 200 });
+      const elapsedMs = Math.round(performance.now() - t0);
+      expect(res.finished).toBe(true);
+      expect(res.failed).toEqual([]);
+      console.log(
+        `[MOVE_IN_BENCH 700+700] ops=${String(res.writtenOps)} elapsedMs=${String(elapsedMs)}`,
+      );
+      expect(elapsedMs).toBeLessThan(BENCH_700_LIMIT_MS);
+    },
+    3 * BENCH_700_LIMIT_MS,
+  );
+
+  it(
+    'imports 6,500 products + 700 lots in under 50 seconds',
+    async () => {
+      const h = await setupHarness();
+      const products: MoveInPlanInput['products'] = Array.from({ length: 6500 }, (_, i) => ({
+        productId: `prd_mv_all_${String(i).padStart(6, '0')}`,
+        brandName: `Zentamol All ${String(i)}`,
+        kind: 'medicine' as const,
+        dosageForm: 'tablet',
+        sellingUnit: 'Strip',
+        sellPriceUgx: 1000 + (i % 50) * 100,
+        wholesalePriceUgx: i % 2 === 0 ? 800 + (i % 50) * 100 : null,
+      }));
+      const lots: MoveInPlanInput['lots'] = products.slice(0, 700).map((p, i) => ({
+        lotKey: `lot-all-${String(i)}`,
+        productId: p.productId,
+        batchNo: `BA-${String(i)}`,
+        expiryDate: '2028-06-30',
+        quantity: 10 + (i % 20),
+        costPerBaseUnitUgx: 500,
+      }));
+      const t0 = performance.now();
+      const plan = await planMoveIn(
+        { fileSha256: '2'.repeat(64), asOf: AS_OF, products, lots, suppliers: [] },
+        makeDecisions(h),
+        h.db,
+      );
+      const res = await runMoveIn(plan, h.bus, ctxOf(h), { chunkSize: 200 });
+      const elapsedMs = Math.round(performance.now() - t0);
+      expect(res.finished).toBe(true);
+      expect(res.failed).toEqual([]);
+      console.log(
+        `[MOVE_IN_BENCH 6500+700] ops=${String(res.writtenOps)} elapsedMs=${String(elapsedMs)}`,
+      );
+      expect(elapsedMs).toBeLessThan(BENCH_6500_LIMIT_MS);
+    },
+    3 * BENCH_6500_LIMIT_MS,
+  );
 });
