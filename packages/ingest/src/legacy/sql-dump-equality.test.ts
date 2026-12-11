@@ -44,6 +44,8 @@ function bytesOf(parts: readonly Part[]): Uint8Array {
   return out;
 }
 
+const BOM = Uint8Array.from([0xef, 0xbb, 0xbf]);
+
 const WORDS = ['Zentamol', 'Aurexil', 'Nuvacort', 'Karozen', 'Bexatril', 'Veltrox', 'Soladerm'];
 
 function makeDump(seed: number, statements: number): Uint8Array {
@@ -236,11 +238,22 @@ function makeDump(seed: number, statements: number): Uint8Array {
 }
 
 /** A small Layout A dump with the old system's quirks, for the bundle check. */
-function makeLayoutA(seed: number, products: number, sales: number): Uint8Array {
+/**
+ * A synthetic Layout A dump. `stamp` says where the dump time is written: phpMyAdmin puts it in
+ * the header, mysqldump only in the footer ("-- Dump completed on …").
+ */
+function makeLayoutA(
+  seed: number,
+  products: number,
+  sales: number,
+  stamp: 'both' | 'header' | 'footer' = 'both',
+): Uint8Array {
   const r = rng(seed);
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(r() * xs.length)] as T;
   const parts: Part[] = [
-    '-- phpMyAdmin SQL Dump\n-- Generation Time: Dec 01, 2026 at 06:00 PM\n\n',
+    stamp === 'footer'
+      ? '-- MySQL dump 10.13\n\n'
+      : '-- phpMyAdmin SQL Dump\n-- Generation Time: Dec 01, 2026 at 06:00 PM\n\n',
     'CREATE TABLE `medicine_list` (`sno` int, `trade_name` varchar(80), `generic_name` varchar(80), `type` varchar(20), `sell_price` varchar(10), `wsell` int, `bin` varchar(10)) DEFAULT CHARSET=latin1;\n',
     'CREATE TABLE `inventory` (`pid` int, `sno` int, `batch` varchar(20), `cost_price` double, `quantity` varchar(10), `expiry_date` varchar(20)) DEFAULT CHARSET=latin1;\n',
     'CREATE TABLE `supplier` (`id` int, `name` varchar(50), `phone` varchar(20)) DEFAULT CHARSET=latin1;\n',
@@ -248,7 +261,7 @@ function makeLayoutA(seed: number, products: number, sales: number): Uint8Array 
     'CREATE TABLE `sales_list` (`id` int, `sno` varchar(10), `quantity` varchar(10), `datetime` datetime) DEFAULT CHARSET=latin1;\n',
     'CREATE TABLE `wsa_credit_details` (`id` int, `customer` varchar(50), `amount` varchar(20), `datetime` datetime) DEFAULT CHARSET=latin1;\n',
     "INSERT INTO `types` VALUES (1,'Tablets'),(2,'Syrup'),(3,'Cream');\n",
-    "INSERT INTO `supplier` VALUES (1,'Kampala Medical Supplies','0700000001'),(2,'Synthetic Pharma Ltd',NULL);\n",
+    "INSERT INTO `supplier` VALUES (1,'Synthetic Medical Supplies Ltd','0700000001'),(2,'Synthetic Pharma Ltd',NULL);\n",
   ];
   const prices = ['1000', '2500', '', '0', 'N/A', '3,500', '1200.50'];
   parts.push('INSERT INTO `medicine_list` VALUES ');
@@ -295,7 +308,7 @@ function makeLayoutA(seed: number, products: number, sales: number): Uint8Array 
   parts.push(
     "INSERT INTO `wsa_credit_details` VALUES (1,'Synthetic Clinic','150000','2026-11-20 10:00:00'),(2,'Another Clinic','abc','2026-11-21 10:00:00'),(3,'Synthetic Clinic','50,000','2025-01-01 10:00:00');\n",
   );
-  parts.push('-- Dump completed on 2026-12-01 18:00:00\n');
+  if (stamp !== 'header') parts.push('-- Dump completed on 2026-12-01 18:00:00\n');
   return bytesOf(parts);
 }
 
@@ -375,9 +388,30 @@ const DUMPS: Array<{ name: string; bytes: () => Uint8Array }> = [
     bytes: () => bytesOf([makeDump(6, 40), "INSERT INTO `t2` VALUES (1, 'never ends"]),
   },
   { name: 'layout-a', bytes: () => makeLayoutA(7, 120, 900) },
+  // A value that is only a UTF-8 byte order mark is not a value (PR #193 review): the old reader
+  // warned and dropped the row. A BOM before a digit or inside a string reads as it always did.
+  {
+    name: 'bom-only-value',
+    bytes: () =>
+      bytesOf([
+        'CREATE TABLE `t1` (`a` int, `b` varchar(9));\nINSERT INTO `t1` VALUES (1,',
+        BOM,
+        '),(2,3),(4,',
+        BOM,
+        "5),(6,'",
+        BOM,
+        "x'),(7,",
+        BOM,
+        ' ),(8,9);\n',
+      ]),
+  },
 ];
 
-/** Recorded from the old reader (aab7760), before the rewrite. */
+/**
+ * Recorded from the old reader (aab7760), before the rewrite. The Layout A digests, the BOM case
+ * and the dump-time cases were recorded again from the old reader at 3710779 (PR #193 review), after
+ * the supplier was renamed to an obviously made-up one.
+ */
 const EXPECTED: Record<string, string> = {
   'seed-1': '832ccc7c24ffca50674e07ab',
   'seed-2': '3c1b8ffda4490d018b3bdf5d',
@@ -385,8 +419,12 @@ const EXPECTED: Record<string, string> = {
   'seed-4-large': '5254a0503cb194455948c287',
   'seed-5-truncated': '684f401bfb2497107ae7037e',
   'seed-6-cut-in-string': 'f0d0175fe12e2cae11e7d087',
-  'layout-a': '1473fed7d81620927e70dca9',
-  'layout-a-bundle': '1f3ece348500a80b17b16c46',
+  'layout-a': '9bee717847369faf7a75595d',
+  'layout-a-bundle': 'b4a9196967dc7023ad65a317',
+  'bom-only-value': 'bc85bfa4e70dc1d764140eb5',
+  'layout-a-footer-only': '273bd8825d3d3c00c853306d',
+  'layout-a-header-only': '152498d6ddc5cb88da9a243a',
+  'layout-a-header-early-sales': '2f78ce68d4e75c82205578b9',
 };
 
 describe('the dump reader gives exactly what the old reader gave (T27)', () => {
@@ -422,4 +460,42 @@ describe('the dump reader gives exactly what the old reader gave (T27)', () => {
     const [digest] = [...bundles];
     expect(digest).toBe(EXPECTED['layout-a-bundle']);
   }, 120_000);
+
+  // PR #193 review (MUST): a one-pass stream hands rows over in batches, so the dump time in the
+  // footer, or even in the header, can be seen while sales are still to come. The bundle must not
+  // depend on that. More than 1,000 sales rows, credits last, read at small and large pulls.
+  // `header-early-sales`: few products, so sales start inside the first 16 KB. There the old
+  // reader's small-pull streams counted fewer sales than its Uint8Array read; the new reader gives
+  // the Uint8Array answer for every source (recorded from the old reader's Uint8Array read).
+  for (const [name, stamp, products] of [
+    ['footer-only', 'footer', 300],
+    ['header-only', 'header', 300],
+    ['header-early-sales', 'header', 5],
+  ] as const) {
+    it(`a Layout A bundle (${name}) is the same however it arrives`, async () => {
+      const bytes = makeLayoutA(9, products, 5000, stamp);
+      const bundles = new Map<string, string>();
+      const sources: Array<[string, () => Uint8Array | Blob | ReadableStream<Uint8Array>]> = [
+        ['bytes', () => bytes],
+        ['blob', () => new Blob([bytes.slice().buffer])],
+        ...[7, 1024, 65_536].map(
+          (pull) =>
+            [`stream ${String(pull)}`, () => asSource(bytes, 'stream', pull)] as [
+              string,
+              () => ReadableStream<Uint8Array>,
+            ],
+        ),
+      ];
+      for (const [name, source] of sources) {
+        const b = await readLayoutASqlDump(source(), { fileName: 'synthetic.sql' });
+        bundles.set(
+          name,
+          createHash('sha256').update(JSON.stringify(b)).digest('hex').slice(0, 24),
+        );
+      }
+      expect(Object.fromEntries(bundles)).toEqual(
+        Object.fromEntries([...bundles.keys()].map((k) => [k, EXPECTED[`layout-a-${name}`]])),
+      );
+    }, 120_000);
+  }
 });

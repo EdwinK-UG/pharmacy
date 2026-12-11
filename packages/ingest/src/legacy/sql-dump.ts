@@ -964,10 +964,12 @@ function readSqlValue(
   }
   if (i === buf.length && !s.eof) throw NEED_MORE;
   s.pos = i;
-  if (i === start) {
+  // A token that decodes to nothing is not a value: no bytes at all, or only a UTF-8 byte order
+  // mark, which the decoder drops (as the old reader did, PR #193 review).
+  const token = i === start ? '' : decodeRange(buf, start, i, 'utf8');
+  if (token === '') {
     return badValue(`Unexpected character '${String.fromCharCode(b)}' in VALUES tuple`);
   }
-  const token = decodeRange(buf, start, i, 'utf8');
   if (token.toUpperCase() === 'NULL') {
     return null;
   }

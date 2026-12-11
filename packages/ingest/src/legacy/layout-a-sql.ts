@@ -176,6 +176,8 @@ export async function readLayoutASqlDump(
     }
   }
 
+  /** A dump time read from the footer: applied after the last row (see `onFooter`). */
+  let footerAsOf: string | null = null;
   let asOfMs = resolvedAsOf ? Date.parse(resolvedAsOf) : Number.NaN;
   let windowStartMs =
     Number.isFinite(asOfMs) && resolvedAsOf ? subtract12MonthsUtc(resolvedAsOf) : Number.NaN;
@@ -227,11 +229,10 @@ export async function readLayoutASqlDump(
         generationTimeIso: header.generationTimeIso ?? f.generationTimeIso,
         serverVersion: header.serverVersion ?? f.serverVersion,
       };
-      if (!resolvedAsOf && f.generationTimeIso) {
-        resolvedAsOf = f.generationTimeIso;
-        asOfMs = Date.parse(resolvedAsOf);
-        windowStartMs = subtract12MonthsUtc(resolvedAsOf);
-      }
+      // The footer ends the file, but rows are handed over in batches, so it can be seen while
+      // the last batch is still to come. Its time is applied once every row is in, never to the
+      // last rows alone (PR #193 review).
+      if (!resolvedAsOf && f.generationTimeIso) footerAsOf = f.generationTimeIso;
     },
     onChunk: hasher ? (c) => hasher.update(c) : undefined,
   })) {
@@ -360,6 +361,11 @@ export async function readLayoutASqlDump(
   if (!isLayoutASchema(schemas)) {
     throw new Error(UNRECOGNISED_DUMP_MESSAGE);
   }
+  if (!resolvedAsOf && footerAsOf) {
+    resolvedAsOf = footerAsOf;
+    asOfMs = Date.parse(resolvedAsOf);
+    windowStartMs = subtract12MonthsUtc(resolvedAsOf);
+  }
 
   // Finalize any deferred sales/credits if `asOf` arrived via footer or fall back to latestSaleMsOverall
   // solely for the 12-month activity window (while keeping `source.asOf` null when timestamp was absent).
@@ -385,7 +391,20 @@ export async function readLayoutASqlDump(
           qtySold12m += e.qty;
         }
       }
-      salesBySno.set(sno, { lastSoldMs, qtySold12m });
+      // Merged into what was counted on the fly, never written over it: rows read before the
+      // dump time was known and rows read after it both count (PR #193 review).
+      const counted = salesBySno.get(sno);
+      if (!counted) {
+        salesBySno.set(sno, { lastSoldMs, qtySold12m });
+      } else {
+        if (
+          lastSoldMs !== null &&
+          (counted.lastSoldMs === null || lastSoldMs > counted.lastSoldMs)
+        ) {
+          counted.lastSoldMs = lastSoldMs;
+        }
+        counted.qtySold12m += qtySold12m;
+      }
     }
   }
 
