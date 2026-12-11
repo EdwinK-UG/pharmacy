@@ -83,8 +83,12 @@ function lowestBreakPrice(
  * so an invoice built on the screen without typing a price never needs approval:
  *  - the quantity break for any quantity of that unit up to the product's total on the invoice
  *    (a row's break uses the row quantity, and a row can be split over batches);
- *  - for the single-unit level, a pack's price per unit, when the invoice holds at least a pack of
- *    the product (the loose remainder of a pack split at a batch boundary is sold at that price).
+ *  - for the single-unit level, a pack's price per unit, only in the shape a pack split makes: the
+ *    loose remainders of a pack row split at a batch boundary are sold at that price, and they
+ *    always add up to whole packs. Loose lines priced below the loose unit's own price are put with
+ *    the pack whose price they rely on (the dearest pack price at or under theirs); per pack they
+ *    must add up to a multiple of its size, or they are a cut (PR #166 review: 1 box plus 99 loose
+ *    tablets, or 150 loose tablets, at the box price per tablet).
  * A price above the list is the seller's call and is never flagged.
  */
 export async function findWholesalePriceCuts(
@@ -126,7 +130,13 @@ export async function findWholesalePriceCuts(
     .execute();
   const costOf = new Map(batchRows.map((b) => [b.id, b.cost_per_base_unit]));
 
-  const cuts: WholesalePriceCut[] = [];
+  const belowList = new Set<string>();
+  const belowMargin = new Set<string>();
+  /** Loose lines that rely on a pack's price, by product and pack: their sum must be whole packs. */
+  const onPackPrice = new Map<
+    string,
+    { packBaseQty: number; qtyBase: number; lineIds: string[] }
+  >();
   for (const line of payload.lines) {
     const units = unitRows.filter((u) => u.product_id === line.productId);
     const unit = units.find((u) => u.level === line.unitLevel);
@@ -138,23 +148,49 @@ export async function findWholesalePriceCuts(
     const totalBase = payload.lines
       .filter((l) => l.productId === line.productId)
       .reduce((a, l) => a + l.qtyBase, 0);
-    const own = [
-      lowestBreakPrice(
-        breaks,
-        unit,
-        line.qty,
-        Math.max(line.qty, Math.floor(totalBase / Math.max(1, unit.base_qty))),
-      ),
-    ];
-    if (unit.base_qty === 1) {
-      for (const pack of units) {
-        if (pack.base_qty <= 1 || totalBase < pack.base_qty) continue;
-        const packPrice = lowestBreakPrice(breaks, pack, 1, Math.floor(totalBase / pack.base_qty));
-        own.push(divRoundHalfUpUgx(ugx(packPrice), pack.base_qty) as number);
+    const own = lowestBreakPrice(
+      breaks,
+      unit,
+      line.qty,
+      Math.max(line.qty, Math.floor(totalBase / Math.max(1, unit.base_qty))),
+    );
+    if (line.unitPriceUgx < own) {
+      // Below the unit's own price: only a loose line at a pack's price per unit can be the
+      // desk's own price (the remainder of a split pack row).
+      let relied: { level: string; baseQty: number; perUnit: number } | null = null;
+      if (unit.base_qty === 1) {
+        for (const pack of units) {
+          if (pack.base_qty <= 1 || totalBase < pack.base_qty) continue;
+          const packPrice = lowestBreakPrice(
+            breaks,
+            pack,
+            1,
+            Math.floor(totalBase / pack.base_qty),
+          );
+          const perUnit = divRoundHalfUpUgx(ugx(packPrice), pack.base_qty) as number;
+          if (perUnit > line.unitPriceUgx) continue;
+          if (
+            !relied ||
+            perUnit > relied.perUnit ||
+            (perUnit === relied.perUnit && pack.base_qty > relied.baseQty)
+          ) {
+            relied = { level: pack.level, baseQty: pack.base_qty, perUnit };
+          }
+        }
       }
-    }
-    if (line.unitPriceUgx < Math.min(...own)) {
-      cuts.push({ lineId: line.lineId, kind: 'below_list' });
+      if (!relied) {
+        belowList.add(line.lineId);
+      } else {
+        const key = `${line.productId}|${relied.level}`;
+        const group = onPackPrice.get(key) ?? {
+          packBaseQty: relied.baseQty,
+          qtyBase: 0,
+          lineIds: [],
+        };
+        group.qtyBase += line.qtyBase;
+        group.lineIds.push(line.lineId);
+        onPackPrice.set(key, group);
+      }
     }
     const cost = costOf.get(line.batchId);
     if (
@@ -168,8 +204,18 @@ export async function findWholesalePriceCuts(
         marginPercent: minMarginPercent,
       })
     ) {
-      cuts.push({ lineId: line.lineId, kind: 'below_margin' });
+      belowMargin.add(line.lineId);
     }
+  }
+  for (const group of onPackPrice.values()) {
+    if (group.qtyBase % group.packBaseQty !== 0) {
+      for (const id of group.lineIds) belowList.add(id);
+    }
+  }
+  const cuts: WholesalePriceCut[] = [];
+  for (const line of payload.lines) {
+    if (belowList.has(line.lineId)) cuts.push({ lineId: line.lineId, kind: 'below_list' });
+    if (belowMargin.has(line.lineId)) cuts.push({ lineId: line.lineId, kind: 'below_margin' });
   }
   return cuts;
 }

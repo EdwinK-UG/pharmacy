@@ -291,6 +291,28 @@ describe('R4-M1: a lower unit price on a wholesale invoice is a discount', () =>
     expect(await invoices(h)).toBe(0);
   });
 
+  it('loose tablets at the box price per tablet need a PIN unless they make whole boxes (PR #166 review)', async () => {
+    const h = await staffed();
+    // 1 box at the list price, plus 99 loose tablets typed at 290 (the box price per tablet)
+    const mixed = await invoice(h, [
+      { productId: 'p-amox', unitLevel: 'box', qty: 1 },
+      { productId: 'p-amox', unitLevel: 'tablet', qty: 99, priceOverrideUgx: 290 },
+    ]);
+    await expect(issue(h, mixed.payload)).rejects.toMatchObject({ code: 'approval_required' });
+    // 150 loose tablets on their own, typed at 290
+    const loose = await invoice(h, [
+      { productId: 'p-amox', unitLevel: 'tablet', qty: 150, priceOverrideUgx: 290 },
+    ]);
+    await expect(issue(h, loose.payload)).rejects.toMatchObject({ code: 'approval_required' });
+    expect(await invoices(h)).toBe(0);
+    // Loose tablets at the box price that add up to whole boxes are what a box split makes.
+    const whole = await invoice(h, [
+      { productId: 'p-amox', unitLevel: 'tablet', qty: 200, priceOverrideUgx: 290 },
+    ]);
+    await issue(h, whole.payload);
+    expect(await invoices(h)).toBe(1);
+  });
+
   it('a price below the minimum margin needs approval even when it is the list price', async () => {
     const h = await staffed();
     // The owner lists strips at 2,000: below cost (2,000) + 5 % = 2,100.
