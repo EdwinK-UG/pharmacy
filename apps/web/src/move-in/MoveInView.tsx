@@ -71,7 +71,7 @@ import {
   type MoveInReviewState,
 } from './model.js';
 import type { ParseWorkerRequest, ParseWorkerResponse } from './parse.worker.js';
-import { buildMoveInReportXlsx } from './report.js';
+import { buildMoveInReportXlsx, moveInReportFileName } from './report.js';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -675,7 +675,7 @@ function MoveInWizard({
         meta,
         formatStamp(nowMs),
       );
-      const saved = await saveFile(`Move-in-report-${asOfIso.slice(0, 10)}.xlsx`, bytes, XLSX_MIME);
+      const saved = await saveFile(moveInReportFileName(asOfIso), bytes, XLSX_MIME);
       setReportNote(`Saved ${describeSaved(saved)}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

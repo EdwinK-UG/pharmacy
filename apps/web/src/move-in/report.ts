@@ -1,6 +1,12 @@
-import type { ExportMetadata, MoveInPlan, MoveInRunResult } from '@dawa/core';
+import {
+  toKampalaIsoDate,
+  type ExportMetadata,
+  type MoveInPlan,
+  type MoveInRunResult,
+} from '@dawa/core';
 import type { CleanedMoveIn, MoveInBundle } from '@dawa/ingest/legacy';
 import { buildXlsx } from '../reports/export/xlsx.js';
+import { formatStamp } from '../reports/format.js';
 import type { ExportIdentity, ReportDocument, ReportTable } from '../reports/model.js';
 import {
   describeProductSoftNote,
@@ -20,9 +26,22 @@ export interface MoveInReportInput {
   result: MoveInRunResult;
 }
 
+/** The stock "as of" time as people read it: Kampala wall clock, e.g. `01/05/2026, 21:00`. */
+export function formatMoveInAsOf(asOfIso: string): string {
+  const ms = Date.parse(asOfIso);
+  return Number.isNaN(ms) ? asOfIso : formatStamp(ms);
+}
+
+/** The saved report's file name, dated by the Kampala day of the "as of" time. */
+export function moveInReportFileName(asOfIso: string): string {
+  const ms = Date.parse(asOfIso);
+  return `Move-in-report-${Number.isNaN(ms) ? 'undated' : toKampalaIsoDate(ms)}.xlsx`;
+}
+
 export function buildMoveInReportDocument(input: MoveInReportInput): ReportDocument {
   const { bundle, cleaned, state, asOfIso, plan, result } = input;
   const evaluated = evaluateReview(cleaned, state);
+  const asOf = formatMoveInAsOf(asOfIso);
 
   const summaryTable: ReportTable = {
     heading: 'Summary',
@@ -33,7 +52,7 @@ export function buildMoveInReportDocument(input: MoveInReportInput): ReportDocum
     rows: [
       ['Source file', bundle.source.fileName],
       ['File SHA-256', bundle.source.fileSha256],
-      ['Stock "as of" time (UTC)', asOfIso],
+      ['Stock "as of" time (Kampala)', asOf],
       ['Products brought in', String(plan.counts.products)],
       ['Stock batches brought in', String(plan.counts.openingCounts)],
       ['Stock value at cost (UGX, rounded)', evaluated.totalStockValueUgx.toLocaleString('en-US')],
@@ -153,7 +172,7 @@ export function buildMoveInReportDocument(input: MoveInReportInput): ReportDocum
   return {
     kind: 'stock-valuation',
     title: 'Move-in import report',
-    subtitle: `${bundle.source.fileName} · stock as of ${asOfIso}`,
+    subtitle: `${bundle.source.fileName} · stock as of ${asOf}`,
     tables,
     notes: [
       'Not imported in v1: sales history, old receipts/invoices, purchases, expenses, bank/loans, staff accounts/passwords, retail customer list, and balances owed.',

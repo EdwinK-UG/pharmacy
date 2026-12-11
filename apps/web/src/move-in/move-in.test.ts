@@ -32,7 +32,12 @@ import {
   untickNeedsAttentionGroup,
 } from './model.js';
 import { MoveInDonePanel } from './MoveInView.js';
-import { buildMoveInReportDocument, buildMoveInReportXlsx } from './report.js';
+import {
+  buildMoveInReportDocument,
+  buildMoveInReportXlsx,
+  formatMoveInAsOf,
+  moveInReportFileName,
+} from './report.js';
 
 const REPO_ROOT = resolve(__dirname, '../../../..');
 const SMALL_SQL_PATH = resolve(
@@ -235,6 +240,20 @@ describe('Move-In review model, blocking rules & count parity', () => {
         expect(headings).toContain('Credit in the old system');
       }
 
+      // The "as of" time reads in Kampala, not UTC: 22:30 UTC on 1 May is 01:30 on 2 May.
+      const lateDoc = buildMoveInReportDocument({
+        bundle,
+        cleaned,
+        state,
+        asOfIso: '2026-05-01T22:30:00.000Z',
+        plan,
+        result,
+      });
+      const summary = lateDoc.tables.find((t) => t.heading === 'Summary');
+      expect(summary?.rows).toContainEqual(['Stock "as of" time (Kampala)', '02/05/2026, 01:30']);
+      expect(lateDoc.subtitle).toContain('stock as of 02/05/2026, 01:30');
+      expect(JSON.stringify(lateDoc)).not.toContain('2026-05-01T22:30');
+
       const meta: ExportMetadata = {
         format: 'dawa-export',
         formatVersion: 1,
@@ -397,5 +416,19 @@ describe('Move-In Done panel with live-run refusal', () => {
     expect(html).toContain('All done');
     expect(html).not.toContain('Try again');
     expect(html).toContain('<strong>4</strong> stock batches');
+  });
+});
+
+describe('move-in report times', () => {
+  it('shows the "as of" time and dates the file in Kampala, not UTC', () => {
+    expect(formatMoveInAsOf('2026-05-01T20:59:00.000Z')).toBe('01/05/2026, 23:59');
+    expect(formatMoveInAsOf('2026-05-01T21:00:00.000Z')).toBe('02/05/2026, 00:00');
+    expect(moveInReportFileName('2026-05-01T20:59:00.000Z')).toBe('Move-in-report-2026-05-01.xlsx');
+    expect(moveInReportFileName('2026-05-01T21:00:00.000Z')).toBe('Move-in-report-2026-05-02.xlsx');
+  });
+
+  it('keeps an unreadable time as it is instead of failing the report', () => {
+    expect(formatMoveInAsOf('not a time')).toBe('not a time');
+    expect(moveInReportFileName('not a time')).toBe('Move-in-report-undated.xlsx');
   });
 });
