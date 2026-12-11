@@ -90,6 +90,14 @@ function rewriteExternalOcrUrlsPlugin(): Plugin {
  * fails if any other ONNX Runtime file reaches the output. The plugin is shared with the reader
  * gate's harness (scripts/lib/ort-cpu-only-plugin.mjs).
  */
+/** OpenCV's chunk gets its own name, so the service worker leaves it out of the precache. */
+function ocrChunkFileNames(chunk: { name: string; moduleIds: readonly string[] }): string {
+  return chunk.name === 'dist' &&
+    chunk.moduleIds.some((id) => id.includes('/@techstark/opencv-js/'))
+    ? 'assets/ocr-opencv-[hash].js'
+    : 'assets/[name]-[hash].js';
+}
+
 /** Icons for both manifests: Chrome needs 192 and 512 px (and a maskable one) to install the page as an app. */
 const MANIFEST_ICONS = [
   { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
@@ -260,17 +268,20 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        chunkFileNames: (chunk) =>
-          chunk.name === 'dist' &&
-          chunk.moduleIds.some((id) => id.includes('/@techstark/opencv-js/'))
-            ? 'assets/ocr-opencv-[hash].js'
-            : 'assets/[name]-[hash].js',
+        chunkFileNames: ocrChunkFileNames,
       },
     },
   },
   worker: {
     format: 'es',
-    plugins: () => [rewriteExternalOcrUrlsPlugin()],
+    // The invoice photo reader runs in a worker (ocr.worker.ts): its bundle needs the same CPU-only
+    // ONNX Runtime and the same OpenCV chunk name as the page's, so neither is precached.
+    plugins: () => [ortCpuOnlyPlugin(), rewriteExternalOcrUrlsPlugin()],
+    rollupOptions: {
+      output: {
+        chunkFileNames: ocrChunkFileNames,
+      },
+    },
   },
   plugins: [
     react(),
@@ -316,6 +327,7 @@ export default defineConfig({
           '**/assets/*spike-harness*.js',
           '**/assets/ocr-runner*.js',
           '**/assets/ocr-extractor*.js',
+          '**/assets/ocr.worker*.js',
           '**/assets/ocr-opencv-*.js',
           '**/assets/worker-entry-*.js',
           '**/assets/ort*.js',
@@ -332,6 +344,7 @@ export default defineConfig({
               url.pathname.startsWith('/ort/') ||
               url.pathname.includes('/assets/ort') ||
               url.pathname.includes('ocr-extractor') ||
+              url.pathname.includes('/assets/ocr.worker') ||
               url.pathname.includes('/assets/ocr-opencv-') ||
               url.pathname.includes('worker-entry-'),
             handler: 'CacheFirst',
