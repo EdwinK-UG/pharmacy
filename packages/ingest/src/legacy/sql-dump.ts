@@ -5,8 +5,9 @@ import { DEFAULT_LEGACY_TIME_ZONE, localDateTimeToUtcIso } from './expiry.js';
  * Streaming MySQL dump tokenizer (section 3.4).
  *
  * - Pure byte-level tokenizer — NEVER executes SQL, NEVER uses `eval` or `new Function`.
- * - Streams arbitrarily large files (25 MB – 300 MB+) in chunks, handling statements and
- *   multi-byte / escaped tokens split across any chunk boundary (down to 1-byte chunks).
+ * - Streams arbitrarily large files (25 MB – 300 MB+) in large slices and scans them with
+ *   synchronous code (T27 PERF-1); a statement, row or token split across slices (down to 1-byte
+ *   slices) is scanned again once the rest is read, so results never depend on where a slice ends.
  * - Skips unwanted tables' `INSERT` bodies while streaming with zero row allocations.
  * - Decodes `latin1` tables as Windows-1252 (`TextDecoder('windows-1252')`) so `é` and `’`
  *   come out right (while detecting valid UTF-8 bytes stored inside latin1 PHP dumps), and
@@ -41,7 +42,7 @@ export interface DumpRowEvent {
 export interface ReadDumpOptions {
   /** Lowercase table names whose INSERT rows should be yielded. All other tables are skipped. */
   tables: ReadonlySet<string>;
-  /** Chunk size when slicing a Uint8Array or Blob (default 64 KB). */
+  /** Slice size when reading a Uint8Array or Blob (default 4 MB; PERF-10). */
   chunkSize?: number;
   /** IANA time zone for converting local dump timestamps to UTC (default `Africa/Kampala`). */
   timeZone?: string;
@@ -55,7 +56,8 @@ export interface ReadDumpOptions {
   onChunk?: (chunk: Uint8Array) => void;
 }
 
-const DEFAULT_CHUNK_SIZE = 64 * 1024;
+// Large slices (PERF-10): reading a Blob 64 KB at a time cost an await and a copy per slice.
+const DEFAULT_CHUNK_SIZE = 4 * 1024 * 1024;
 const HEADER_CAPTURE_BYTES = 16 * 1024;
 const TAIL_CAPTURE_BYTES = 4 * 1024;
 
@@ -182,7 +184,7 @@ export function extractDumpHeaderFromText(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Chunked async byte reader
+// Reading the file in large slices
 // ---------------------------------------------------------------------------------------------
 
 function getTotalBytes(source: SqlDumpSource): number | null {
@@ -231,14 +233,26 @@ async function* iterateSourceChunks(
 }
 
 /**
- * Buffered byte stream with synchronous fast-path inside each chunk and arbitrary lookahead
- * across chunk boundaries.
+ * Thrown by the cursor when a scan reaches the end of the bytes read so far and the file has
+ * more. One shared instance: it is control flow, not an error, and is never shown.
  */
-class ByteStream {
+class NeedMoreBytes extends Error {}
+const NEED_MORE = new NeedMoreBytes('more bytes are needed');
+
+/**
+ * The bytes read so far that are still needed, with a synchronous cursor over them (PERF-1). The
+ * scanners below run as plain synchronous code; only when one reaches the end of this window
+ * before the end of the file (`NEED_MORE`) is more read, and the unit being scanned is run again
+ * from its start. A unit is one statement's start, one row tuple, or one step of a skip, so the
+ * window holds one slice of the file plus at most the unit that straddles it.
+ */
+class ByteWindow {
+  buf: Uint8Array = new Uint8Array(0);
+  pos = 0;
+  /** Absolute file offset of `buf[0]`. */
+  base = 0;
+  eof = false;
   private readonly iter: AsyncIterator<Uint8Array>;
-  private buf: Uint8Array = new Uint8Array(0);
-  private pos = 0;
-  private eof = false;
   private bytesReadTotal = 0;
   private readonly totalBytes: number | null;
   private readonly timeZone: string;
@@ -271,66 +285,103 @@ class ByteStream {
     this.onFooter = opts.onFooter;
   }
 
-  /** Current absolute byte offset in the stream. */
+  /** Current absolute byte offset in the file. */
   get offset(): number {
-    return this.bytesReadTotal - (this.buf.length - this.pos);
+    return this.base + this.pos;
   }
 
-  /** Ensures at least `n` unread bytes are in `this.buf` (unless EOF). */
-  async ensure(n = 1): Promise<boolean> {
-    while (this.buf.length - this.pos < n && !this.eof) {
+  peek(ahead = 0): number {
+    const i = this.pos + ahead;
+    if (i < this.buf.length) return this.buf[i] as number;
+    if (this.eof) return -1;
+    throw NEED_MORE;
+  }
+
+  next(): number {
+    if (this.pos < this.buf.length) return this.buf[this.pos++] as number;
+    if (this.eof) return -1;
+    throw NEED_MORE;
+  }
+
+  advance(count = 1): void {
+    this.pos += count;
+  }
+
+  /**
+   * Reads on until at least `want` bytes from `keepFrom` (an index in `buf`) are held, or the file
+   * ends. Bytes before `keepFrom` are let go.
+   */
+  async fill(keepFrom: number, want: number): Promise<void> {
+    const pending: Uint8Array[] = [];
+    let have = this.buf.length - keepFrom;
+    while (!this.eof && have < want) {
       const next = await this.iter.next();
       if (next.done) {
-        this.eof = true;
-        this.maybeEmitHeader(true);
-        if (this.onFooter && this.tailBuf.byteLength > 0) {
-          this.onFooter(extractDumpHeaderFromText(utf8Decoder.decode(this.tailBuf), this.timeZone));
-        }
-        this.tailBuf = new Uint8Array(0);
+        this.markEof();
         break;
       }
       const chunk = next.value;
       if (chunk.byteLength === 0) continue;
-      this.bytesReadTotal += chunk.byteLength;
-      this.onChunk?.(chunk);
-      this.onProgress?.(this.bytesReadTotal, this.totalBytes);
-
-      if (!this.headerEmitted && this.headerLen < HEADER_CAPTURE_BYTES) {
-        const take = Math.min(chunk.byteLength, HEADER_CAPTURE_BYTES - this.headerLen);
-        this.headerBytes.push(chunk.subarray(0, take));
-        this.headerLen += take;
-        if (this.headerLen >= HEADER_CAPTURE_BYTES) {
-          this.maybeEmitHeader(false);
-        }
-      }
-
-      if (this.onFooter) {
-        if (chunk.byteLength >= TAIL_CAPTURE_BYTES) {
-          this.tailBuf = chunk.slice(chunk.byteLength - TAIL_CAPTURE_BYTES);
-        } else {
-          const keepPrev = Math.min(this.tailBuf.byteLength, TAIL_CAPTURE_BYTES - chunk.byteLength);
-          const nextTail = new Uint8Array(keepPrev + chunk.byteLength);
-          if (keepPrev > 0) {
-            nextTail.set(this.tailBuf.subarray(this.tailBuf.byteLength - keepPrev), 0);
-          }
-          nextTail.set(chunk, keepPrev);
-          this.tailBuf = nextTail;
-        }
-      }
-
-      const remaining = this.buf.length - this.pos;
-      if (remaining === 0) {
-        this.buf = chunk;
-        this.pos = 0;
-      } else {
-        const merged = new Uint8Array(remaining + chunk.byteLength);
-        merged.set(this.buf.subarray(this.pos), 0);
-        merged.set(chunk, remaining);
-        this.buf = merged;
-        this.pos = 0;
+      this.onRead(chunk);
+      pending.push(chunk);
+      have += chunk.byteLength;
+    }
+    if (pending.length === 0) return;
+    const rest = this.buf.length - keepFrom;
+    let merged: Uint8Array;
+    if (rest === 0 && pending.length === 1) {
+      merged = pending[0] as Uint8Array;
+    } else {
+      merged = new Uint8Array(have);
+      merged.set(this.buf.subarray(keepFrom), 0);
+      let off = rest;
+      for (const c of pending) {
+        merged.set(c, off);
+        off += c.byteLength;
       }
     }
-    return this.buf.length - this.pos >= n;
+    this.base += keepFrom;
+    this.pos -= keepFrom;
+    this.buf = merged;
+  }
+
+  private markEof(): void {
+    this.eof = true;
+    this.maybeEmitHeader(true);
+    if (this.onFooter && this.tailBuf.byteLength > 0) {
+      this.onFooter(extractDumpHeaderFromText(utf8Decoder.decode(this.tailBuf), this.timeZone));
+    }
+    this.tailBuf = new Uint8Array(0);
+  }
+
+  /** Per slice read: hashing, progress, the header (first 16 KB) and the tail (last 4 KB). */
+  private onRead(chunk: Uint8Array): void {
+    this.bytesReadTotal += chunk.byteLength;
+    this.onChunk?.(chunk);
+    this.onProgress?.(this.bytesReadTotal, this.totalBytes);
+
+    if (!this.headerEmitted && this.headerLen < HEADER_CAPTURE_BYTES) {
+      const take = Math.min(chunk.byteLength, HEADER_CAPTURE_BYTES - this.headerLen);
+      this.headerBytes.push(chunk.subarray(0, take));
+      this.headerLen += take;
+      if (this.headerLen >= HEADER_CAPTURE_BYTES) {
+        this.maybeEmitHeader(false);
+      }
+    }
+
+    if (this.onFooter) {
+      if (chunk.byteLength >= TAIL_CAPTURE_BYTES) {
+        this.tailBuf = chunk.slice(chunk.byteLength - TAIL_CAPTURE_BYTES);
+      } else {
+        const keepPrev = Math.min(this.tailBuf.byteLength, TAIL_CAPTURE_BYTES - chunk.byteLength);
+        const nextTail = new Uint8Array(keepPrev + chunk.byteLength);
+        if (keepPrev > 0) {
+          nextTail.set(this.tailBuf.subarray(this.tailBuf.byteLength - keepPrev), 0);
+        }
+        nextTail.set(chunk, keepPrev);
+        this.tailBuf = nextTail;
+      }
+    }
   }
 
   private maybeEmitHeader(atEof: boolean): void {
@@ -350,25 +401,25 @@ class ByteStream {
     this.headerBytes = [];
     this.onHeader(extractDumpHeaderFromText(utf8Decoder.decode(combined), this.timeZone));
   }
+}
 
-  async peek(ahead = 0): Promise<number> {
-    if (this.pos + ahead < this.buf.length) {
-      return this.buf[this.pos + ahead] ?? -1;
+/**
+ * Runs a unit of scanning to its end. If it runs out of bytes, it is run again from its start
+ * once at least twice as many bytes are held (so a large unit costs a few rescans, never one per
+ * slice). A unit has no effect until it returns: its results are committed by the caller.
+ */
+async function runUnit<T>(w: ByteWindow, unit: () => T): Promise<T> {
+  const start = w.offset;
+  for (;;) {
+    try {
+      return unit();
+    } catch (e) {
+      if (e !== NEED_MORE) throw e;
+      const keepFrom = start - w.base;
+      const held = w.buf.length - keepFrom;
+      await w.fill(keepFrom, Math.max(held * 2, held + 1));
+      w.pos = start - w.base;
     }
-    const ok = await this.ensure(ahead + 1);
-    return ok ? (this.buf[this.pos + ahead] ?? -1) : -1;
-  }
-
-  async next(): Promise<number> {
-    if (this.pos < this.buf.length) {
-      return this.buf[this.pos++] ?? -1;
-    }
-    const ok = await this.ensure(1);
-    return ok ? (this.buf[this.pos++] ?? -1) : -1;
-  }
-
-  advance(count = 1): void {
-    this.pos += count;
   }
 }
 
@@ -388,6 +439,20 @@ class ByteBuf {
       this.data = next;
     }
     this.data[this.len++] = b;
+  }
+
+  pushRange(src: Uint8Array, start: number, end: number): void {
+    const n = end - start;
+    if (n <= 0) return;
+    if (this.len + n > this.data.length) {
+      let size = this.data.length * 2;
+      while (size < this.len + n) size *= 2;
+      const next = new Uint8Array(size);
+      next.set(this.data.subarray(0, this.len));
+      this.data = next;
+    }
+    this.data.set(src.subarray(start, end), this.len);
+    this.len += n;
   }
 
   slice(): Uint8Array {
@@ -429,13 +494,37 @@ function isIdentChar(b: number): boolean {
   );
 }
 
+/**
+ * `buf[start, end)` as text, exactly as `decodeBytes` gives it. Short plain-ASCII text (most of a
+ * dump) is made directly: for ASCII, UTF-8 and Windows-1252 agree byte for byte.
+ */
+function decodeRange(
+  buf: Uint8Array,
+  start: number,
+  end: number,
+  charset: 'latin1' | 'utf8',
+): string {
+  if (end - start <= 64) {
+    let ascii = true;
+    for (let i = start; i < end; i++) {
+      if ((buf[i] as number) >= 0x80) {
+        ascii = false;
+        break;
+      }
+    }
+    if (ascii)
+      return String.fromCharCode.apply(null, buf.subarray(start, end) as unknown as number[]);
+  }
+  return decodeBytes(buf.subarray(start, end), charset);
+}
+
 // ---------------------------------------------------------------------------------------------
-// Low-level scanning helpers
+// Low-level scanning helpers (synchronous; they throw NEED_MORE at the end of the window)
 // ---------------------------------------------------------------------------------------------
 
-async function skipWsAndComments(s: ByteStream): Promise<void> {
+function skipWsAndComments(s: ByteWindow): void {
   while (true) {
-    const b = await s.peek(0);
+    const b = s.peek(0);
     if (b === -1) return;
     if (isWs(b)) {
       s.advance(1);
@@ -445,20 +534,20 @@ async function skipWsAndComments(s: ByteStream): Promise<void> {
     if (b === CH_HASH) {
       s.advance(1);
       while (true) {
-        const c = await s.next();
+        const c = s.next();
         if (c === -1 || c === CH_LF) break;
       }
       continue;
     }
     // -- line comment (MySQL requires whitespace or control char or EOF after --)
     if (b === CH_DASH) {
-      const b1 = await s.peek(1);
+      const b1 = s.peek(1);
       if (b1 === CH_DASH) {
-        const b2 = await s.peek(2);
+        const b2 = s.peek(2);
         if (b2 === -1 || isWs(b2)) {
           s.advance(2);
           while (true) {
-            const c = await s.next();
+            const c = s.next();
             if (c === -1 || c === CH_LF) break;
           }
           continue;
@@ -467,14 +556,14 @@ async function skipWsAndComments(s: ByteStream): Promise<void> {
     }
     // /* ... */ or /*!40101 ... */ block comment
     if (b === CH_SLASH) {
-      const b1 = await s.peek(1);
+      const b1 = s.peek(1);
       if (b1 === CH_STAR) {
         s.advance(2);
         while (true) {
-          const c = await s.next();
+          const c = s.next();
           if (c === -1) break;
           if (c === CH_STAR) {
-            const nxt = await s.peek(0);
+            const nxt = s.peek(0);
             if (nxt === CH_SLASH) {
               s.advance(1);
               break;
@@ -489,16 +578,16 @@ async function skipWsAndComments(s: ByteStream): Promise<void> {
 }
 
 /** Skips a single-quoted string starting AFTER the opening `'`. */
-async function skipSingleQuoted(s: ByteStream): Promise<void> {
+function skipSingleQuoted(s: ByteWindow): void {
   while (true) {
-    const b = await s.next();
+    const b = s.next();
     if (b === -1) return;
     if (b === CH_BSLASH) {
-      await s.next();
+      s.next();
       continue;
     }
     if (b === CH_SQUOTE) {
-      if ((await s.peek(0)) === CH_SQUOTE) {
+      if (s.peek(0) === CH_SQUOTE) {
         s.advance(1);
         continue;
       }
@@ -508,16 +597,16 @@ async function skipSingleQuoted(s: ByteStream): Promise<void> {
 }
 
 /** Skips a double-quoted string starting AFTER the opening `"`. */
-async function skipDoubleQuoted(s: ByteStream): Promise<void> {
+function skipDoubleQuoted(s: ByteWindow): void {
   while (true) {
-    const b = await s.next();
+    const b = s.next();
     if (b === -1) return;
     if (b === CH_BSLASH) {
-      await s.next();
+      s.next();
       continue;
     }
     if (b === CH_DQUOTE) {
-      if ((await s.peek(0)) === CH_DQUOTE) {
+      if (s.peek(0) === CH_DQUOTE) {
         s.advance(1);
         continue;
       }
@@ -527,12 +616,12 @@ async function skipDoubleQuoted(s: ByteStream): Promise<void> {
 }
 
 /** Skips a backtick-quoted identifier starting AFTER the opening `` ` ``. */
-async function skipBacktick(s: ByteStream): Promise<void> {
+function skipBacktick(s: ByteWindow): void {
   while (true) {
-    const b = await s.next();
+    const b = s.next();
     if (b === -1) return;
     if (b === CH_BACKTICK) {
-      if ((await s.peek(0)) === CH_BACKTICK) {
+      if (s.peek(0) === CH_BACKTICK) {
         s.advance(1);
         continue;
       }
@@ -541,56 +630,17 @@ async function skipBacktick(s: ByteStream): Promise<void> {
   }
 }
 
-/** Skips bytes until an unquoted `;` (consuming the `;`) or EOF. */
-async function skipUntilSemicolon(s: ByteStream): Promise<void> {
-  while (true) {
-    const b = await s.next();
-    if (b === -1 || b === CH_SEMI) return;
-    if (b === CH_SQUOTE) {
-      await skipSingleQuoted(s);
-    } else if (b === CH_DQUOTE) {
-      await skipDoubleQuoted(s);
-    } else if (b === CH_BACKTICK) {
-      await skipBacktick(s);
-    } else if (b === CH_HASH) {
-      while (true) {
-        const c = await s.next();
-        if (c === -1 || c === CH_LF) break;
-      }
-    } else if (b === CH_DASH && (await s.peek(0)) === CH_DASH) {
-      const b2 = await s.peek(1);
-      if (b2 === -1 || isWs(b2)) {
-        s.advance(1);
-        while (true) {
-          const c = await s.next();
-          if (c === -1 || c === CH_LF) break;
-        }
-      }
-    } else if (b === CH_SLASH && (await s.peek(0)) === CH_STAR) {
-      s.advance(1);
-      while (true) {
-        const c = await s.next();
-        if (c === -1) break;
-        if (c === CH_STAR && (await s.peek(0)) === CH_SLASH) {
-          s.advance(1);
-          break;
-        }
-      }
-    }
-  }
-}
-
 /** Reads a bare keyword/identifier or backtick-quoted identifier. */
-async function readIdentifier(s: ByteStream, scratch: ByteBuf): Promise<string> {
+function readIdentifier(s: ByteWindow, scratch: ByteBuf): string {
   scratch.reset();
-  const first = await s.peek(0);
+  const first = s.peek(0);
   if (first === CH_BACKTICK) {
     s.advance(1);
     while (true) {
-      const b = await s.next();
+      const b = s.next();
       if (b === -1) break;
       if (b === CH_BACKTICK) {
-        if ((await s.peek(0)) === CH_BACKTICK) {
+        if (s.peek(0) === CH_BACKTICK) {
           s.advance(1);
           scratch.push(CH_BACKTICK);
           continue;
@@ -601,209 +651,26 @@ async function readIdentifier(s: ByteStream, scratch: ByteBuf): Promise<string> 
     }
     return utf8Decoder.decode(scratch.slice());
   }
-  while (true) {
-    const b = await s.peek(0);
-    if (b === -1 || !isIdentChar(b)) break;
-    s.advance(1);
-    scratch.push(b);
-  }
-  return utf8Decoder.decode(scratch.slice());
+  const buf = s.buf;
+  const start = s.pos;
+  let i = start;
+  while (i < buf.length && isIdentChar(buf[i] as number)) i++;
+  if (i === buf.length && !s.eof) throw NEED_MORE;
+  s.pos = i;
+  return decodeRange(buf, start, i, 'utf8');
 }
 
 /** Reads an optionally schema-qualified table name (`db`.`table` or `table`), returning the table name. */
-async function readTableName(s: ByteStream, scratch: ByteBuf): Promise<string> {
-  const first = await readIdentifier(s, scratch);
-  await skipWsAndComments(s);
-  if ((await s.peek(0)) === CH_DOT) {
+function readTableName(s: ByteWindow, scratch: ByteBuf): string {
+  const first = readIdentifier(s, scratch);
+  skipWsAndComments(s);
+  if (s.peek(0) === CH_DOT) {
     s.advance(1);
-    await skipWsAndComments(s);
+    skipWsAndComments(s);
     return readIdentifier(s, scratch);
   }
   return first;
 }
-
-/** Reads a single-quoted string (after the opening `'`) with MySQL escapes. */
-async function readSingleQuoted(
-  s: ByteStream,
-  scratch: ByteBuf,
-  charset: 'latin1' | 'utf8',
-): Promise<string | null> {
-  scratch.reset();
-  while (true) {
-    const b = await s.next();
-    if (b === -1) return null; // unterminated string
-    if (b === CH_BSLASH) {
-      const esc = await s.next();
-      if (esc === -1) return null;
-      switch (esc) {
-        case 110: // n
-          scratch.push(CH_LF);
-          break;
-        case 114: // r
-          scratch.push(CH_CR);
-          break;
-        case 116: // t
-          scratch.push(CH_TAB);
-          break;
-        case 48: // 0
-          scratch.push(0);
-          break;
-        case 98: // b
-          scratch.push(8);
-          break;
-        case 90: // Z (Ctrl-Z)
-          scratch.push(26);
-          break;
-        case CH_SQUOTE:
-        case CH_DQUOTE:
-        case CH_BSLASH:
-          scratch.push(esc);
-          break;
-        default:
-          // MySQL treats unknown escapes like \% or \_ as literal character (except \%/_ in LIKE).
-          scratch.push(esc);
-          break;
-      }
-      continue;
-    }
-    if (b === CH_SQUOTE) {
-      if ((await s.peek(0)) === CH_SQUOTE) {
-        s.advance(1);
-        scratch.push(CH_SQUOTE);
-        continue;
-      }
-      return decodeBytes(scratch.slice(), charset);
-    }
-    scratch.push(b);
-  }
-}
-
-// ---------------------------------------------------------------------------------------------
-// CREATE TABLE parser
-// ---------------------------------------------------------------------------------------------
-
-const NON_COLUMN_KEYWORDS = new Set([
-  'primary',
-  'unique',
-  'key',
-  'index',
-  'fulltext',
-  'spatial',
-  'constraint',
-  'foreign',
-  'check',
-]);
-
-async function parseCreateTable(s: ByteStream, scratch: ByteBuf): Promise<TableSchema | null> {
-  // We have already consumed `CREATE`.
-  await skipWsAndComments(s);
-  let kw = (await readIdentifier(s, scratch)).toLowerCase();
-  if (kw === 'temporary') {
-    await skipWsAndComments(s);
-    kw = (await readIdentifier(s, scratch)).toLowerCase();
-  }
-  if (kw !== 'table') {
-    await skipUntilSemicolon(s);
-    return null;
-  }
-
-  await skipWsAndComments(s);
-  let tableName = await readTableName(s, scratch);
-  if (tableName.toLowerCase() === 'if') {
-    // IF NOT EXISTS <tableName>
-    await skipWsAndComments(s);
-    await readIdentifier(s, scratch); // NOT
-    await skipWsAndComments(s);
-    await readIdentifier(s, scratch); // EXISTS
-    await skipWsAndComments(s);
-    tableName = await readTableName(s, scratch);
-  }
-  if (!tableName) {
-    await skipUntilSemicolon(s);
-    return null;
-  }
-
-  await skipWsAndComments(s);
-  if ((await s.peek(0)) !== CH_LPAREN) {
-    await skipUntilSemicolon(s);
-    return null;
-  }
-  s.advance(1); // consume '('
-
-  // Read column definitions inside balanced parens.
-  const columns: string[] = [];
-  let depth = 1;
-  let expectingColStart = true;
-
-  while (depth > 0) {
-    await skipWsAndComments(s);
-    const b = await s.peek(0);
-    if (b === -1) return null;
-
-    if (b === CH_RPAREN) {
-      s.advance(1);
-      depth -= 1;
-      continue;
-    }
-
-    if (depth === 1 && expectingColStart) {
-      expectingColStart = false;
-      const ident = await readIdentifier(s, scratch);
-      if (ident && !NON_COLUMN_KEYWORDS.has(ident.toLowerCase())) {
-        columns.push(ident);
-      }
-      continue;
-    }
-
-    if (b === CH_LPAREN) {
-      s.advance(1);
-      depth += 1;
-    } else if (b === CH_COMMA && depth === 1) {
-      s.advance(1);
-      expectingColStart = true;
-    } else if (b === CH_SQUOTE) {
-      s.advance(1);
-      await skipSingleQuoted(s);
-    } else if (b === CH_DQUOTE) {
-      s.advance(1);
-      await skipDoubleQuoted(s);
-    } else if (b === CH_BACKTICK) {
-      s.advance(1);
-      await skipBacktick(s);
-    } else {
-      s.advance(1);
-    }
-  }
-
-  // Read table options up to ';' to detect DEFAULT CHARSET.
-  scratch.reset();
-  while (true) {
-    const b = await s.next();
-    if (b === -1 || b === CH_SEMI) break;
-    if (b === CH_SQUOTE) {
-      await skipSingleQuoted(s);
-    } else if (b === CH_DQUOTE) {
-      await skipDoubleQuoted(s);
-    } else {
-      scratch.push(b);
-    }
-  }
-  const optionsText = utf8Decoder.decode(scratch.slice());
-  const charsetMatch = /(?:CHARSET|CHARACTER\s+SET)\s*=?\s*([a-zA-Z0-9_-]+)/i.exec(optionsText);
-  const rawCharset = charsetMatch?.[1]?.toLowerCase() ?? 'utf8mb4';
-  const charset: 'latin1' | 'utf8' =
-    rawCharset === 'latin1' || rawCharset === 'cp1252' || rawCharset === 'windows-1252'
-      ? 'latin1'
-      : 'utf8';
-
-  return { name: tableName.toLowerCase(), columns, charset };
-}
-
-// ---------------------------------------------------------------------------------------------
-// INSERT value & tuple parser
-// ---------------------------------------------------------------------------------------------
-
-type ValueParseResult = { ok: true; value: string | null } | { ok: false; message: string };
 
 function pushEscapedByte(scratch: ByteBuf, esc: number): void {
   switch (esc) {
@@ -831,148 +698,532 @@ function pushEscapedByte(scratch: ByteBuf, esc: number): void {
       scratch.push(esc);
       break;
     default:
+      // MySQL treats unknown escapes like \% or \_ as literal character (except \%/_ in LIKE).
       scratch.push(esc);
       break;
   }
 }
 
-async function readDoubleQuoted(
-  s: ByteStream,
+/**
+ * Reads a quoted string (after the opening `quote`) with MySQL escapes and the doubled quote.
+ * Null when the file ends inside it. A string with no escape is decoded straight from the window.
+ */
+function readQuoted(
+  s: ByteWindow,
   scratch: ByteBuf,
   charset: 'latin1' | 'utf8',
-): Promise<string | null> {
+  quote: number,
+): string | null {
+  const buf = s.buf;
+  const len = buf.length;
+  const start = s.pos;
+  let i = start;
+  while (i < len) {
+    const b = buf[i] as number;
+    if (b === quote || b === CH_BSLASH) break;
+    i++;
+  }
+  if (i < len && buf[i] === quote) {
+    const after = i + 1 < len ? (buf[i + 1] as number) : s.eof ? -1 : null;
+    if (after === null) throw NEED_MORE;
+    if (after !== quote) {
+      s.pos = i + 1;
+      return decodeRange(buf, start, i, charset);
+    }
+  }
+  // An escape or a doubled quote: byte by byte, from where the plain run stopped.
   scratch.reset();
+  scratch.pushRange(buf, start, i);
+  s.pos = i;
   while (true) {
-    const c = await s.next();
-    if (c === -1) return null;
-    if (c === CH_BSLASH) {
-      const esc = await s.next();
+    const b = s.next();
+    if (b === -1) return null; // unterminated string
+    if (b === CH_BSLASH) {
+      const esc = s.next();
       if (esc === -1) return null;
       pushEscapedByte(scratch, esc);
       continue;
     }
-    if (c === CH_DQUOTE) {
-      if ((await s.peek(0)) === CH_DQUOTE) {
+    if (b === quote) {
+      if (s.peek(0) === quote) {
         s.advance(1);
-        scratch.push(CH_DQUOTE);
+        scratch.push(quote);
         continue;
       }
       return decodeBytes(scratch.slice(), charset);
     }
-    scratch.push(c);
+    scratch.push(b);
   }
 }
 
-/** Skips to the end of a malformed tuple (`)` at depth 0, or `;`/EOF) so subsequent tuples survive. */
-async function skipToTupleEnd(s: ByteStream): Promise<void> {
+// ---------------------------------------------------------------------------------------------
+// CREATE TABLE parser
+// ---------------------------------------------------------------------------------------------
+
+const NON_COLUMN_KEYWORDS = new Set([
+  'primary',
+  'unique',
+  'key',
+  'index',
+  'fulltext',
+  'spatial',
+  'constraint',
+  'foreign',
+  'check',
+]);
+
+/** A CREATE statement after `CREATE`: the table's schema, or null; `skip` when the rest is to be skipped. */
+function parseCreateTable(
+  s: ByteWindow,
+  scratch: ByteBuf,
+): { schema: TableSchema | null; skip: boolean } {
+  skipWsAndComments(s);
+  let kw = readIdentifier(s, scratch).toLowerCase();
+  if (kw === 'temporary') {
+    skipWsAndComments(s);
+    kw = readIdentifier(s, scratch).toLowerCase();
+  }
+  if (kw !== 'table') return { schema: null, skip: true };
+
+  skipWsAndComments(s);
+  let tableName = readTableName(s, scratch);
+  if (tableName.toLowerCase() === 'if') {
+    // IF NOT EXISTS <tableName>
+    skipWsAndComments(s);
+    readIdentifier(s, scratch); // NOT
+    skipWsAndComments(s);
+    readIdentifier(s, scratch); // EXISTS
+    skipWsAndComments(s);
+    tableName = readTableName(s, scratch);
+  }
+  if (!tableName) return { schema: null, skip: true };
+
+  skipWsAndComments(s);
+  if (s.peek(0) !== CH_LPAREN) return { schema: null, skip: true };
+  s.advance(1); // consume '('
+
+  // Read column definitions inside balanced parens.
+  const columns: string[] = [];
   let depth = 1;
+  let expectingColStart = true;
+
   while (depth > 0) {
-    const b = await s.peek(0);
-    if (b === -1 || b === CH_SEMI) return;
-    s.advance(1);
-    if (b === CH_SQUOTE) {
-      await skipSingleQuoted(s);
-    } else if (b === CH_DQUOTE) {
-      await skipDoubleQuoted(s);
-    } else if (b === CH_BACKTICK) {
-      await skipBacktick(s);
-    } else if (b === CH_LPAREN) {
-      depth += 1;
-    } else if (b === CH_RPAREN) {
+    skipWsAndComments(s);
+    const b = s.peek(0);
+    if (b === -1) return { schema: null, skip: false };
+
+    if (b === CH_RPAREN) {
+      s.advance(1);
       depth -= 1;
+      continue;
+    }
+
+    if (depth === 1 && expectingColStart) {
+      expectingColStart = false;
+      const ident = readIdentifier(s, scratch);
+      if (ident && !NON_COLUMN_KEYWORDS.has(ident.toLowerCase())) {
+        columns.push(ident);
+      }
+      continue;
+    }
+
+    if (b === CH_LPAREN) {
+      s.advance(1);
+      depth += 1;
+    } else if (b === CH_COMMA && depth === 1) {
+      s.advance(1);
+      expectingColStart = true;
+    } else if (b === CH_SQUOTE) {
+      s.advance(1);
+      skipSingleQuoted(s);
+    } else if (b === CH_DQUOTE) {
+      s.advance(1);
+      skipDoubleQuoted(s);
+    } else if (b === CH_BACKTICK) {
+      s.advance(1);
+      skipBacktick(s);
+    } else {
+      s.advance(1);
     }
   }
+
+  // Read table options up to ';' to detect DEFAULT CHARSET.
+  scratch.reset();
+  while (true) {
+    const b = s.next();
+    if (b === -1 || b === CH_SEMI) break;
+    if (b === CH_SQUOTE) {
+      skipSingleQuoted(s);
+    } else if (b === CH_DQUOTE) {
+      skipDoubleQuoted(s);
+    } else {
+      scratch.push(b);
+    }
+  }
+  const optionsText = utf8Decoder.decode(scratch.slice());
+  const charsetMatch = /(?:CHARSET|CHARACTER\s+SET)\s*=?\s*([a-zA-Z0-9_-]+)/i.exec(optionsText);
+  const rawCharset = charsetMatch?.[1]?.toLowerCase() ?? 'utf8mb4';
+  const charset: 'latin1' | 'utf8' =
+    rawCharset === 'latin1' || rawCharset === 'cp1252' || rawCharset === 'windows-1252'
+      ? 'latin1'
+      : 'utf8';
+
+  return { schema: { name: tableName.toLowerCase(), columns, charset }, skip: false };
 }
 
-async function readSqlValue(
-  s: ByteStream,
+// ---------------------------------------------------------------------------------------------
+// INSERT value parser
+// ---------------------------------------------------------------------------------------------
+
+/** What `readSqlValue` returns when the value cannot be read; the reason is in `valueError`. */
+const BAD_VALUE: unique symbol = Symbol('bad value');
+let valueError = '';
+
+function badValue(message: string): typeof BAD_VALUE {
+  valueError = message;
+  return BAD_VALUE;
+}
+
+function readSqlValue(
+  s: ByteWindow,
   scratch: ByteBuf,
   charset: 'latin1' | 'utf8',
-): Promise<ValueParseResult> {
-  await skipWsAndComments(s);
-  const b = await s.peek(0);
-  if (b === -1) return { ok: false, message: 'Unexpected end of file inside VALUES tuple' };
+): string | null | typeof BAD_VALUE {
+  skipWsAndComments(s);
+  const b = s.peek(0);
+  if (b === -1) return badValue('Unexpected end of file inside VALUES tuple');
 
   // Single-quoted string (with MySQL adjacent-string concatenation: `'a' 'b'` -> `'ab'`)
   if (b === CH_SQUOTE) {
     s.advance(1);
-    let val = await readSingleQuoted(s, scratch, charset);
-    if (val === null) return { ok: false, message: 'Unterminated string literal' };
+    let val = readQuoted(s, scratch, charset, CH_SQUOTE);
+    if (val === null) return badValue('Unterminated string literal');
     while (true) {
-      await skipWsAndComments(s);
-      if ((await s.peek(0)) !== CH_SQUOTE) break;
+      skipWsAndComments(s);
+      if (s.peek(0) !== CH_SQUOTE) break;
       s.advance(1);
-      const more = await readSingleQuoted(s, scratch, charset);
-      if (more === null) return { ok: false, message: 'Unterminated adjacent string literal' };
+      const more = readQuoted(s, scratch, charset, CH_SQUOTE);
+      if (more === null) return badValue('Unterminated adjacent string literal');
       val += more;
     }
-    return { ok: true, value: val };
+    return val;
   }
 
   // Double-quoted string (ANSI mode / rare dumps; reuses escape table & adjacent concatenation)
   if (b === CH_DQUOTE) {
     s.advance(1);
-    let val = await readDoubleQuoted(s, scratch, charset);
-    if (val === null) return { ok: false, message: 'Unterminated double-quoted string' };
+    let val = readQuoted(s, scratch, charset, CH_DQUOTE);
+    if (val === null) return badValue('Unterminated double-quoted string');
     while (true) {
-      await skipWsAndComments(s);
-      if ((await s.peek(0)) !== CH_DQUOTE) break;
+      skipWsAndComments(s);
+      if (s.peek(0) !== CH_DQUOTE) break;
       s.advance(1);
-      const more = await readDoubleQuoted(s, scratch, charset);
-      if (more === null)
-        return { ok: false, message: 'Unterminated adjacent double-quoted string' };
+      const more = readQuoted(s, scratch, charset, CH_DQUOTE);
+      if (more === null) return badValue('Unterminated adjacent double-quoted string');
       val += more;
     }
-    return { ok: true, value: val };
+    return val;
   }
 
   // Charset introducer (`_binary '...'`, `_utf8mb4 '...'`, `_latin1 '...'`)
   if (b === 95) {
     // '_'
-    const introducer = await readIdentifier(s, scratch);
-    await skipWsAndComments(s);
-    if ((await s.peek(0)) === CH_SQUOTE) {
+    const introducer = readIdentifier(s, scratch);
+    skipWsAndComments(s);
+    if (s.peek(0) === CH_SQUOTE) {
       s.advance(1);
       const introLower = introducer.toLowerCase();
       const targetCharset: 'latin1' | 'utf8' =
         introLower === '_latin1' || introLower === '_binary' ? 'latin1' : 'utf8';
-      const val = await readSingleQuoted(s, scratch, targetCharset);
-      if (val === null) return { ok: false, message: `Unterminated ${introducer} literal` };
-      return { ok: true, value: val };
+      const val = readQuoted(s, scratch, targetCharset, CH_SQUOTE);
+      if (val === null) return badValue(`Unterminated ${introducer} literal`);
+      return val;
     }
-    return { ok: true, value: introducer };
+    return introducer;
   }
 
   // Hex / bit string literal (`X'...'`, `x'...'`, `b'...'`, `B'...'`)
   if (b === 88 || b === 120 || b === 66 || b === 98) {
-    if ((await s.peek(1)) === CH_SQUOTE) {
+    if (s.peek(1) === CH_SQUOTE) {
       const prefix = String.fromCharCode(b);
       s.advance(2);
-      const val = await readSingleQuoted(s, scratch, 'utf8');
-      if (val === null) return { ok: false, message: `Unterminated ${prefix}'...' literal` };
-      return { ok: true, value: `${prefix}'${val}'` };
+      const val = readQuoted(s, scratch, 'utf8', CH_SQUOTE);
+      if (val === null) return badValue(`Unterminated ${prefix}'...' literal`);
+      return `${prefix}'${val}'`;
     }
   }
 
   // Bare token: NULL, number (-123, 316.6666, 0x1a2b), TRUE, FALSE, DEFAULT, etc.
-  scratch.reset();
-  while (true) {
-    const c = await s.peek(0);
-    if (c === -1 || c === CH_COMMA || c === CH_RPAREN || isWs(c) || c === CH_SEMI) break;
-    s.advance(1);
-    scratch.push(c);
+  const buf = s.buf;
+  const start = s.pos;
+  let i = start;
+  while (i < buf.length) {
+    const c = buf[i] as number;
+    if (c === CH_COMMA || c === CH_RPAREN || isWs(c) || c === CH_SEMI) break;
+    i++;
   }
-  const token = utf8Decoder.decode(scratch.slice());
-  if (!token) {
-    return {
-      ok: false,
-      message: `Unexpected character '${String.fromCharCode(b)}' in VALUES tuple`,
-    };
+  if (i === buf.length && !s.eof) throw NEED_MORE;
+  s.pos = i;
+  // A token that decodes to nothing is not a value: no bytes at all, or only a UTF-8 byte order
+  // mark, which the decoder drops (as the old reader did, PR #193 review).
+  const token = i === start ? '' : decodeRange(buf, start, i, 'utf8');
+  if (token === '') {
+    return badValue(`Unexpected character '${String.fromCharCode(b)}' in VALUES tuple`);
   }
   if (token.toUpperCase() === 'NULL') {
-    return { ok: true, value: null };
+    return null;
   }
-  return { ok: true, value: token };
+  return token;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Skipping long stretches without holding them (resumable)
+// ---------------------------------------------------------------------------------------------
+
+/** Where a skip ends: `;` consumed (statement), `)` of the tuple, or before `,`/`;` (one row). */
+const SKIP_STATEMENT = 0;
+const SKIP_TUPLE = 1;
+const SKIP_ROW = 2;
+type SkipMode = typeof SKIP_STATEMENT | typeof SKIP_TUPLE | typeof SKIP_ROW;
+
+const IN_CODE = 0;
+const IN_SQUOTE = 1;
+const IN_DQUOTE = 2;
+const IN_BACKTICK = 3;
+const IN_LINE_COMMENT = 4;
+const IN_BLOCK_COMMENT = 5;
+
+interface Skipper {
+  mode: SkipMode;
+  state: number;
+  depth: number;
+}
+
+/**
+ * Skips as the old byte-by-byte helpers did, but as a state machine over the window, so a skip
+ * as long as a whole unwanted table never has to be held in memory: at the end of the window it
+ * stops at a step boundary (`NEED_MORE`, the state kept) and goes on once more is read.
+ *  - statement: to and including the next `;` outside quotes and comments (`skipUntilSemicolon`);
+ *  - tuple: to the `)` closing the tuple, or before `;` (`skipToTupleEnd`; no comments);
+ *  - row: to before the next `,` or `;` outside quotes (the row-recovery skip; no backticks).
+ * Returns the byte it stopped at, or -1 at the end of the file.
+ */
+function runSkipper(w: ByteWindow, sk: Skipper): number {
+  const buf = w.buf;
+  const len = buf.length;
+  const eof = w.eof;
+  let i = w.pos;
+  const needMore = (): never => {
+    w.pos = i;
+    throw NEED_MORE;
+  };
+  for (;;) {
+    switch (sk.state) {
+      case IN_CODE: {
+        if (sk.mode === SKIP_STATEMENT) {
+          while (i < len) {
+            const b = buf[i] as number;
+            if (
+              b === CH_SEMI ||
+              b === CH_SQUOTE ||
+              b === CH_DQUOTE ||
+              b === CH_BACKTICK ||
+              b === CH_HASH ||
+              b === CH_DASH ||
+              b === CH_SLASH
+            ) {
+              break;
+            }
+            i++;
+          }
+          if (i >= len) {
+            if (eof) {
+              w.pos = i;
+              return -1;
+            }
+            needMore();
+          }
+          const b = buf[i] as number;
+          if (b === CH_SEMI) {
+            w.pos = i + 1;
+            return CH_SEMI;
+          }
+          if (b === CH_SQUOTE) {
+            i++;
+            sk.state = IN_SQUOTE;
+          } else if (b === CH_DQUOTE) {
+            i++;
+            sk.state = IN_DQUOTE;
+          } else if (b === CH_BACKTICK) {
+            i++;
+            sk.state = IN_BACKTICK;
+          } else if (b === CH_HASH) {
+            i++;
+            sk.state = IN_LINE_COMMENT;
+          } else if (b === CH_DASH) {
+            if (i + 1 >= len && !eof) needMore();
+            if (i + 1 < len && buf[i + 1] === CH_DASH) {
+              if (i + 2 >= len && !eof) needMore();
+              const b2 = i + 2 < len ? (buf[i + 2] as number) : -1;
+              if (b2 === -1 || isWs(b2)) {
+                i += 2;
+                sk.state = IN_LINE_COMMENT;
+                break;
+              }
+            }
+            i++;
+          } else {
+            // '/'
+            if (i + 1 >= len && !eof) needMore();
+            if (i + 1 < len && buf[i + 1] === CH_STAR) {
+              i += 2;
+              sk.state = IN_BLOCK_COMMENT;
+            } else {
+              i++;
+            }
+          }
+        } else if (sk.mode === SKIP_TUPLE) {
+          if (i >= len) {
+            if (eof) {
+              w.pos = i;
+              return -1;
+            }
+            needMore();
+          }
+          const b = buf[i] as number;
+          if (b === CH_SEMI) {
+            w.pos = i;
+            return CH_SEMI;
+          }
+          i++;
+          if (b === CH_SQUOTE) sk.state = IN_SQUOTE;
+          else if (b === CH_DQUOTE) sk.state = IN_DQUOTE;
+          else if (b === CH_BACKTICK) sk.state = IN_BACKTICK;
+          else if (b === CH_LPAREN) sk.depth += 1;
+          else if (b === CH_RPAREN) {
+            sk.depth -= 1;
+            if (sk.depth === 0) {
+              w.pos = i;
+              return CH_RPAREN;
+            }
+          }
+        } else {
+          if (i >= len) {
+            if (eof) {
+              w.pos = i;
+              return -1;
+            }
+            needMore();
+          }
+          const b = buf[i] as number;
+          if (b === CH_SEMI || b === CH_COMMA) {
+            w.pos = i;
+            return b;
+          }
+          i++;
+          if (b === CH_SQUOTE) sk.state = IN_SQUOTE;
+          else if (b === CH_DQUOTE) sk.state = IN_DQUOTE;
+        }
+        break;
+      }
+      case IN_SQUOTE:
+      case IN_DQUOTE: {
+        const quote = sk.state === IN_SQUOTE ? CH_SQUOTE : CH_DQUOTE;
+        while (i < len) {
+          const b = buf[i] as number;
+          if (b === quote || b === CH_BSLASH) break;
+          i++;
+        }
+        if (i >= len) {
+          if (eof) {
+            w.pos = i;
+            return -1;
+          }
+          needMore();
+        }
+        if (buf[i] === CH_BSLASH) {
+          // The backslash and the byte after it (if any).
+          if (i + 1 < len) i += 2;
+          else if (eof) i += 1;
+          else needMore();
+        } else {
+          // The quote: doubled stays inside, single ends the string.
+          if (i + 1 >= len && !eof) needMore();
+          if (i + 1 < len && buf[i + 1] === quote) {
+            i += 2;
+          } else {
+            i += 1;
+            sk.state = IN_CODE;
+          }
+        }
+        break;
+      }
+      case IN_BACKTICK: {
+        while (i < len && buf[i] !== CH_BACKTICK) i++;
+        if (i >= len) {
+          if (eof) {
+            w.pos = i;
+            return -1;
+          }
+          needMore();
+        }
+        if (i + 1 >= len && !eof) needMore();
+        if (i + 1 < len && buf[i + 1] === CH_BACKTICK) {
+          i += 2;
+        } else {
+          i += 1;
+          sk.state = IN_CODE;
+        }
+        break;
+      }
+      case IN_LINE_COMMENT: {
+        const lf = buf.indexOf(CH_LF, i);
+        if (lf === -1) {
+          i = len;
+          if (eof) {
+            w.pos = i;
+            return -1;
+          }
+          needMore();
+        }
+        i = lf + 1;
+        sk.state = IN_CODE;
+        break;
+      }
+      default: {
+        // IN_BLOCK_COMMENT
+        while (i < len && buf[i] !== CH_STAR) i++;
+        if (i >= len) {
+          if (eof) {
+            w.pos = i;
+            return -1;
+          }
+          needMore();
+        }
+        if (i + 1 >= len && !eof) needMore();
+        if (i + 1 < len && buf[i + 1] === CH_SLASH) {
+          i += 2;
+          sk.state = IN_CODE;
+        } else {
+          i += 1;
+        }
+        break;
+      }
+    }
+  }
+}
+
+async function skip(w: ByteWindow, mode: SkipMode): Promise<number> {
+  const sk: Skipper = { mode, state: IN_CODE, depth: 1 };
+  for (;;) {
+    try {
+      return runSkipper(w, sk);
+    } catch (e) {
+      if (e !== NEED_MORE) throw e;
+      const held = w.buf.length - w.pos;
+      await w.fill(w.pos, held + 1);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1043,18 +1294,40 @@ export async function readDumpHeader(
   return extractDumpHeaderFromText(utf8Decoder.decode(combined), timeZone);
 }
 
+/** One thing the dump reader found, in file order. */
+export type DumpEntry =
+  | { kind: 'row'; table: string; row: Record<string, string | null> }
+  | { kind: 'warning'; warning: ParseWarning }
+  | { kind: 'schema'; schema: TableSchema };
+
+/** Options of `readDumpEntries`: warnings and schemas come as entries, not callbacks. */
+export type ReadDumpEntriesOptions = Omit<ReadDumpOptions, 'onWarning' | 'onSchema'>;
+
+/** Entries are handed over in batches of about this many (and at the end). */
+const BATCH_ENTRIES = 1000;
+
+interface InsertContext {
+  tableName: string;
+  charset: 'latin1' | 'utf8';
+  lowerColumns: string[];
+  droppedRows: number;
+}
+
 /**
- * Streams a MySQL dump, yielding `{ table, row }` for each row in `options.tables`.
- * All other tables are skipped without allocating row objects.
+ * Streams a MySQL dump, giving the rows of `options.tables`, the warnings and the table schemas in
+ * file order, in batches (PERF-1: a batch per ~1,000 entries, not an await per row). All other
+ * tables are skipped without allocating row objects. The result is the same as the earlier
+ * byte-by-byte reader, row for row and warning for warning; read-driven callbacks
+ * (`onProgress`, `onChunk`, `onHeader`, `onFooter`) can come a slice earlier.
  */
-export async function* readDumpTables(
+export async function* readDumpEntries(
   source: SqlDumpSource,
-  options: ReadDumpOptions,
-): AsyncGenerator<DumpRowEvent> {
+  options: ReadDumpEntriesOptions,
+): AsyncGenerator<DumpEntry[]> {
   const wantedTables = new Set<string>();
   for (const t of options.tables) wantedTables.add(t.toLowerCase());
 
-  const stream = new ByteStream(source, {
+  const w = new ByteWindow(source, {
     chunkSize: options.chunkSize ?? DEFAULT_CHUNK_SIZE,
     timeZone: options.timeZone ?? DEFAULT_LEGACY_TIME_ZONE,
     onProgress: options.onProgress,
@@ -1065,287 +1338,362 @@ export async function* readDumpTables(
 
   const schemas = new Map<string, TableSchema>();
   const scratch = new ByteBuf();
+  let out: DumpEntry[] = [];
+  /** What a unit found; handed over only when the unit completes. */
+  const staged: DumpEntry[] = [];
+  const warn = (warning: ParseWarning) => staged.push({ kind: 'warning', warning });
 
-  while (true) {
-    await skipWsAndComments(stream);
-    const b = await stream.peek(0);
-    if (b === -1) break;
+  // ---- one statement's start ----------------------------------------------------------------
+  type TopResult =
+    | { kind: 'eof' }
+    | { kind: 'next' }
+    | { kind: 'skip' }
+    | { kind: 'schema'; schema: TableSchema }
+    | { kind: 'insert'; ctx: InsertContext };
+
+  const topUnit = (): TopResult => {
+    staged.length = 0;
+    skipWsAndComments(w);
+    const b = w.peek(0);
+    if (b === -1) return { kind: 'eof' };
     if (b === CH_SEMI) {
-      stream.advance(1);
-      continue;
+      w.advance(1);
+      return { kind: 'next' };
     }
 
-    const stmtOffset = stream.offset;
-    const firstWord = (await readIdentifier(stream, scratch)).toLowerCase();
+    const stmtOffset = w.offset;
+    const firstWord = readIdentifier(w, scratch).toLowerCase();
 
     if (firstWord === 'create') {
-      const schema = await parseCreateTable(stream, scratch);
-      if (schema) {
-        schemas.set(schema.name, schema);
-        options.onSchema?.(schema);
-      }
-      continue;
+      const created = parseCreateTable(w, scratch);
+      if (created.skip) return { kind: 'skip' };
+      return created.schema ? { kind: 'schema', schema: created.schema } : { kind: 'next' };
     }
 
     if (firstWord === 'insert' || firstWord === 'replace') {
-      await skipWsAndComments(stream);
-      let nextWord = (await readIdentifier(stream, scratch)).toLowerCase();
+      skipWsAndComments(w);
+      let nextWord = readIdentifier(w, scratch).toLowerCase();
       if (nextWord === 'low_priority' || nextWord === 'delayed' || nextWord === 'high_priority') {
-        await skipWsAndComments(stream);
-        nextWord = (await readIdentifier(stream, scratch)).toLowerCase();
+        skipWsAndComments(w);
+        nextWord = readIdentifier(w, scratch).toLowerCase();
       }
       if (nextWord === 'ignore') {
-        await skipWsAndComments(stream);
-        nextWord = (await readIdentifier(stream, scratch)).toLowerCase();
+        skipWsAndComments(w);
+        nextWord = readIdentifier(w, scratch).toLowerCase();
       }
       let tableName: string;
       if (nextWord === 'into') {
-        await skipWsAndComments(stream);
-        tableName = (await readTableName(stream, scratch)).toLowerCase();
+        skipWsAndComments(w);
+        tableName = readTableName(w, scratch).toLowerCase();
       } else {
         // `INSERT table_name ...` (INTO omitted)
-        await skipWsAndComments(stream);
-        if ((await stream.peek(0)) === CH_DOT) {
-          stream.advance(1);
-          await skipWsAndComments(stream);
-          tableName = (await readIdentifier(stream, scratch)).toLowerCase();
+        skipWsAndComments(w);
+        if (w.peek(0) === CH_DOT) {
+          w.advance(1);
+          skipWsAndComments(w);
+          tableName = readIdentifier(w, scratch).toLowerCase();
         } else {
           tableName = nextWord;
         }
       }
 
-      if (!tableName || !wantedTables.has(tableName)) {
-        await skipUntilSemicolon(stream);
-        continue;
-      }
+      if (!tableName || !wantedTables.has(tableName)) return { kind: 'skip' };
 
       const tableSchema = schemas.get(tableName);
       const charset: 'latin1' | 'utf8' = tableSchema?.charset ?? 'utf8';
 
-      await skipWsAndComments(stream);
+      skipWsAndComments(w);
       let columns: string[];
-      if ((await stream.peek(0)) === CH_LPAREN) {
+      if (w.peek(0) === CH_LPAREN) {
         // Explicit column list: (`col1`, `col2`, ...)
-        stream.advance(1);
+        w.advance(1);
         columns = [];
         let badColList = false;
         while (true) {
-          await skipWsAndComments(stream);
-          const col = await readIdentifier(stream, scratch);
+          skipWsAndComments(w);
+          const col = readIdentifier(w, scratch);
           if (!col) {
             badColList = true;
             break;
           }
           columns.push(col);
-          await skipWsAndComments(stream);
-          const sep = await stream.peek(0);
+          skipWsAndComments(w);
+          const sep = w.peek(0);
           if (sep === CH_COMMA) {
-            stream.advance(1);
+            w.advance(1);
             continue;
           }
           if (sep === CH_RPAREN) {
-            stream.advance(1);
+            w.advance(1);
             break;
           }
           badColList = true;
           break;
         }
         if (badColList) {
-          options.onWarning?.({
+          warn({
             code: 'malformed_insert_columns',
             message: `Malformed column list in INSERT INTO ${tableName}`,
             offset: stmtOffset,
             table: tableName,
           });
-          await skipUntilSemicolon(stream);
-          continue;
+          return { kind: 'skip' };
         }
       } else if (tableSchema && tableSchema.columns.length > 0) {
         columns = tableSchema.columns;
       } else {
-        options.onWarning?.({
+        warn({
           code: 'missing_table_schema',
           message: `INSERT INTO ${tableName} has no column list and no prior CREATE TABLE`,
           offset: stmtOffset,
           table: tableName,
         });
-        await skipUntilSemicolon(stream);
-        continue;
+        return { kind: 'skip' };
       }
 
-      await skipWsAndComments(stream);
-      const valuesKw = (await readIdentifier(stream, scratch)).toLowerCase();
+      skipWsAndComments(w);
+      const valuesKw = readIdentifier(w, scratch).toLowerCase();
       if (valuesKw !== 'values' && valuesKw !== 'value') {
-        options.onWarning?.({
+        warn({
           code: 'unexpected_insert_keyword',
           message: `Expected VALUES in INSERT INTO ${tableName}, got "${valuesKw || '?'}"`,
           offset: stmtOffset,
           table: tableName,
         });
-        await skipUntilSemicolon(stream);
-        continue;
+        return { kind: 'skip' };
       }
-
-      // Stream tuples: (v1, v2, ...), (v1, v2, ...);
-      const lowerColumns = columns.map((c) => c.toLowerCase());
-      let droppedRows = 0;
-      while (true) {
-        await skipWsAndComments(stream);
-        const tupleOffset = stream.offset;
-        const open = await stream.peek(0);
-        if (open !== CH_LPAREN) {
-          droppedRows += 1;
-          options.onWarning?.({
-            code: 'malformed_tuple',
-            message: `Expected '(' starting row tuple in ${tableName} (${String(droppedRows)} row(s) skipped so far)`,
-            offset: tupleOffset,
-            table: tableName,
-          });
-          // Skip to next top-level ',' or ';' so subsequent tuples can still be read
-          while (true) {
-            const c = await stream.peek(0);
-            if (c === -1 || c === CH_SEMI || c === CH_COMMA) break;
-            stream.advance(1);
-            if (c === CH_SQUOTE) await skipSingleQuoted(stream);
-            else if (c === CH_DQUOTE) await skipDoubleQuoted(stream);
-          }
-          if ((await stream.peek(0)) === CH_COMMA) {
-            stream.advance(1);
-            continue;
-          }
-          await skipUntilSemicolon(stream);
-          break;
-        }
-        stream.advance(1);
-
-        const values: Array<string | null> = [];
-        let tupleFailed = false;
-        while (true) {
-          const parsed = await readSqlValue(stream, scratch, charset);
-          if (!parsed.ok) {
-            droppedRows += 1;
-            options.onWarning?.({
-              code: 'malformed_value',
-              message: `${parsed.message} in ${tableName} (${String(droppedRows)} row(s) skipped)`,
-              offset: stream.offset,
-              table: tableName,
-            });
-            tupleFailed = true;
-            break;
-          }
-          values.push(parsed.value);
-          await skipWsAndComments(stream);
-          const sep = await stream.peek(0);
-          if (sep === CH_COMMA) {
-            stream.advance(1);
-            continue;
-          }
-          if (sep === CH_RPAREN) {
-            stream.advance(1);
-            break;
-          }
-          droppedRows += 1;
-          options.onWarning?.({
-            code: 'malformed_tuple_end',
-            message: `Expected ',' or ')' inside VALUES tuple in ${tableName} (${String(droppedRows)} row(s) skipped)`,
-            offset: stream.offset,
-            table: tableName,
-          });
-          tupleFailed = true;
-          break;
-        }
-
-        if (tupleFailed) {
-          await skipToTupleEnd(stream);
-          await skipWsAndComments(stream);
-          const nextAfterBad = await stream.peek(0);
-          if (nextAfterBad === -1) {
-            options.onWarning?.({
-              code: 'truncated_or_unbalanced_quote',
-              message: `The file may be cut off or damaged after byte ${String(tupleOffset)}; later data could not be read`,
-              offset: tupleOffset,
-              table: tableName,
-            });
-            break;
-          }
-          if (nextAfterBad === CH_COMMA) {
-            stream.advance(1);
-            continue;
-          }
-          await skipUntilSemicolon(stream);
-          break;
-        }
-
-        if (values.length !== lowerColumns.length) {
-          droppedRows += 1;
-          options.onWarning?.({
-            code: 'column_count_mismatch',
-            message: `Row in ${tableName} has ${String(values.length)} values, expected ${String(lowerColumns.length)} (${String(droppedRows)} row(s) skipped)`,
-            offset: tupleOffset,
-            table: tableName,
-          });
-        } else {
-          const row: Record<string, string | null> = {};
-          for (let i = 0; i < lowerColumns.length; i++) {
-            const col = lowerColumns[i];
-            if (col !== undefined) {
-              row[col] = values[i] ?? null;
-            }
-          }
-          yield { table: tableName, row };
-        }
-
-        await skipWsAndComments(stream);
-        const after = await stream.peek(0);
-        if (after === CH_COMMA) {
-          stream.advance(1);
-          continue;
-        }
-        if (after === CH_SEMI) {
-          stream.advance(1);
-          break;
-        }
-        if (after === -1) break;
-        // e.g. ON DUPLICATE KEY UPDATE ... or unexpected trailing tokens
-        const maybeOn = (await readIdentifier(stream, scratch)).toLowerCase();
-        if (maybeOn === 'on') {
-          await skipUntilSemicolon(stream);
-          break;
-        }
-        droppedRows += 1;
-        options.onWarning?.({
-          code: 'unexpected_after_tuple',
-          message: `Unexpected token "${maybeOn || '?'}" after tuple in ${tableName} (${String(droppedRows)} row(s) skipped)`,
-          offset: stream.offset,
-          table: tableName,
-        });
-        while (true) {
-          const c = await stream.peek(0);
-          if (c === -1 || c === CH_SEMI || c === CH_COMMA) break;
-          stream.advance(1);
-          if (c === CH_SQUOTE) await skipSingleQuoted(stream);
-          else if (c === CH_DQUOTE) await skipDoubleQuoted(stream);
-        }
-        if ((await stream.peek(0)) === CH_COMMA) {
-          stream.advance(1);
-          continue;
-        }
-        await skipUntilSemicolon(stream);
-        break;
-      }
-      continue;
+      return {
+        kind: 'insert',
+        ctx: {
+          tableName,
+          charset,
+          lowerColumns: columns.map((c) => c.toLowerCase()),
+          droppedRows: 0,
+        },
+      };
     }
 
     // Any other statement (SET, LOCK TABLES, UNLOCK TABLES, DROP, ALTER, USE, etc.): skip safely.
     if (!firstWord) {
       // Unexpected punctuation outside a statement — advance one byte and skip to ';'
-      options.onWarning?.({
+      warn({
         code: 'unexpected_statement',
         message: `Unexpected token at byte offset ${String(stmtOffset)}`,
         offset: stmtOffset,
       });
-      stream.advance(1);
+      w.advance(1);
     }
-    await skipUntilSemicolon(stream);
+    return { kind: 'skip' };
+  };
+
+  // ---- one row tuple ------------------------------------------------------------------------
+  /** After a tuple: the next tuple, the next statement, or a skip first. */
+  const NEXT_TUPLE = 0;
+  const NEXT_STATEMENT = 1;
+  const SKIP_TO_STATEMENT = 2;
+  const SKIP_TO_ROW = 3;
+  const SKIP_TO_TUPLE_END = 4;
+  let tupleDropped = 0;
+  let tupleOffset = 0;
+
+  const tupleUnit = (ctx: InsertContext): number => {
+    staged.length = 0;
+    let droppedRows = ctx.droppedRows;
+    const tableName = ctx.tableName;
+    try {
+      skipWsAndComments(w);
+      tupleOffset = w.offset;
+      const open = w.peek(0);
+      if (open !== CH_LPAREN) {
+        droppedRows += 1;
+        warn({
+          code: 'malformed_tuple',
+          message: `Expected '(' starting row tuple in ${tableName} (${String(droppedRows)} row(s) skipped so far)`,
+          offset: tupleOffset,
+          table: tableName,
+        });
+        // Skip to next top-level ',' or ';' so subsequent tuples can still be read
+        return SKIP_TO_ROW;
+      }
+      w.advance(1);
+
+      const values: Array<string | null> = [];
+      let tupleFailed = false;
+      while (true) {
+        const parsed = readSqlValue(w, scratch, ctx.charset);
+        if (parsed === BAD_VALUE) {
+          droppedRows += 1;
+          warn({
+            code: 'malformed_value',
+            message: `${valueError} in ${tableName} (${String(droppedRows)} row(s) skipped)`,
+            offset: w.offset,
+            table: tableName,
+          });
+          tupleFailed = true;
+          break;
+        }
+        values.push(parsed);
+        skipWsAndComments(w);
+        const sep = w.peek(0);
+        if (sep === CH_COMMA) {
+          w.advance(1);
+          continue;
+        }
+        if (sep === CH_RPAREN) {
+          w.advance(1);
+          break;
+        }
+        droppedRows += 1;
+        warn({
+          code: 'malformed_tuple_end',
+          message: `Expected ',' or ')' inside VALUES tuple in ${tableName} (${String(droppedRows)} row(s) skipped)`,
+          offset: w.offset,
+          table: tableName,
+        });
+        tupleFailed = true;
+        break;
+      }
+
+      if (tupleFailed) return SKIP_TO_TUPLE_END;
+
+      const lowerColumns = ctx.lowerColumns;
+      if (values.length !== lowerColumns.length) {
+        droppedRows += 1;
+        warn({
+          code: 'column_count_mismatch',
+          message: `Row in ${tableName} has ${String(values.length)} values, expected ${String(lowerColumns.length)} (${String(droppedRows)} row(s) skipped)`,
+          offset: tupleOffset,
+          table: tableName,
+        });
+      } else {
+        const row: Record<string, string | null> = {};
+        for (let i = 0; i < lowerColumns.length; i++) {
+          const col = lowerColumns[i];
+          if (col !== undefined) {
+            row[col] = values[i] ?? null;
+          }
+        }
+        staged.push({ kind: 'row', table: tableName, row });
+      }
+
+      skipWsAndComments(w);
+      const after = w.peek(0);
+      if (after === CH_COMMA) {
+        w.advance(1);
+        return NEXT_TUPLE;
+      }
+      if (after === CH_SEMI) {
+        w.advance(1);
+        return NEXT_STATEMENT;
+      }
+      if (after === -1) return NEXT_STATEMENT;
+      // e.g. ON DUPLICATE KEY UPDATE ... or unexpected trailing tokens
+      const maybeOn = readIdentifier(w, scratch).toLowerCase();
+      if (maybeOn === 'on') return SKIP_TO_STATEMENT;
+      droppedRows += 1;
+      warn({
+        code: 'unexpected_after_tuple',
+        message: `Unexpected token "${maybeOn || '?'}" after tuple in ${tableName} (${String(droppedRows)} row(s) skipped)`,
+        offset: w.offset,
+        table: tableName,
+      });
+      return SKIP_TO_ROW;
+    } finally {
+      tupleDropped = droppedRows;
+    }
+  };
+
+  /** After a tuple that could not be read and was skipped to its end. */
+  const afterBadTupleUnit = (ctx: InsertContext, badOffset: number): number => {
+    staged.length = 0;
+    skipWsAndComments(w);
+    const nextAfterBad = w.peek(0);
+    if (nextAfterBad === -1) {
+      warn({
+        code: 'truncated_or_unbalanced_quote',
+        message: `The file may be cut off or damaged after byte ${String(badOffset)}; later data could not be read`,
+        offset: badOffset,
+        table: ctx.tableName,
+      });
+      return NEXT_STATEMENT;
+    }
+    if (nextAfterBad === CH_COMMA) {
+      w.advance(1);
+      return NEXT_TUPLE;
+    }
+    return SKIP_TO_STATEMENT;
+  };
+
+  const commit = () => {
+    for (const e of staged) {
+      if (e.kind === 'schema') schemas.set(e.schema.name, e.schema);
+      out.push(e);
+    }
+    staged.length = 0;
+  };
+
+  // ---- the statements, one after the other ----------------------------------------------------
+  let ctx: InsertContext | null = null;
+  for (;;) {
+    if (out.length >= BATCH_ENTRIES) {
+      yield out;
+      out = [];
+    }
+    if (ctx === null) {
+      const top = await runUnit(w, topUnit);
+      if (top.kind === 'schema') staged.push({ kind: 'schema', schema: top.schema });
+      commit();
+      if (top.kind === 'eof') break;
+      if (top.kind === 'skip') await skip(w, SKIP_STATEMENT);
+      else if (top.kind === 'insert') ctx = top.ctx;
+      continue;
+    }
+
+    const insert: InsertContext = ctx;
+    let then = await runUnit(w, () => tupleUnit(insert));
+    insert.droppedRows = tupleDropped;
+    commit();
+    if (then === SKIP_TO_TUPLE_END) {
+      const badOffset = tupleOffset;
+      await skip(w, SKIP_TUPLE);
+      then = await runUnit(w, () => afterBadTupleUnit(insert, badOffset));
+      commit();
+    }
+    if (then === SKIP_TO_ROW) {
+      const stop = await skip(w, SKIP_ROW);
+      if (stop === CH_COMMA) {
+        w.advance(1);
+        then = NEXT_TUPLE;
+      } else {
+        // At ';' (consumed, as skipping to the end of the statement would) or the end of the file.
+        if (stop === CH_SEMI) w.advance(1);
+        then = NEXT_STATEMENT;
+      }
+    }
+    if (then === SKIP_TO_STATEMENT) {
+      await skip(w, SKIP_STATEMENT);
+      then = NEXT_STATEMENT;
+    }
+    if (then === NEXT_STATEMENT) ctx = null;
+  }
+  if (out.length > 0) yield out;
+}
+
+/**
+ * Streams a MySQL dump, yielding `{ table, row }` for each row in `options.tables`; warnings and
+ * schemas go to `onWarning` / `onSchema`, in file order with the rows. All other tables are
+ * skipped without allocating row objects. For many rows, `readDumpEntries` (batches) is faster.
+ */
+export async function* readDumpTables(
+  source: SqlDumpSource,
+  options: ReadDumpOptions,
+): AsyncGenerator<DumpRowEvent> {
+  const { onWarning, onSchema, ...rest } = options;
+  for await (const batch of readDumpEntries(source, rest)) {
+    for (const e of batch) {
+      if (e.kind === 'row') yield { table: e.table, row: e.row };
+      else if (e.kind === 'warning') onWarning?.(e.warning);
+      else onSchema?.(e.schema);
+    }
   }
 }
