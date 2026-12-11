@@ -176,6 +176,9 @@ function SmtpCard() {
   const [fromName, setFromName] = useState('');
   const [testTo, setTestTo] = useState('');
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  // As for the preferences: the fields show only once the saved server is read, so a read that
+  // finished after someone had started typing cannot put the stored values back.
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
 
   const load = useCallback(async () => {
     if (!smtp) return;
@@ -192,7 +195,10 @@ function SmtpCard() {
   }, [smtp]);
 
   useEffect(() => {
-    void load().catch(() => undefined);
+    load().then(
+      () => setLoadState('ready'),
+      () => setLoadState('failed'),
+    );
   }, [load]);
 
   if (!smtp) {
@@ -238,114 +244,130 @@ function SmtpCard() {
         Alerts are sent through your own e-mail account, for example a Gmail app password or your
         domain mailbox. Nothing goes through us.
       </p>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <input
-          data-testid="smtp-host"
-          placeholder="smtp.gmail.com"
-          value={host}
-          onChange={(e) => setHost(e.target.value)}
-          className="rounded border border-slate-300 px-2 py-1.5"
-        />
-        <input
-          data-testid="smtp-port"
-          type="number"
-          value={port}
-          onChange={(e) => setPort(e.target.value)}
-          className="rounded border border-slate-300 px-2 py-1.5"
-        />
-        <select
-          value={security}
-          onChange={(e) => setSecurity(e.target.value as SmtpSecurity)}
-          className="rounded border border-slate-300 px-2 py-1.5"
-        >
-          <option value="starttls">STARTTLS (port 587)</option>
-          <option value="tls">SSL/TLS (port 465)</option>
-        </select>
-        <input
-          data-testid="smtp-user"
-          placeholder="Username"
-          value={username}
-          onChange={(e) => setUsername(e.target.value)}
-          className="rounded border border-slate-300 px-2 py-1.5"
-        />
-        <input
-          data-testid="smtp-password"
-          type="password"
-          autoComplete="new-password"
-          placeholder={
-            status?.hasPassword
-              ? 'Password saved (leave blank to keep)'
-              : 'Password or app password'
-          }
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          className="rounded border border-slate-300 px-2 py-1.5"
-        />
-        <input
-          data-testid="smtp-from"
-          placeholder="Send from (address)"
-          value={fromAddress}
-          onChange={(e) => setFromAddress(e.target.value)}
-          className="rounded border border-slate-300 px-2 py-1.5"
-        />
-        <input
-          placeholder="Sender name (optional)"
-          value={fromName}
-          onChange={(e) => setFromName(e.target.value)}
-          className="rounded border border-slate-300 px-2 py-1.5 sm:col-span-3"
-        />
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          data-testid="smtp-save"
-          onClick={() => void save()}
-          className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 font-medium text-white"
-        >
-          Save mail server
-        </button>
-        <input
-          data-testid="smtp-test-to"
-          placeholder="Send a test to…"
-          value={testTo}
-          onChange={(e) => setTestTo(e.target.value)}
-          className="w-56 rounded border border-slate-300 px-2 py-1.5"
-        />
-        <button
-          type="button"
-          data-testid="smtp-test"
-          disabled={!status?.configured || testTo.trim() === ''}
-          onClick={() =>
-            void smtp
-              .sendTest(testTo.trim())
-              .then((r) =>
-                setMessage(
-                  r.ok ? { ok: true, text: 'Test message sent.' } : { ok: false, text: r.error },
-                ),
-              )
-          }
-          className="rounded border border-slate-300 px-2.5 py-1.5 hover:bg-slate-50 disabled:opacity-50"
-        >
-          Send test
-        </button>
-        {status?.configured && (
-          <button
-            type="button"
-            onClick={() =>
-              void smtp.clearConfig().then(() => {
-                setStatus(null);
-                setHost('');
-                setUsername('');
-                setFromAddress('');
-                return load();
-              })
-            }
-            className="rounded border border-slate-300 px-2.5 py-1.5 text-slate-600 hover:bg-slate-50"
-          >
-            Remove
-          </button>
-        )}
-      </div>
+      {loadState === 'loading' && (
+        <p data-testid="smtp-loading" className="text-fg-2">
+          Loading your mail server settings…
+        </p>
+      )}
+      {loadState === 'failed' && (
+        <p role="alert" data-testid="smtp-load-failed" className="text-red-700">
+          Could not read your mail server settings. Close this screen and open it again.
+        </p>
+      )}
+      {loadState === 'ready' && (
+        <>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <input
+              data-testid="smtp-host"
+              placeholder="smtp.gmail.com"
+              value={host}
+              onChange={(e) => setHost(e.target.value)}
+              className="rounded border border-slate-300 px-2 py-1.5"
+            />
+            <input
+              data-testid="smtp-port"
+              type="number"
+              value={port}
+              onChange={(e) => setPort(e.target.value)}
+              className="rounded border border-slate-300 px-2 py-1.5"
+            />
+            <select
+              value={security}
+              onChange={(e) => setSecurity(e.target.value as SmtpSecurity)}
+              className="rounded border border-slate-300 px-2 py-1.5"
+            >
+              <option value="starttls">STARTTLS (port 587)</option>
+              <option value="tls">SSL/TLS (port 465)</option>
+            </select>
+            <input
+              data-testid="smtp-user"
+              placeholder="Username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              className="rounded border border-slate-300 px-2 py-1.5"
+            />
+            <input
+              data-testid="smtp-password"
+              type="password"
+              autoComplete="new-password"
+              placeholder={
+                status?.hasPassword
+                  ? 'Password saved (leave blank to keep)'
+                  : 'Password or app password'
+              }
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="rounded border border-slate-300 px-2 py-1.5"
+            />
+            <input
+              data-testid="smtp-from"
+              placeholder="Send from (address)"
+              value={fromAddress}
+              onChange={(e) => setFromAddress(e.target.value)}
+              className="rounded border border-slate-300 px-2 py-1.5"
+            />
+            <input
+              placeholder="Sender name (optional)"
+              value={fromName}
+              onChange={(e) => setFromName(e.target.value)}
+              className="rounded border border-slate-300 px-2 py-1.5 sm:col-span-3"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="smtp-save"
+              onClick={() => void save()}
+              className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 font-medium text-white"
+            >
+              Save mail server
+            </button>
+            <input
+              data-testid="smtp-test-to"
+              placeholder="Send a test to…"
+              value={testTo}
+              onChange={(e) => setTestTo(e.target.value)}
+              className="w-56 rounded border border-slate-300 px-2 py-1.5"
+            />
+            <button
+              type="button"
+              data-testid="smtp-test"
+              disabled={!status?.configured || testTo.trim() === ''}
+              onClick={() =>
+                void smtp
+                  .sendTest(testTo.trim())
+                  .then((r) =>
+                    setMessage(
+                      r.ok
+                        ? { ok: true, text: 'Test message sent.' }
+                        : { ok: false, text: r.error },
+                    ),
+                  )
+              }
+              className="rounded border border-slate-300 px-2.5 py-1.5 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Send test
+            </button>
+            {status?.configured && (
+              <button
+                type="button"
+                onClick={() =>
+                  void smtp.clearConfig().then(() => {
+                    setStatus(null);
+                    setHost('');
+                    setUsername('');
+                    setFromAddress('');
+                    return load();
+                  })
+                }
+                className="rounded border border-slate-300 px-2.5 py-1.5 text-slate-600 hover:bg-slate-50"
+              >
+                Remove
+              </button>
+            )}
+          </div>
+        </>
+      )}
       {message && (
         <div data-testid="smtp-message" className={message.ok ? 'text-teal-700' : 'text-red-700'}>
           {message.text}
