@@ -366,6 +366,9 @@ export function PrefsTab({ onChanged }: { onChanged: () => void }) {
   });
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  // The form shows only once the stored settings are read: a read that finished after someone
+  // had ticked or typed would put the stored values back, and "Save" would then save those.
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
 
   const load = useCallback(async () => {
     const { db } = await getAppLedger();
@@ -383,7 +386,10 @@ export function PrefsTab({ onChanged }: { onChanged: () => void }) {
   }, []);
 
   useEffect(() => {
-    void load().catch(() => undefined);
+    load().then(
+      () => setLoadState('ready'),
+      () => setLoadState('failed'),
+    );
   }, [load]);
 
   const save = async () => {
@@ -434,51 +440,65 @@ export function PrefsTab({ onChanged }: { onChanged: () => void }) {
     <div className="space-y-5" data-testid="alerts-prefs">
       <section className="space-y-3 rounded border border-slate-200 p-4">
         <h3 className="text-sm font-semibold">{TYPE_LABEL['*']}</h3>
-        <PrefsEditor type="*" value={all} onChange={setAll} />
-        {(['expiry', 'low_stock'] as const).map((t) => (
-          <div key={t} className="border-t border-slate-100 pt-3">
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                data-testid={`pref-override-${t}`}
-                type="checkbox"
-                checked={overrides[t] !== null}
-                onChange={(e) =>
-                  setOverrides((o) => ({ ...o, [t]: e.target.checked ? { ...all } : null }))
-                }
-              />
-              Different settings for {TYPE_LABEL[t].toLowerCase()}
-            </label>
-            {overrides[t] && (
-              <div className="mt-2">
-                <PrefsEditor
-                  type={t}
-                  value={overrides[t] ?? all}
-                  onChange={(v) => setOverrides((o) => ({ ...o, [t]: v }))}
-                />
+        {loadState === 'loading' && (
+          <p data-testid="prefs-loading" className="text-sm text-fg-2">
+            Loading your settings…
+          </p>
+        )}
+        {loadState === 'failed' && (
+          <p role="alert" data-testid="prefs-load-failed" className="text-sm text-red-700">
+            Could not read your settings. Close this screen and open it again.
+          </p>
+        )}
+        {loadState === 'ready' && (
+          <>
+            <PrefsEditor type="*" value={all} onChange={setAll} />
+            {(['expiry', 'low_stock'] as const).map((t) => (
+              <div key={t} className="border-t border-slate-100 pt-3">
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    data-testid={`pref-override-${t}`}
+                    type="checkbox"
+                    checked={overrides[t] !== null}
+                    onChange={(e) =>
+                      setOverrides((o) => ({ ...o, [t]: e.target.checked ? { ...all } : null }))
+                    }
+                  />
+                  Different settings for {TYPE_LABEL[t].toLowerCase()}
+                </label>
+                {overrides[t] && (
+                  <div className="mt-2">
+                    <PrefsEditor
+                      type={t}
+                      value={overrides[t] ?? all}
+                      onChange={(v) => setOverrides((o) => ({ ...o, [t]: v }))}
+                    />
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        ))}
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            data-testid="prefs-save"
-            onClick={() => void save()}
-            className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 text-sm font-medium text-white"
-          >
-            Save preferences
-          </button>
-          {saved && (
-            <span data-testid="prefs-saved" className="text-sm text-teal-700">
-              Saved
-            </span>
-          )}
-          {error && (
-            <span role="alert" className="text-sm text-red-700">
-              {error}
-            </span>
-          )}
-        </div>
+            ))}
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                data-testid="prefs-save"
+                onClick={() => void save()}
+                className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 text-sm font-medium text-white"
+              >
+                Save preferences
+              </button>
+              {saved && (
+                <span data-testid="prefs-saved" className="text-sm text-teal-700">
+                  Saved
+                </span>
+              )}
+              {error && (
+                <span role="alert" className="text-sm text-red-700">
+                  {error}
+                </span>
+              )}
+            </div>
+          </>
+        )}
       </section>
       <SmtpCard />
     </div>
