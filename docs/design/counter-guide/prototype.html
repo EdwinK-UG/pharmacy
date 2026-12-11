@@ -206,7 +206,10 @@ const P = {
   rdt:{n:'Malaria rapid test (RDT)',p:3000,s:54},
   al_a:{n:'Artemether-lumefantrine 20/120 · adult 24 tabs',p:12000,s:38},
   al_c:{n:'Artemether-lumefantrine 20/120 · child 12 tabs',p:8000,s:21},
-  para:{n:'Paracetamol 500 mg · 10 tabs',p:1000,s:120},
+  para:{n:'Paracetamol 500 mg · generic · 10 tabs',p:1000,s:120},
+  para_s:{n:'Paracetamol 500 mg · Brand A · 10 tabs',p:2000,s:40},
+  para_p:{n:'Paracetamol 500 mg · Brand B · 10 tabs',p:3000,s:40},
+  al_a_s:{n:'Artemether-lumefantrine 20/120 · branded · adult 24 tabs',p:18000,s:12},
   iron:{n:'Iron + folic acid · 30 tabs',p:4000,s:17},
   rep:{n:'Insect repellent lotion 100 ml',p:5000,s:9},
   salt:{n:'Saline nasal drops 10 ml',p:3000,s:26},
@@ -223,27 +226,30 @@ const COND = {
   stomach:{label:'Stomach ache',qs:['age','danger']},
   diarrhoea:{label:'Diarrhoea',qs:['age','danger','blood']},
 };
+const EQ={para:['para','para_s','para_p'],al_a:['al_a','al_a_s']}, GROUP={};
+Object.entries(EQ).forEach(([g,m])=>m.forEach(i=>GROUP[i]=g));
+const TIER={para:'Value',para_s:'Standard',para_p:'Premium',al_a:'Value',al_a_s:'Branded'};
 const STAGES = [
   {id:'greet',label:'Greet',hint:'Welcome the customer'},
-  {id:'ask',label:'Ask',hint:'Symptoms and history'},
+  {id:'ask',label:'Ask',hint:'History and likely cause'},
   {id:'rec',label:'Recommend',hint:'The right treatment'},
-  {id:'add',label:'Add-ons',hint:'Only what helps'},
-  {id:'close',label:'Counsel',hint:'Explain and close'},
-  {id:'follow',label:'Follow-up',hint:'Return and refer'},
+  {id:'add',label:'Upsell',hint:'Only what helps'},
+  {id:'close',label:'Explain & close',hint:'Why, and what to expect'},
+  {id:'follow',label:'Follow-up',hint:'Come back, bring a friend'},
 ];
 const COUNSEL = {
-  malaria:['Take the full course, with food or milk, even if feeling better','Come back or go to a clinic if fever continues after 3 days','Sleep under a treated net'],
-  flu:['Drink plenty of fluids and rest','Come back if symptoms last more than 3 days'],
-  stomach:['Avoid very spicy or oily food for a day or two','Come back if pain is severe or continues'],
-  diarrhoea:['Mix ORS in clean water and sip often','Keep feeding; wash hands with soap','Go to a clinic if there is blood or no improvement in 2 days'],
-  none:['Explain how and when to take each medicine','Tell the customer when to come back'],
+  malaria:[['Empathy','I understand the fever and aches are miserable. This treatment works well.'],['Why','Your test is positive, so this medicine treats the malaria itself. Paracetamol brings the fever down.'],['When you feel better','Most people feel better within 1 to 2 days. Finish every tablet even if you feel well.'],['Side effects','Mild nausea, headache or dizziness can happen. Take it with food or milk.'],['Come back if','Fever continues after 3 days, or you vomit the tablets.']],
+  flu:[['Empathy','Colds are tiring. Rest and fluids help the medicine work.'],['Why','Paracetamol eases fever and aches. The drops open a blocked nose.'],['When you feel better','Usually within 3 to 5 days.'],['Side effects','The drops may sting for a moment. Paracetamol rarely causes problems at the right dose.'],['Come back if','Symptoms last more than 3 days or breathing is difficult.']],
+  stomach:[['Empathy','Stomach pain is uncomfortable. Let us settle it.'],['Why','This reduces stomach acid and eases the burning.'],['When you feel better','Often within 30 to 60 minutes.'],['Side effects','Some products can loosen or firm the stool a little.'],['Come back if','Pain is severe, keeps returning, or comes with vomiting blood.']],
+  diarrhoea:[['Empathy','I am sorry you are unwell. The main thing is to replace lost fluid.'],['Why','ORS replaces water and salts. This is what protects you, especially children.'],['When you feel better','Improvement usually starts within a day. Keep sipping.'],['Side effects','ORS may cause mild vomiting at first. Wait 10 minutes, then sip again.'],['Come back if','There is blood, high fever, or no improvement in 2 days.']],
+  none:[['Why','Explain what each medicine is for.'],['When you feel better','Say how soon they should expect to feel better.'],['Side effects','Mention the common side effects.'],['Come back if','Say when to return or see a clinician.']],
 };
 
 /* ---------- state ---------- */
 const S = {tab:'counter',mode:'full',theme:'light',stage:0,
   done:new Set(),skipped:new Set(),cond:null,a:{},cart:{},dismissed:new Set(),accepted:new Set(),
-  counsel:{},fu:{phone:'',consent:false,call:false,back:false,refer:false,set:false},search:'',nudge:false,
-  cfg:{enabled:true,nudge:'soft',stepDown:false,stages:{greet:true,ask:true,rec:true,add:true,close:true,follow:true},
+  counsel:{},fu:{phone:'',consent:false,call:false,back:false,refer:false,set:false},search:'',nudge:false,visit:null,tier:{},
+  cfg:{enabled:true,learn:true,timing:false,margin:false,nudge:'soft',stepDown:false,stages:{greet:true,ask:true,rec:true,add:true,close:true,follow:true},
     users:[['Grace N.','Dispenser','full'],['Brian K.','Dispenser','compact'],['Aisha M.','Cashier','full'],['Dr. Okello','Pharmacist','quiet']]}};
 const $ = s=>document.querySelector(s);
 const fmt = n=>'UGX '+n.toLocaleString('en-US');
@@ -271,7 +277,8 @@ function ruleset(){
   }
   // cart-triggered (works with no Ask step, in every mode)
   const inCart=id=>S.cart[id]>0;
-  if((inCart('al_a')||inCart('al_c'))){ for(const x of [['iron','Malaria can lower blood levels. Helps prevent anaemia.'],['rep','Helps prevent re-infection at home.']]) if(!add.find(y=>y[0]===x[0])) add.push(x); }
+  if(['al_a','al_a_s','al_c'].some(inCart)){ for(const x of [['iron','Malaria can lower blood levels. Helps prevent anaemia.'],['rep','Helps prevent re-infection at home.']]) if(!add.find(y=>y[0]===x[0])) add.push(x); }
+  rec=rec.map(([id,w])=>{const g=GROUP[id]; return g&&S.tier[g]?[S.tier[g],w]:[id,w];});
   // out-of-stock substitution
   rec=rec.map(([id,w])=>P[id].s===0?[id==='anta'?'mag':id,'Antacid is out of stock. Same-use alternative.']:[id,w]);
   return {rec,add:add.filter(([id])=>!S.dismissed.has(id)),flags};
@@ -298,7 +305,7 @@ function go(i){ const st=enabledStages(); S.stage=Math.max(0,Math.min(st.length-
 function next(mark){ const st=enabledStages(); if(mark) S.done.add(st[S.stage].id); go(S.stage+1); }
 function skip(){ const st=enabledStages(); S.skipped.add(st[S.stage].id); go(S.stage+1); }
 let tt; function toast(h,m){ const t=$('#toast'); t.innerHTML='<b>'+esc(h)+'</b>'+esc(m||''); t.classList.remove('hide'); clearTimeout(tt); tt=setTimeout(()=>t.classList.add('hide'),4200); }
-function reset(){ Object.assign(S,{stage:0,done:new Set(),skipped:new Set(),cond:null,a:{},cart:{},dismissed:new Set(),accepted:new Set(),counsel:{},fu:{phone:'',consent:false,call:false,back:false,refer:false,set:false},search:'',nudge:false}); }
+function reset(){ Object.assign(S,{stage:0,done:new Set(),skipped:new Set(),cond:null,a:{},cart:{},dismissed:new Set(),accepted:new Set(),counsel:{},fu:{phone:'',consent:false,call:false,back:false,refer:false,set:false},search:'',nudge:false,visit:null,tier:{}}); }
 function pay(){
   const st=enabledStages();
   if(S.cfg.enabled && S.cfg.nudge==='soft' && S.mode!=='quiet' && !stageDone('follow') && !S.skipped.has('follow') && !S.nudge && S.cfg.stages.follow && total()>0){ S.nudge=true; render(); return; }
@@ -328,20 +335,23 @@ function sugRow(id,why,kind){
     <div class="act"><span class="num" style="font-weight:650">${fmt(p.p)}</span>
     ${inc?'<span class="pill ok">✓ In cart</span>':`<button class="btn sm pri" data-sug="${id}:${kind}" ${oos?'disabled':''}>Add</button>`}
     ${kind==='add'&&!inc?`<button class="btn sm ghost" data-dismiss="${id}" aria-label="Not needed">Not needed</button>`:''}</div>
-    <div class="why">${esc(why)} <span class="pill ${oos?'bad':'ok'}">${oos?'Out of stock':p.s+' in stock'}</span></div></div>`;
+    <div class="why">${esc(why)} <span class="pill ${oos?'bad':'ok'}">${oos?'Out of stock':p.s+' in stock'}</span></div>
+    ${kind==='rec'&&GROUP[id]?`<div class="row wrap" style="grid-column:1/3;gap:6px;margin-top:6px"><span class="small muted">Same medicine, same strength. Customer picks the price:</span>${EQ[GROUP[id]].map(m=>`<button class="chip" style="min-height:30px;font-size:13px" aria-pressed="${m===id}" data-tier="${GROUP[id]}:${m}">${TIER[m]} <span class="num muted">${fmt(P[m].p)}</span></button>`).join('')}</div>`:''}</div>`;
 }
 function stageCard(){
   const st=enabledStages(), cur=st[S.stage]; if(!cur) return '';
   const R=ruleset(); let body='';
   if(cur.id==='greet') body=`<div class="say">“Good morning, welcome. How can I help you today?”</div><p class="muted" style="margin:0">A warm greeting builds trust and gets the customer talking. Tap when done.</p>`;
-  if(cur.id==='ask') body=`<p class="muted" style="margin:0 0 10px">What is the customer here for? Pick the closest match.</p>
+  if(cur.id==='ask') body=`<div class="row wrap" style="gap:8px;margin-bottom:10px"><b class="small muted">Visit:</b>${[['sym','Has symptoms'],['prod','Asking for a product'],['rx','Has a prescription']].map(([k,l])=>`<button class="chip" aria-pressed="${S.visit===k}" data-visit="${k}">${l}</button>`).join('')}</div>
+    ${S.visit==='prod'?'<div class="banner info"><div>Customers who ask for a product by name often have a symptom behind it. Ask what it is for.</div></div>':''}${S.visit==='rx'?'<div class="banner info"><div>Dispense as written. The guide only offers safe add-ons. Nothing replaces the prescribed item.</div></div>':''}
+    <p class="muted" style="margin:0 0 10px">What is the customer here for? Pick the closest match.</p>
     <div class="row wrap" style="gap:8px">${Object.entries(COND).map(([k,c])=>`<button class="chip" aria-pressed="${S.cond===k}" data-cond="${k}">${c.label}</button>`).join('')}<button class="chip" disabled>Other…</button></div>
     ${questions()}${R.flags.map(f=>`<div class="banner ${f.t}" role="${f.t==='bad'?'alert':'note'}"><div><b>${f.h}.</b> ${f.m}</div></div>`).join('')}`;
   if(cur.id==='rec') body=!S.cond?`<div class="banner info"><div>Pick a condition in <b>Ask</b> to see recommendations, or just search and add items. Suggestions also appear from the cart.</div></div>`
     :`<p class="muted" style="margin:0">Based on the answers. Rules come from a reviewed guideline pack. <span class="sample">Sample rule</span></p>${R.rec.map(([i,w])=>sugRow(i,w,'rec')).join('')||'<div class="empty">Nothing to recommend for these answers.</div>'}`;
-  if(cur.id==='add') body=R.add.length?`<p class="muted" style="margin:0">Only items that help this customer. <span class="sample">Sample rule</span></p>${R.add.map(([i,w])=>sugRow(i,w,'add')).join('')}`
+  if(cur.id==='add') body=R.add.length?`<p class="muted" style="margin:0">Only items that help this customer. <span class="sample">Sample rule</span></p>${S.cfg.learn&&S.cond==='malaria'?'<div class="banner info"><div><b>Shop pattern:</b> iron is offered in about 1 of 5 malaria sales here. <span class="sample">Learned from your sales</span></div></div>':''}${R.add.map(([i,w])=>sugRow(i,w,'add')).join('')}`
     :`<div class="banner ok"><div><b>No add-on needed.</b> Sometimes the right answer is none. The guide never pushes items that do not help.</div></div>`;
-  if(cur.id==='close'){ const L=COUNSEL[S.cond||'none']; body=`<p class="muted" style="margin:0 0 6px">Tick each point as you explain it. The dose line prints on the label.</p>`+L.map((t,i)=>`<label class="check"><input type="checkbox" data-counsel="${S.cond}_${i}" ${S.counsel[S.cond+'_'+i]?'checked':''}><span>${esc(t)}</span></label>`).join(''); }
+  if(cur.id==='close'){ const L=COUNSEL[S.cond||'none']; body=`<p class="muted" style="margin:0 0 6px">Say it in your own words and tick each point. This is the summary the patient takes away. <span class="sample">Sample content</span></p>`+L.map(([k,t],i)=>`<label class="check"><input type="checkbox" data-counsel="${S.cond}_${i}" ${S.counsel[S.cond+'_'+i]?'checked':''}><span><span class="pill info">${k}</span> ${esc(t)}</span></label>`).join('')+`<div class="row wrap" style="margin-top:10px;gap:8px"><button class="btn sm" data-toastmsg="Summary printed|Added under the dose label on the receipt.">Print on receipt</button><button class="btn sm" data-toastmsg="Summary shared|Opened in the phone's share sheet, no paid service needed.">Share by WhatsApp</button></div>`; }
   if(cur.id==='follow') body=`<p class="muted" style="margin:0 0 8px">Win the next visit. Optional, and only with the customer's agreement.</p>
     <label class="check"><input type="checkbox" data-fu="call" ${S.fu.call?'checked':''}><span><b>Check-in call in 3 days</b><br><span class="muted small">“How are you feeling?” appears in Alerts on the day.</span></span></label>
     <label class="check"><input type="checkbox" data-fu="back" ${S.fu.back?'checked':''}><span><b>Remind to return when the course ends</b><br><span class="muted small">Good for refills and chronic medicines.</span></span></label>
@@ -396,6 +406,9 @@ function settings(){
     ${tg('enabled',0,'Counter Guide','Switch the whole feature on or off for this pharmacy. Off = the till is exactly as before.')}
     <div class="switch"><div><b>Reminder at payment</b><div class="muted small">A one-line nudge if no follow-up is set. It never blocks a sale.</div></div>
       <select data-nudge aria-label="Reminder at payment"><option value="soft" ${c.nudge==='soft'?'selected':''}>Soft nudge</option><option value="off" ${c.nudge==='off'?'selected':''}>Off</option></select></div>
+    ${tg('learn',0,'Learn from this pharmacy\'s sales','Spots patterns such as how often the blood supplement is offered after malaria. Simple counts on this device. No AI model, nothing leaves the shop.')}
+    ${tg('margin',0,'Prefer higher-margin equivalents','When two products are the same medicine and strength, list the better-margin one first. Owner-only setting. Staff never see margins. Never for prescription items.')}
+    ${tg('timing',0,'Time each step (pilot)','Records seconds per step so the flow can be tuned to real counter speed. Staff are told. No audio.')}
     ${tg('stepDown',0,'Offer to simplify after practice','After about 100 sales with most steps completed, suggest Compact mode. Suggest only. Never turns off by itself.')}
     <h3 style="margin-top:16px">Steps shown</h3>
     ${STAGES.map(s=>tg(s.id,1,s.label,s.hint)).join('')}</section>
@@ -403,11 +416,18 @@ function settings(){
     <table><thead><tr><th>Person</th><th>Role</th><th>Mode</th></tr></thead><tbody>${c.users.map((u,i)=>`<tr><td><b>${u[0]}</b></td><td class="muted">${u[1]}</td><td><select data-user="${i}" aria-label="Mode for ${u[0]}">${['full','compact','quiet'].map(m=>`<option ${u[2]===m?'selected':''} value="${m}">${m[0].toUpperCase()+m.slice(1)}</option>`).join('')}<option value="off" ${u[2]==='off'?'selected':''}>Off</option></select></td></tr>`).join('')}</tbody></table>
     <h3 style="margin-top:18px">Content</h3>
     <div class="sug"><div class="n">Common conditions pack <span class="sample">Sample</span></div><div class="act"><span class="pill violet">Pending pharmacist review</span></div><div class="why">Malaria, cold and flu, stomach ache, diarrhoea. Official packs ship signed. Only reviewed packs go live.</div></div>
-    <div class="sug"><div class="n">Your own add-on rules</div><div class="act"><button class="btn sm" disabled>Edit</button></div><div class="why">Pharmacist role only. Local rules are labelled as local and layered on the official pack.</div></div></section></div>`;
+    <div class="sug"><div class="n">Your own add-on rules</div><div class="act"><button class="btn sm" disabled>Edit</button></div><div class="why">Pharmacist role only. Local rules are labelled as local and layered on the official pack.</div></div>
+    <h3 style="margin-top:18px">Licence</h3>
+    <div class="sug"><div class="n">Counter Guide add-on module</div><div class="act"><span class="pill ok">Licensed</span></div><div class="why">Sold on top of the basic pharmacy system, so it can be priced and switched on per shop. Basic till and stock work without it.</div></div></section>
+  <section class="panel pad"><h3>Not in this feature, by design</h3>
+    <div class="check"><span class="pill bad">No</span><span><b>No audio recording of customers.</b> Recording consultations raises consent, privacy and regulatory problems. Step timing and summaries give the benefit without it.</span></div>
+    <div class="check"><span class="pill bad">No</span><span><b>No judging customers by how wealthy they look.</b> Instead, the same medicine is shown at Value, Standard and Premium prices, and the customer picks.</span></div>
+    <div class="check"><span class="pill bad">No</span><span><b>No live AI at the counter.</b> Suggestions come from reviewed rules, so the same answers always give the same advice, with a stated reason.</span></div>
+    <div class="check"><span class="pill bad">No</span><span><b>No overriding safety.</b> Danger signs, pregnancy and allergy checks come first, and a business suggestion never hides them.</span></div></section></div>`;
 }
 function insights(){
   const rows=[['Grace N.',92,41,36,'+18%'],['Brian K.',74,28,22,'+9%'],['Aisha M.',58,19,12,'+4%'],['Dr. Okello',81,33,30,'+12%']];
-  const stg=[['Greet',94],['Ask',88],['Recommend',83],['Add-ons',61],['Counsel',72],['Follow-up',37]];
+  const stg=[['Greet',94],['Ask',88],['Recommend',83],['Upsell',61],['Explain',72],['Follow-up',37]];
   return `<div class="row" style="margin-bottom:14px"><h2>Counter Guide insights</h2><span class="sample">Illustrative numbers</span></div>
   <div class="stats"><div class="panel stat"><div class="v num">78%</div><div class="l">Sales with 5+ steps done</div></div>
   <div class="panel stat"><div class="v num">UGX 9,400</div><div class="l">Average basket, guided</div><div class="d">+14% vs unguided</div></div>
@@ -416,7 +436,16 @@ function insights(){
   <div class="set"><section class="panel pad"><h3>Where steps get missed</h3><div style="margin-top:8px">${stg.map(([l,v])=>`<div class="row" style="padding:7px 0"><span style="width:100px;font-weight:600">${l}</span><div class="bar sp"><i style="width:${v}%"></i></div><span class="num" style="width:44px;text-align:right">${v}%</span></div>`).join('')}</div>
     <p class="muted small">Follow-up is the weakest step. A good coaching target.</p></section>
   <section class="panel pad"><h3>By person</h3><table><thead><tr><th>Person</th><th>Steps</th><th>Offered</th><th>Taken</th><th>Basket</th></tr></thead><tbody>${rows.map(r=>`<tr><td><b>${r[0]}</b></td><td><div class="bar"><i style="width:${r[1]}%"></i></div></td><td class="num">${r[2]}</td><td class="num">${r[3]}</td><td class="num" style="color:var(--ok);font-weight:650">${r[4]}</td></tr>`).join('')}</tbody></table>
-    <p class="muted small">Counts staff behaviour for coaching, not for ranking customers. Customer details stay private.</p></section></div>`;
+    <p class="muted small">Counts staff behaviour for coaching, not for ranking customers. Customer details stay private.</p></section>
+  <section class="panel pad"><h3>Opportunities from your own sales <span class="pill violet">Owner only</span></h3>
+    <p class="muted small" style="margin:4px 0 8px">Found by counting what is sold and offered here. No AI. Only clinically equivalent products are compared.</p>
+    <div class="sug"><div class="n">Blood supplement after malaria treatment</div><div class="why">Offered in 1 of 5 malaria sales. At half of those accepted, roughly UGX 38,000 more a week.</div></div>
+    <div class="sug"><div class="n">Paracetamol Brand B is in stock but never offered</div><div class="why">40 in stock, offered 0 times. Same medicine and strength as Brand A. Margin 38% vs 22%. Offer it as the Premium option.</div></div>
+    <div class="sug"><div class="n">Asking-for-a-product sales skip the symptom question</div><div class="why">About 70% of sales are prescriptions. Over-the-counter product requests rarely get a symptom question, so related items are missed.</div></div></section>
+  <section class="panel pad"><h3>Time per step <span class="pill">Pilot</span></h3>
+    <p class="muted small" style="margin:4px 0 8px">Average seconds, to tune the flow to real counter speed. Measured only while switched on. No audio.</p>
+    ${[['Greet',6],['Ask',41],['Recommend',22],['Upsell',14],['Explain & close',35],['Follow-up',18]].map(([l,v])=>`<div class="row" style="padding:6px 0"><span style="width:120px;font-weight:600">${l}</span><div class="bar sp"><i style="width:${v*2}%"></i></div><span class="num" style="width:44px;text-align:right">${v}s</span></div>`).join('')}
+    <p class="muted small">Guided sale 3 min 56 s, unguided 3 min 12 s. Target: add under 30 s.</p></section></div>`;
 }
 function render(){
   const f=document.activeElement, keep=f&&f.id==='q'?f.selectionStart:null;
@@ -431,6 +460,9 @@ document.addEventListener('click',e=>{
   if(d.mode){S.mode=d.mode; document.querySelectorAll('#modes button').forEach(b=>b.setAttribute('aria-pressed',b===t)); return render();}
   if(d.themeSet){document.documentElement.dataset.theme=d.themeSet; document.querySelectorAll('[data-theme-set]').forEach(b=>b.setAttribute('aria-pressed',b===t)); return;}
   if(d.go!==undefined){ if(S.mode==='compact'){const id=enabledStages()[+d.go].id; S.done.has(id)?S.done.delete(id):S.done.add(id); S.stage=+d.go; return render();} return go(+d.go); }
+  if(d.visit){S.visit=d.visit; return render();}
+  if(d.tier){const [g,m]=d.tier.split(':'); for(const x of EQ[g]) if(S.cart[x]&&x!==m){S.cart[m]=(S.cart[m]||0)+S.cart[x]; delete S.cart[x];} S.tier[g]=m; return render();}
+  if(d.toastmsg){const [h,m]=d.toastmsg.split('|'); return toast(h,m);}
   if(d.cond){S.cond=d.cond; S.a={}; if(S.mode!=='compact') S.stage=1; return render();}
   if(d.a){const [k,v]=d.a.split(':'); S.a[k]=v; return render();}
   if(d.sug){const [i,k]=d.sug.split(':'); return addSug(i,k==='add');}
