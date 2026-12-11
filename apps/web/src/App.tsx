@@ -405,6 +405,8 @@ function AppShell() {
         products: number;
         days: number;
         salesPerDay: number;
+        /** Older deliveries per product, long sold out (years of trading; R3 T2). */
+        soldOutBatches?: number;
       }) => Promise<SeedProbe[]>;
     };
     // PT1: bulk patients, and the time a patient search takes in THIS build (browser SQLite).
@@ -887,6 +889,7 @@ function AppShell() {
         productCount: o.products,
         daysOfSales: o.days,
         salesPerDay: o.salesPerDay,
+        soldOutBatchesPerProduct: o.soldOutBatches ?? 0,
         tenantId: 'ten-local',
         branchId: 'br-main',
         // Its own device chain, as history synced from another till would be: the app's own
