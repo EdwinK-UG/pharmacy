@@ -42,7 +42,9 @@ export interface CartLineRowProps {
    * The catalogue price of this request's unit, when the cart was quoted another (shown on the
    * request's first line only); null when unchanged (review R3-N9).
    */
-  newPrice: { priceUgx: number; unitName: string } | null;
+  newPriceUgx: number | null;
+  /** The unit `newPriceUgx` is for. Two plain values, so a memoised line is not re-rendered. */
+  newPriceUnit: string | null;
   actions: CartLineActions;
 }
 
@@ -62,7 +64,8 @@ export const CartLineRow = memo(function CartLineRow({
   open,
   phone,
   setQtyShown,
-  newPrice,
+  newPriceUgx,
+  newPriceUnit,
   actions,
 }: CartLineRowProps) {
   const setQty = setQtyShown ? (
@@ -113,14 +116,14 @@ export const CartLineRow = memo(function CartLineRow({
               </span>
             )}
           </div>
-          {newPrice && (
+          {newPriceUgx !== null && (
             <div
               className="cl-price-note mt-1 flex flex-wrap items-center gap-2 text-xs"
               data-testid="cart-line-price-change"
             >
               <span className="font-semibold text-st-low-ink">
-                Price changed to {formatUgx(ugx(newPrice.priceUgx))} /{' '}
-                {priceUnitWording(newPrice.unitName)}
+                Price changed to {formatUgx(ugx(newPriceUgx))} /{' '}
+                {priceUnitWording(newPriceUnit ?? undefined)}
               </span>
               <Pill
                 as="button"

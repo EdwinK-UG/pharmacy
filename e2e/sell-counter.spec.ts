@@ -3,8 +3,10 @@ import { openApp, waitForSearchReady } from './auth-helpers.js';
 
 /**
  * T13, the Sell screen at the counter (review R3):
- *  - N9: a cart keeps the price it was quoted at, open, parked or restored alike. A price changed
- *    since is shown on the line, with one tap to take it; nothing is re-priced silently.
+ *  - N9 (as ruled on #189): an open cart keeps the price each line was scanned at, and another scan
+ *    of the same product adds to its line at that price, never an average (unit-tested in
+ *    cart-model.test.ts). A cart that comes back (parked, or saved and restored) is re-priced to
+ *    today's price, and the cashier is told in plain words.
  *  - S9: + and - change the selected line from the empty search box (which always has the focus).
  *  - S8 / N5: plain result wording ("8 bottles in stock", "UGX 2,500 / bottle", "No product matches").
  *  - P2 (d): the one key listener always runs the handler of the screen as it is on screen: an F9
@@ -32,7 +34,7 @@ async function receive(page: Page, invoice: string, qty: string, cost: string, n
   await expect(page.getByTestId('grn-status-banner')).toContainText('Posted GRN-');
 }
 
-test('a cart keeps its quoted price after a price change, open or parked, and takes the new one on a tap (R3-N9, S9, S8, N5)', async ({
+test('a parked or restored cart comes back at today’s price and says so; + and a second search add to the line (R3-N9, S9, S8, N5)', async ({
   page,
 }) => {
   await openApp(page);
@@ -59,6 +61,8 @@ test('a cart keeps its quoted price after a price change, open or parked, and ta
   const results = page.getByTestId('pos-search-results');
   const total = page.getByTestId('cart-total');
   const note = page.getByTestId('cart-line-price-change');
+  const banner = page.getByTestId('pos-status-banner');
+  const lines = page.locator('li.cl');
   const parked = page.locator('[data-testid^="parked-cart-"]', { hasText: 'Customer #1' });
 
   // S8: the result says what is in stock and what the price is for, in plain words.
@@ -76,39 +80,50 @@ test('a cart keeps its quoted price after a price change, open or parked, and ta
   await search.press('Enter');
   await expect(total).toHaveText('UGX 2,500');
 
-  // The price goes up to UGX 3,800 on another screen. Back at the till, the open cart (saved and
-  // restored) is still at the price the customer was told, and the new one is shown on the line.
+  // The price goes up to UGX 3,800 on another screen. Back at the till, the cart saved when the
+  // screen was left comes back at today's price, and the cashier is told.
   await receive(page, 'TEST-COUNTER-2', '4', '3000', true);
   await page.getByTestId('nav-retail-pos').click();
-  await expect(note).toContainText('Price changed to UGX 3,800 / bottle');
-  await expect(total).toHaveText('UGX 2,500');
+  await expect(total).toHaveText('UGX 3,800');
+  await expect(banner).toContainText(
+    "Prices changed since this cart was saved: it now has today's prices.",
+  );
+  await expect(note).toHaveCount(0);
 
-  // S9: + from the empty search box adds one more of the selected line, at the quoted price.
+  // S9: + from the empty search box adds one more of the selected line.
   await search.focus();
   await page.keyboard.type('+');
-  await expect(total).toHaveText('UGX 5,000');
-  await expect(search).toHaveValue('');
-  await expect(note).toBeVisible();
-
-  // One tap takes today's price for the whole line; the note goes.
-  await page.getByTestId('cart-line-use-new-price').click();
   await expect(total).toHaveText('UGX 7,600');
-  await expect(note).toHaveCount(0);
+  await expect(search).toHaveValue('');
   await search.focus();
   await page.keyboard.type('-');
   await expect(total).toHaveText('UGX 3,800');
 
-  // The parked cart follows the same rule when it is opened again.
+  // Searching the same product again adds to its line: one line, one price.
+  await search.fill(product);
+  await search.press('Enter');
+  await expect(total).toHaveText('UGX 7,600');
+  await expect(lines).toHaveCount(1);
+  await search.focus();
+  await page.keyboard.type('-');
+  await expect(total).toHaveText('UGX 3,800');
+
+  // The parked cart is re-priced the same way when it is opened again (the cart on screen is
+  // parked first).
   await parked.click();
-  await expect(total).toHaveText('UGX 2,500');
-  await expect(note).toContainText('Price changed to UGX 3,800 / bottle');
+  await expect(total).toHaveText('UGX 3,800');
+  await expect(banner).toContainText(
+    "Prices changed since this cart was parked: it now has today's prices.",
+  );
+  await expect(banner).toContainText('Back to Customer #1');
+  await expect(note).toHaveCount(0);
 
   // Typed into text, + is just a character; N5: nothing matching says so plainly.
   await search.fill('zzqx');
   await page.keyboard.type('+');
   await expect(search).toHaveValue('zzqx+');
   await expect(page.getByTestId('pos-no-match')).toContainText('No product matches “zzqx+”.');
-  await expect(total).toHaveText('UGX 2,500');
+  await expect(total).toHaveText('UGX 3,800');
 });
 
 test('F9 pressed the instant a line appears sells it: the key handler is never one render behind (R3-P2 d)', async ({

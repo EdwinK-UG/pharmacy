@@ -43,12 +43,13 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
 import { batchNosEqual } from '@dawa/ingest';
-import { getAppLedger, type DawaLedgerDb } from '../db/client.js';
+import { getAppLedger } from '../db/client.js';
 import { isWholesaleDraftId } from '../db/draft-ids.js';
 import { useClearApproverOnUserChange, usableCarriedApprover } from '../auth/approver.js';
 import { useAuth } from '../auth/context.js';
@@ -85,8 +86,9 @@ import {
   groupQtyInUnit,
   lineGroupKey,
   planRequest,
-  quotedPackPrice,
+  requestQuotedPrice,
   reallocateCart,
+  rescanRequest,
   replaceGroups,
   requestUnitOf,
   updateGroupMeta,
@@ -107,12 +109,18 @@ import {
 // Experimental guided sale (docs/design/guided-sale/PLAN.md): loaded only when the owner has
 // switched it on and the person at the till has a guide, so the till pays nothing while it is off.
 const GuidedSalePanel = lazy(() => import('../guided-sale/GuidedSalePanel.js'));
+import { ACTIVE_DRAFT_CART_ID, loadDraftToRestore, writeActiveDraft } from './active-draft.js';
 import {
-  ACTIVE_DRAFT_CART_ID,
-  loadDraftToRestore,
-  trackSaleInFlight,
-  writeActiveDraft,
-} from './active-draft.js';
+  clearSoldCart,
+  createDraftSaver,
+  NO_TENDER,
+  parkCart,
+  saleCompletedCommand,
+  sellCart,
+  switchToParkedCart,
+  tenderKeyEvent,
+  tenderReducer,
+} from './counter-steps.js';
 import { applyLineDiscount } from './line-discount.js';
 import { CartLineRow, type CartLineActions } from './CartLineRow.js';
 import { CartTotalsBar } from './CartTotalsBar.js';
@@ -120,7 +128,7 @@ import { PrintStatusBar } from './PrintStatusBar.js';
 import { SearchResultsList } from './SearchResultsList.js';
 import { TenderDialog } from './TenderDialog.js';
 import { useStableCallback } from './use-stable-callback.js';
-import { pickAlternative } from './counter-wording.js';
+import { pickAlternative, recheckNotice } from './counter-wording.js';
 
 export interface PosUnitOption {
   level: string;
@@ -175,6 +183,11 @@ export interface CartLine {
   unallocatedNegative: boolean;
   /** The unit the cashier asked in; FEFO may have split it into lines of another unit. */
   requestUnitLevel?: string;
+  /**
+   * The pack price this line's request was quoted at (cart only: kept in the saved and parked
+   * cart, never in an op). A quantity change keeps it while the cart is open (review of #189).
+   */
+  quotedPackPriceUgx?: number;
 }
 
 interface ParkedCartRecord {
@@ -214,28 +227,6 @@ function isEditableField(el: Element | null): boolean {
 /** The label of a parked cart: "Customer #n (k items)". */
 const parkedLabel = (seq: number, lineCount: number) =>
   `Customer #${String(seq)} (${String(lineCount)} items)`;
-
-/** Writes a parked cart, inside the caller's transaction. */
-async function insertParkedCart(
-  trx: DawaLedgerDb,
-  deviceId: string,
-  lines: CartLine[],
-  label: string,
-): Promise<string> {
-  const id = `park-${generateUlid()}`;
-  await trx
-    .insertInto('parked_carts')
-    .values({
-      id,
-      label,
-      branch_id: 'br-main',
-      device_id: deviceId,
-      payload_json: JSON.stringify(lines),
-      updated_at: new Date().toISOString(),
-    })
-    .execute();
-  return id;
-}
 
 export interface RetailPosProps {
   /** Catalogue edits made on this device (other devices' changes are not counted here). */
@@ -412,12 +403,13 @@ export function RetailPos({
     labels: PrintJobStatus | null;
   } | null>(null);
 
-  // Tender modal state
-  const [tenderOpen, setTenderOpen] = useState(false);
+  // Tender modal state: open or not, and its payment lines (`tenderReducer`: Esc drops them)
+  const [tender, sendTender] = useReducer(tenderReducer, NO_TENDER);
+  const tenderOpen = tender.open;
+  const payments = tender.payments;
   const [roundingStep, setRoundingStep] = useState<UgxRoundingStep>(
     DEFAULT_POS_SETTINGS.cashRoundingStep,
   );
-  const [payments, setPayments] = useState<TenderPaymentLine[]>([]);
   const [momoMethod, setMomoMethod] = useState<'momo_mtn' | 'momo_airtel'>('momo_mtn');
   const [momoAmountStr, setMomoAmountStr] = useState('');
   const [momoRef, setMomoRef] = useState('');
@@ -471,7 +463,7 @@ export function RetailPos({
   // emptied, or the till changes user (review R3-M3). Otherwise customer A's MoMo payment would be
   // counted, and recorded, on customer B's sale.
   const resetTender = useCallback(() => {
-    setPayments([]);
+    sendTender({ type: 'clearLines' });
     setMomoMethod('momo_mtn');
     setMomoAmountStr('');
     setMomoRef('');
@@ -482,7 +474,7 @@ export function RetailPos({
   useClearApproverOnUserChange(signedInUser?.id ?? null, () => {
     cartApproverRef.current = null;
     resetTender();
-    setTenderOpen(false);
+    sendTender({ type: 'cancel' });
   });
   // An approval given for one cart never carries over to the next customer, nor do tender lines.
   useEffect(() => {
@@ -586,7 +578,7 @@ export function RetailPos({
   const pendingSaleIdRef = useRef<string | null>(null);
 
   /** Saves the cart on screen (best effort: a failure only means a crash would lose it). */
-  const persistActiveDraft = useCallback(async (lines: CartLine[]) => {
+  const persistActiveDraft = useCallback(async (lines: readonly CartLine[]) => {
     // Read now, not after the await: a save asked for during a sale carries that sale's id.
     const saleId = pendingSaleIdRef.current;
     try {
@@ -597,40 +589,46 @@ export function RetailPos({
     }
   }, []);
 
+  /**
+   * Every change to the cart goes through here, and `cartRef` takes it at once, not at the next
+   * render: two scans in one task (a queue let go after a catalogue read, a fast scanner) each see
+   * the other, so a second scan of a product adds to its line and is never lost (review of #189).
+   */
   const updateCart = useCallback((updater: (prev: CartLine[]) => CartLine[]) => {
     cartTouchedRef.current = true;
-    setCart(updater);
+    const next = updater(cartRef.current);
+    cartRef.current = next;
+    setCart(next);
   }, []);
 
   /**
    * The cart on screen is saved 250 ms after it last changed, from an effect: a dose typed is one
    * write, not one per key, and a state updater has no side effect (review R3-N1). Never before this
    * screen changed the cart (the restore reads the saved one first). A sale, a park and a switch of
-   * cart write the saved cart themselves, at once (`cancelDraftSave` first): the sale's mark must be
-   * written before the sale (R3-M1), never 250 ms later.
+   * cart write the saved cart themselves, at once, and cancel the waiting save first
+   * (counter-steps.ts): the sale's mark must be written before the sale (R3-M1), never 250 ms later.
    */
-  const draftSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const cancelDraftSave = useCallback(() => {
-    if (draftSaveTimer.current !== null) clearTimeout(draftSaveTimer.current);
-    draftSaveTimer.current = null;
-  }, []);
-  useEffect(() => {
-    if (!cartTouchedRef.current) return;
-    cancelDraftSave();
-    draftSaveTimer.current = setTimeout(() => {
-      draftSaveTimer.current = null;
-      void persistActiveDraft(cart);
-    }, 250);
-  }, [cart, persistActiveDraft, cancelDraftSave]);
-  // Leaving the screen (a desk switch) saves what is pending at once.
-  useEffect(
-    () => () => {
-      if (draftSaveTimer.current === null) return;
-      cancelDraftSave();
-      void persistActiveDraft(cartRef.current);
-    },
-    [cancelDraftSave, persistActiveDraft],
+  const draftSaver = useMemo(
+    () => createDraftSaver<CartLine>((lines) => persistActiveDraft(lines)),
+    [persistActiveDraft],
   );
+  useEffect(() => {
+    if (cartTouchedRef.current) draftSaver.schedule(cart);
+  }, [cart, draftSaver]);
+  // Leaving the screen (a desk switch), the window going to the background or being closed: what is
+  // waiting is saved at once, so a crash right after a change does not lose it (review of #189).
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') draftSaver.flush();
+    };
+    window.addEventListener('pagehide', draftSaver.flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', draftSaver.flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+      draftSaver.flush();
+    };
+  }, [draftSaver]);
 
   /**
    * The saved draft cart, restored against today's stock, expiry and prices (needs the catalogue).
@@ -662,7 +660,8 @@ export function RetailPos({
     }
     if (saved.kind !== 'restore' || cartTouchedRef.current || cartRef.current.length > 0) return;
     try {
-      // A restored cart is checked against today's stock, expiry and prices (final review A, 5)
+      // A restored cart is checked against today's stock, expiry and prices (final review A, 5;
+      // R3-N9: a cart coming back is charged today's price, and the cashier is told)
       const re = reallocateCart(
         saved.lines,
         catalogue.snapshot().productsById,
@@ -670,9 +669,8 @@ export function RetailPos({
         () => `restored-${generateUlid()}`,
       );
       updateCart((prev) => (prev.length === 0 ? re.cart : prev));
-      if (re.changed) {
-        setStatusBanner('Stock changed since this cart was saved: its batches were checked again.');
-      }
+      const notice = recheckNotice(re, 'saved');
+      if (notice) setStatusBanner(notice);
     } catch {
       // ignore corrupt draft
     }
@@ -793,8 +791,21 @@ export function RetailPos({
           splittable: true,
         };
 
-      const replaceKeys = options?.replaceKeys ?? [];
       const currentCart = cartRef.current;
+      /** A scan or a search (not a change to a line already in the cart). */
+      const fromScan = (options?.replaceKeys ?? []).length === 0;
+      // Another scan or search of a product already in the cart, in the same unit: one more of that
+      // request, at the price its lines were quoted at, never a second price on one line (review
+      // of #189). A scanned GS1 lot (`overrideBatchId`) still gets its own lines.
+      let replaceKeys = options?.replaceKeys ?? [];
+      const again =
+        replaceKeys.length === 0 && !overrideBatchId
+          ? rescanRequest(currentCart, productId, targetUnit, qty)
+          : null;
+      if (again) {
+        replaceKeys = [again.key];
+        qty = again.qty;
+      }
       const generation = cartGeneration.current;
       const replaced = currentCart.filter((l) => replaceKeys.includes(lineGroupKey(l)));
       const existingAllocations = currentCart
@@ -808,7 +819,7 @@ export function RetailPos({
           return;
         }
         updateCart((prev) => replaceGroups(prev, replaceKeys, newLines));
-        if (replaceKeys.length === 0) {
+        if (fromScan) {
           setQuery('');
           if (options?.focusSearch !== false) searchInputRef.current?.focus();
         }
@@ -821,7 +832,7 @@ export function RetailPos({
           !options?.useCatalogPrice &&
           replaced.length > 0 &&
           replaced.every((l) => requestUnitOf(l) === targetUnit.level)
-            ? quotedPackPrice(replaced, targetUnit)
+            ? requestQuotedPrice(replaced)
             : null;
         const plan = planRequest({
           prod,
@@ -1099,7 +1110,7 @@ export function RetailPos({
   const ensureShiftOpen = useCallback((): boolean => {
     if (!canChangeCart()) return false;
     if (activeShiftId) return true;
-    setTenderOpen(false);
+    sendTender({ type: 'hide' });
     if (!viewReady) {
       // The till has not finished reading its shift: wait, never offer to open a second one.
       setStatusBanner(
@@ -1187,81 +1198,42 @@ export function RetailPos({
           complianceOverrides = [{ ruleId: PHARMACIST_ON_DUTY_RULE_ID, reason: ok.reason || null }];
         }
 
-        // Before the sale is written, the saved cart is marked with the id the sale will have. The
-        // sale and the clearing of the saved cart are two writes: if the app dies between them (or
-        // the clearing fails), the next restore finds this sale and drops the cart instead of
-        // putting a paid cart back on screen to be sold twice (review R3-M1). No mark, no sale.
-        cancelDraftSave();
+        // The saved cart is marked with the sale's id before the sale is written, so a paid cart
+        // never comes back on screen to be sold twice (review R3-M1; counter-steps.ts). Every save
+        // until the sale settles carries that id. No mark, no sale.
         pendingSaleIdRef.current = saleId;
-        try {
-          await writeActiveDraft(db, deviceId, cart, saleId);
-        } catch (err) {
-          throw new Error(
-            `Nothing was sold: the cart could not be saved before the sale (${
-              err instanceof Error ? err.message : String(err)
-            }). Press F9 again.`,
-          );
-        }
-
-        const saleWrite = runWithApproval(
-          requestApproval,
-          (approverUserId) =>
-            bus.dispatch(
-              {
-                type: 'sale.completed',
-                payload: {
+        const sale = await sellCart({ db, deviceId }, draftSaver, cart, saleId, () =>
+          runWithApproval(
+            requestApproval,
+            (approverUserId) =>
+              bus.dispatch(
+                saleCompletedCommand({
                   saleId,
-                  number: receiptNumber,
-                  channel: 'retail',
+                  receiptNumber,
                   cashierId: cashier.id,
-                  // A picked patient is linked by id: their name is not copied into the sale record.
-                  customerId: patientId ? null : customerLabel.trim() || null,
+                  customerLabel,
                   patientId,
                   shiftId: activeShiftId,
-                  subtotalUgx: summary.subtotalUgx as number,
-                  discountUgx: summary.discountUgx as number,
-                  taxUgx: 0,
-                  totalUgx: summary.payableTotalUgx as number,
-                  roundingUgx: summary.roundingDeltaUgx as number,
-                  createdAt,
-                  lines: cart.map((l) => ({
-                    lineId: `sl-${generateUlid(nowMs)}`,
-                    productId: l.productId,
-                    batchId: l.batchId,
-                    movementId: `mov-${generateUlid(nowMs)}`,
-                    unitLevel: l.unitLevel,
-                    qty: l.qty,
-                    qtyBase: l.qty * l.unitBaseQty,
-                    unitPriceUgx: l.unitPriceUgx,
-                    discountUgx: l.discountUgx,
-                    discountReason: l.discountReason ?? null,
-                    costBaseUgx: l.costBaseUgx,
-                    labelInstructions: l.labelInstructions,
-                  })),
-                  payments: effectivePayments.map((p) => ({
-                    paymentId: `pay-${generateUlid(nowMs)}`,
-                    method: p.method,
-                    amountUgx: p.amountUgx as number,
-                    ref: p.ref ?? null,
-                  })),
+                  summary,
+                  payments: effectivePayments,
+                  lines: cart,
+                  nowMs,
                   ...(complianceOverrides ? { complianceOverrides } : {}),
+                }),
+                {
+                  tenantId: 'ten-local',
+                  branchId: 'br-main',
+                  deviceId,
+                  actorUserId: cashier.id,
+                  approverUserId,
+                  nowMs,
                 },
-              },
-              {
-                tenantId: 'ten-local',
-                branchId: 'br-main',
-                deviceId,
-                actorUserId: cashier.id,
-                approverUserId,
-                nowMs,
-              },
-            ),
-          hasManagerApproval
-            ? usableCarriedApprover(cartApproverRef.current, signedInUser?.id ?? null)
-            : null,
+              ),
+            hasManagerApproval
+              ? usableCarriedApprover(cartApproverRef.current, signedInUser?.id ?? null)
+              : null,
+          ),
         );
-        // A Sell screen opened meanwhile (a desk switch) waits for this before restoring anything.
-        const sale = await trackSaleInFlight(saleId, saleWrite);
         if (!sale) {
           setSubmittingSale(false);
           return;
@@ -1355,19 +1327,15 @@ export function RetailPos({
             .catch(() => undefined);
         }
 
-        cartTouchedRef.current = true;
-        setCart([]);
-        // The saved cart is cleared. One retry; if that fails too it is harmless: the row names
-        // this sale, so the next restore drops it.
-        await writeActiveDraft(db, deviceId, [], null).catch(() =>
-          writeActiveDraft(db, deviceId, [], null).catch(() => undefined),
-        );
+        updateCart(() => []);
+        // The saved cart is cleared (one retry; a failure is harmless: the row names this sale).
+        await clearSoldCart({ db, deviceId });
         resetTender();
         setCustomerLabel('');
         setPatientId(null);
         setRxId(null);
         setCustomerOpen(false);
-        setTenderOpen(false);
+        sendTender({ type: 'cancel' });
         setStatusBanner(
           `Sale ${receiptNumber} completed (${formatUgx(summary.payableTotalUgx)}) · Change: ${formatUgx(summary.changeDueUgx)}${printNote}`,
         );
@@ -1398,12 +1366,14 @@ export function RetailPos({
           void catalogue
             .reloadAll()
             .then((fresh) => {
-              // against the cart as it is NOW: lines added while the catalogue reloaded stay
+              // against the cart as it is NOW: lines added while the catalogue reloaded stay. The
+              // cart is still open, so it keeps the prices it was scanned at (R3-N9).
               const re = reallocateCart(
                 cartRef.current,
                 fresh.productsById,
                 toKampalaIsoDate(Date.now()),
                 () => `restored-${generateUlid()}`,
+                'quoted',
               );
               if (re.changed) {
                 updateCart(() => re.cart);
@@ -1424,7 +1394,7 @@ export function RetailPos({
       cart,
       updateCart,
       resetTender,
-      cancelDraftSave,
+      draftSaver,
       submittingSale,
       payments,
       subtotalUgx,
@@ -1457,19 +1427,12 @@ export function RetailPos({
     try {
       const { db, deviceId } = await getAppLedger();
       const label = parkedLabel(parkSeqRef.current, lines.length);
-      cancelDraftSave();
-      // Parked and taken off the screen in one write: a crash never leaves it both parked and
-      // saved as the cart on screen (two copies of one customer's cart, sold twice).
-      const parkedId = await db.transaction().execute(async (trx) => {
-        const id = await insertParkedCart(trx, deviceId, lines, label);
-        await writeActiveDraft(trx, deviceId, [], null);
-        return id;
-      });
+      // Parked and taken off the screen in one write (counter-steps.ts): one copy, never two.
+      const parkedId = await parkCart({ db, deviceId }, draftSaver, lines, label);
       // The guide notes go with the cart, so this customer's guide comes back with it.
       parkGuidedDraft(parkedId);
       parkSeqRef.current += 1;
-      cartTouchedRef.current = true;
-      setCart([]);
+      updateCart(() => []);
       resetTender();
       setStatusBanner(`Parked cart: ${label}`);
       await loadPosView().catch(() => undefined);
@@ -1481,7 +1444,7 @@ export function RetailPos({
     } finally {
       cartChanging.current = false;
     }
-  }, [canChangeCart, loadPosView, resetTender, cancelDraftSave]);
+  }, [canChangeCart, loadPosView, resetTender, draftSaver, updateCart]);
 
   /**
    * Opens a parked cart. Several customers are served at once (PLAN §4.3): a cart in progress is
@@ -1503,26 +1466,23 @@ export function RetailPos({
           toKampalaIsoDate(Date.now()),
           () => `restored-${generateUlid()}`,
         );
-        cancelDraftSave();
-        const parkedId = await db.transaction().execute(async (trx) => {
-          const id = parkedAs ? await insertParkedCart(trx, deviceId, current, parkedAs) : null;
-          await trx.deleteFrom('parked_carts').where('id', '=', parked.id).execute();
-          await writeActiveDraft(trx, deviceId, re.cart, null);
-          return id;
+        // The cart on screen is parked first, in the same write as the switch (counter-steps.ts).
+        const parkedId = await switchToParkedCart({ db, deviceId }, draftSaver, {
+          current,
+          currentLabel: parkedAs,
+          parkedId: parked.id,
+          lines: re.cart,
         });
         if (parkedId) parkGuidedDraft(parkedId);
         resumeGuidedDraft(parked.id);
         if (parkedAs) parkSeqRef.current += 1;
-        cartTouchedRef.current = true;
-        setCart(re.cart);
+        updateCart(() => re.cart);
         resetTender();
         setStatusBanner(
           [
             parkedAs ? `Parked cart: ${parkedAs}.` : null,
             `Back to ${parked.label}.`,
-            re.changed
-              ? 'Stock changed since this cart was parked: its batches were checked again.'
-              : null,
+            recheckNotice(re, 'parked'),
           ]
             .filter(Boolean)
             .join(' '),
@@ -1537,7 +1497,7 @@ export function RetailPos({
         cartChanging.current = false;
       }
     },
-    [canChangeCart, catalogue, loadPosView, resetTender, cancelDraftSave],
+    [canChangeCart, catalogue, loadPosView, resetTender, draftSaver, updateCart],
   );
 
   const cycleLineUnit = useCallback(
@@ -1662,13 +1622,17 @@ export function RetailPos({
     }
 
     if (tenderOpen) {
-      if (e.key === 'Escape') {
+      const action = tenderKeyEvent(e.key, {
+        settled: tenderSummary.isSettled,
+        submitting: submittingSale,
+      });
+      if (action === 'cancel') {
         // Same as the dialog's "Cancel (Esc)": its lines are dropped, never kept for later.
         e.preventDefault();
         resetTender();
-        setTenderOpen(false);
+        sendTender({ type: 'cancel' });
         searchInputRef.current?.focus();
-      } else if (e.key === 'F9' && tenderSummary.isSettled && !submittingSale) {
+      } else if (action === 'sell') {
         e.preventDefault();
         void completeSale();
       }
@@ -1687,7 +1651,7 @@ export function RetailPos({
       void parkCurrentCart();
     } else if (e.key === 'F8') {
       e.preventDefault();
-      if (cart.length > 0 && ensureShiftOpen()) setTenderOpen(true);
+      if (cart.length > 0 && ensureShiftOpen()) sendTender({ type: 'open' });
     } else if (e.key === 'F9') {
       e.preventDefault();
       if (cart.length > 0) {
@@ -1697,7 +1661,7 @@ export function RetailPos({
     } else if (e.key === 'F10') {
       e.preventDefault();
       if (cart.length > 0 && ensureShiftOpen()) {
-        setTenderOpen(true);
+        sendTender({ type: 'open' });
         const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
         setMomoAmountStr(String(exactSummary.payableTotalUgx));
         setTimeout(() => momoRefInputRef.current?.focus(), 0);
@@ -2179,10 +2143,7 @@ export function RetailPos({
         .get(line.productId)
         ?.units.find((u) => u.level === requestUnitOf(line));
       if (!unit) continue;
-      const quoted = quotedPackPrice(
-        cart.filter((l) => lineGroupKey(l) === key),
-        unit,
-      );
+      const quoted = requestQuotedPrice(cart.filter((l) => lineGroupKey(l) === key));
       if (quoted !== null && quoted !== unit.sellPriceUgx) {
         out.set(line.lineKey, { priceUgx: unit.sellPriceUgx, unitName: unit.name });
       }
@@ -2325,11 +2286,11 @@ export function RetailPos({
   });
   const openTender = useStableCallback(() => {
     setTenderError(null);
-    if (ensureShiftOpen()) setTenderOpen(true);
+    if (ensureShiftOpen()) sendTender({ type: 'open' });
   });
   const addCashNote = useStableCallback((note: Ugx) => {
     setTenderError(null);
-    setPayments((prev) => [...prev, { method: 'cash', amountUgx: note }]);
+    sendTender({ type: 'add', payment: { method: 'cash', amountUgx: note } });
   });
   const addMomoPayment = useStableCallback(() => {
     const amt = Number(momoAmountStr);
@@ -2342,19 +2303,17 @@ export function RetailPos({
       return;
     }
     setTenderError(null);
-    setPayments((prev) => [
-      ...prev,
-      { method: momoMethod, amountUgx: ugx(amt), ref: momoRef.trim() },
-    ]);
+    sendTender({
+      type: 'add',
+      payment: { method: momoMethod, amountUgx: ugx(amt), ref: momoRef.trim() },
+    });
     setMomoAmountStr('');
     setMomoRef('');
   });
-  const removePayment = useStableCallback((index: number) =>
-    setPayments((prev) => prev.filter((_, i) => i !== index)),
-  );
+  const removePayment = useStableCallback((index: number) => sendTender({ type: 'remove', index }));
   const cancelTender = useStableCallback(() => {
     resetTender();
-    setTenderOpen(false);
+    sendTender({ type: 'cancel' });
     // Same as Escape: the cashier is mid-sale, so the field gets the focus (not on a phone, where
     // that would raise the keyboard).
     if (!phone) searchInputRef.current?.focus();
@@ -2766,7 +2725,8 @@ export function RetailPos({
                     open={openLineKey === line.lineKey}
                     phone={phone}
                     setQtyShown={setQtyShownFor(line)}
-                    newPrice={priceChanges.get(line.lineKey) ?? null}
+                    newPriceUgx={priceChanges.get(line.lineKey)?.priceUgx ?? null}
+                    newPriceUnit={priceChanges.get(line.lineKey)?.unitName ?? null}
                     actions={cartLineActions}
                   />
                 ))}

@@ -27,18 +27,35 @@ export function groupQtyInUnit(
 }
 
 /**
- * The price per pack the cart was quoted at for a request: its lines add up to exactly packs x pack
- * price (`planRequest`), so this is their gross over their packs. Null when that is not a whole
- * number of UGX (lines of an older cart), or not a whole number of packs.
+ * The pack price a request was quoted at, when every one of its lines carries the same one (the
+ * price `planRequest` planned it at). Null otherwise (lines of an older cart, or lines quoted at
+ * different prices): the request is then planned at today's price, never at an average of two
+ * prices (review of #189).
  */
-export function quotedPackPrice(
-  lines: readonly Pick<CartLine, 'qty' | 'unitBaseQty' | 'unitPriceUgx'>[],
-  unit: Pick<PosUnitOption, 'baseQty'>,
+export function requestQuotedPrice(
+  lines: readonly Pick<CartLine, 'quotedPackPriceUgx'>[],
 ): number | null {
-  const packs = groupQtyInUnit(lines, unit);
-  if (!packs) return null;
-  const gross = lines.reduce((a, l) => a + l.qty * l.unitPriceUgx, 0);
-  return Number.isSafeInteger(gross / packs) ? gross / packs : null;
+  const first = lines[0]?.quotedPackPriceUgx;
+  if (first === undefined || !Number.isSafeInteger(first)) return null;
+  return lines.every((l) => l.quotedPackPriceUgx === first) ? first : null;
+}
+
+/**
+ * Another scan or search of a product already in the cart, in the same unit, is one more of that
+ * request: its key and the quantity to rebuild it at. It is then rebuilt at the price its lines were
+ * quoted at, so one request never carries two prices and nothing is averaged (review of #189).
+ * Null when the product is not in the cart in that unit (a new request).
+ */
+export function rescanRequest(
+  cart: readonly CartLine[],
+  productId: string,
+  unit: Pick<PosUnitOption, 'level' | 'baseQty'>,
+  addQty: number,
+): { key: string; qty: number } | null {
+  const key = `${productId}|${unit.level}`;
+  const request = cart.filter((l) => lineGroupKey(l) === key);
+  const already = request.length > 0 ? groupQtyInUnit(request, unit) : null;
+  return already === null ? null : { key, qty: already + addQty };
 }
 
 /** Spreads a carried discount over rebuilt lines, never above a line's own gross (item 12). */
@@ -148,6 +165,7 @@ export function planRequest(input: PlanRequestInput): PlannedRequest {
           preserved: input.preserved,
         }),
         requestUnitLevel: targetUnit.level,
+        quotedPackPriceUgx: targetUnit.sellPriceUgx,
       });
     }
   });
@@ -198,33 +216,33 @@ export function doseUnitIsBaseUnit(doseWord: string, baseUnitName: string | unde
   return a.length >= 3 && b.length >= 3 && (a === b || a.startsWith(b) || b.startsWith(a));
 }
 
-const signature = (lines: readonly CartLine[]): string =>
-  lines
-    .map(
-      (l) =>
-        `${l.batchId ?? '-'}:${String(l.qty)}x${String(l.unitBaseQty)}@${String(l.unitPriceUgx)}`,
-    )
-    .join('|');
+/** Which batches a request takes, and how much of each: what a re-check of stock can change. */
+const stockSignature = (lines: readonly CartLine[]): string =>
+  lines.map((l) => `${l.batchId ?? '-'}:${String(l.qty)}x${String(l.unitBaseQty)}`).join('|');
 
 /**
- * Re-checks a cart that was parked or saved as a draft against TODAY's stock and expiry (item 5).
- * Each request is allocated again, so a batch that sold out, expired or was recalled since is not
- * kept: what cannot be covered becomes a no-stock line, which the command layer sells only with the
- * negative-stock approval. A request that cannot be rebuilt is kept as it was; the command layer
- * still refuses an oversold batch.
+ * Re-checks a cart that was parked or saved as a draft against TODAY's stock, prices and expiry
+ * (item 5). Each request is allocated again, so a batch that sold out, expired or was recalled
+ * since is not kept: what cannot be covered becomes a no-stock line, which the command layer sells
+ * only with the negative-stock approval. A request that cannot be rebuilt is kept as it was; the
+ * command layer still refuses an oversold batch.
  *
- * Prices are NOT changed: a cart keeps the price it was quoted at, open, parked or restored alike
- * (review R3-N9). A price edited since is shown on the line, for the cashier to take or not.
+ * Prices: a cart coming back (parked, or saved and restored) is charged today's price, and
+ * `repriced` says a request's price changed so the cashier can be told (review R3-N9, as ruled on
+ * #189). A cart that stays open (`prices: 'quoted'`, e.g. re-checked after a refused sale) keeps
+ * the price each request was scanned at.
  */
 export function reallocateCart(
   cart: readonly CartLine[],
   productsById: ReadonlyMap<string, PosProductRecord>,
   asOfIso: string,
   newKey: () => string,
-): { cart: CartLine[]; changed: boolean } {
+  prices: 'today' | 'quoted' = 'today',
+): { cart: CartLine[]; changed: boolean; repriced: boolean; restocked: boolean } {
   const out: CartLine[] = [];
   const done = new Set<string>();
-  let changed = false;
+  let restocked = false;
+  let repriced = false;
   for (const line of cart) {
     const key = lineGroupKey(line);
     if (done.has(key)) continue;
@@ -237,7 +255,7 @@ export function reallocateCart(
       out.push(...group);
       continue;
     }
-    const quoted = quotedPackPrice(group, unit);
+    const quoted = prices === 'quoted' ? requestQuotedPrice(group) : null;
     try {
       const plan = planRequest({
         prod,
@@ -252,11 +270,13 @@ export function reallocateCart(
         carriedDiscountReason: group.find((l) => l.discountUgx > 0)?.discountReason ?? null,
         lineKey: newKey,
       });
-      if (signature(plan.lines) !== signature(group)) changed = true;
+      const gross = (ls: readonly CartLine[]) => ls.reduce((a, l) => a + l.qty * l.unitPriceUgx, 0);
+      if (gross(plan.lines) !== gross(group)) repriced = true;
+      if (stockSignature(plan.lines) !== stockSignature(group)) restocked = true;
       out.push(...plan.lines);
     } catch {
       out.push(...group);
     }
   }
-  return { cart: out, changed };
+  return { cart: out, changed: restocked || repriced, repriced, restocked };
 }

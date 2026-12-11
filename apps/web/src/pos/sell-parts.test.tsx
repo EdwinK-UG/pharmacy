@@ -104,7 +104,8 @@ describe('CartLineRow', () => {
         open={false}
         phone={false}
         setQtyShown={false}
-        newPrice={null}
+        newPriceUgx={null}
+        newPriceUnit={null}
         actions={actions}
         {...over}
       />,
@@ -119,7 +120,7 @@ describe('CartLineRow', () => {
   });
 
   it('a price changed since the cart was quoted is shown, with one tap to take it (review R3-N9)', () => {
-    const html = render({ newPrice: { priceUgx: 27_500, unitName: 'Box (100)' } });
+    const html = render({ newPriceUgx: 27_500, newPriceUnit: 'Box (100)' });
     expect(html).toContain('data-testid="cart-line-price-change"');
     expect(text(html)).toContain('Price changed to UGX 27,500 / box (100)');
     expect(html).toContain('data-testid="cart-line-use-new-price"');

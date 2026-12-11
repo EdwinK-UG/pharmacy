@@ -6,9 +6,10 @@ import {
   groupQtyInUnit,
   lineGroupKey,
   planRequest,
-  quotedPackPrice,
   reallocateCart,
   replaceGroups,
+  requestQuotedPrice,
+  rescanRequest,
   updateGroupMeta,
 } from './cart-model.js';
 import type { CartLine, PosProductRecord } from './RetailPos.js';
@@ -240,7 +241,7 @@ describe('item 11: labels and Set qty act on the whole request', () => {
   });
 });
 
-describe('review R3-N9: a cart keeps the price it was quoted at', () => {
+describe('review R3-N9, as ruled on #189: open carts keep their price, carts coming back get today’s', () => {
   const repriced = (p: PosProductRecord, box: number, tab: number): PosProductRecord => ({
     ...p,
     units: [
@@ -248,8 +249,22 @@ describe('review R3-N9: a cart keeps the price it was quoted at', () => {
       { ...TAB, sellPriceUgx: tab },
     ],
   });
+  const plan = (p: PosProductRecord, unit: typeof BOX, qty: number, cart: CartLine[] = []) => {
+    const again = rescanRequest(cart, p.id, unit, qty);
+    const replaced = again ? cart.filter((l) => lineGroupKey(l) === again.key) : [];
+    const quoted = replaced.length > 0 ? requestQuotedPrice(replaced) : null;
+    const lines = planRequest({
+      prod: p,
+      targetUnit: quoted === null ? unit : { ...unit, sellPriceUgx: quoted },
+      qty: again ? again.qty : qty,
+      existing: [],
+      asOfIso: TODAY,
+      lineKey: key,
+    }).lines;
+    return again ? replaceGroups(cart, [again.key], lines) : [...cart, ...lines];
+  };
 
-  it('reads the pack price a request was quoted at, a split pack included', () => {
+  it('every line of a request carries the price it was quoted at, a split pack included', () => {
     const lines = planRequest({
       prod: prod([batch('b1', '2027-01-31', 60), batch('b2', '2028-01-31', 200)]),
       targetUnit: BOX,
@@ -259,11 +274,19 @@ describe('review R3-N9: a cart keeps the price it was quoted at', () => {
       lineKey: key,
     }).lines;
     expect(lines.length).toBeGreaterThan(1);
-    expect(quotedPackPrice(lines, BOX)).toBe(30_000);
-    expect(quotedPackPrice(lines, { baseQty: 7 })).toBe(null);
+    expect(requestQuotedPrice(lines)).toBe(30_000);
+    expect(requestQuotedPrice(lines.map(({ quotedPackPriceUgx: _, ...l }): CartLine => l))).toBe(
+      null,
+    );
+    expect(
+      requestQuotedPrice([
+        lines[0] as CartLine,
+        { ...(lines[1] as CartLine), quotedPackPriceUgx: 36_000 },
+      ]),
+    ).toBe(null);
   });
 
-  it('a restored cart keeps its price when the catalogue price changed since', () => {
+  it('a restored or parked cart is charged today’s price, and says so', () => {
     const before = prod([batch('b1', '2027-01-31', 500)]);
     const saved = planRequest({
       prod: before,
@@ -274,11 +297,12 @@ describe('review R3-N9: a cart keeps the price it was quoted at', () => {
       lineKey: key,
     }).lines;
     const re = reallocateCart(saved, new Map([['p1', repriced(before, 36_000, 450)]]), TODAY, key);
-    expect(re.changed).toBe(false);
-    expect(total(re.cart)).toBe(60_000);
+    expect(re).toMatchObject({ changed: true, repriced: true, restocked: false });
+    expect(total(re.cart)).toBe(72_000);
+    expect(requestQuotedPrice(re.cart)).toBe(36_000);
   });
 
-  it('a batch rebuilt after a price change is still charged the quoted price', () => {
+  it('a batch rebuilt after a price change is charged today’s price too', () => {
     const before = prod([batch('b1', '2027-01-31', 100)]);
     const saved = planRequest({
       prod: before,
@@ -294,9 +318,74 @@ describe('review R3-N9: a cart keeps the price it was quoted at', () => {
       450,
     );
     const re = reallocateCart(saved, new Map([['p1', after]]), TODAY, key);
-    expect(re.changed).toBe(true);
+    expect(re).toMatchObject({ changed: true, repriced: true, restocked: true });
     expect(re.cart.map((l) => l.batchId)).toEqual(['b1', 'b2']);
+    expect(re.cart.every((l) => l.unitPriceUgx === 450)).toBe(true);
+    expect(total(re.cart)).toBe(4_500);
+  });
+
+  it('an open cart re-checked after a refused sale keeps the price it was scanned at', () => {
+    const before = prod([batch('b1', '2027-01-31', 100)]);
+    const open = planRequest({
+      prod: before,
+      targetUnit: TAB,
+      qty: 10,
+      existing: [],
+      asOfIso: TODAY,
+      lineKey: key,
+    }).lines;
+    const after = repriced(
+      prod([batch('b1', '2027-01-31', 4), batch('b2', '2028-01-31', 50)]),
+      36_000,
+      450,
+    );
+    const re = reallocateCart(open, new Map([['p1', after]]), TODAY, key, 'quoted');
+    expect(re).toMatchObject({ changed: true, repriced: false, restocked: true });
     expect(re.cart.every((l) => l.unitPriceUgx === 400)).toBe(true);
     expect(total(re.cart)).toBe(4_000);
+  });
+
+  it('only stock changed: the notice says stock, not prices', () => {
+    const before = prod([batch('b1', '2027-01-31', 100)]);
+    const saved = planRequest({
+      prod: before,
+      targetUnit: BOX,
+      qty: 1,
+      existing: [],
+      asOfIso: TODAY,
+      lineKey: key,
+    }).lines;
+    const re = reallocateCart(
+      saved,
+      new Map([['p1', prod([batch('b1', '2027-01-31', 40), batch('b2', '2028-01-31', 100)])]]),
+      TODAY,
+      key,
+    );
+    expect(re).toMatchObject({ changed: true, repriced: false, restocked: true });
+    expect(total(re.cart)).toBe(30_000);
+  });
+
+  it('a second scan after a price change is one more at the quoted price, never an average', () => {
+    // UGX 3,000 a box when first scanned; the price goes to 3,300 while the cart is open.
+    const at = (box: number) =>
+      repriced(prod([batch('b1', '2027-01-31', 1_000)]), box, Math.round(box / 100));
+    const box = (price: number) => ({ ...BOX, sellPriceUgx: price });
+    let cart = plan(at(3_000), box(3_000), 1);
+    cart = plan(at(3_300), box(3_300), 1, cart);
+    expect(cart.every((l) => l.quotedPackPriceUgx === 3_000)).toBe(true);
+    expect(groupQtyInUnit(cart, BOX)).toBe(2);
+    expect(total(cart)).toBe(6_000);
+    // `+` on the line: three boxes, still at the quoted price (not 3,150 a box).
+    cart = plan(at(3_300), box(3_300), 1, cart);
+    expect(total(cart)).toBe(9_000);
+    expect(total(cart) / 3).not.toBe(3_150);
+  });
+
+  it('a scan in another unit is a request of its own', () => {
+    const p = prod([batch('b1', '2027-01-31', 1_000)]);
+    const cart = plan(p, BOX, 1);
+    expect(rescanRequest(cart, 'p1', TAB, 1)).toBe(null);
+    expect(rescanRequest(cart, 'p2', BOX, 1)).toBe(null);
+    expect(rescanRequest(cart, 'p1', BOX, 2)).toEqual({ key: 'p1|box', qty: 3 });
   });
 });
