@@ -310,6 +310,25 @@ export async function topSalesProductsReport(
 }
 
 /**
+ * Completed sales in the range that sold at least one line: the same sales `salesFacts` counts with
+ * `COUNT(DISTINCT sale_id)` (a credit note is not a sale), read from the sales index alone.
+ */
+async function countSales(
+  db: Kysely<LedgerDatabase>,
+  fromIso: string,
+  toExclusiveIso: string,
+  channel: SalesChannelFilter,
+): Promise<number> {
+  const channelSale = channel === 'all' ? sql`` : sql` AND s.channel = ${channel}`;
+  const { rows } = await sql<{ n: number }>`
+    SELECT COUNT(*) AS n FROM sales s
+    WHERE s.status = 'completed'
+      AND s.created_at >= ${fromIso} AND s.created_at < ${toExclusiveIso}${channelSale}
+      AND EXISTS (SELECT 1 FROM sale_lines sl WHERE sl.sale_id = s.id)`.execute(db);
+  return rows[0]?.n ?? 0;
+}
+
+/**
  * Sales and gross profit (PLAN §11.4) by day, product, category (therapeutic class), staff member
  * or channel (retail / wholesale), batch-cost based: each sold line carries the cost of the batch
  * it came from (FEFO), so profit is real margin, not a margin on the latest purchase price.
@@ -324,47 +343,53 @@ export async function salesReport(
   const { fromIso, toExclusiveIso } = rangeBounds(params);
   const facts = salesFacts(fromIso, toExclusiveIso, channel);
 
+  // Each fact row is grouped first and the names are joined after, on the groups (review R4-P4):
+  // joining products and building a label for each of about 130,000 sold lines cost about twice
+  // the grouping itself. A category is a product's, so categories are looked up once per product.
   let keyExpr: string;
-  let labelExpr: string;
-  let join = '';
+  let ctes = '';
+  let labelJoin = '';
+  let labelExpr = 'g.k';
   switch (params.groupBy) {
     case 'day':
       keyExpr = 'f.day';
-      labelExpr = 'f.day';
       break;
     case 'channel':
       keyExpr = 'f.channel';
-      labelExpr = 'f.channel';
       break;
     case 'staff':
       keyExpr = 'f.cashier_id';
+      labelJoin = 'LEFT JOIN users u ON u.id = g.k';
       labelExpr = 'u.display_name';
-      join = 'LEFT JOIN users u ON u.id = f.cashier_id';
       break;
     case 'category':
-      join = 'JOIN products p ON p.id = f.product_id';
-      keyExpr = PRODUCT_CATEGORY_SQL;
-      labelExpr = keyExpr;
+      ctes = `, cat AS MATERIALIZED (SELECT p.id AS product_id, ${PRODUCT_CATEGORY_SQL} AS category FROM products p)`;
+      keyExpr = 'c.category';
       break;
     case 'product':
-      join = 'JOIN products p ON p.id = f.product_id';
       keyExpr = 'f.product_id';
+      labelJoin = 'LEFT JOIN products p ON p.id = g.k';
       labelExpr = PRODUCT_LABEL_SQL;
       break;
   }
+  const catJoin = params.groupBy === 'category' ? 'JOIN cat c ON c.product_id = f.product_id' : '';
   const order = params.groupBy === 'day' ? 'k ASC' : 'revenue DESC, k ASC';
 
   const res = await sql<FactRow>`
-    WITH f AS (${facts})
-    SELECT ${sql.raw(keyExpr)} AS k,
-           MIN(${sql.raw(labelExpr)}) AS label,
-           COUNT(DISTINCT f.sale_id) AS sales_count,
-           COALESCE(SUM(f.qty_base), 0) AS qty_base,
-           COALESCE(SUM(f.revenue), 0) AS revenue,
-           COALESCE(SUM(f.cost), 0) AS cost,
-           COALESCE(SUM(CASE WHEN f.sale_id IS NOT NULL AND f.open_qty > 0 THEN 1 ELSE 0 END), 0) AS uncosted
-    FROM f ${sql.raw(join)}
-    GROUP BY k
+    WITH f AS (${facts})${sql.raw(ctes)},
+    g AS (
+      SELECT ${sql.raw(keyExpr)} AS k,
+             COUNT(DISTINCT f.sale_id) AS sales_count,
+             COALESCE(SUM(f.qty_base), 0) AS qty_base,
+             COALESCE(SUM(f.revenue), 0) AS revenue,
+             COALESCE(SUM(f.cost), 0) AS cost,
+             COALESCE(SUM(CASE WHEN f.sale_id IS NOT NULL AND f.open_qty > 0 THEN 1 ELSE 0 END), 0) AS uncosted
+      FROM f ${sql.raw(catJoin)}
+      GROUP BY k
+    )
+    SELECT g.k AS k, ${sql.raw(labelExpr)} AS label, g.sales_count, g.qty_base, g.revenue, g.cost,
+           g.uncosted
+    FROM g ${sql.raw(labelJoin)}
     ORDER BY ${sql.raw(order)}`.execute(db);
 
   const rows = res.rows.map((r) =>
@@ -376,16 +401,16 @@ export async function salesReport(
     ),
   );
 
-  // The grand total counts each sale once even when a group split it (category, product).
-  const tot = await sql<{ sales_count: number; qty_base: number; revenue: number; cost: number }>`
-    WITH f AS (${facts})
-    SELECT COUNT(DISTINCT sale_id) AS sales_count,
-           COALESCE(SUM(qty_base), 0) AS qty_base,
-           COALESCE(SUM(revenue), 0) AS revenue,
-           COALESCE(SUM(cost), 0) AS cost
-    FROM f`.execute(db);
-  const t = tot.rows[0] ?? { sales_count: 0, qty_base: 0, revenue: 0, cost: 0 };
-  const uncosted = res.rows.reduce((a, r) => a + r.uncosted, 0);
+  // The grand total is the sum of the groups: every fact row is in exactly one group. A sale is in
+  // one day, channel and staff member's group, so their counts add up too. A sale with several
+  // products is counted once in the total, so for product and category the sales are counted on
+  // their own, without scanning the sold lines a second time (review R4-P4).
+  const sum = (pick: (r: FactRow) => number) => res.rows.reduce((a, r) => a + pick(r), 0);
+  const splitsSales = params.groupBy === 'product' || params.groupBy === 'category';
+  const salesCount = splitsSales
+    ? await countSales(db, fromIso, toExclusiveIso, channel)
+    : sum((r) => r.sales_count);
+  const uncosted = sum((r) => r.uncosted);
 
   return {
     params: { fromDay: params.fromDay, toDay: params.toDay, groupBy: params.groupBy, channel },
@@ -393,7 +418,12 @@ export async function salesReport(
     totals: toRow(
       'total',
       'Total',
-      { sales: t.sales_count, qty: t.qty_base, revenue: t.revenue, cost: t.cost },
+      {
+        sales: salesCount,
+        qty: sum((r) => r.qty_base),
+        revenue: sum((r) => r.revenue),
+        cost: sum((r) => r.cost),
+      },
       costsHidden,
     ),
     costsHidden,
