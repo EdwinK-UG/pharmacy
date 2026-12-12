@@ -7,6 +7,8 @@ import { isExcelErrorText } from './money.js';
  * - `YYYY-MM-DD`, `YYYY-M-D`, `YYYY-MM-D`, `YYYY-M-DD`, `YYYY/MM/DD` -> exact real calendar date.
  * - `YYYY-MM`, `YYYY-M`, `MM/YYYY`, `M/YYYY` -> last day of that month (leap years handled).
  * - `dd/mm/yyyy` (Uganda default — NEVER mm/dd) -> exact real calendar date.
+ * - A month as a word: `30 Jun 2027`, `30-JUN-27` -> that date; `Jun-2027`, `JUN/27`,
+ *   `June 2027` -> last day of that month.
  * - Excel date serial -> exact date (do NOT move to month end); serial <= 0 or time-only (< 1) or
  *   year < 2000 or > 2100 -> null.
  * - Repairable junk (`YYYY-MM--DD`, `YYYY--MM-DD`, `YYYY=MM-DD`, extra trailing text after a valid
@@ -50,6 +52,38 @@ function formatMonthEnd(year: number, month: number): string | null {
   if (year < MIN_EXPIRY_YEAR || year > MAX_EXPIRY_YEAR) return null;
   if (month < 1 || month > 12) return null;
   return formatValidDate(year, month, daysInMonthUtc(year, month));
+}
+
+/** English month names and their usual short forms, as hand-kept sheets write them. */
+const MONTHS: Record<string, number> = {
+  JAN: 1,
+  JANUARY: 1,
+  FEB: 2,
+  FEBRUARY: 2,
+  MAR: 3,
+  MARCH: 3,
+  APR: 4,
+  APRIL: 4,
+  MAY: 5,
+  JUN: 6,
+  JUNE: 6,
+  JUL: 7,
+  JULY: 7,
+  AUG: 8,
+  AUGUST: 8,
+  SEP: 9,
+  SEPT: 9,
+  SEPTEMBER: 9,
+  OCT: 10,
+  OCTOBER: 10,
+  NOV: 11,
+  NOVEMBER: 11,
+  DEC: 12,
+  DECEMBER: 12,
+};
+
+function monthOf(name: string): number | null {
+  return MONTHS[name.toUpperCase().replace(/\.$/, '')] ?? null;
 }
 
 function makeRepaired(rawDisplay: string, isoDate: string): LegacyExpiryResult {
@@ -246,7 +280,32 @@ export function normalizeLegacyExpiry(
     return { isoDate: iso, repaired: false, note: null };
   }
 
-  // 7. Repairable junk with one obvious fix:
+  // 7. A month written as a word (review R5-S5): `30 Jun 2027`, `30-JUN-27` -> that day;
+  //    `Jun-2027`, `JUN/27`, `June 2027` -> end of month. Two-digit years are 20yy.
+  const dMonY = /^(\d{1,2})[-/.\s]+([A-Za-z]{3,9}\.?)[-/.\s]+(\d{4}|\d{2})$/.exec(trimmed);
+  const monY = dMonY ? null : /^([A-Za-z]{3,9}\.?)[-/.\s]+(\d{4}|\d{2})$/.exec(trimmed);
+  const named = dMonY
+    ? { day: Number(dMonY[1]), month: monthOf(dMonY[2] ?? ''), yearText: dMonY[3] ?? '' }
+    : monY
+      ? { day: null, month: monthOf(monY[1] ?? ''), yearText: monY[2] ?? '' }
+      : null;
+  if (named?.month) {
+    const year =
+      named.yearText.length === 2 ? 2000 + Number(named.yearText) : Number(named.yearText);
+    if (year < MIN_EXPIRY_YEAR || year > MAX_EXPIRY_YEAR) {
+      return { isoDate: null, repaired: false, note: null, reason: 'out_of_range' };
+    }
+    const iso =
+      named.day === null
+        ? formatMonthEnd(year, named.month)
+        : formatValidDate(year, named.month, named.day);
+    if (!iso) {
+      return { isoDate: null, repaired: false, note: null, reason: 'invalid_date' };
+    }
+    return { isoDate: iso, repaired: false, note: null };
+  }
+
+  // 8. Repairable junk with one obvious fix:
   //    - `YYYY-MM--DD`, `YYYY--MM-DD`, `YYYY=MM-DD`, `YYYY-MM=DD`, mixed separators,
   //      and/or extra trailing letter suffix / text after a valid date (e.g. `2027-06-15a`,
   //      `2027-06-15 exp`).
