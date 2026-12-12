@@ -1,6 +1,7 @@
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely } from 'kysely';
 import { z } from 'zod';
+import { REPLAY_DUE_KEY } from './command-bus.js';
 import type { LedgerOpType } from './ops.js';
 import {
   physicalBatchKey,
@@ -100,8 +101,39 @@ function saw(writer: ReviewOp, earlier: ReviewOp, seen: StockSeen | undefined): 
  */
 export async function listStockReviews(
   db: Kysely<LedgerDatabase>,
-  batchId?: string,
+  /** One batch's review, or every review of one product (one read for all its batches). */
+  only?: string | { productId: string },
 ): Promise<StockReview[]> {
+  if (db.isTransaction) return readStockReviews(db, only);
+  // Outside a transaction the read takes no write lock, so a sale at the till never waits for
+  // all of it (R1-S5). A sale or a synced op can then land between its queries; read again
+  // until none did, so a row and its balance always come from the same ledger.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = await ledgerHead(db);
+    const reviews = await readStockReviews(db, only);
+    if ((await ledgerHead(db)) === before) return reviews;
+  }
+  // The ledger is busy: read once more, holding it still.
+  return db.transaction().execute((trx) => readStockReviews(trx, only));
+}
+
+/**
+ * Moves whenever an op is written or synced in (the newest op's place in the ledger) and when a
+ * deferred replay rebuilds the stock it reads.
+ */
+async function ledgerHead(db: Kysely<LedgerDatabase>): Promise<string> {
+  const { rows } = await sql<{ head: number | null; due: number }>`
+    SELECT (SELECT max(rowid) FROM ops) AS head,
+      EXISTS (SELECT 1 FROM sync_local WHERE key = ${REPLAY_DUE_KEY}) AS due
+  `.execute(db);
+  return `${rows[0]?.head ?? ''}:${rows[0]?.due ?? ''}`;
+}
+
+async function readStockReviews(
+  db: Kysely<LedgerDatabase>,
+  only: string | { productId: string } | undefined,
+): Promise<StockReview[]> {
+  const batchId = typeof only === 'string' ? only : undefined;
   let countsQuery = db
     .selectFrom('ops as o')
     .innerJoin('batches as b', (join) =>
@@ -135,6 +167,10 @@ export async function listStockReviews(
     countsQuery = countsQuery
       .where('b.product_id', '=', batch.product_id)
       .where('b.expiry_date', '=', batch.expiry_date);
+  } else if (typeof only === 'object') {
+    // Batches that are one physical batch share a product and an expiry, so filtering by
+    // product alone finds the same reviews for each of its batches.
+    countsQuery = countsQuery.where('b.product_id', '=', only.productId);
   }
   const rows = await countsQuery.execute();
   const counts = new Map<
