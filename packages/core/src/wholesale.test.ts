@@ -33,6 +33,7 @@ import {
   customerBalanceUgx,
   evaluateCreditLimit,
   listOpenInvoices,
+  listRecentInvoices,
   listReturnableLines,
   returnLineCreditUgx,
   WholesaleValidationError,
@@ -999,6 +1000,41 @@ describe('M07 wholesale desk: ledger flow', () => {
       ).rejects.toThrow(/customer return/);
 
       expect((await verifyLedgerIntegrity(h.db)).valid).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('lists recent invoices newest first, walk-in and paid ones included, to print again', async () => {
+    const h = await setup();
+    try {
+      await seedCatalogue(h);
+      await addCustomer(h, 'c1');
+      const issue = (id: string, customerId: string | null, at: string, creditUgx = 0) =>
+        h.bus.dispatch(
+          {
+            type: 'wholesale.invoice_issued',
+            payload: invoicePayload(h, id, customerId, [{ ...PCM, qty: 1, price: 40_000 }], {
+              creditUgx,
+              extra: { createdAt: at },
+            }),
+          },
+          h.ctx(),
+        );
+      await issue('1', null, '2026-11-28T08:00:00.000Z'); // walk-in, paid in cash
+      await issue('2', 'c1', '2026-11-28T09:00:00.000Z', 15_000); // part on account
+      await issue('3', 'c1', '2026-11-28T10:00:00.000Z'); // paid in full
+
+      const recent = await listRecentInvoices(h.db);
+      expect(recent.map((r) => [r.number, r.customerName, r.totalUgx, r.outstandingUgx])).toEqual([
+        ['INV-VWS1-000003', 'Customer c1', 40_000, 0],
+        ['INV-VWS1-000002', 'Customer c1', 40_000, 15_000],
+        ['INV-VWS1-000001', 'Walk-in', 40_000, 0],
+      ]);
+      expect((await listRecentInvoices(h.db, 2)).map((r) => r.documentId)).toEqual([
+        'doc-3',
+        'doc-2',
+      ]);
     } finally {
       h.close();
     }

@@ -157,6 +157,53 @@ export async function listOpenInvoices(
     .filter((r) => r.outstandingUgx > 0);
 }
 
+export interface RecentInvoiceRow {
+  documentId: string;
+  number: string;
+  customerName: string;
+  totalUgx: number;
+  /** total - paid - credited: what is still owed on it (0 when settled). */
+  outstandingUgx: number;
+  createdAt: string;
+}
+
+/** How many invoices the desk lists to reopen, newest first. */
+export const RECENT_INVOICES_LIMIT = 20;
+
+/**
+ * The newest invoices on this ledger, any customer (walk-in cash sales too) and any payment state,
+ * so a desk can reopen one to print it again after the moment of issue has passed.
+ */
+export async function listRecentInvoices(
+  db: DbOrTrx,
+  limit: number = RECENT_INVOICES_LIMIT,
+): Promise<RecentInvoiceRow[]> {
+  const rows = await db
+    .selectFrom('sales_documents')
+    .select([
+      'id',
+      'number',
+      'customer_name',
+      'total_ugx',
+      'paid_ugx',
+      'credited_ugx',
+      'created_at',
+    ])
+    .where('kind', '=', 'invoice')
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(limit)
+    .execute();
+  return rows.map((r) => ({
+    documentId: r.id,
+    number: r.number,
+    customerName: r.customer_name,
+    totalUgx: r.total_ugx,
+    outstandingUgx: Math.max(0, r.total_ugx - r.paid_ugx - r.credited_ugx),
+    createdAt: r.created_at,
+  }));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Compliance (owner opt-in; all off by default)
 // ---------------------------------------------------------------------------------------------
