@@ -29,6 +29,11 @@ export interface PrintMessages {
     doseHeading: string;
     thanks: string;
   };
+  /**
+   * How each payment method reads on paper (review R4-S1). The till stores codes like `momo_mtn`;
+   * the customer sees the name. A method missing here prints as it was given.
+   */
+  paymentMethods: Record<string, string>;
   label: {
     patient: string;
     qty: string;
@@ -56,6 +61,14 @@ export const EN_MESSAGES: PrintMessages = {
     change: 'CHANGE',
     doseHeading: 'DOSAGE INSTRUCTIONS',
     thanks: 'Thank you. Get well soon!',
+  },
+  paymentMethods: {
+    cash: 'Cash',
+    momo_mtn: 'MTN MoMo',
+    momo_airtel: 'Airtel Money',
+    card: 'Card',
+    credit: 'On account',
+    insurance: 'Insurance',
   },
   label: {
     patient: 'Patient',
@@ -87,6 +100,17 @@ export function registerPrintMessages(messages: PrintMessages): void {
 export function resolveMessages(locale?: string | null): PrintMessages {
   if (!locale) return EN_MESSAGES;
   return CATALOGUE.get(locale) ?? CATALOGUE.get(locale.split('-')[0] ?? '') ?? EN_MESSAGES;
+}
+
+/** A payment method's printed name: the locale's word, else English, else the method as given. */
+export function paymentMethodText(method: string, messages: PrintMessages): string {
+  const own = Object.hasOwn(messages.paymentMethods, method)
+    ? messages.paymentMethods[method]
+    : undefined;
+  const en = Object.hasOwn(EN_MESSAGES.paymentMethods, method)
+    ? EN_MESSAGES.paymentMethods[method]
+    : undefined;
+  return own ?? en ?? method;
 }
 
 /** The printed text of each warning code, in the order given, without duplicates. */
