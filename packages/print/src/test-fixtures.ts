@@ -51,7 +51,7 @@ export const pilotReceipt: ReceiptDocument = {
   totalUgx: 20000,
   payments: [
     { method: 'cash', amountUgx: 15000 },
-    { method: 'mobile money', amountUgx: 10000, ref: 'MM123456' },
+    { method: 'momo_mtn', amountUgx: 10000, ref: 'MM123456' },
   ],
   changeUgx: 5000,
 };

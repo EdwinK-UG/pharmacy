@@ -1,5 +1,5 @@
 import { EscPosBuilder, type CodePage, type CutMode, type DrawerPulse } from './escpos.js';
-import { EN_MESSAGES, type PrintMessages, type WarningCode } from './i18n.js';
+import { EN_MESSAGES, paymentMethodText, type PrintMessages, type WarningCode } from './i18n.js';
 import {
   labelLines,
   watermarkMeta,
@@ -251,7 +251,8 @@ export function layoutReceipt(doc: ReceiptDocument, opts: ReceiptOptions = {}): 
   body.push(sep);
 
   for (const pay of doc.payments) {
-    const label = pay.ref ? `${pay.method} (${pay.ref})` : pay.method;
+    const method = paymentMethodText(pay.method, m);
+    const label = pay.ref ? `${method} (${pay.ref})` : method;
     for (const text of padLines(label, fmtUgx(pay.amountUgx), cols)) body.push({ text });
   }
   if (doc.changeUgx > 0) {
