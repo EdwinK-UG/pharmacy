@@ -24,7 +24,15 @@ import { actorId } from '../auth/session.js';
 import { runWithApproval } from '../auth/with-approval.js';
 import { getAppLedger } from '../db/client.js';
 import { WHOLESALE_DRAFT_CART_ID } from '../db/draft-ids.js';
-import { loadPriceBreaks, searchProducts, type WsCustomer, type WsProduct } from './data.js';
+import { phoneHub } from '../phone-link/hub.js';
+import { barcodeFromScan } from '../products/scan-code.js';
+import {
+  loadPriceBreaks,
+  productsByBarcode,
+  searchProducts,
+  type WsCustomer,
+  type WsProduct,
+} from './data.js';
 import { DocumentPreview } from './DocumentPreview.js';
 import { deskContext, errorMessage } from './ledger-ctx.js';
 import { parseWholeNumber } from './whole-number.js';
@@ -370,6 +378,26 @@ export function InvoiceBuilder({
       searchRef.current?.focus();
     },
     [setItems],
+  );
+
+  // Phone link (ADR-023): a barcode scanned on the phone adds its product, like a USB scanner
+  // typing it into the search and pressing Enter (review R4-S4).
+  const productsRef = useRef(products);
+  productsRef.current = products;
+  useEffect(
+    () =>
+      phoneHub.register({
+        barcode: (text) => {
+          const found = productsByBarcode(productsRef.current, text);
+          if (found.length === 1 && found[0]) addProduct(found[0], 1);
+          else if (found.length > 1) {
+            // Two products share the code: show both and let the clerk pick.
+            setQuery(barcodeFromScan(text));
+            setHitIdx(0);
+          } else setError(`No product has the barcode ${barcodeFromScan(text)}`);
+        },
+      }),
+    [addProduct],
   );
 
   const patchItem = (key: string, patch: Partial<OrderItemInput>) =>
