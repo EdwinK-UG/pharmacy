@@ -23,6 +23,7 @@ import {
   type DriveCycleResult,
   type RestoreResult,
   type SnapshotHold,
+  type UploadSessions,
 } from '@dawa/backup';
 import { getCurrentUser } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
@@ -136,10 +137,18 @@ function driveTransport(): GDriveTransport | null {
   const keyset = loadKeyset();
   const link = loadDriveLink();
   if (!keyset || !link) return null;
-  return new GDriveTransport(new RestDriveApi(driveTokens), keyset);
+  return new GDriveTransport(
+    new RestDriveApi(driveTokens, undefined, undefined, driveUploadSessions),
+    keyset,
+  );
 }
 
 const driveTokens = new GoogleTokenProvider();
+/**
+ * Unfinished snapshot uploads, shared by every pass: the next pass carries on from what Drive
+ * already has instead of sending the whole file again (memory only, like the held snapshot).
+ */
+const driveUploadSessions: UploadSessions = new Map();
 
 export function resetDriveTokens(): void {
   driveTokens.invalidate();

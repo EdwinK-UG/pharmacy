@@ -81,15 +81,78 @@ const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const FILE_FIELDS = 'id,name,size,createdTime';
 
+/** Files at least this big go up in parts (Google's advice: one request up to 5 MB). */
+export const RESUMABLE_MIN_BYTES = 5 * 1024 * 1024;
+/** One part of a resumable upload: a multiple of 256 KiB, as Drive requires. */
+export const RESUMABLE_CHUNK_BYTES = 4 * 1024 * 1024;
+/** Drive keeps a session about a week; an older one than this is not trusted and starts again. */
+export const RESUMABLE_SESSION_MAX_AGE_MS = 24 * 3_600_000;
+/** Dropped parts in a row that one pass waits out before it leaves the rest to the next pass. */
+const RESUMABLE_RETRIES = 4;
+
+export interface UploadSession {
+  uri: string;
+  startedAtMs: number;
+}
+
+/** Unfinished resumable uploads by folder, file name and size (kept in memory only). */
+export type UploadSessions = Map<string, UploadSession>;
+
+type UploadStatus =
+  | { kind: 'done'; file: DriveFile }
+  | { kind: 'partial'; next: number }
+  | { kind: 'gone' };
+
+/** A dropped line or a busy Drive: worth asking how much arrived and carrying on. */
+function isPassingUploadFailure(err: unknown): boolean {
+  if (err instanceof DriveNetworkError) return true;
+  return err instanceof DriveApiError && (err.status === 429 || err.status >= 500);
+}
+
+/** The next byte Drive wants, from a 308 reply's `Range: bytes=0-N` (none: nothing kept yet). */
+function rangeEnd(res: Response): number {
+  const m = /^bytes=0-(\d+)$/.exec(res.headers.get('Range') ?? '');
+  return m?.[1] ? Number(m[1]) + 1 : 0;
+}
+
+async function driveFileOf(res: Response, size: number): Promise<DriveFile> {
+  const f = (await res.json()) as {
+    id: string;
+    name: string;
+    size?: string;
+    createdTime: string;
+  };
+  return { id: f.id, name: f.name, size: Number(f.size ?? size), createdTime: f.createdTime };
+}
+
 export class RestDriveApi implements DriveApi {
   constructor(
     private readonly tokens: AccessTokenProvider,
     private readonly fetchImpl: FetchLike = (input, init) => fetch(input, init),
     private readonly sleep: (ms: number) => Promise<void> = (ms) =>
       new Promise((r) => setTimeout(r, ms)),
+    /**
+     * Unfinished resumable uploads. Give every adapter of the app the same map: a new adapter is
+     * made for each backup pass, and the next pass resumes what this one could not finish.
+     */
+    private readonly sessions: UploadSessions = new Map(),
+    private readonly nowMs: () => number = () => Date.now(),
   ) {}
 
-  private async request(url: string, init: RequestInit = {}): Promise<Response> {
+  private async request(
+    url: string,
+    init: RequestInit = {},
+    opts: {
+      /** Statuses that are an answer, not an error (308: a resumable upload is not finished). */
+      accept?: readonly number[];
+      /**
+       * Retry 429 and 5xx here. Off for a part of a resumable upload: Drive may have kept some
+       * of it, so the upload asks how much arrived before it sends more.
+       */
+      retryBusy?: boolean;
+    } = {},
+  ): Promise<Response> {
+    const retryBusy = opts.retryBusy ?? true;
     let refreshed = false;
     for (let attempt = 0; ; attempt += 1) {
       const token = await this.tokens.getAccessToken();
@@ -105,6 +168,7 @@ export class RestDriveApi implements DriveApi {
       } catch {
         throw new DriveNetworkError();
       }
+      if (opts.accept?.includes(res.status)) return res;
       if (res.status === 401 && !refreshed) {
         refreshed = true;
         this.tokens.invalidate();
@@ -126,7 +190,7 @@ export class RestDriveApi implements DriveApi {
         throw new DriveApiError(res.status, 'Google Drive refused the request');
       }
       if (res.status === 429 || res.status >= 500) {
-        if (attempt < 3) {
+        if (retryBusy && attempt < 3) {
           await this.sleep(400 * 2 ** attempt);
           continue;
         }
@@ -178,7 +242,23 @@ export class RestDriveApi implements DriveApi {
     return out;
   }
 
+  /**
+   * A file bigger than `RESUMABLE_MIN_BYTES` (the daily snapshot) goes up in parts through a Drive
+   * resumable upload: a dropped connection costs at most the part in flight, not the whole file
+   * (R2: on a slow line the snapshot could never finish). The session is kept in `sessions` when
+   * the pass gives up, so the next pass, which re-sends the same held snapshot, carries on from
+   * what Drive already has. Smaller files go up in one request.
+   */
   async upload(folderId: string, name: string, data: Uint8Array): Promise<DriveFile> {
+    if (data.length < RESUMABLE_MIN_BYTES) return this.uploadMultipart(folderId, name, data);
+    return this.uploadResumable(folderId, name, data);
+  }
+
+  private async uploadMultipart(
+    folderId: string,
+    name: string,
+    data: Uint8Array,
+  ): Promise<DriveFile> {
     const boundary = `dawa-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
     const head = utf8(
       `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({
@@ -193,18 +273,141 @@ export class RestDriveApi implements DriveApi {
       headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
       body: new Blob([body as unknown as ArrayBuffer]),
     });
-    const f = (await res.json()) as {
-      id: string;
-      name: string;
-      size?: string;
-      createdTime: string;
+    return driveFileOf(res, data.length);
+  }
+
+  private async uploadResumable(
+    folderId: string,
+    name: string,
+    data: Uint8Array,
+  ): Promise<DriveFile> {
+    const total = data.length;
+    const key = `${folderId}/${name}/${String(total)}`;
+    // Sessions too old to trust, and those of snapshots that were dropped, are forgotten.
+    for (const [k, v] of this.sessions) {
+      if (this.nowMs() - v.startedAtMs >= RESUMABLE_SESSION_MAX_AGE_MS) this.sessions.delete(k);
+    }
+    let session = this.sessions.get(key) ?? null;
+    // A session from an earlier pass: ask Drive how much of this file it already has.
+    let askFirst = session !== null;
+    if (!session) {
+      session = await this.startUpload(folderId, name, total);
+      this.sessions.set(key, session);
+    }
+    let offset = 0;
+    let tries = 0;
+    let restarted = false;
+    /** A part failed or did not move the upload on: wait, or leave the rest to the next pass. */
+    const setback = async (err: unknown): Promise<void> => {
+      tries += 1;
+      if (tries > RESUMABLE_RETRIES) throw err; // the session stays: the next pass resumes it
+      await this.sleep(1_000 * 2 ** (tries - 1));
     };
-    return {
-      id: f.id,
-      name: f.name,
-      size: Number(f.size ?? data.length),
-      createdTime: f.createdTime,
+    /** Drive forgot the session (it keeps one about a week): start the file again, once. */
+    const restart = async (): Promise<UploadSession> => {
+      this.sessions.delete(key);
+      if (restarted) {
+        throw new DriveApiError(404, 'Google Drive lost the upload. It will be tried again');
+      }
+      restarted = true;
+      const fresh = await this.startUpload(folderId, name, total);
+      this.sessions.set(key, fresh);
+      offset = 0;
+      askFirst = false;
+      return fresh;
     };
+    for (;;) {
+      if (askFirst) {
+        let st: UploadStatus;
+        try {
+          st = await this.uploadStatus(session.uri, total);
+        } catch (err) {
+          if (!isPassingUploadFailure(err)) throw err;
+          await setback(err);
+          continue;
+        }
+        askFirst = false;
+        if (st.kind === 'done') {
+          this.sessions.delete(key);
+          return st.file;
+        }
+        if (st.kind === 'gone') {
+          session = await restart();
+          continue;
+        }
+        offset = st.next;
+      }
+      if (offset >= total) {
+        // Drive holds every byte but has not said the file is done: ask again.
+        await setback(new DriveApiError(308, 'Google Drive did not finish the upload'));
+        askFirst = true;
+        continue;
+      }
+      const end = Math.min(total, offset + RESUMABLE_CHUNK_BYTES);
+      let res: Response;
+      try {
+        res = await this.request(
+          session.uri,
+          {
+            method: 'PUT',
+            headers: {
+              'Content-Range': `bytes ${String(offset)}-${String(end - 1)}/${String(total)}`,
+            },
+            body: new Blob([data.subarray(offset, end) as unknown as ArrayBuffer]),
+          },
+          { accept: [308, 404, 410], retryBusy: false },
+        );
+      } catch (err) {
+        // The line dropped or Drive was busy: wait, ask how much arrived, carry on from there.
+        if (!isPassingUploadFailure(err)) throw err;
+        await setback(err);
+        askFirst = true;
+        continue;
+      }
+      if (res.status === 404 || res.status === 410) {
+        session = await restart();
+        continue;
+      }
+      if (res.status === 308) {
+        // Drive says how much it holds; a part it did not keep whole is sent again from there.
+        const next = rangeEnd(res);
+        if (next > offset) tries = 0;
+        else await setback(new DriveApiError(308, 'Google Drive did not take the upload'));
+        offset = next;
+        continue;
+      }
+      this.sessions.delete(key);
+      return driveFileOf(res, total);
+    }
+  }
+
+  private async startUpload(folderId: string, name: string, total: number): Promise<UploadSession> {
+    const res = await this.request(`${UPLOAD}/files?uploadType=resumable&fields=${FILE_FIELDS}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': 'application/octet-stream',
+        'X-Upload-Content-Length': String(total),
+      },
+      body: JSON.stringify({ name, parents: [folderId] }),
+    });
+    const uri = res.headers.get('Location');
+    if (!uri?.startsWith(`${UPLOAD}/`)) {
+      throw new DriveApiError(res.status, 'Google Drive did not start the upload');
+    }
+    return { uri, startedAtMs: this.nowMs() };
+  }
+
+  /** How much of a resumable upload Drive holds (an empty part with `bytes *` asks). */
+  private async uploadStatus(uri: string, total: number): Promise<UploadStatus> {
+    const res = await this.request(
+      uri,
+      { method: 'PUT', headers: { 'Content-Range': `bytes */${String(total)}` } },
+      { accept: [308, 404, 410], retryBusy: false },
+    );
+    if (res.status === 404 || res.status === 410) return { kind: 'gone' };
+    if (res.status === 308) return { kind: 'partial', next: rangeEnd(res) };
+    return { kind: 'done', file: await driveFileOf(res, total) };
   }
 
   async download(fileId: string): Promise<Uint8Array> {

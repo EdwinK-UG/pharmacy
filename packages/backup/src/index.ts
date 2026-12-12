@@ -49,6 +49,7 @@ export {
   type DriveApi,
   type DriveFile,
   type DriveInventory,
+  type UploadSessions,
 } from './drive.js';
 export {
   BackupCorruptError,
