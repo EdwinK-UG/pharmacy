@@ -79,6 +79,37 @@ INSERT INTO \`items\` VALUES
     });
   });
 
+  it('keeps back-quoted columns named like keywords (`key`, `index`) for INSERTs without a column list', async () => {
+    const sql = new TextEncoder().encode(`
+CREATE TABLE \`inventory\` (
+  \`id\` int NOT NULL,
+  \`key\` varchar(20),
+  \`index\` int,
+  \`name\` varchar(100),
+  PRIMARY KEY (\`id\`),
+  KEY \`name_idx\` (\`name\`),
+  UNIQUE KEY \`key_idx\` (\`key\`)
+) ENGINE=InnoDB;
+
+INSERT INTO \`inventory\` VALUES (1,'A1',3,'Paracetamol 500mg'),(2,'B2',4,'Amoxicillin 250mg');
+`);
+
+    const rows: Record<string, string | null>[] = [];
+    const warnings: ParseWarning[] = [];
+    for await (const ev of readDumpTables(sql, {
+      tables: new Set(['inventory']),
+      onWarning: (w) => warnings.push(w),
+    })) {
+      rows.push(ev.row);
+    }
+
+    expect(warnings).toEqual([]);
+    expect(rows).toEqual([
+      { id: '1', key: 'A1', index: '3', name: 'Paracetamol 500mg' },
+      { id: '2', key: 'B2', index: '4', name: 'Amoxicillin 250mg' },
+    ]);
+  });
+
   it('produces identical rows across every streaming chunk boundary (down to 1-byte chunks)', async () => {
     const sql = new TextEncoder().encode(`
 /* start */
