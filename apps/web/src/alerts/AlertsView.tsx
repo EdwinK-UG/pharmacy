@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { ExpiryReview } from '../expiry/ExpiryReview.js';
 import type { ExpiryBannerHandle } from '../expiry/useExpiryBanner.js';
 import { CentreTab } from './CentreTab.js';
+import { formatKampalaTime } from './format.js';
 import { OutboxTab } from './OutboxTab.js';
 import { PrefsTab } from './PrefsTab.js';
 import { RulesTab } from './RulesTab.js';
@@ -58,7 +59,7 @@ export function AlertsView({
         {engine.lastRun && (
           <p className="mt-1 text-sm text-slate-400">
             <span data-testid="alerts-last-run">
-              Last checked {new Date(engine.lastRun.at).toLocaleTimeString()}.
+              Last checked {formatKampalaTime(engine.lastRun.at)}.
             </span>
           </p>
         )}
