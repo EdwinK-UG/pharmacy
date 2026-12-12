@@ -4,6 +4,7 @@ import {
   stockOnHandBase,
   type ProductKind,
   type ProductLifecycle,
+  type RegulatoryClass,
 } from '@dawa/core';
 import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
@@ -18,6 +19,8 @@ export interface ProductEditInfo {
   id: string;
   brandName: string;
   kind: ProductKind;
+  /** The medicine class; 'Unclassified' when none was given (as after some move-ins). */
+  regClass: RegulatoryClass;
   lifecycle: ProductLifecycle;
   /** True when the product has any batch, movement, sale, receipt line or count. */
   hasHistory: boolean;
@@ -35,7 +38,7 @@ export async function loadProductEditInfo(productId: string): Promise<ProductEdi
   const { db } = await getAppLedger();
   const p = await db
     .selectFrom('products')
-    .select(['id', 'brand_name', 'kind', 'lifecycle'])
+    .select(['id', 'brand_name', 'kind', 'reg_class', 'lifecycle'])
     .where('id', '=', productId)
     .executeTakeFirstOrThrow();
   const [history, onHand, noExpiry] = await Promise.all([
@@ -47,6 +50,7 @@ export async function loadProductEditInfo(productId: string): Promise<ProductEdi
     id: p.id,
     brandName: p.brand_name,
     kind: p.kind as ProductKind,
+    regClass: p.reg_class as RegulatoryClass,
     lifecycle: p.lifecycle as ProductLifecycle,
     hasHistory: history.hasHistory,
     onHandBase: onHand,
@@ -83,6 +87,18 @@ export async function setProductKind(productId: string, kind: ProductKind): Prom
   const { bus, deviceId } = await getAppLedger();
   await bus.dispatch(
     { type: 'product.upserted', payload: { productId, fields: { kind } } },
+    ctxFor(deviceId),
+  );
+}
+
+/** Sets a medicine's class; a Controlled Drug is also marked controlled, as Quick add does. */
+export async function setProductClass(productId: string, regClass: RegulatoryClass): Promise<void> {
+  const { bus, deviceId } = await getAppLedger();
+  await bus.dispatch(
+    {
+      type: 'product.upserted',
+      payload: { productId, fields: { regClass, isControlled: regClass === 'Controlled' } },
+    },
     ctxFor(deviceId),
   );
 }

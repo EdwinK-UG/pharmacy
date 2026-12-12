@@ -1,4 +1,5 @@
 import type {
+  LedgerOpPayloadMap,
   MoveInFailure,
   MoveInLotInput,
   MoveInPlan,
@@ -1008,4 +1009,21 @@ export function computeMoveInWrittenSummary(
     writtenOps: result.writtenOps,
     failedCount: result.failed.length,
   };
+}
+
+/**
+ * Medicines the move-in saved with no medicine class (R1-S3). Pharmacist-on-duty and buyer licence
+ * checks only know prescription-only medicines by their class, so they skip these until one is set.
+ * Products whose save was refused are left out.
+ */
+export function unclassifiedMovedInMedicines(plan: MoveInPlan, result: MoveInRunResult): string[] {
+  const refused = new Set(result.failed.filter((f) => f.step === 'product').map((f) => f.refKey));
+  const names: string[] = [];
+  for (const item of plan.commands) {
+    if (item.step !== 'product' || item.command.type !== 'product.upserted') continue;
+    const { fields } = item.command.payload as LedgerOpPayloadMap['product.upserted'];
+    if (fields.kind !== 'medicine' || fields.regClass !== 'Unclassified') continue;
+    if (!refused.has(item.refKey)) names.push(fields.brandName ?? item.label);
+  }
+  return names.sort((a, b) => a.localeCompare(b));
 }
