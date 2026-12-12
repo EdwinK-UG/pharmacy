@@ -129,3 +129,39 @@ describe('parseStockDate & localDateTimeToUtcIso', () => {
     expect(localDateTimeToUtcIso(2026, 2, 30, 10, 0, 0, 'Africa/Kampala')).toBeNull();
   });
 });
+
+describe('normalizeLegacyExpiry: a month written as a word (review R5-S5)', () => {
+  const iso = (raw: string) => normalizeLegacyExpiry(raw).isoDate;
+
+  it('reads a day, a month name and a year as that date', () => {
+    expect(iso('30 Jun 2027')).toBe('2027-06-30');
+    expect(iso('30-JUN-27')).toBe('2027-06-30');
+    expect(iso('1 September 2028')).toBe('2028-09-01');
+    expect(iso('15/Sept/2027')).toBe('2027-09-15');
+    expect(iso('3 feb. 2027')).toBe('2027-02-03');
+  });
+
+  it('reads a month name and a year as the last day of that month', () => {
+    expect(iso('Jun-2027')).toBe('2027-06-30');
+    expect(iso('JUN/27')).toBe('2027-06-30');
+    expect(iso('June 2027')).toBe('2027-06-30');
+    expect(iso('feb 2028')).toBe('2028-02-29');
+    expect(iso('Dec.27')).toBe('2027-12-31');
+  });
+
+  it('is never a guess: an impossible day, an unknown word or a year out of range reads nothing', () => {
+    expect(normalizeLegacyExpiry('31 Sep 2027')).toMatchObject({
+      isoDate: null,
+      reason: 'invalid_date',
+    });
+    expect(normalizeLegacyExpiry('Junk 2027')).toMatchObject({
+      isoDate: null,
+      reason: 'unparseable',
+    });
+    expect(normalizeLegacyExpiry('Jun 1999')).toMatchObject({
+      isoDate: null,
+      reason: 'out_of_range',
+    });
+    expect(normalizeLegacyExpiry('30 Jun 2027')).toMatchObject({ repaired: false, note: null });
+  });
+});
