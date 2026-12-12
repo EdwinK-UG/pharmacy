@@ -1,6 +1,7 @@
 import {
   LINK_PATHS,
   LINK_PROOF_PURPOSE,
+  LINK_SESSION_MS,
   fromB64u,
   joinHashFor,
   linkAddress,
@@ -59,6 +60,12 @@ export interface PcLinkDeps {
 }
 
 const STORE_KEY = 'dawa-phone-link-v1';
+/**
+ * A barcode that reaches the PC this long after it reached the relay is not typed in (review
+ * R4-S3): it waited while the PC slept or was offline, and would land in whatever screen is open,
+ * often a till's cart. A scan the person is doing now arrives within a second or two.
+ */
+export const STALE_BARCODE_MS = 60_000;
 const JPEG = (b: Uint8Array): boolean =>
   b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
 
@@ -72,6 +79,12 @@ interface Saved extends SessionCredentials {
   key: string;
   /** Item ids already used, so a reload cannot make the relay's replay of one count again. */
   seen?: string[];
+  /**
+   * The smallest gap seen between this PC's clock and the relay's stamp on an item (or on the
+   * session's opening). A fresh item arrives at about this gap, so an item's age is its own gap
+   * minus this one: a PC clock set minutes wrong does not make every scan look old.
+   */
+  lag?: number;
 }
 
 interface PendingEnd extends SessionCredentials {
@@ -97,6 +110,11 @@ export class PcLink {
   private generation = 0;
   /** Items that failed to decrypt or were not valid, since this session began (for tests and the UI). */
   rejected = 0;
+  /** Barcodes not typed in because they arrived too late, since this session began. */
+  staleBarcodes = 0;
+  private staleListeners = new Set<(count: number) => void>();
+  private staleWaiting = 0;
+  private staleTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly d: PcLinkDeps) {}
 
@@ -105,6 +123,15 @@ export class PcLink {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   };
+  /**
+   * Hears how many old barcodes were not typed in. A burst (a queue let go after the PC woke)
+   * is told once, as one count.
+   */
+  onStaleBarcodes(fn: (count: number) => void): () => void {
+    this.staleListeners.add(fn);
+    return () => this.staleListeners.delete(fn);
+  }
+
   private set(s: LinkState): void {
     this.state = s;
     for (const l of this.listeners) l();
@@ -176,6 +203,9 @@ export class PcLink {
     }
     const { expiresAt } = (await res.json()) as { expiresAt: number };
     this.session = { sessionId, token, key: toB64u(key), expiresAt };
+    // The relay set the expiry from its own clock when it opened the session, just now.
+    const opened = expiresAt - LINK_SESSION_MS;
+    if (Number.isFinite(opened)) this.session.lag = this.d.now() - opened;
     this.save();
     this.begin(key);
   }
@@ -232,6 +262,7 @@ export class PcLink {
     this.seen = new Set(s.seen ?? []);
     this.failures = 0;
     this.rejected = 0;
+    this.staleBarcodes = 0;
     this.set({
       status: 'active',
       url: linkAddress(this.d.appBase, s.sessionId, key),
@@ -461,8 +492,11 @@ export class PcLink {
       this.rememberSeen();
       // The relay-visible id must be the sealed id: an item cannot be replayed under another id.
       if (header.id !== raw.id) throw new Error('id mismatch');
+      const age = this.ageOf(s, raw.at);
       if (header.kind === 'barcode') {
-        void this.d.onItem({ kind: 'barcode', text: header.text ?? '' });
+        // Deleted from the relay like any other item, but never typed into a screen.
+        if (age > STALE_BARCODE_MS) this.staleBarcode();
+        else void this.d.onItem({ kind: 'barcode', text: header.text ?? '' });
       } else {
         if (!JPEG(payload)) throw new Error('not a jpeg');
         const file = new File([payload as BlobPart], `phone-${header.kind}.jpg`, {
@@ -483,6 +517,31 @@ export class PcLink {
       if (this.session === s) this.rejected += 1;
     }
     if (this.session === s) return raw.id;
+  }
+
+  /**
+   * How long ago the relay received an item, measured against the freshest gap seen so far
+   * (see `Saved.lag`). Never negative; 0 when the relay gave no time.
+   */
+  private ageOf(s: Saved, at: number): number {
+    if (!Number.isFinite(at)) return 0;
+    const lag = this.d.now() - at;
+    if (s.lag === undefined || !Number.isFinite(s.lag) || lag < s.lag) {
+      s.lag = lag;
+      this.save();
+    }
+    return lag - s.lag;
+  }
+
+  private staleBarcode(): void {
+    this.staleBarcodes += 1;
+    this.staleWaiting += 1;
+    this.staleTimer ??= setTimeout(() => {
+      const n = this.staleWaiting;
+      this.staleWaiting = 0;
+      this.staleTimer = null;
+      for (const l of this.staleListeners) l(n);
+    }, 300);
   }
 
   /** Stop receiving before asking the relay to close the link. Pending requests can be retried. */
