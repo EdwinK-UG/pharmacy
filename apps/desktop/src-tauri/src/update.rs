@@ -23,12 +23,27 @@
 
 use serde::Serialize;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 /// The feed check gives up after this long, so a bad connection never leaves the screen waiting.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// A download read that waits longer than this for the next bytes fails (R6-S2). The plugin sets
+/// no timeout on the download, so a mobile link that stalls without closing waited forever.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A download that has not grown for this long is stopped and reported as failed, so "Update now"
+/// can be pressed again (R6-S2). Backs up `READ_TIMEOUT` in case a read never returns.
+const STALL_LIMIT: Duration = Duration::from_secs(90);
+
+/// How often the stall watch looks at the download.
+const STALL_CHECK_EVERY: Duration = Duration::from_secs(5);
+
+/// What the screen shows when the download stalled.
+const STALLED: &str =
+    "The download stopped: no data came for a while. Your till is unchanged. Check the internet and press Check for updates again.";
 
 #[derive(Default)]
 pub struct UpdateState {
@@ -45,6 +60,16 @@ struct Inner {
     /// The update found by the last check, waiting for "Update now".
     pending: Option<Update>,
     progress: Progress,
+    /// When the running download last received bytes (or started).
+    last_growth: Option<Instant>,
+    /// Counts "Update now" presses: a stall watch only acts on its own download.
+    attempt: u64,
+}
+
+/// True when a download in `phase` has had no new bytes since `last_growth` for `STALL_LIMIT`.
+fn stalled(phase: &str, last_growth: Option<Instant>, now: Instant) -> bool {
+    phase == "downloading"
+        && last_growth.is_some_and(|t| now.saturating_duration_since(t) >= STALL_LIMIT)
 }
 
 #[derive(Clone, Serialize)]
@@ -266,9 +291,11 @@ pub async fn update_check(
         }
         inner.channel.clone()
     };
+    // The client settings travel with the update found here, so they also apply to its download.
     let updater = app
         .updater_builder()
         .timeout(CHECK_TIMEOUT)
+        .configure_client(|client| client.read_timeout(READ_TIMEOUT))
         .build()
         .map_err(|e| friendly(&e))?;
     let found = updater.check().await.map_err(|e| friendly(&e))?;
@@ -315,7 +342,7 @@ pub fn update_install(
     if !backup_confirmed {
         return Err("Back up first: nothing is updated without a fresh backup.".to_string());
     }
-    let update = {
+    let (update, attempt) = {
         let mut inner = lock(&state)?;
         if inner.progress.phase == "downloading" || inner.progress.phase == "installing" {
             return Err("An update is already in progress.".to_string());
@@ -327,10 +354,13 @@ pub fn update_install(
             phase: "downloading".into(),
             ..Progress::default()
         };
-        update
+        inner.last_growth = Some(Instant::now());
+        inner.attempt += 1;
+        (update, inner.attempt)
     };
     let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
+    let watch_handle = app.clone();
+    let task = tauri::async_runtime::spawn(async move {
         let progress_handle = handle.clone();
         let finish_handle = handle.clone();
         let result = update
@@ -340,6 +370,9 @@ pub fn update_install(
                     if let Ok(mut inner) = state.inner.lock() {
                         inner.progress.downloaded += chunk as u64;
                         inner.progress.total = total;
+                        if chunk > 0 {
+                            inner.last_growth = Some(Instant::now());
+                        }
                     };
                 },
                 move || {
@@ -365,6 +398,28 @@ pub fn update_install(
             }
         }
     });
+    // The stall watch: stops a download that has had no bytes for STALL_LIMIT and reports it as
+    // failed, so the till is never left "downloading" until the app is restarted. It ends when the
+    // download moves on (installing, failed) or another attempt starts.
+    std::thread::spawn(move || loop {
+        std::thread::sleep(STALL_CHECK_EVERY);
+        let state = watch_handle.state::<UpdateState>();
+        let Ok(mut inner) = state.inner.lock() else {
+            return;
+        };
+        if inner.attempt != attempt || inner.progress.phase != "downloading" {
+            return;
+        }
+        if stalled(&inner.progress.phase, inner.last_growth, Instant::now()) {
+            task.abort();
+            inner.progress = Progress {
+                phase: "failed".into(),
+                error: Some(STALLED.to_string()),
+                ..Progress::default()
+            };
+            return;
+        }
+    });
     Ok(())
 }
 
@@ -379,7 +434,31 @@ pub fn update_progress(state: State<'_, UpdateState>) -> Progress {
 
 #[cfg(test)]
 mod tests {
-    use super::{channel_from_endpoint, signed_file_matches, signed_file_name, version_is_newer};
+    use super::{
+        channel_from_endpoint, signed_file_matches, signed_file_name, stalled, version_is_newer,
+        STALL_LIMIT,
+    };
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_download_with_no_new_bytes_for_the_limit_is_stalled() {
+        let start = Instant::now();
+        let later = |d: Duration| start + d;
+        // still within the limit: not stalled
+        assert!(!stalled(
+            "downloading",
+            Some(start),
+            later(STALL_LIMIT - Duration::from_secs(1))
+        ));
+        // no bytes for the whole limit: stalled
+        assert!(stalled("downloading", Some(start), later(STALL_LIMIT)));
+        // only a download can stall: installing, failed and idle never are
+        for phase in ["installing", "failed", "idle"] {
+            assert!(!stalled(phase, Some(start), later(STALL_LIMIT * 2)));
+        }
+        // nothing started
+        assert!(!stalled("downloading", None, later(STALL_LIMIT * 2)));
+    }
 
     /// A real signature (made with a throw-away key) of a file named `default-0.3.1-x64-setup.exe`.
     const SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSL3JCZlZlWHc4dlZEellvaGpOZ0I5SUp0SWtSMStHQnc4ZWFmaGV6RlpLRjV5NlROeG9uUDFZbnIrellUb3NhaEx4bDYyY2NiYkJhcTRKQ1VMLzFKVEk3L2ZLUVlpUWcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MjY1MjQxCWZpbGU6ZGVmYXVsdC0wLjMuMS14NjQtc2V0dXAuZXhlClpSSnNUVWh6RGpGZWIxSGJOUFE3VDZPOVRNcksza1JJQ0ZYaEdBTmFZV3Irb2JKUzdaOVNpdHdiYTB3eUhvZlZnTmpPM24xQlBhV1N0WDNTRmhPdENBPT0K";
