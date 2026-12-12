@@ -15,6 +15,10 @@ import { toPrinterAscii } from './text.js';
  * `LABEL_SPECS[size].lineDots` (20) apart, so the lines that fit are the same as for ESC/POS. A
  * bold line is printed twice, one dot apart (TSPL's built-in fonts have no bold).
  *
+ * At 300 dpi (12 dots per mm) font "1" would be only 0.7 x 1.0 mm, too small for a dose on a
+ * patient's pack (review R4-S6). There the label uses font "2", 12 x 20 dots (1.0 x 1.7 mm), so the
+ * text keeps its size on paper: the same characters per line fit the same label width.
+ *
  * Hardware to confirm at the pilot (RUNBOOK §7.4): the gap, the print direction (`DIRECTION`) and
  * the density. The test label prints "TOP" and an outline so a wrong direction is obvious.
  */
@@ -26,9 +30,21 @@ export type LabelDpi = 203 | 300;
 export function dotsPerMm(dpi: LabelDpi | undefined): number {
   return dpi === 300 ? 12 : TSPL_DOTS_PER_MM;
 }
-const FONT = '1';
-const CHAR_W = 8;
-const CHAR_H = 12;
+/** The built-in font a label uses at a resolution, and its cell in dots. */
+export interface TsplFont {
+  name: '1' | '2';
+  widthDots: number;
+  heightDots: number;
+}
+const FONT_203: TsplFont = { name: '1', widthDots: 8, heightDots: 12 };
+const FONT_300: TsplFont = { name: '2', widthDots: 12, heightDots: 20 };
+export function tsplFont(dpi: LabelDpi | undefined): TsplFont {
+  return dpi === 300 ? FONT_300 : FONT_203;
+}
+/** Dots at 203 dpi, scaled so they keep their millimetres at `dpi`. */
+function scaled(dots203: number, dpi: LabelDpi | undefined): number {
+  return Math.round((dots203 * dotsPerMm(dpi)) / TSPL_DOTS_PER_MM);
+}
 const TOP_MARGIN = 6;
 const EOL = '\r\n';
 
@@ -74,8 +90,8 @@ function header(size: LabelSize, o: TsplOptions): string[] {
   ];
 }
 
-function textCommand(x: number, y: number, text: string): string {
-  return `TEXT ${String(x)},${String(y)},"${FONT}",0,1,1,"${tsplText(text)}"`;
+function textCommand(x: number, y: number, text: string, font: TsplFont): string {
+  return `TEXT ${String(x)},${String(y)},"${font.name}",0,1,1,"${tsplText(text)}"`;
 }
 
 /** Commands for one label (one page): header, the lines, `PRINT`. */
@@ -85,18 +101,19 @@ function labelCommands(
   o: TsplOptions,
 ): string[] {
   const { widthMm, cols, lineDots } = LABEL_SPECS[size];
-  const dpm = dotsPerMm(o.dpi);
-  const widthDots = widthMm * dpm;
-  // Line spacing keeps its millimetres at any resolution (20 dots at 203 dpi).
-  const lineStep = Math.round((lineDots * dpm) / TSPL_DOTS_PER_MM);
-  // Centre the text block: `cols` characters of 8 dots inside the label width.
-  const x = Math.max(0, Math.floor((widthDots - cols * CHAR_W) / 2));
+  const font = tsplFont(o.dpi);
+  const widthDots = widthMm * dotsPerMm(o.dpi);
+  // Line spacing and the top margin keep their millimetres at any resolution (20 and 6 dots at 203 dpi).
+  const lineStep = scaled(lineDots, o.dpi);
+  const top = scaled(TOP_MARGIN, o.dpi);
+  // Centre the text block: `cols` characters of the font's width inside the label width.
+  const x = Math.max(0, Math.floor((widthDots - cols * font.widthDots) / 2));
   const out = header(size, o);
   lines.forEach((line, i) => {
     if (line.text === '') return;
-    const y = TOP_MARGIN + i * lineStep;
-    out.push(textCommand(x, y, line.text));
-    if (line.bold) out.push(textCommand(x + 1, y, line.text));
+    const y = top + i * lineStep;
+    out.push(textCommand(x, y, line.text, font));
+    if (line.bold) out.push(textCommand(x + 1, y, line.text, font));
   });
   out.push(`PRINT ${String(clamp(o.copies ?? 1, 1, 99))},1`);
   return out;
@@ -141,21 +158,24 @@ export function formatTsplTestLabel(size: LabelSize, opts: TsplOptions = {}): Ui
   const { widthMm, heightMm } = LABEL_SPECS[size];
   const w = widthMm * dotsPerMm(opts.dpi);
   const h = heightMm * dotsPerMm(opts.dpi);
+  const font = tsplFont(opts.dpi);
+  const at = (dots203: number) => scaled(dots203, opts.dpi);
   const commands = [
     ...header(size, opts),
     `BOX 2,2,${String(w - 3)},${String(h - 3)},2`,
-    textCommand(12, 10, 'DawaTill test label'),
+    textCommand(at(12), at(10), 'DawaTill test label', font),
     textCommand(
-      12,
-      30,
+      at(12),
+      at(30),
       `${String(widthMm)} x ${String(heightMm)} mm  direction ${String(opts.direction ?? 1)}`,
+      font,
     ),
-    textCommand(12, 50, 'TOP edge is here ^'),
-    textCommand(12, h - 30, 'BOTTOM'),
+    textCommand(at(12), at(50), 'TOP edge is here ^', font),
+    textCommand(at(12), h - at(30), 'BOTTOM', font),
     'PRINT 1,1',
   ];
   return toBytes(commands);
 }
 
-/** Height of the built-in font, for the geometry tests. */
-export const TSPL_CHAR_HEIGHT_DOTS = CHAR_H;
+/** Height of the built-in font at 203 dpi, for the geometry tests. */
+export const TSPL_CHAR_HEIGHT_DOTS = FONT_203.heightDots;
