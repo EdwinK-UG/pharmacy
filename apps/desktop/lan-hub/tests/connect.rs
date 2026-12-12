@@ -40,15 +40,31 @@ impl Till {
         pwd: &str,
         fingerprint: [u8; 32],
     ) -> Till {
+        Till::with_retry(at, hub, ufrag, pwd, fingerprint, None)
+    }
+
+    /// A till whose connectivity check is sent again every `retry_every` (str0m's default starts
+    /// at 250 ms and doubles up to 3 s) when the hub drops it.
+    fn with_retry(
+        at: SocketAddr,
+        hub: SocketAddr,
+        ufrag: &str,
+        pwd: &str,
+        fingerprint: [u8; 32],
+        retry_every: Option<Duration>,
+    ) -> Till {
         let socket = UdpSocket::bind(at).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_millis(5)))
             .unwrap();
         let local = socket.local_addr().unwrap();
         let provider = std::sync::Arc::new(str0m_rust_crypto::default_provider());
-        let mut rtc = Rtc::builder()
-            .set_crypto_provider(provider)
-            .build(Instant::now());
+        let mut config = Rtc::builder().set_crypto_provider(provider);
+        if let Some(every) = retry_every {
+            config.set_initial_stun_rto(every);
+            config.set_max_stun_rto(every);
+        }
+        let mut rtc = config.build(Instant::now());
         rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
         rtc.add_remote_candidate(Candidate::host(hub, "udp").unwrap());
         let mut api = rtc.direct_api();
@@ -811,25 +827,46 @@ fn new_sessions_are_rate_limited() {
         ..loopback_config()
     };
     let (hub, _rx) = quiet_hub(&identity, config);
-    let mut a = Till::new(
+    // Each till sends its check again every 250 ms, as a browser keeps checking, so when the
+    // second one gets in depends on the hub's one-second window, not on where str0m's doubling
+    // retry wait happens to fall (1.75 s, then 3.75 s, then 6.75 s after the start: a late
+    // first session on a slow runner can push it past the deadline).
+    let retry = Some(Duration::from_millis(250));
+    let at: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let mut a = Till::with_retry(
+        at,
         hub.local_addr(),
         &identity.ufrag,
         &identity.pwd,
         identity.fingerprint(),
+        retry,
     );
-    let mut b = Till::new(
+    let mut b = Till::with_retry(
+        at,
         hub.local_addr(),
         &identity.ufrag,
         &identity.pwd,
         identity.fingerprint(),
+        retry,
     );
     // Both start at once; the second's checks are dropped until the next second, then it gets in.
-    let end = Instant::now() + Duration::from_secs(6);
+    let start = Instant::now();
+    let end = start + Duration::from_secs(6);
     while Instant::now() < end && !(a.open && b.open) {
         a.pump(20, |_, _| {});
         b.pump(20, |_, _| {});
     }
     assert!(a.open && b.open, "both connect, one after the other");
+    // The second session starts more than a second after the first, which started after `start`.
+    assert!(
+        start.elapsed() > Duration::from_secs(1),
+        "the second till got in within the first second"
+    );
+    assert_eq!(
+        hub.sessions_started(),
+        2,
+        "one session each, none started twice"
+    );
 }
 
 /// PERF-2: the app's commands ring a doorbell (one byte from the hub's own loopback socket to its
