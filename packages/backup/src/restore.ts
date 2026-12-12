@@ -10,12 +10,13 @@ import {
   type LedgerIntegrityReport,
 } from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { CompiledQuery, sql, type Kysely, type Transaction } from 'kysely';
 import type { BackupKeyring } from './container.js';
 import { RestoreVerificationError } from './errors.js';
 import {
   dumpDatabase,
   listTables,
+  quoteIdent,
   schemaFingerprintOf,
   type ParsedSnapshot,
   type SnapshotMeta,
@@ -116,16 +117,18 @@ export async function replaceDatabase(
           droppedColumns.push(`${name}.${c}`);
         }
       });
-      if (keepCols.length === 0 || data.rows.length === 0) continue;
+      if (keepCols.length === 0 || data.rowCount === 0) continue;
       const perStmt = Math.max(1, Math.floor(MAX_VARS_PER_INSERT / keepCols.length));
-      for (let i = 0; i < data.rows.length; i += perStmt) {
-        const chunk = data.rows.slice(i, i + perStmt);
-        const values = sql.join(
-          chunk.map((row) => sql`(${sql.join(keepIdx.map((k) => sql.val(row[k] ?? null)))})`),
+      // Plain SQL text and one flat list of values per statement: a query-builder node per value
+      // made about 6 bytes of short-lived objects for every byte restored.
+      const head = `INSERT INTO ${quoteIdent(name)} (${keepCols.map(quoteIdent).join(', ')}) VALUES `;
+      const tuple = `(${keepCols.map(() => '?').join(', ')})`;
+      for (const chunk of data.chunks(perStmt)) {
+        const params: unknown[] = [];
+        for (const row of chunk) for (const k of keepIdx) params.push(row[k] ?? null);
+        await trx.executeQuery(
+          CompiledQuery.raw(head + new Array<string>(chunk.length).fill(tuple).join(', '), params),
         );
-        await sql`INSERT INTO ${sql.table(name)} (${sql.join(
-          keepCols.map((c) => sql.ref(c)),
-        )}) VALUES ${values}`.execute(trx);
         rowsRestored += chunk.length;
       }
     }
