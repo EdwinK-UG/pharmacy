@@ -36,7 +36,8 @@ export function StockReviewPanel({
       .then(async ({ bus, db }) => {
         // Wait for deferred sync replay so a row and its balance reflect the same ledger.
         if (await bus.replayDue()) return;
-        const rows = await db.transaction().execute((trx) => listStockReviews(trx));
+        // No transaction: the read checks itself, and the till is not held up behind it.
+        const rows = await listStockReviews(db);
         if (active) {
           setReviews(rows);
           setError(false);

@@ -271,6 +271,7 @@ describe('SyncEngine (ADR-025)', () => {
     });
     expect(await listStockReviews(phone.db)).toEqual([row]);
     expect(await listStockReviews(pc.db, second)).toEqual([row]);
+    expect(await listStockReviews(pc.db, { productId: 'prod-a' })).toEqual([row]);
     expect(await pc.engine.syncOnce()).toMatchObject({ inserted: 0, blocked: null });
     expect(await phone.engine.syncOnce()).toMatchObject({ inserted: 0, blocked: null });
     expect(await listStockReviews(pc.db)).toEqual([row]);
@@ -363,9 +364,18 @@ describe('SyncEngine (ADR-025)', () => {
       activity: [{ deviceId: phone.id, qtyBase: -60, countedQtyBase: 40 }],
     });
     expect(await listStockReviews(phone.db)).toEqual([row]);
+    expect(await listStockReviews(pc.db, { productId: 'prod-a' })).toEqual([row]);
     expect(await pc.engine.syncOnce()).toMatchObject({ inserted: 0, blocked: null });
     expect(await phone.engine.syncOnce()).toMatchObject({ inserted: 0, blocked: null });
     expect(await listStockReviews(pc.db)).toEqual([row]);
+
+    // A plain count cannot skip past a batch that is waiting in Stock Review.
+    await expect(
+      pc.bus.adjustStock(
+        { ...count, batches: [{ batchId: 'b-prod-a', expectedQtyBase: -20, countedQtyBase: 40 }] },
+        ctx(pc),
+      ),
+    ).rejects.toThrow('Check this batch in Stock Review before adjusting it.');
 
     // A later review confirmation supersedes the two original observations.
     pc.clockMs += 1_000;
