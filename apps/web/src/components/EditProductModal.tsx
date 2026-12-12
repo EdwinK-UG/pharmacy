@@ -100,7 +100,7 @@ export function EditProductModal({
 
   function saveClass(e: FormEvent) {
     e.preventDefault();
-    if (!info || regClass === info.regClass || regClass === 'Unclassified') return;
+    if (!info || info.regClass !== 'Unclassified' || regClass === 'Unclassified') return;
     void run(() => setProductClass(productId, regClass), 'Class saved.', false);
   }
 
@@ -199,50 +199,17 @@ export function EditProductModal({
             </form>
 
             {info.kind === 'medicine' && (
-              <form onSubmit={saveClass} className="space-y-2" data-testid="edit-product-class">
-                <label htmlFor="ep-class" className="block text-xs font-medium text-fg-2">
-                  Medicine class
-                </label>
-                <select
-                  id="ep-class"
-                  data-testid="edit-product-class-select"
-                  value={regClass}
-                  disabled={!canEdit || busy}
-                  onChange={(e) => {
-                    setRegClass(e.target.value as RegulatoryClass);
-                    setError(null);
-                    setNotice(null);
-                  }}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                >
-                  {info.regClass === 'Unclassified' && (
-                    <option value="Unclassified" disabled>
-                      Not set yet
-                    </option>
-                  )}
-                  {REG_CLASS_OPTIONS.map((rc) => (
-                    <option key={rc.value} value={rc.value}>
-                      {rc.label}
-                    </option>
-                  ))}
-                </select>
-                {info.regClass === 'Unclassified' && (
-                  <p className="text-xs text-amber-800" data-testid="edit-product-class-missing">
-                    The pharmacist-on-duty and buyer licence checks skip this medicine until it has
-                    a class.
-                  </p>
-                )}
-                <Button
-                  type="submit"
-                  variant="primary"
-                  data-testid="edit-product-save-class"
-                  disabled={
-                    !canEdit || busy || regClass === info.regClass || regClass === 'Unclassified'
-                  }
-                >
-                  Save class
-                </Button>
-              </form>
+              <MedicineClassField
+                current={info.regClass}
+                picked={regClass}
+                disabled={!canEdit || busy}
+                onPick={(rc) => {
+                  setRegClass(rc);
+                  setError(null);
+                  setNotice(null);
+                }}
+                onSave={saveClass}
+              />
             )}
 
             <section className="space-y-2 border-t border-hairline pt-4">
@@ -364,5 +331,71 @@ export function EditProductModal({
         )}
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Edit product's medicine class. A class can be given here only to a medicine that has none yet
+ * ("Not set yet", as after some move-ins). Once set, it is shown without a choice: changing a set
+ * class is left for a later task.
+ */
+export function MedicineClassField({
+  current,
+  picked,
+  disabled,
+  onPick,
+  onSave,
+}: {
+  current: RegulatoryClass;
+  picked: RegulatoryClass;
+  disabled: boolean;
+  onPick: (rc: RegulatoryClass) => void;
+  onSave: (e: FormEvent) => void;
+}) {
+  if (current !== 'Unclassified') {
+    const label = REG_CLASS_OPTIONS.find((rc) => rc.value === current)?.label ?? current;
+    return (
+      <div className="space-y-1" data-testid="edit-product-class">
+        <p className="block text-xs font-medium text-fg-2">Medicine class</p>
+        <p className="text-sm text-fg-1" data-testid="edit-product-class-value">
+          {label}
+        </p>
+      </div>
+    );
+  }
+  return (
+    <form onSubmit={onSave} className="space-y-2" data-testid="edit-product-class">
+      <label htmlFor="ep-class" className="block text-xs font-medium text-fg-2">
+        Medicine class
+      </label>
+      <select
+        id="ep-class"
+        data-testid="edit-product-class-select"
+        value={picked}
+        disabled={disabled}
+        onChange={(e) => onPick(e.target.value as RegulatoryClass)}
+        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+      >
+        <option value="Unclassified" disabled>
+          Not set yet
+        </option>
+        {REG_CLASS_OPTIONS.map((rc) => (
+          <option key={rc.value} value={rc.value}>
+            {rc.label}
+          </option>
+        ))}
+      </select>
+      <p className="text-xs text-amber-800" data-testid="edit-product-class-missing">
+        The pharmacist-on-duty and buyer licence checks skip this medicine until it has a class.
+      </p>
+      <Button
+        type="submit"
+        variant="primary"
+        data-testid="edit-product-save-class"
+        disabled={disabled || picked === 'Unclassified'}
+      >
+        Save class
+      </Button>
+    </form>
   );
 }

@@ -30,14 +30,10 @@ beforeEach(async () => {
 });
 
 describe('Edit product: medicine class', () => {
-  it('reads the class and saves a new one, marking a Controlled Drug as controlled', async () => {
+  it('gives a medicine with no class its class, marking a Controlled Drug as controlled', async () => {
     expect(await loadProductEditInfo('prod-unclassified')).toMatchObject({
       regClass: 'Unclassified',
     });
-
-    await setProductClass('prod-unclassified', 'ClassB');
-    expect(await loadProductEditInfo('prod-unclassified')).toMatchObject({ regClass: 'ClassB' });
-
     await setProductClass('prod-unclassified', 'Controlled');
     const db = h.ledger?.db as ReturnType<typeof createDawaDb<LedgerDatabase>>;
     expect(
@@ -47,14 +43,23 @@ describe('Edit product: medicine class', () => {
         .where('id', '=', 'prod-unclassified')
         .executeTakeFirstOrThrow(),
     ).toEqual({ reg_class: 'Controlled', is_controlled: 1, brand_name: 'Zentamol 500mg' });
+    expect(await loadProductEditInfo('prod-unclassified')).toMatchObject({
+      regClass: 'Controlled',
+    });
+  });
 
-    await setProductClass('prod-unclassified', 'OTC');
+  it('does not change a class that is already set', async () => {
+    await setProductClass('prod-unclassified', 'ClassB');
+    await expect(setProductClass('prod-unclassified', 'OTC')).rejects.toThrow(
+      'This medicine already has a class.',
+    );
+    const db = h.ledger?.db as ReturnType<typeof createDawaDb<LedgerDatabase>>;
     expect(
       await db
         .selectFrom('products')
         .select(['reg_class', 'is_controlled'])
         .where('id', '=', 'prod-unclassified')
         .executeTakeFirstOrThrow(),
-    ).toEqual({ reg_class: 'OTC', is_controlled: 0 });
+    ).toEqual({ reg_class: 'ClassB', is_controlled: 0 });
   });
 });
