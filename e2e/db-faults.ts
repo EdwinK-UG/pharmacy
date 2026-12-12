@@ -30,6 +30,8 @@ export interface DbFault {
 declare global {
   interface Window {
     __E2E_DB_FAULT__?: (fault: DbFault) => void;
+    /** How many statements a `hold` fault is keeping back right now. */
+    __E2E_DB_HELD__?: () => number;
     /** Sends the held statements; returns how many. */
     __E2E_DB_RELEASE__?: () => number;
     /** True once every released statement has been answered. */
@@ -62,6 +64,7 @@ export async function installDbFaults(target: Page | BrowserContext): Promise<vo
       });
     };
     const post = Worker.prototype.postMessage;
+    window.__E2E_DB_HELD__ = () => held.length;
     window.__E2E_DB_RELEASE__ = () => {
       const now = held.splice(0);
       for (const h of now) {
@@ -130,9 +133,14 @@ export async function armDbFault(page: Page, fault: DbFault): Promise<void> {
 
 /**
  * Sends the statements a `hold` fault kept back and waits until the database has answered each of
- * them (the app has had its result). Fails if none was held: the test did not reach the statement.
+ * them (the app has had its result). The app may not have asked yet (a busy page asks a moment
+ * later), so it first waits until a statement is held. Fails if none was held by then: the test did
+ * not reach the statement.
  */
 export async function releaseDbFaults(page: Page): Promise<void> {
+  await page
+    .waitForFunction(() => (window.__E2E_DB_HELD__?.() ?? 0) > 0, undefined, { timeout: 10_000 })
+    .catch(() => undefined);
   const count = await page.evaluate(() => {
     if (!window.__E2E_DB_RELEASE__) throw new Error('installDbFaults() was not called');
     return window.__E2E_DB_RELEASE__();
