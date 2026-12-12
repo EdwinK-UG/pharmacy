@@ -65,9 +65,48 @@ fn show_existing_window(app: &AppHandle) {
     }
 }
 
+/// What the owner reads when the app cannot start at all (R6-N10). Without it the window never
+/// appears and nothing says why: the app is built without a console on Windows. The usual cause
+/// is a missing or broken WebView2 (some "cleaner" tools remove it).
+fn startup_failed_text(app_name: &str, detail: &str) -> String {
+    format!(
+        "{app_name} could not start.\n\n\
+         The usual cause is that Microsoft Edge WebView2 is missing or damaged on this PC. \
+         Install the \"Microsoft Edge WebView2 Runtime\" from the USB stick (install guide, \
+         section 2), then open {app_name} again. Your records are kept.\n\n\
+         Details: {detail}"
+    )
+}
+
+#[cfg(windows)]
+fn show_startup_failed(app_name: &str, text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (text, title) = (wide(text), wide(app_name));
+    // SAFETY: both strings are NUL-terminated UTF-16 that live until the call returns; no owner
+    // window.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn show_startup_failed(_app_name: &str, _text: &str) {}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let context = tauri::generate_context!();
+    let app_name = context
+        .config()
+        .product_name
+        .clone()
+        .unwrap_or_else(|| "DawaTill".to_string());
+    let result = tauri::Builder::default()
         // FIRST, before anything else starts: a second launch (the owner clicks the icon again while
         // a slow PC is still starting) brings the open window to the front and exits, so two
         // processes never share the ledger, the hub store or the sync loop (review R6-M1). The
@@ -119,6 +158,26 @@ pub fn run() {
             wipe::device_wipe,
             wipe::start_over_snapshot
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .run(context);
+    if let Err(err) = result {
+        let text = startup_failed_text(&app_name, &err.to_string());
+        eprintln!("{text}");
+        show_startup_failed(&app_name, &text);
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::startup_failed_text;
+
+    #[test]
+    fn the_startup_message_names_the_app_the_fix_and_the_error() {
+        let text = startup_failed_text("Shop Till", "failed to create webview");
+        assert!(text.starts_with("Shop Till could not start."));
+        assert!(text.contains("Microsoft Edge WebView2 Runtime"));
+        assert!(text.contains("open Shop Till again"));
+        assert!(text.contains("Your records are kept."));
+        assert!(text.ends_with("Details: failed to create webview"));
+    }
 }
