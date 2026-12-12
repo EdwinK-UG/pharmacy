@@ -153,7 +153,9 @@ export function stampWorkbook(
         `<Relationship Id="rId-dawa-custom" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties" Target="docProps/custom.xml"/></Relationships>`,
     ),
   );
-  return zipSync(files);
+  // Level 1: re-zipping a 20,000-row workbook at the default level took 284-340 ms, at level 1
+  // about 200 ms (review R4-P2). Excel reads either.
+  return zipSync(files, { level: 1 });
 }
 
 export async function buildXlsx(
