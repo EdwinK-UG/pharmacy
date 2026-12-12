@@ -33,6 +33,7 @@ import {
   readLastBackupsOrNone,
   saveColumnMapping,
   setIncludeInactiveProducts,
+  unclassifiedMovedInMedicines,
   untickNeedsAttentionGroup,
 } from './model.js';
 import { MoveInDonePanel } from './MoveInView.js';
@@ -502,6 +503,98 @@ describe('Move-In Done panel with live-run refusal', () => {
     expect(html).toContain('All done');
     expect(html).not.toContain('Try again');
     expect(html).toContain('<strong>4</strong> stock batches');
+  });
+});
+
+describe('Move-In Done panel: medicines with no class (R1-S3)', () => {
+  const product = (
+    refKey: string,
+    brandName: string,
+    kind: 'medicine' | 'cosmetic_personal_care',
+    regClass: 'Unclassified' | 'OTC',
+  ): MoveInPlan['commands'][number] => ({
+    step: 'product',
+    refKey,
+    label: brandName,
+    command: {
+      type: 'product.upserted',
+      payload: { productId: refKey, fields: { brandName, kind, regClass, active: true } },
+    },
+  });
+  const plan: MoveInPlan = {
+    fileSha256: 'c'.repeat(64),
+    sectionId: 'sec_mv_cccccccccccccccccccc',
+    alreadyImported: false,
+    finishedAt: null,
+    commands: [
+      product('prd_1', 'Zentamol 500mg Tabs', 'medicine', 'Unclassified'),
+      product('prd_2', 'Amoxil 250mg Caps', 'medicine', 'Unclassified'),
+      product('prd_3', 'Cedar Cough Syrup', 'medicine', 'OTC'),
+      product('prd_4', 'Glow Body Lotion', 'cosmetic_personal_care', 'Unclassified'),
+      product('prd_5', 'Refused 10mg Tabs', 'medicine', 'Unclassified'),
+    ],
+    finishCommand: null,
+    skipped: [],
+    counts: {
+      generics: 0,
+      products: 5,
+      units: 0,
+      barcodes: 0,
+      priceLists: 0,
+      priceListItems: 0,
+      suppliers: 0,
+      locations: 0,
+      openingCounts: 0,
+      totalCommands: 5,
+    },
+  };
+  const result: MoveInRunResult = {
+    sectionId: plan.sectionId,
+    alreadyImported: false,
+    finishedAt: null,
+    finished: false,
+    aborted: false,
+    writtenOps: 4,
+    failed: [
+      {
+        step: 'product',
+        refKey: 'prd_5',
+        label: 'Refused 10mg Tabs',
+        opType: 'product.upserted',
+        message: 'Refused',
+      },
+    ],
+    counts: plan.counts,
+  };
+  const panel = (r: MoveInRunResult, p: MoveInPlan = plan) =>
+    renderToStaticMarkup(
+      createElement(MoveInDonePanel, {
+        plan: p,
+        result: r,
+        reportNote: null,
+        onSaveReport: () => undefined,
+        onTryAgain: () => undefined,
+        onOpenProducts: () => undefined,
+      }),
+    );
+
+  it('names the saved medicines with no class, not other kinds or refused rows', () => {
+    expect(unclassifiedMovedInMedicines(plan, result)).toEqual([
+      'Amoxil 250mg Caps',
+      'Zentamol 500mg Tabs',
+    ]);
+    const html = panel(result);
+    expect(html).toContain('2 medicines have no medicine class yet');
+    expect(html).toContain('pharmacist-on-duty and buyer licence checks skip a medicine');
+    expect(html).toContain('<li>Amoxil 250mg Caps</li>');
+    expect(html).not.toContain('Glow Body Lotion</li>');
+    expect(html).not.toContain('<li>Refused 10mg Tabs</li>');
+  });
+
+  it('says nothing when every medicine has a class', () => {
+    const classified = { ...plan, commands: plan.commands.slice(2, 4) };
+    expect(unclassifiedMovedInMedicines(classified, { ...result, failed: [] })).toEqual([]);
+    expect(panel({ ...result, failed: [] }, classified)).not.toContain('no medicine class');
   });
 });
 
