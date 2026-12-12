@@ -47,4 +47,39 @@ describe('demo / real host guard', () => {
     expect(hostProblem(true, 'notdawatill.app')).toBeNull();
     expect(hostProblem(true, 'demo.dawatill.app.evil.example')).toBeNull();
   });
+
+  it('the same address written another way is still that address (T60)', () => {
+    for (const h of [
+      'app.dawatill.app..',
+      ' App.DawaTill.App ',
+      'app\u200b.dawatill.app', // an invisible character
+      '\uff41\uff50\uff50.dawatill.app', // full-width letters
+      'staging.dawatill.app',
+      'reader.dawatill.app',
+    ]) {
+      expect(hostProblem(true, h), h).toMatch(/DEMO build/);
+    }
+    for (const h of ['DEMO.dawatill.app.', 'demo\u200d.dawatill.app', 'x.demo.dawatill.app']) {
+      expect(hostProblem(false, h), h).toMatch(/DEMO build only/);
+      expect(hostProblem(true, h), h).toBeNull();
+    }
+  });
+  it('an address that only looks like ours runs neither build (T60)', () => {
+    for (const h of [
+      'd\u0430watill.app', // Cyrillic а, as typed
+      'xn--dwatill-2fg.app', // the same, as the browser reports it
+      'dawatiil.app',
+      'dawat1ll.app',
+      'demo.dawatlll.app',
+      'app.d\u0430watill.app',
+    ]) {
+      expect(hostProblem(true, h), h).toMatch(/only looks like dawatill\.app/);
+      expect(hostProblem(false, h), h).toMatch(/only looks like dawatill\.app/);
+    }
+  });
+  it('ordinary addresses that share letters with ours are not look-alikes', () => {
+    for (const h of ['dawatill-demo.pages.dev', 'notdawatill.app', 'dawatill.app.example']) {
+      expect(hostProblem(false, h), h).toBeNull();
+    }
+  });
 });
