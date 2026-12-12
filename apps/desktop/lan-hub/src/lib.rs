@@ -210,6 +210,15 @@ const MIN_WAIT: Duration = Duration::from_millis(1);
 /// per datagram.
 const MAX_BATCH: usize = 64;
 
+/// What one till's data channel may have sent and not yet acknowledged (str0m's default is
+/// 128 KiB). A till's socket holds about 208 KiB of datagrams by default (Linux), and 128 KiB of
+/// data in about 1,200-byte datagrams takes more than that in the kernel, so a till that read a
+/// little slowly lost the tail of a burst, and the hub waited about 1 s (SCTP's shortest
+/// retransmission wait) to send it again: about one 4 MB answer in three stalled 1 to 2 s on
+/// loopback. At 64 KiB a burst fits, the stall is gone, and a 4 MB answer still takes about
+/// 0.03 s (examples/hub_perf.rs); on a LAN with a 2 ms round trip it caps one till near 30 MB/s.
+const MAX_IN_FLIGHT: usize = 64 * 1024;
+
 /// Wakes the hub's thread when the app gives it work (`send`, `close`, `stop`): one byte to the
 /// hub's own UDP port from a loopback socket. It only wakes the loop. The loop drops a datagram
 /// from the doorbell's address before anything reads it, and every other datagram goes through
@@ -647,6 +656,7 @@ impl Runner {
             .set_crypto_provider(self.provider.clone())
             .set_dtls_cert(self.identity.dtls_cert())
             .set_ice_lite(true)
+            .set_sctp_max_buffered_amount(MAX_IN_FLIGHT)
             // The till's certificate is unknown (it sends no answer); the app authenticates the
             // till by its device proof on every request instead. The till pins OURS.
             .set_fingerprint_verification(false)
