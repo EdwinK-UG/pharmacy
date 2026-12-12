@@ -222,6 +222,9 @@ export async function planStockAdjustment(
     return { commands, valueUgx, emptiesBatch };
   }
 
+  // One Stock Review read for the product, not one per batch line (R1-S5): each read scans the
+  // counts in the ledger and runs inside Adjust stock's write transaction.
+  let productReviews: StockReview[] | undefined;
   for (const line of input.batches) {
     const batch = byId.get(line.batchId);
     const current = batch?.qty_base ?? 0;
@@ -231,7 +234,10 @@ export async function planStockAdjustment(
       throw new Error('The counted quantity must be a whole number of zero or more.');
     if (current !== line.expectedQtyBase)
       throw new Error('Stock has changed. Reopen Adjust stock and check the quantities again.');
-    if (!input.review && (await listStockReviews(db, batch.id)).length > 0) {
+    productReviews ??= input.review
+      ? []
+      : await listStockReviews(db, { productId: input.productId });
+    if (productReviews.some((row) => row.batchIds.includes(batch.id))) {
       throw new Error('Check this batch in Stock Review before adjusting it.');
     }
     if (
