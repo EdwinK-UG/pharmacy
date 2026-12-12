@@ -69,6 +69,7 @@ import {
   saveColumnMapping,
   saveMoveInProgressNote,
   setIncludeInactiveProducts,
+  unclassifiedMovedInMedicines,
   untickNeedsAttentionGroup,
   type MoveInReviewState,
 } from './model.js';
@@ -2086,6 +2087,7 @@ export function MoveInDonePanel({
   onOpenProducts: () => void;
 }) {
   const summary = computeMoveInWrittenSummary(plan, result);
+  const unclassified = unclassifiedMovedInMedicines(plan, result);
 
   return (
     <div className="space-y-4 text-sm" data-testid="move-in-step-done">
@@ -2135,6 +2137,28 @@ export function MoveInDonePanel({
               Try again
             </Button>
           </div>
+        </div>
+      )}
+
+      {unclassified.length > 0 && (
+        <div
+          data-testid="move-in-unclassified"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2"
+        >
+          <h4 className="font-semibold text-amber-950">
+            {unclassified.length === 1
+              ? '1 medicine has no medicine class yet'
+              : `${String(unclassified.length)} medicines have no medicine class yet`}
+          </h4>
+          <p className="text-amber-900">
+            The pharmacist-on-duty and buyer licence checks skip a medicine until it has a class.
+            Set it in Products &amp; stock: open the product&rsquo;s menu, then Edit product.
+          </p>
+          <ul className="max-h-48 list-disc space-y-0.5 overflow-y-auto pl-4 text-xs text-amber-950">
+            {unclassified.map((name, idx) => (
+              <li key={`${name}-${String(idx)}`}>{name}</li>
+            ))}
+          </ul>
         </div>
       )}
 

@@ -19,6 +19,7 @@ import {
   packFieldsFrom,
   type PackFields,
 } from '../products/nda-prefill.js';
+import { REG_CLASS_OPTIONS } from '../products/reg-classes.js';
 import { barcodeFromScan } from '../products/scan-code.js';
 import { useNdaSuggestions, type RefSuggestion } from '../reference/useNdaSuggestions.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
@@ -61,14 +62,6 @@ function nonDrugPack(item: NonDrugItem): PackFields {
     splittable: null,
   };
 }
-
-const REG_CLASSES: ReadonlyArray<{ value: RegulatoryClass; label: string }> = [
-  { value: 'OTC', label: 'OTC (General Sale)' },
-  { value: 'ClassC', label: 'Class C (Pharmacy Only)' },
-  { value: 'ClassB', label: 'Class B (Prescription)' },
-  { value: 'ClassA', label: 'Class A (Restricted)' },
-  { value: 'Controlled', label: 'Controlled Drug' },
-];
 
 export function QuickAddProductModal({
   open,
@@ -558,7 +551,7 @@ export function QuickAddProductModal({
                     onChange={(e) => setRegClass(e.target.value as RegulatoryClass)}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                   >
-                    {REG_CLASSES.map((rc) => (
+                    {REG_CLASS_OPTIONS.map((rc) => (
                       <option key={rc.value} value={rc.value}>
                         {rc.label}
                       </option>
