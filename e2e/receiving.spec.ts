@@ -137,10 +137,16 @@ test('M06 Receiving: offline CSV wizard (remembered per supplier), verification 
   await page.getByTestId('grn-line-verify-1').check();
   await expect(page.getByTestId('grn-post-btn')).toBeEnabled();
 
-  // Post GRN
-  await page.getByTestId('grn-post-btn').click();
+  // Post GRN. A double click posts once (R3-S7): the second click used to post again, be refused
+  // as a duplicate invoice, and replace the "Posted" message with that error.
+  await page.getByTestId('grn-post-btn').dblclick();
   await expect(page.getByTestId('grn-status-banner')).toContainText('Posted GRN-');
   await expect(page.getByTestId('recent-grns-list')).toContainText('INV-E2E-0418');
+  await expect(
+    page.getByTestId('recent-grns-list').locator('> li', { hasText: 'INV-E2E-0418' }),
+  ).toHaveCount(1);
+  await expect(page.getByTestId('grn-error-banner')).toHaveCount(0);
+  await expect(page.getByTestId('grn-status-banner')).toContainText('Posted GRN-');
 
   // Reload while still offline and verify GRN persisted in OPFS SQLite
   await page.reload();
