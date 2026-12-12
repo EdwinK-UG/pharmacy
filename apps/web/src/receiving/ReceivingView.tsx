@@ -313,6 +313,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  /** A GRN post is under way: the button waits, and a second click does nothing. */
+  const [posting, setPosting] = useState(false);
+  const postingRef = useRef(false);
 
   const csvInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
@@ -1242,6 +1245,20 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   }
 
   async function handlePostGrn() {
+    // One post at a time (R3-S7): a double click used to post the delivery, then try again, be
+    // refused as a duplicate invoice, and replace the "Posted" message with that error.
+    if (postingRef.current) return;
+    postingRef.current = true;
+    setPosting(true);
+    try {
+      await postGrn();
+    } finally {
+      postingRef.current = false;
+      setPosting(false);
+    }
+  }
+
+  async function postGrn() {
     setErrorBanner(null);
     setStatusBanner(null);
 
@@ -2516,11 +2533,13 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         <button
           type="button"
           data-testid="grn-post-btn"
-          disabled={!validation.canPost || !selectedSupplierId || !draft.invoiceNo.trim()}
+          disabled={
+            posting || !validation.canPost || !selectedSupplierId || !draft.invoiceNo.trim()
+          }
           onClick={() => void handlePostGrn()}
           className="rounded-lg bg-[var(--brand-primary-700)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40 hover:opacity-95"
         >
-          Post GRN &amp; Receive Stock
+          {posting ? 'Posting…' : 'Post GRN & Receive Stock'}
         </button>
       </div>
 
