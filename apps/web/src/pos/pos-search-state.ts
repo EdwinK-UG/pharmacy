@@ -110,11 +110,19 @@ export class PosSearchState {
     return this.index.size;
   }
 
-  updateStock(updates: ReadonlyArray<{ id: string; inStock: boolean }>): number {
-    const map = new Map(updates.map((u) => [u.id, u.inStock]));
+  /**
+   * In-stock flags, and after a sale the sales frequency (review R3-S5): the index reads both from
+   * the live documents at search time, so no rebuild is needed.
+   */
+  updateStock(
+    updates: ReadonlyArray<{ id: string; inStock: boolean; salesFreq?: number }>,
+  ): number {
+    const map = new Map(updates.map((u) => [u.id, u]));
     for (const p of this.products) {
       const next = map.get(p.id);
-      if (next !== undefined) p.inStock = next;
+      if (next === undefined) continue;
+      p.inStock = next.inStock;
+      if (next.salesFreq !== undefined) p.salesFreq = next.salesFreq;
     }
     return this.index.size;
   }

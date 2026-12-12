@@ -4,7 +4,7 @@ import { indexedDbSnapshotStore, PosSearchState } from './pos-search-state.js';
 export type PosSearchWorkerPayload =
   | { kind: 'restore' }
   | { kind: 'build'; products: IndexedProduct[] }
-  | { kind: 'updateStock'; updates: Array<{ id: string; inStock: boolean }> }
+  | { kind: 'updateStock'; updates: Array<{ id: string; inStock: boolean; salesFreq?: number }> }
   | { kind: 'search'; query: string; limit: number };
 
 export type PosSearchWorkerRequest = PosSearchWorkerPayload & { id: number };
