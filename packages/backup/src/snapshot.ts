@@ -8,7 +8,7 @@ import {
 import { LATEST_SCHEMA_VERSION, readSchemaVersion, type LedgerDatabase } from '@dawa/db';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { sql, type Kysely } from 'kysely';
-import { bytesToHex, fromUtf8, utf8 } from './bytes.js';
+import { bytesToHex, utf8 } from './bytes.js';
 import { redactOpForBackup } from './redaction.js';
 import { BackupFormatError, RestoreUnfinishedError } from './errors.js';
 
@@ -73,7 +73,7 @@ export interface TableDef {
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-function q(name: string): string {
+export function quoteIdent(name: string): string {
   if (!IDENT.test(name)) throw new Error(`Unexpected table or column name: ${name}`);
   return `"${name}"`;
 }
@@ -95,7 +95,7 @@ export async function listTables(db: Runner): Promise<TableDef[]> {
     const info = await sql<{
       name: string;
       cid: number;
-    }>`${sql.raw(`PRAGMA table_info(${q(t.name)})`)}`.execute(db);
+    }>`${sql.raw(`PRAGMA table_info(${quoteIdent(t.name)})`)}`.execute(db);
     const columns = [...info.rows].sort((a, b) => a.cid - b.cid).map((c) => c.name);
     out.push({ name: t.name, columns });
   }
@@ -170,7 +170,7 @@ export async function dumpDatabase(
     let count = 0;
     for (;;) {
       const page = await sql<Record<string, unknown>>`
-        SELECT rowid AS "__rid", * FROM ${sql.raw(q(def.name))}
+        SELECT rowid AS "__rid", * FROM ${sql.raw(quoteIdent(def.name))}
         WHERE rowid > ${last} ORDER BY rowid LIMIT ${PAGE_ROWS}
       `.execute(db);
       if (page.rows.length === 0) break;
@@ -317,25 +317,117 @@ export async function createSnapshot(db: Runner, ctx: CreateSnapshotContext): Pr
   });
 }
 
+type SnapshotRow = (string | number | bigint | null)[];
+
+/**
+ * One table of a parsed snapshot. Its rows stay where they are in the decrypted backup (only their
+ * start and end are kept) and are read a chunk at a time while they are written to the database,
+ * so a restore never holds the whole backup a second time as one long text and a third time as
+ * JS arrays (R2: a 51,812-op restore needed about 540 MB more memory).
+ */
+export class SnapshotTable {
+  readonly columns: string[];
+  readonly #bytes: Uint8Array;
+  /** The width every row was checked against when the backup was read. */
+  readonly #width: number;
+  /** Start and end byte offsets of each row line, two per row. */
+  #spans: Uint32Array;
+  #count = 0;
+  #rows: SnapshotRow[] | null = null;
+
+  constructor(columns: string[], bytes: Uint8Array) {
+    this.columns = columns;
+    this.#bytes = bytes;
+    this.#width = columns.length;
+    this.#spans = new Uint32Array(64);
+  }
+
+  /** Only `parseSnapshot` adds rows. */
+  addSpan(start: number, end: number): void {
+    if (this.#count * 2 + 2 > this.#spans.length) {
+      const grown = new Uint32Array(this.#spans.length * 2);
+      grown.set(this.#spans);
+      this.#spans = grown;
+    }
+    this.#spans[this.#count * 2] = start;
+    this.#spans[this.#count * 2 + 1] = end;
+    this.#count += 1;
+  }
+
+  get rowCount(): number {
+    return this.#rows ? this.#rows.length : this.#count;
+  }
+
+  /**
+   * Every row as arrays, read once and kept (tests edit rows through this). A restore does not use
+   * it: it reads rows a chunk at a time with `chunks`.
+   */
+  get rows(): SnapshotRow[] {
+    if (!this.#rows) {
+      const all: SnapshotRow[] = [];
+      for (const chunk of this.chunks(PAGE_ROWS)) all.push(...chunk);
+      this.#rows = all;
+    }
+    return this.#rows;
+  }
+
+  /** The rows in order, `size` at a time, each chunk read from the backup only when asked for. */
+  *chunks(size: number): Generator<SnapshotRow[]> {
+    if (this.#rows) {
+      for (let i = 0; i < this.#rows.length; i += size) yield this.#rows.slice(i, i + size);
+      return;
+    }
+    for (let i = 0; i < this.#count; i += size) {
+      const end = Math.min(this.#count, i + size);
+      const out: SnapshotRow[] = [];
+      for (let r = i; r < end; r += 1) {
+        out.push(
+          parseRow(
+            LINE_DECODER.decode(
+              this.#bytes.subarray(this.#spans[r * 2] ?? 0, this.#spans[r * 2 + 1] ?? 0),
+            ),
+            this.#width,
+          ),
+        );
+      }
+      yield out;
+    }
+  }
+}
+
+const LINE_DECODER = new TextDecoder();
+
+function parseRow(line: string, width: number): SnapshotRow {
+  const values = (JSON.parse(line) as unknown[]).map(restoreCell);
+  if (values.length !== width) {
+    throw new BackupFormatError('This backup is damaged (a row has the wrong width)');
+  }
+  return values;
+}
+
 export interface ParsedSnapshot {
   meta: SnapshotMeta;
-  tables: Map<string, { columns: string[]; rows: (string | number | bigint | null)[][] }>;
+  tables: Map<string, SnapshotTable>;
 }
 
 export function parseSnapshot(plaintext: Uint8Array): ParsedSnapshot {
-  const text = fromUtf8(plaintext);
+  // Line by line on the bytes themselves: decoding the whole backup into one string would hold it
+  // a second time (twice its size again if any text is not plain ASCII).
   let pos = 0;
-  const nextLine = (): string | null => {
-    if (pos >= text.length) return null;
-    const end = text.indexOf('\n', pos);
-    const line = end === -1 ? text.slice(pos) : text.slice(pos, end);
-    pos = end === -1 ? text.length : end + 1;
-    return line;
+  const nextLine = (): { start: number; end: number } | null => {
+    if (pos >= plaintext.length) return null;
+    const nl = plaintext.indexOf(10, pos);
+    const start = pos;
+    const end = nl === -1 ? plaintext.length : nl;
+    pos = nl === -1 ? plaintext.length : nl + 1;
+    return { start, end };
   };
+  const text = (span: { start: number; end: number }) =>
+    LINE_DECODER.decode(plaintext.subarray(span.start, span.end));
   const first = nextLine();
   let meta: SnapshotMeta;
   try {
-    meta = JSON.parse(first ?? '') as SnapshotMeta;
+    meta = JSON.parse(first ? text(first) : '') as SnapshotMeta;
   } catch {
     throw new BackupFormatError('This backup has no readable manifest');
   }
@@ -355,37 +447,36 @@ export function parseSnapshot(plaintext: Uint8Array): ParsedSnapshot {
     );
   }
   const tables: ParsedSnapshot['tables'] = new Map();
-  let current: { columns: string[]; rows: (string | number | bigint | null)[][] } | null = null;
-  for (let line = nextLine(); line !== null; line = nextLine()) {
-    if (line === '') continue;
-    if (line.startsWith('{')) {
-      const head = JSON.parse(line) as { t?: string; name?: string; columns?: string[] };
+  // Unknown op types: from the manifest AND from the ops table itself (an older backup has no
+  // list, and the manifest is not what is replayed).
+  const seen = new Set<string>(meta.opTypes ?? []);
+  let current: SnapshotTable | null = null;
+  let typeIdx = -1;
+  for (let span = nextLine(); span !== null; span = nextLine()) {
+    if (span.end === span.start) continue;
+    const firstByte = plaintext[span.start];
+    if (firstByte === 0x7b /* { */) {
+      const head = JSON.parse(text(span)) as { t?: string; name?: string; columns?: string[] };
       if (head.t !== 'table' || !head.name || !head.columns) {
         throw new BackupFormatError('This backup is damaged (bad table header)');
       }
-      current = { columns: head.columns, rows: [] };
+      current = new SnapshotTable(head.columns, plaintext);
+      typeIdx = head.name === 'ops' ? head.columns.indexOf('type') : -1;
       tables.set(head.name, current);
     } else if (current) {
-      const values = (JSON.parse(line) as unknown[]).map(restoreCell);
-      if (values.length !== current.columns.length) {
-        throw new BackupFormatError('This backup is damaged (a row has the wrong width)');
-      }
-      current.rows.push(values);
+      // Every row is read once here, so a damaged backup is refused before anything is changed.
+      const values = parseRow(text(span), current.columns.length);
+      if (typeIdx >= 0) seen.add(String(values[typeIdx]));
+      current.addSpan(span.start, span.end);
     } else {
       throw new BackupFormatError('This backup is damaged (a row before any table)');
     }
   }
   for (const [name, def] of Object.entries(meta.tables)) {
-    if (tables.get(name)?.rows.length !== def.rows) {
+    if (tables.get(name)?.rowCount !== def.rows) {
       throw new BackupFormatError(`This backup is incomplete (table ${name} is missing rows)`);
     }
   }
-  // Unknown op types: from the manifest AND from the ops table itself (an older backup has no
-  // list, and the manifest is not what is replayed).
-  const seen = new Set<string>(meta.opTypes ?? []);
-  const ops = tables.get('ops');
-  const typeIdx = ops ? ops.columns.indexOf('type') : -1;
-  if (ops && typeIdx >= 0) for (const row of ops.rows) seen.add(String(row[typeIdx]));
   const unknown = unknownOpTypes(seen);
   if (unknown.length > 0) throw new BackupFormatError(updateAppMessage(unknown));
   return { meta, tables };
