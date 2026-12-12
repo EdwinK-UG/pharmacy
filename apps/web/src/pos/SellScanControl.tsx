@@ -1,11 +1,16 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { PhoneScanLinkDialog } from '../phone-link/PhoneLinkButton.js';
-import { CameraScanner } from '../ui/CameraScanner.js';
 import { Button } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { PopoverButton } from '../ui/Popover.js';
 
 const PHONE_LABEL = 'Connect phone';
+
+// A desktop till rarely opens the camera, so its code loads on the first tap, not before sign-in
+// (review R3-P7).
+const CameraScanner = lazy(() =>
+  import('../ui/CameraScanner.js').then((m) => ({ default: m.CameraScanner })),
+);
 
 export function SellScanControl({
   isPhone,
@@ -16,7 +21,9 @@ export function SellScanControl({
 }) {
   const [dialog, setDialog] = useState<'phone' | 'camera' | null>(null);
   const camera = dialog === 'camera' && (
-    <CameraScanner onDetected={onDetected} onClose={() => setDialog(null)} />
+    <Suspense fallback={null}>
+      <CameraScanner onDetected={onDetected} onClose={() => setDialog(null)} />
+    </Suspense>
   );
   if (isPhone) {
     return (

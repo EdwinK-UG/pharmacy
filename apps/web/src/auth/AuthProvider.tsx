@@ -113,15 +113,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const svc = new AuthService(db, new AttemptLimiter(new LocalStorageAttemptStore()));
       setService(svc);
       const version = bus.getAccessVersion();
-      setPermissions({ bus, version, roleTable: await svc.roleTable() });
-      const st = await loadSettings(db);
+      // Four independent reads, sent together instead of one after another (review R3-P10).
+      const [roleTable, st, restore, hasUsers] = await Promise.all([
+        svc.roleTable(),
+        loadSettings(db),
+        svc.restorePending(),
+        svc.hasUsers(),
+      ]);
+      setPermissions({ bus, version, roleTable });
       setAutoLockMinutes(st.security.autoLockMinutes);
       setDutyMode(st.compliance.pharmacistOnDuty);
       setDutyScope(st.compliance.pharmacistOnDutyScope);
       setGuidedSale(st.guidedSale);
       // Right after a restore nobody has a credential (backups never hold them): the backup key
       // holder sets the owner's PIN and password first (ADR-011 §5).
-      const restore = await svc.restorePending();
       if (restore.pending) {
         setRestoreInfo({
           owners: restore.owners,
@@ -132,7 +137,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
       setRestoreInfo(null);
-      const hasUsers = await svc.hasUsers();
       // One sign-in is enough: when the licence gate swaps this provider for another (the owner
       // just installed the licence on the recovery screen), the person already signed in stays so.
       const carried = getCurrentUser();
