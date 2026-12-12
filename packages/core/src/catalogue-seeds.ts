@@ -1,4 +1,4 @@
-import type { CommandBus, CommandContext } from './command-bus.js';
+import type { CommandBus, CommandContext, LedgerCommand } from './command-bus.js';
 import type { BarcodeSymbologySchema, LocationKindSchema, RegulatoryClassSchema } from './ops.js';
 import type { ProductKind } from './product-kind.js';
 import { generateUlid } from './ulid.js';
@@ -729,83 +729,74 @@ export async function quickAddProduct(
 
   const baseNow = ctx.nowMs ?? Date.now();
   const productId = input.productId ?? `prod-${generateUlid(baseNow)}`;
-  let opsCount = 0;
+  // Every op goes into one transaction (R1-S2): a refused unit, a barcode taken by another till
+  // or a power cut leaves no product at all, never a product with only some of its units.
+  const commands: LedgerCommand[] = [];
 
   let genericId = input.genericId ?? null;
   if (input.newGeneric) {
     genericId = input.newGeneric.id;
-    await bus.dispatch(
-      {
-        type: 'generic.upserted',
-        payload: {
-          genericId: input.newGeneric.id,
-          fields: { innName: input.newGeneric.innName.trim(), synonyms: [] },
-        },
+    commands.push({
+      type: 'generic.upserted',
+      payload: {
+        genericId: input.newGeneric.id,
+        fields: { innName: input.newGeneric.innName.trim(), synonyms: [] },
       },
-      { ...ctx, nowMs: baseNow + opsCount },
-    );
-    opsCount += 1;
+    });
   }
 
-  await bus.dispatch(
-    {
-      type: 'product.upserted',
-      payload: {
-        productId,
-        fields: {
-          genericId,
-          brandName: input.brandName.trim(),
-          strengthValue: input.strengthValue ?? null,
-          strengthUnit: input.strengthUnit ?? null,
-          dosageForm: input.dosageForm ?? null,
-          manufacturer: input.manufacturer ?? null,
-          ndaRegNo: input.ndaRegNo ?? null,
-          regClass: input.regClass ?? 'OTC',
-          ...(input.kind ? { kind: input.kind } : {}),
-          isControlled: input.isControlled ?? input.regClass === 'Controlled',
-          coldChain: input.coldChain ?? false,
-        },
+  commands.push({
+    type: 'product.upserted',
+    payload: {
+      productId,
+      fields: {
+        genericId,
+        brandName: input.brandName.trim(),
+        strengthValue: input.strengthValue ?? null,
+        strengthUnit: input.strengthUnit ?? null,
+        dosageForm: input.dosageForm ?? null,
+        manufacturer: input.manufacturer ?? null,
+        ndaRegNo: input.ndaRegNo ?? null,
+        regClass: input.regClass ?? 'OTC',
+        ...(input.kind ? { kind: input.kind } : {}),
+        isControlled: input.isControlled ?? input.regClass === 'Controlled',
+        coldChain: input.coldChain ?? false,
       },
     },
-    { ...ctx, nowMs: baseNow + opsCount },
-  );
-  opsCount += 1;
+  });
 
   for (const unit of input.units) {
-    await bus.dispatch(
-      {
-        type: 'product_unit.upserted',
-        payload: {
-          productId,
-          level: unit.level,
-          name: unit.name,
-          baseQty: unit.baseQty,
-          sellPriceUgx: unit.sellPriceUgx,
-          barcode: unit.barcode ?? null,
-          splittable: unit.splittable,
-        },
+    commands.push({
+      type: 'product_unit.upserted',
+      payload: {
+        productId,
+        level: unit.level,
+        name: unit.name,
+        baseQty: unit.baseQty,
+        sellPriceUgx: unit.sellPriceUgx,
+        barcode: unit.barcode ?? null,
+        splittable: unit.splittable,
       },
-      { ...ctx, nowMs: baseNow + opsCount },
-    );
-    opsCount += 1;
+    });
   }
 
   for (const bc of input.barcodes ?? []) {
-    await bus.dispatch(
-      {
-        type: 'product_barcode.upserted',
-        payload: {
-          barcodeId: `bc-${generateUlid(baseNow + opsCount)}`,
-          productId,
-          code: bc.code.trim(),
-          symbology: bc.symbology,
-          unitLevel: bc.unitLevel,
-        },
+    commands.push({
+      type: 'product_barcode.upserted',
+      payload: {
+        // Same id as when each op was its own dispatch: one millisecond per op before it.
+        barcodeId: `bc-${generateUlid(baseNow + commands.length)}`,
+        productId,
+        code: bc.code.trim(),
+        symbology: bc.symbology,
+        unitLevel: bc.unitLevel,
       },
-      { ...ctx, nowMs: baseNow + opsCount },
-    );
-    opsCount += 1;
+    });
   }
+
+  // Op i is stamped baseNow + i, as before.
+  const ops = await bus.dispatchBatch(commands, { ...ctx, nowMs: baseNow });
+  const opsCount = ops.length;
 
   return { productId, opsCount };
 }
