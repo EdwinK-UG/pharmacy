@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { excelSerialToDateParts } from './legacy/expiry.js';
 import { parseQuantity } from './legacy/money.js';
 import {
   normalizeBatchNo,
@@ -145,15 +146,57 @@ export function parseCsvText(csvText: string): string[][] {
 }
 
 /**
+ * A date-typed cell (an expiry, an invoice date) is a number in Excel: day 46568 is 30 June 2027.
+ * Read as text it would be "46568", which no date reader takes, so the clerk typed every expiry by
+ * hand (review R5-S1). It becomes `YYYY-MM-DD`, or `YYYY-MM` when the cell shows only month and
+ * year, which the expiry and date readers take as they are. The date comes from the serial itself,
+ * never from Excel's display text: that would be the US `m/d/yy` and swap day and month.
+ */
+function dateFormatKind(fmt: string): 'date' | 'month' | null {
+  // Quoted text, escaped characters and [colour]/[$-locale] tags are not date parts.
+  const parts = fmt
+    .replace(/"[^"]*"/g, '')
+    .replace(/\\./g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .toLowerCase();
+  const day = parts.includes('d');
+  const year = parts.includes('y');
+  // "m" alone could be minutes (h:mm), so a date format needs a day or a year.
+  if (!day && !year) return null;
+  return year && !day ? 'month' : 'date';
+}
+
+function datesAsIsoText(sheet: XLSX.WorkSheet): void {
+  for (const [address, cell] of Object.entries(sheet)) {
+    if (address.startsWith('!')) continue;
+    const c = cell as XLSX.CellObject;
+    if (c.t !== 'n' || typeof c.v !== 'number' || typeof c.z !== 'string') continue;
+    const kind = dateFormatKind(c.z);
+    if (!kind) continue;
+    // Below 1 is a time of day, not a date: leave it as the number it is.
+    const parts = c.v >= 1 ? excelSerialToDateParts(c.v) : null;
+    if (!parts) continue;
+    const yyyy = String(parts.year).padStart(4, '0');
+    const mm = String(parts.month).padStart(2, '0');
+    const dd = String(parts.day).padStart(2, '0');
+    c.t = 's';
+    c.v = kind === 'month' ? `${yyyy}-${mm}` : `${yyyy}-${mm}-${dd}`;
+    delete c.w;
+  }
+}
+
+/**
  * Parses the first worksheet of an `.xlsx` / `.xls` buffer into a 2D string table.
  */
 export function parseXlsxBuffer(data: ArrayBuffer | Uint8Array): string[][] {
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-  const workbook = XLSX.read(bytes, { type: 'array', raw: false });
+  // `cellNF` keeps each cell's number format, so a date-typed cell can be told from a number.
+  const workbook = XLSX.read(bytes, { type: 'array', raw: false, cellNF: true });
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) return [];
   const sheet = workbook.Sheets[firstSheetName];
   if (!sheet) return [];
+  datesAsIsoText(sheet);
   const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
     header: 1,
     defval: '',
