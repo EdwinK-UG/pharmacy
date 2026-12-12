@@ -212,14 +212,15 @@ export class PharmacySearchIndex implements ProductSearchEngine {
       }
     }
 
-    // 3. Prefix scan via binary search (capped to keep worst-case latency tiny)
+    // 3. Prefix scan via binary search over the whole range of words that start with the query
+    // (review R4-S2). It used to stop after the first 32 words in alphabetical order, so on a real
+    // register "cef" or "ago" never reached the brands further down the list.
     if (qTok.length >= 2) {
       const start = this.lowerBound(qTok);
-      const maxPrefixHits = 32;
-      for (let i = start; i < this.sortedVocab.length && i - start < maxPrefixHits; i++) {
+      const end = this.lowerBound(`${qTok}\uffff`);
+      for (let i = start; i < end; i++) {
         const cand = this.sortedVocab[i];
-        if (!cand || !cand.startsWith(qTok)) break;
-        if (cand !== qTok) {
+        if (cand && cand !== qTok) {
           add(cand, 7.5);
         }
       }

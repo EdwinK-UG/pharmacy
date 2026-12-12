@@ -123,3 +123,32 @@ describe('coversAllTokens (Sell "Not in your products" rule, P1c)', () => {
     expect(hits.some((h) => h.coversAllTokens === true)).toBe(false);
   });
 });
+
+describe('short words find every product that starts with them (review R4-S2)', () => {
+  // 60 brands that all start with "cef" (cefaa, cefab … cefch), more than the 32 words the prefix
+  // scan used to stop at: "cef" found only the first 32 in alphabetical order.
+  const letters = 'abcdefghijklmnopqrstuvwxyz';
+  const names = Array.from(
+    { length: 60 },
+    (_, i) => `Cef${letters[Math.floor(i / 26)] ?? ''}${letters[i % 26] ?? ''}`,
+  );
+  const idx = new PharmacySearchIndex(
+    names.map((brandName, i) => ({
+      id: `p${i}`,
+      brandName,
+      genericName: 'antibiotic',
+      synonyms: [],
+      strength: '200mg',
+      dosageForm: 'tablet',
+      barcodes: [],
+      salesFreq: 0,
+      inStock: true,
+    })),
+  );
+
+  it('"cef" returns all 60 products, the last in the alphabet included', () => {
+    const ids = idx.search('cef', 100).map((h) => h.productId);
+    expect(new Set(ids).size).toBe(60);
+    expect(ids).toContain('p59');
+  });
+});
