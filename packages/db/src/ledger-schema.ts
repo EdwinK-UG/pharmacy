@@ -2048,6 +2048,15 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     name: 'indexes for the next receipt and document number (R1-P1)',
     up: (trx) => addDocumentNumberIndexes(trx),
   },
+  {
+    id: 13,
+    name: 'drop idx_ops_device_seq, a copy of the UNIQUE(device_id, seq) index (R1-P7)',
+    // The UNIQUE constraint's own index holds the same columns in the same order, so every query
+    // that used this one uses that one instead; each op written updated both. No data changes.
+    up: async (trx) => {
+      await sql`DROP INDEX IF EXISTS idx_ops_device_seq`.execute(trx);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = LEDGER_MIGRATIONS[LEDGER_MIGRATIONS.length - 1]?.id ?? 0;
