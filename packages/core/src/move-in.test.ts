@@ -1,11 +1,16 @@
 import { sql } from 'kysely';
-import { describe, expect, it } from 'vitest';
+import { evaluateLicence } from '@dawa/licensing';
+import { describe, expect, it, vi } from 'vitest';
+import { PermissionDeniedError } from './authorization.js';
+import type { CommandBus } from './command-bus.js';
+import { LicenceBlockedError } from './licence-gate.js';
 import {
   checkMoveInDryRun,
   getMoveInImportStatus,
   loadMoveInExistingContext,
   planMoveIn,
   runMoveIn,
+  stopsWholeMoveIn,
   type MoveInDecisions,
   type MoveInPlanInput,
 } from './move-in.js';
@@ -858,4 +863,102 @@ describe.skipIf(!process.env.MOVE_IN_BENCH)('move-in performance benchmark', () 
     console.log(`[MOVE_IN_BENCH plan 300k] runsMs=${runs.join(',')} bestMs=${String(best)}`);
     expect(best).toBeLessThan(BENCH_PLAN_300K_LIMIT_MS);
   }, 120_000);
+});
+
+describe('runMoveIn when every row would fail the same way (R1-S4)', () => {
+  it('stops once on a full disk instead of trying each row and listing them all as failed', async () => {
+    const h = await setupHarness();
+    const plan = await planMoveIn(makeSampleInput(), makeDecisions(h), h.db);
+    expect(plan.commands.length).toBeGreaterThan(3);
+
+    // A real full disk: the database may not grow by a single page, and its spare pages are used up.
+    await sql`CREATE TABLE filler (x BLOB)`.execute(h.db);
+    const pages = await sql<{ page_count: number }>`PRAGMA page_count`.execute(h.db);
+    await sql.raw(`PRAGMA max_page_count = ${pages.rows[0]?.page_count ?? 0}`).execute(h.db);
+    await expect(
+      (async () => {
+        for (;;) await sql`INSERT INTO filler VALUES (zeroblob(1024))`.execute(h.db);
+      })(),
+    ).rejects.toThrow(/database or disk is full/);
+    const opsBefore = (await h.db.selectFrom('ops').select('id').execute()).length;
+
+    const single = vi.spyOn(h.bus, 'dispatch');
+    await expect(runMoveIn(plan, h.bus, ctxOf(h), { chunkSize: 200 })).rejects.toThrow(
+      /database or disk is full/,
+    );
+    expect(single).not.toHaveBeenCalled();
+    expect((await h.db.selectFrom('ops').select('id').execute()).length).toBe(opsBefore);
+  });
+
+  it('stops once on a licence block', async () => {
+    const h = await setupHarness();
+    const plan = await planMoveIn(makeSampleInput(), makeDecisions(h), h.db);
+    const status = evaluateLicence({ verification: null, nowMs: NOW });
+    const block = new LicenceBlockedError(status.state, status.message, status);
+    let single = 0;
+    const bus = {
+      dispatchBatch: () => Promise.reject(block),
+      dispatch: () => {
+        single += 1;
+        return Promise.reject(block);
+      },
+    } as unknown as CommandBus;
+
+    await expect(runMoveIn(plan, bus, ctxOf(h), { chunkSize: 200 })).rejects.toBe(block);
+    expect(single).toBe(0);
+  });
+
+  it('stops when the disk fills during the row-by-row retry, keeping the rows already saved', async () => {
+    const h = await setupHarness();
+    const plan = await planMoveIn(makeSampleInput(), makeDecisions(h), h.db);
+    const full = Object.assign(new Error('database or disk is full'), {
+      code: 'ERR_SQLITE_ERROR',
+      errcode: 13,
+    });
+    let single = 0;
+    const bus = {
+      // A guard refuses one row, so the chunk falls back to one row at a time…
+      dispatchBatch: () => Promise.reject(new Error('Batch number is required.')),
+      // …and the disk fills on the second row.
+      dispatch: (
+        command: Parameters<CommandBus['dispatch']>[0],
+        ctx: Parameters<CommandBus['dispatch']>[1],
+      ) => {
+        single += 1;
+        return single === 1 ? h.bus.dispatch(command, ctx) : Promise.reject(full);
+      },
+    } as unknown as CommandBus;
+
+    const opsBefore = (await h.db.selectFrom('ops').select('id').execute()).length;
+    await expect(runMoveIn(plan, bus, ctxOf(h), { chunkSize: 200 })).rejects.toBe(full);
+    expect(single).toBe(2);
+    expect((await h.db.selectFrom('ops').select('id').execute()).length).toBe(opsBefore + 1);
+  });
+
+  it('tells a whole-run failure from a row refusal', () => {
+    const status = evaluateLicence({ verification: null, nowMs: NOW });
+    // Whole run: storage, by SQLite's words or its result code (extended codes too), or the licence.
+    expect(stopsWholeMoveIn(new Error('database or disk is full'))).toBe(true);
+    expect(stopsWholeMoveIn(new Error('disk I/O error'))).toBe(true);
+    expect(stopsWholeMoveIn(new Error('SQLITE_IOERR: write failed'))).toBe(true);
+    expect(stopsWholeMoveIn(Object.assign(new Error('write failed'), { errcode: 13 }))).toBe(true);
+    expect(
+      stopsWholeMoveIn(Object.assign(new Error('write failed'), { code: 10 | (4 << 8) })),
+    ).toBe(true);
+    expect(stopsWholeMoveIn(new LicenceBlockedError(status.state, status.message, status))).toBe(
+      true,
+    );
+    // One row: a guard's refusal, a permission for one kind of change, a duplicate barcode.
+    expect(stopsWholeMoveIn(new Error('Automatic batch ids are switched off'))).toBe(false);
+    expect(
+      stopsWholeMoveIn(new PermissionDeniedError('denied', 'Only the owner can change prices.')),
+    ).toBe(false);
+    expect(stopsWholeMoveIn(new Error('UNIQUE constraint failed: barcodes.code'))).toBe(false);
+    expect(
+      stopsWholeMoveIn(
+        Object.assign(new Error('constraint failed'), { code: 'ERR_SQLITE_ERROR', errcode: 19 }),
+      ),
+    ).toBe(false);
+    expect(stopsWholeMoveIn('database or disk is full')).toBe(false);
+  });
 });

@@ -5,6 +5,7 @@ import { SEED_GENERICS, type RegulatoryClass } from './catalogue-seeds.js';
 import type { CommandBus, CommandContext, LedgerCommand } from './command-bus.js';
 import { toKampalaIsoDate } from './fefo.js';
 import { sha256Hex } from './hash-chain.js';
+import { LicenceBlockedError } from './licence-gate.js';
 import type { BarcodeSymbologySchema } from './ops.js';
 import { NO_EXPIRY_DATE, type ProductKind } from './product-kind.js';
 import type { z } from 'zod';
@@ -1008,6 +1009,28 @@ function yieldToUi(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+// SQLite's own words for a database that cannot be written at all (sqlite3_errstr), and its
+// primary result codes for the same: FULL, IOERR, CORRUPT, NOTADB, READONLY, CANTOPEN, NOMEM,
+// BUSY, LOCKED, PERM.
+const STORAGE_FAILURE_TEXT =
+  /database or disk is full|disk I\/O error|database disk image is malformed|file is not a database|attempt to write a readonly database|unable to open database file|out of memory|database is locked|database table is locked|access permission denied|\bSQLITE_(FULL|IOERR|CORRUPT|NOTADB|READONLY|CANTOPEN|NOMEM|BUSY|LOCKED|PERM)\b/i;
+const STORAGE_FAILURE_CODES = new Set([3, 5, 6, 7, 8, 10, 11, 13, 14, 26]);
+
+/**
+ * True when an error would refuse every remaining row the same way, so trying them one at a time
+ * only turns one cause into hundreds of misleading row failures (R1-S4): the database is full,
+ * unreadable or locked, or the licence blocks writing. A guard refusing one row is not one of these.
+ */
+export function stopsWholeMoveIn(err: unknown): boolean {
+  if (err instanceof LicenceBlockedError) return true;
+  if (!(err instanceof Error)) return false;
+  const { errcode, code } = err as Error & { errcode?: unknown; code?: unknown };
+  for (const c of [errcode, code]) {
+    if (typeof c === 'number' && STORAGE_FAILURE_CODES.has(c & 0xff)) return true;
+  }
+  return STORAGE_FAILURE_TEXT.test(err.message);
+}
+
 export async function runMoveIn(
   plan: MoveInPlan,
   bus: CommandBus,
@@ -1050,7 +1073,9 @@ export async function runMoveIn(
       );
       writtenOps += ops.length;
       completed += slice.length;
-    } catch {
+    } catch (chunkErr) {
+      // A full disk or a licence block would refuse every row the same way: stop and say so once.
+      if (stopsWholeMoveIn(chunkErr)) throw chunkErr;
       // A guard refused one or more commands in this chunk; the chunk transaction rolled back cleanly.
       // Fall back to per-command dispatch so valid rows still commit and guard refusals are attributed.
       for (const item of slice) {
@@ -1062,6 +1087,7 @@ export async function runMoveIn(
           await bus.dispatch(item.command, ctx);
           writtenOps += 1;
         } catch (err) {
+          if (stopsWholeMoveIn(err)) throw err;
           failed.push({
             step: item.step,
             refKey: item.refKey,
