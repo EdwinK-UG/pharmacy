@@ -33,7 +33,7 @@ export interface BenchPrepareResult {
 }
 
 export async function prepareReportsBench(opts: BenchPrepareOptions): Promise<BenchPrepareResult> {
-  const worker = new Worker(new URL('./sqlite.worker.ts', import.meta.url), { type: 'module' });
+  const worker = new Worker(new URL('../db/sqlite.worker.ts', import.meta.url), { type: 'module' });
   const executor = new SqliteWasmWorkerExecutor(worker, { terminateOnClose: true });
   await executor.open(opts.dbName ?? '/dawa-reports-bench.sqlite3');
   const db = createDawaDb<LedgerDatabase>(executor);
