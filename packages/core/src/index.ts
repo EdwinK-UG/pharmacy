@@ -429,6 +429,7 @@ export {
   MAX_ALERTS_PER_MESSAGE,
   MAX_DELIVERY_ATTEMPTS,
   mayQueueEmail,
+  type MayQueueEmailOptions,
   queueDueDigests,
   queueImmediateNotifications,
   renderOutboxMessage,

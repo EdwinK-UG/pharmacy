@@ -26,6 +26,8 @@ import {
   requeueOutboxMessage,
 } from './notifications.js';
 import { rebuildProjections, verifyLedgerIntegrity } from './projections.js';
+import { buildUserCreatedPayload } from './auth.js';
+import { SYSTEM_PRINCIPAL_ID } from './permissions.js';
 import { addProduct, receiveBatch, setupHarness, type TestHarness } from './test-harness.js';
 
 // 2026-11-28 12:00 in Kampala (09:00Z)
@@ -540,6 +542,123 @@ describe('which device queues e-mail (review R2-M3)', () => {
       expect((await outboxRows(h)).map((r) => [r.device_id, r.status])).toEqual([
         ['dev-pc', 'sent'],
       ]);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('only devices still in the pharmacy count (review of #197)', () => {
+  const FAST = { N: 2 ** 10, r: 8, p: 1 };
+  async function withOwner(h: TestHarness) {
+    const payload = await buildUserCreatedPayload(
+      {
+        userId: 'usr-owner',
+        displayName: 'Owner',
+        role: 'owner',
+        pin: '1234',
+        password: 'password-123',
+        createdAt: new Date(T0).toISOString(),
+      },
+      { pin: FAST, password: FAST },
+    );
+    await h.bus.dispatch({ type: 'user.created', payload }, h.ctx({ actorUserId: 'bootstrap' }));
+  }
+  const removal = (deviceId: string, extra: Record<string, unknown> = {}) => ({
+    type: 'sync.device_removed' as const,
+    payload: {
+      deviceId,
+      pubKey: 'a'.repeat(64),
+      reason: 'retired' as const,
+      lastSeq: 0,
+      removedAt: new Date(T0).toISOString(),
+      ...extra,
+    },
+  });
+
+  it('a PC set up again as a new device queues on its own: the retired device does not count', async () => {
+    // The old PC wrote the pharmacy's history, then retired itself (ADR-026).
+    const h = await setupHarness('dev-old-pc');
+    try {
+      await seedExpiring(h);
+      await setPrefs(h, 'usr-owner', '*', OWNER);
+      await withOwner(h);
+      // The new PC holds the same ledger (restored or synced back), with no e-mail set up.
+      const fresh = await h.secondDevice('dev-new-pc');
+      expect(await mayQueueEmail(h.db, 'dev-new-pc', false)).toBe(false);
+      await h.bus.dispatch(removal('dev-old-pc'), h.ctx({ actorUserId: 'usr-owner' }));
+      expect(await mayQueueEmail(h.db, 'dev-new-pc', false, { nowMs: T0 })).toBe(true);
+      // It queues into its own outbox, to send by hand (alerts run as the upkeep principal).
+      const freshCtx = fresh.ctx({
+        nowMs: T0,
+        asOfDateIso: undefined,
+        actorUserId: SYSTEM_PRINCIPAL_ID,
+      });
+      await runAlertEvaluation(h.db, fresh.bus, freshCtx, { forecast: noForecast, backup: false });
+      expect((await queueImmediateNotifications(h.db, fresh.bus, freshCtx)).queued).toBe(1);
+      expect((await outboxRows(h)).map((r) => r.device_id)).toEqual(['dev-new-pc']);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('a PC restored from a backup queues on its own when the old PC is off the licence', async () => {
+    const h = await setupHarness('dev-old-pc');
+    try {
+      await seedExpiring(h);
+      await h.secondDevice('dev-new-pc');
+      // No removal record: the licence says which devices are in the pharmacy.
+      expect(
+        await mayQueueEmail(h.db, 'dev-new-pc', false, { licensedDeviceIds: ['dev-new-pc'] }),
+      ).toBe(true);
+      expect(
+        await mayQueueEmail(h.db, 'dev-new-pc', false, {
+          licensedDeviceIds: ['dev-new-pc', 'dev-old-pc'],
+        }),
+      ).toBe(false);
+      // A licence that does not list this device is older than it: it is not used.
+      expect(
+        await mayQueueEmail(h.db, 'dev-new-pc', false, { licensedDeviceIds: ['dev-other'] }),
+      ).toBe(false);
+      expect(await mayQueueEmail(h.db, 'dev-new-pc', false, { licensedDeviceIds: null })).toBe(
+        false,
+      );
+    } finally {
+      h.close();
+    }
+  });
+
+  it('a phone still in the pharmacy keeps counting, and a removal waits out its 24 hours', async () => {
+    const h = await setupHarness('dev-pc');
+    try {
+      const phone = await h.secondDevice('dev-phone');
+      await addProduct({ ...h, bus: phone.bus, ctx: phone.ctx }, 'p-other');
+      await withOwner(h);
+      expect(
+        await mayQueueEmail(h.db, 'dev-pc', false, { licensedDeviceIds: ['dev-pc', 'dev-phone'] }),
+      ).toBe(false);
+      // Requested by a newer device: the phone counts until the wait is over.
+      const removeAt = T0 + DAY;
+      await h.bus.dispatch(
+        removal('dev-phone', {
+          reason: 'lost',
+          stage: 'requested',
+          removedAt: new Date(removeAt).toISOString(),
+        }),
+        h.ctx({ actorUserId: 'usr-owner' }),
+      );
+      expect(await mayQueueEmail(h.db, 'dev-pc', false, { nowMs: removeAt - 1 })).toBe(false);
+      expect(await mayQueueEmail(h.db, 'dev-pc', false, { nowMs: removeAt })).toBe(true);
+      // Cancelled: it counts again.
+      await h.bus.dispatch(
+        removal('dev-phone', {
+          reason: 'lost',
+          stage: 'cancelled',
+          removedAt: new Date(removeAt).toISOString(),
+        }),
+        h.ctx({ actorUserId: 'usr-owner' }),
+      );
+      expect(await mayQueueEmail(h.db, 'dev-pc', false, { nowMs: removeAt })).toBe(false);
     } finally {
       h.close();
     }

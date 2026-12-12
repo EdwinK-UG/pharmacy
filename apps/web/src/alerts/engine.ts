@@ -100,7 +100,11 @@ export function runAlertsCycle(mode: AlertsCycleMode = 'full'): Promise<AlertsCy
     mailOwed = true;
     // Only a device that can send queues mail, unless it is the pharmacy's only device (R2-M3).
     const transport = getEmailTransport();
-    const queueHere = await mayQueueEmail(db, deviceId, (await transport.status()).available);
+    // Only devices still in the pharmacy count: those on the licence, not removed (ADR-026).
+    const licence = (await bus.readLicence())?.licence ?? null;
+    const queueHere = await mayQueueEmail(db, deviceId, (await transport.status()).available, {
+      licensedDeviceIds: licence ? licence.devices.map((d) => d.deviceId) : null,
+    });
     const imm = queueHere ? await queueImmediateNotifications(db, bus, ctx()) : { queued: 0 };
     const dig = queueHere ? await queueDueDigests(db, bus, ctx()) : { queued: 0 };
     const delivery = await deliverDueOutbox(db, bus, ctx(), transport, {

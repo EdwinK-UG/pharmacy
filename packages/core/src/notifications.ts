@@ -180,27 +180,78 @@ function toMessageItem(a: AlertRow): AlertMessageItem {
   };
 }
 
+/** Who else is in the pharmacy, for `mayQueueEmail`. */
+export interface MayQueueEmailOptions {
+  /**
+   * The device ids on the pharmacy's current licence (the verified file), or null when there is
+   * none. Used only when it lists this device too, so a licence older than this device is ignored.
+   */
+  licensedDeviceIds?: readonly string[] | null;
+  /** Now, for a removal still in its 24-hour wait (ADR-026). */
+  nowMs?: number;
+}
+
 /**
  * May this device queue e-mail (review R2-M3)? A message belongs to the device that queued it
  * first (its dedupe key names no device), and only that device ever sends it. So a device that
  * cannot send (the browser app, or a PC with no e-mail set up) queues only while it is the
  * pharmacy's only device: there its outbox is the way to send by hand (Q10, Q27). Once another
- * device has written to the ledger, mail is queued, and so sent, only where it can be sent: a phone
- * that queued first would otherwise keep every alert e-mail and digest from the PC, unsent.
+ * device is in the pharmacy, mail is queued, and so sent, only where it can be sent: a phone that
+ * queued first would otherwise keep every alert e-mail and digest from the PC, unsent.
+ *
+ * "Another device" is one that wrote to the ledger and is still in the pharmacy: not removed or
+ * retired (a `sync.device_removed` record not cancelled, ADR-026), and on the current licence
+ * when there is one. So a PC restored from a backup, or set up again as a new device, still
+ * queues on its own: the ops of the device it replaced do not count.
  */
-export async function mayQueueEmail(db: Db, deviceId: string, canSend: boolean): Promise<boolean> {
+export async function mayQueueEmail(
+  db: Db,
+  deviceId: string,
+  canSend: boolean,
+  opts: MayQueueEmailOptions = {},
+): Promise<boolean> {
   if (canSend) return true;
-  // Two index seeks on (device_id, seq): any op written by a device other than this one.
-  for (const op of ['<', '>'] as const) {
-    const other = await db
-      .selectFrom('ops')
-      .select('device_id')
-      .where('device_id', op, deviceId)
-      .limit(1)
-      .executeTakeFirst();
-    if (other) return false;
+  const nowMs = opts.nowMs ?? Date.now();
+  const licensed =
+    opts.licensedDeviceIds && opts.licensedDeviceIds.includes(deviceId)
+      ? new Set(opts.licensedDeviceIds)
+      : null;
+  // The latest removal record per device decides (a requested removal can be cancelled).
+  const removals = await db
+    .selectFrom('ops')
+    .select(['payload', 'hlc', 'id'])
+    .where('type', '=', 'sync.device_removed')
+    .orderBy('hlc')
+    .orderBy('id')
+    .execute();
+  const removed = new Set<string>();
+  for (const r of removals) {
+    let p: { deviceId?: unknown; stage?: unknown; removedAt?: unknown };
+    try {
+      p = JSON.parse(r.payload) as typeof p;
+    } catch {
+      continue;
+    }
+    if (typeof p.deviceId !== 'string') continue;
+    const waiting =
+      p.stage === 'requested' &&
+      typeof p.removedAt === 'string' &&
+      !(Date.parse(p.removedAt) <= nowMs);
+    if (p.stage === 'cancelled' || waiting) removed.delete(p.deviceId);
+    else removed.add(p.deviceId);
   }
-  return true;
+  // Each device that wrote, one index seek apiece on (device_id, seq).
+  let after: string | null = null;
+  for (;;) {
+    let q = db.selectFrom('ops').select('device_id').orderBy('device_id').limit(1);
+    if (after !== null) q = q.where('device_id', '>', after);
+    const row = await q.executeTakeFirst();
+    if (!row) return true;
+    after = row.device_id;
+    if (after === deviceId || removed.has(after)) continue;
+    if (licensed && !licensed.has(after)) continue;
+    return false;
+  }
 }
 
 /**
