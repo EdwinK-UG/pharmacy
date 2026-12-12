@@ -15,12 +15,15 @@ import { getAppLedger } from '../db/client.js';
 import { formatDay } from '../reports/format.js';
 import type { WsCustomer } from './data.js';
 import { DocumentPreview } from './DocumentPreview.js';
+import { RecentInvoices } from './RecentInvoices.js';
 import { deskContext, errorMessage } from './ledger-ctx.js';
 
 /**
  * Receivables: balances, open invoices (overdue flagged), payments and customer statements. Any of
  * the customer's invoices opens again here to view or print the invoice or its delivery note
- * (R4-S5), so a desk that missed the moment after issuing still has the driver's note.
+ * (R4-S5), so a desk that missed the moment after issuing still has the driver's note. With no
+ * customer picked, the newest invoices of every customer, walk-in and paid ones too, open the same
+ * way (T56).
  */
 export function ReceivablesPanel({
   customers,
@@ -314,6 +317,7 @@ export function ReceivablesPanel({
           </section>
         </>
       )}
+      {!customerId && <RecentInvoices version={version} onView={setViewDocId} />}
     </div>
   );
 }
