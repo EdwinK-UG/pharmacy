@@ -88,6 +88,22 @@ test('count screen: a serial with no batch leaves the batch empty', async ({ pag
   await expect(page.getByTestId('oc-expiry')).toHaveValue('06/2028');
 });
 
+test('count screen: a scanner that drops the separators still fills batch and expiry, marked "check it"', async ({
+  page,
+}) => {
+  await seed(page);
+  await openCount(page);
+  // Serial, expiry and batch run together with no FNC1 between them (review R5-S6).
+  await page
+    .getByTestId('oc-search')
+    .fill('0106161100123456' + '21SN0099887' + '17280630' + '10B24017');
+  await page.getByTestId('oc-search').press('Enter');
+  await expect(page.getByTestId('oc-batch')).toHaveValue('B24017');
+  await expect(page.getByTestId('oc-expiry')).toHaveValue('06/2028');
+  await expect(page.getByTestId('oc-batch-from-pack')).toHaveText('from the pack code: check it');
+  await expect(page.getByTestId('oc-expiry-from-pack')).toHaveText('from the pack code: check it');
+});
+
 test('receive: a scanned GS1 pack fills the blank batch and expiry of its line, marked from the pack code', async ({
   page,
 }) => {

@@ -111,6 +111,8 @@ interface FormState {
   /** The batch / expiry was filled from the GS1 code on the pack (until the person edits it). */
   batchFromPack?: boolean;
   expiryFromPack?: boolean;
+  /** The pack code came without separators, so its batch / expiry were split by a guess. */
+  packGuessed?: boolean;
   /** Typed in by tapping Use on a photo reading: still to be checked against the pack. */
   batchFromPhoto?: boolean;
   expiryFromPhoto?: boolean;
@@ -377,6 +379,7 @@ export function OpeningCountView({
               cost: '',
               ...(pack?.expiryField ? { expiryFromPack: true } : {}),
               ...(pack?.batchNo ? { batchFromPack: true } : {}),
+              ...(pack?.guessed ? { packGuessed: true } : {}),
             });
           }
           setEditingId(edit?.entryId ?? null);

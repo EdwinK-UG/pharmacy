@@ -17,9 +17,35 @@ export interface CountLineValues {
   /** The batch / expiry was filled from the GS1 code on the pack (until the person edits it). */
   batchFromPack?: boolean;
   expiryFromPack?: boolean;
+  /** The pack code came without separators, so its batch / expiry were split by a guess. */
+  packGuessed?: boolean;
   /** Filled by tapping Use on a photo reading: still to be checked against the pack. */
   batchFromPhoto?: boolean;
   expiryFromPhoto?: boolean;
+}
+
+/**
+ * "from the pack code" under a field the GS1 code filled. When the scanner left out the code's
+ * separators the split was a guess, so the note turns amber and asks for a check.
+ */
+function FromPackNote({ field, guessed }: { field: 'batch' | 'expiry'; guessed?: boolean }) {
+  return guessed ? (
+    <div
+      data-testid={`oc-${field}-from-pack`}
+      className="mt-1 text-[11px] text-amber-800"
+      title="The scanner sent the 2D code without its separators, so this was worked out by a guess. Check it against the printing; you can change it."
+    >
+      from the pack code: check it
+    </div>
+  ) : (
+    <div
+      data-testid={`oc-${field}-from-pack`}
+      className="mt-1 text-[11px] text-fg-3"
+      title="Read from the 2D code on the pack. Check it against the printing; you can change it."
+    >
+      from the pack code
+    </div>
+  );
 }
 
 export function CountLineFields({
@@ -91,15 +117,7 @@ export function CountLineFields({
               onChange({ expiry: e.target.value, expiryFromPack: false, expiryFromPhoto: false })
             }
           />
-          {values.expiryFromPack && (
-            <div
-              data-testid="oc-expiry-from-pack"
-              className="mt-1 text-[11px] text-fg-3"
-              title="Read from the 2D code on the pack. Check it against the printing; you can change it."
-            >
-              from the pack code
-            </div>
-          )}
+          {values.expiryFromPack && <FromPackNote field="expiry" guessed={values.packGuessed} />}
           {values.expiryFromPhoto && (
             <div
               data-testid="oc-expiry-from-photo"
@@ -134,15 +152,7 @@ export function CountLineFields({
               onChange({ batch: e.target.value, batchFromPack: false, batchFromPhoto: false })
             }
           />
-          {values.batchFromPack && (
-            <div
-              data-testid="oc-batch-from-pack"
-              className="mt-1 text-[11px] text-fg-3"
-              title="Read from the 2D code on the pack. Check it against the printing; you can change it."
-            >
-              from the pack code
-            </div>
-          )}
+          {values.batchFromPack && <FromPackNote field="batch" guessed={values.packGuessed} />}
           {values.batchFromPhoto && (
             <div
               data-testid="oc-batch-from-photo"

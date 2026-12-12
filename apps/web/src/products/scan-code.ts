@@ -36,6 +36,11 @@ export interface PackFields {
   expiryField: string | null;
   /** The code also carried a serial number; it is ignored (it is per pack, not per batch). */
   hadSerial: boolean;
+  /**
+   * The scanner sent the code without its separators and the batch / expiry were split by a guess:
+   * show them as "check it" (review R5-S6).
+   */
+  guessed: boolean;
 }
 
 /** GS1 allows at most 20 characters in AI(10). Longer means a separator was lost: do not trust it. */
@@ -88,5 +93,6 @@ export function packFieldsFromScan(raw: string): PackFields | null {
         : `${d[3] ?? ''}/${d[2] ?? ''}/${d[1] ?? ''}`
       : null,
     hadSerial: parsed.serialNo !== null,
+    guessed: parsed.separatorsGuessed,
   };
 }
