@@ -11,6 +11,9 @@ mod update;
 mod wipe;
 
 use serde::Serialize;
+use std::any::Any;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager};
@@ -98,6 +101,23 @@ fn show_startup_failed(app_name: &str, text: &str) {
 #[cfg(not(windows))]
 fn show_startup_failed(_app_name: &str, _text: &str) {}
 
+/// Set once a window has opened. Tauri builds the windows in `tauri.conf.json` before it runs the
+/// builder's `.setup` closure, so the closure sets it first thing. A failure after that is not a
+/// start-up failure, and must not tell the owner to reinstall WebView2.
+static WINDOW_OPENED: AtomicBool = AtomicBool::new(false);
+
+/// The text of a panic, for the start-up message: a window that cannot be made (a broken WebView2)
+/// panics inside tauri ("Failed to setup app: ...") instead of returning an error.
+fn panic_detail(payload: &(dyn Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown error".to_string()
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
@@ -106,7 +126,7 @@ pub fn run() {
         .product_name
         .clone()
         .unwrap_or_else(|| "DawaTill".to_string());
-    let result = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // FIRST, before anything else starts: a second launch (the owner clicks the icon again while
         // a slow PC is still starting) brings the open window to the front and exits, so two
         // processes never share the ledger, the hub store or the sync loop (review R6-M1). The
@@ -119,7 +139,10 @@ pub fn run() {
         .manage(db::LedgerLock(Mutex::new(None)))
         .manage(update::UpdateState::default())
         .manage(lan::LanState::default())
-        .setup(|app| update::register(app))
+        .setup(|app| {
+            WINDOW_OPENED.store(true, Ordering::SeqCst);
+            update::register(app)
+        })
         .invoke_handler(tauri::generate_handler![
             app_info,
             db::db_open,
@@ -157,19 +180,51 @@ pub fn run() {
             lan::lan_store_commit,
             wipe::device_wipe,
             wipe::start_over_snapshot
-        ])
-        .run(context);
-    if let Err(err) = result {
-        let text = startup_failed_text(&app_name, &err.to_string());
-        eprintln!("{text}");
-        show_startup_failed(&app_name, &text);
+        ]);
+    // The release profile unwinds on panic (Cargo.toml), so a panic out of `run` is caught here.
+    let outcome = panic::catch_unwind(AssertUnwindSafe(move || builder.run(context)));
+    let detail = match outcome {
+        Ok(Ok(())) => return,
+        Ok(Err(err)) => err.to_string(),
+        Err(payload) => {
+            // A crash once a window is open is not a start-up failure: let it end as before.
+            if WINDOW_OPENED.load(Ordering::SeqCst) {
+                panic::resume_unwind(payload);
+            }
+            panic_detail(payload.as_ref())
+        }
+    };
+    if WINDOW_OPENED.load(Ordering::SeqCst) {
+        eprintln!("error while running tauri application: {detail}");
         std::process::exit(1);
     }
+    let text = startup_failed_text(&app_name, &detail);
+    eprintln!("{text}");
+    show_startup_failed(&app_name, &text);
+    std::process::exit(1);
 }
 
 #[cfg(test)]
 mod startup_tests {
-    use super::startup_failed_text;
+    use super::{panic_detail, startup_failed_text};
+    use std::panic;
+
+    #[test]
+    fn a_panic_payload_becomes_the_detail_text() {
+        let fixed = panic::catch_unwind(|| panic!("Failed to setup app: webview")).unwrap_err();
+        let formatted = panic::catch_unwind(|| {
+            let what = "error creating webview";
+            panic!("Failed to setup app: {what}")
+        })
+        .unwrap_err();
+        assert_eq!(panic_detail(fixed.as_ref()), "Failed to setup app: webview");
+        assert_eq!(
+            panic_detail(formatted.as_ref()),
+            "Failed to setup app: error creating webview"
+        );
+        let other: Box<dyn std::any::Any + Send> = Box::new(42_u8);
+        assert_eq!(panic_detail(other.as_ref()), "unknown error");
+    }
 
     #[test]
     fn the_startup_message_names_the_app_the_fix_and_the_error() {
