@@ -19,10 +19,17 @@ test('runs only the test files that hold a "perf:" test', () => {
 test("core's perf gates are found where they are", () => {
   const files = perfTestFiles(fileURLToPath(new URL('../packages/core/src', import.meta.url)));
   assert.ok(files.includes('src/patients.test.ts'), files.join(', '));
+  assert.ok(files.includes('src/replay-cost.test.ts'), files.join(', '));
 });
 
 test('passes when every perf test passed and none failed', () => {
-  assertPerfResult({ numPassedTests: 2, numFailedTests: 0, numPendingTests: 51 });
+  assertPerfResult({ numPassedTests: 3, numFailedTests: 0, numPendingTests: 51 });
+});
+test('fails when one of the three gates did not run', () => {
+  assert.throws(
+    () => assertPerfResult({ numPassedTests: 2, numFailedTests: 0, numPendingTests: 52 }),
+    /did not run/,
+  );
 });
 test('fails when every test was skipped (the gate did not run)', () => {
   assert.throws(
