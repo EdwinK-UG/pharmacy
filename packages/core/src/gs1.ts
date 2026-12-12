@@ -11,6 +11,12 @@ export interface Gs1ParsedData {
   batchNo: string | null;
   /** Serial number from AI(21), if present. */
   serialNo: string | null;
+  /**
+   * The scanner sent the code without its group separators, and an expiry glued onto a batch or
+   * serial was split off by a guess (review R5-S6). The batch, serial and expiry should be checked
+   * against the printing on the pack.
+   */
+  separatorsGuessed: boolean;
 }
 
 export interface PlainBarcodeData {
@@ -105,6 +111,7 @@ function parseParenthesizedGs1(input: string): Gs1ParsedData | null {
     expiryDateIso,
     batchNo,
     serialNo,
+    separatorsGuessed: false,
   };
 }
 
@@ -141,6 +148,31 @@ function variableAiLength(s: string, pos: number): number | null {
   return null;
 }
 
+/** A valid AI(17) date, or null. */
+function expiryOrNull(yymmdd: string): string | null {
+  try {
+    return parseGs1ExpiryDate(yymmdd);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where a batch or serial value ends when the scanner dropped the separators: keyboard-wedge
+ * scanners often leave out FNC1, so "21SER123" "17280630" "10LOT9" arrives as one run. Returns the
+ * index (after `start`) of an AI(17) with a valid date that is followed by the end of the code or by
+ * another batch or serial, or -1 when there is no such tail. The earliest one wins.
+ */
+function gluedExpiryAt(s: string, start: number): number {
+  for (let i = s.indexOf('17', start + 1); i !== -1; i = s.indexOf('17', i + 1)) {
+    const date = s.slice(i + 2, i + 8);
+    if (!/^\d{6}$/.test(date) || expiryOrNull(date) === null) continue;
+    const rest = s.slice(i + 8);
+    if (rest === '' || /^(?:10|21)./.test(rest)) return i;
+  }
+  return -1;
+}
+
 function parseRawGs1(raw: string): Gs1ParsedData | null {
   // Strip optional GS1 AIM symbology identifier (e.g. ]d2 for DataMatrix, ]C1 for GS1-128)
   let s = raw.replace(/^\](?:d2|C1|e0|Q3)/, '');
@@ -159,6 +191,8 @@ function parseRawGs1(raw: string): Gs1ParsedData | null {
   let expiryDateIso: string | null = null;
   let batchNo: string | null = null;
   let serialNo: string | null = null;
+  let separatorsGuessed = false;
+  const noSeparators = !s.includes(FNC1);
 
   while (pos < s.length) {
     if (s[pos] === FNC1) {
@@ -168,6 +202,16 @@ function parseRawGs1(raw: string): Gs1ParsedData | null {
     const ai2 = s.slice(pos, pos + 2);
     if (ai2 === '10' || ai2 === '21') {
       pos += 2;
+      const glued = noSeparators && expiryDateIso === null ? gluedExpiryAt(s, pos) : -1;
+      if (glued !== -1) {
+        // No separators: the value runs into an expiry. Split there and say it was a guess.
+        const val = s.slice(pos, glued);
+        if (ai2 === '10') batchNo = val || null;
+        else serialNo = val || null;
+        separatorsGuessed = true;
+        pos = glued;
+        continue;
+      }
       const nextFnc1 = s.indexOf(FNC1, pos);
       const val = nextFnc1 === -1 ? s.slice(pos) : s.slice(pos, nextFnc1);
       if (ai2 === '10') batchNo = val || null;
@@ -208,6 +252,7 @@ function parseRawGs1(raw: string): Gs1ParsedData | null {
     expiryDateIso,
     batchNo,
     serialNo,
+    separatorsGuessed,
   };
 }
 

@@ -154,6 +154,7 @@ export function PhoneCountApp() {
     return {
       ...(pack?.expiryField ? { expiry: pack.expiryField, expiryFromPack: true } : {}),
       ...(pack?.batchNo ? { batch: pack.batchNo, batchFromPack: true } : {}),
+      ...(pack?.guessed ? { packGuessed: true } : {}),
     };
   }
 
