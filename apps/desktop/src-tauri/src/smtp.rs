@@ -6,7 +6,8 @@
 use crate::smtp_core::{
     self, EmailMessage, SmtpConfig, SmtpConfigStatus,
 };
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 const KEYRING_SERVICE: &str = "ug.dawa.pharmacy.pos";
@@ -19,6 +20,31 @@ fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| format!("failed to resolve app_data_dir: {e}"))?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create app data dir: {e}"))?;
     Ok(dir.join("smtp-config.json"))
+}
+
+/// Writes the settings file so that it is either the old one or the new one, never half of each:
+/// the text goes to a `.tmp` file that is flushed to disk and then renamed over the old file (R6-N3).
+/// A power cut in the middle used to leave a damaged file and the e-mail alerts stopped.
+fn write_settings(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)?;
+        // The rename itself reaches the disk once the folder is flushed (not possible on Windows,
+        // where the rename is already written through).
+        #[cfg(unix)]
+        if let Some(dir) = path.parent() {
+            std::fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 fn read_config(app: &AppHandle) -> Result<Option<SmtpConfig>, String> {
@@ -64,7 +90,7 @@ pub fn smtp_save_config(
             .map_err(|e| format!("could not save the password securely: {e}"))?;
     }
     let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-    std::fs::write(config_path(&app)?, json).map_err(|e| format!("could not save settings: {e}"))
+    write_settings(&config_path(&app)?, &json).map_err(|e| format!("could not save settings: {e}"))
 }
 
 #[tauri::command(async)]
@@ -90,4 +116,28 @@ pub async fn smtp_send(app: AppHandle, message: EmailMessage) -> Result<(), Stri
     })
     .await
     .map_err(|e| format!("e-mail task failed: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_settings;
+
+    #[test]
+    fn settings_are_replaced_whole_and_no_temp_file_is_left() {
+        let dir = std::env::temp_dir().join(format!("dawa-smtp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("smtp-config.json");
+        // A temp file left by a power cut during an earlier save does not get in the way.
+        std::fs::write(dir.join("smtp-config.json.tmp"), "{\"half").unwrap();
+
+        write_settings(&path, "{\"host\":\"one\"}").unwrap();
+        write_settings(&path, "{\"host\":\"two\"}").unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"host\":\"two\"}"
+        );
+        assert!(!dir.join("smtp-config.json.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
