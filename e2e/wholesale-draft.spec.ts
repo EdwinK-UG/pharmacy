@@ -15,9 +15,11 @@ const HOLD_DRAFT_READ = () => {
     __holdNextDraftRead: boolean;
     __heldDraftReads: () => number;
     __releaseDraftReads: () => void;
+    __draftWrites: number;
   };
   const held: Array<() => void> = [];
   w.__holdNextDraftRead = false;
+  w.__draftWrites = 0;
   w.__heldDraftReads = () => held.length;
   w.__releaseDraftReads = () => {
     for (const deliver of held.splice(0)) deliver();
@@ -46,6 +48,15 @@ const HOLD_DRAFT_READ = () => {
         ) {
           w.__holdNextDraftRead = false;
           holdIds.add(m.id);
+        }
+        if (
+          m?.kind === 'execute' &&
+          typeof m.sql === 'string' &&
+          /^\s*(insert|update|delete)/i.test(m.sql) &&
+          m.sql.includes('parked_carts') &&
+          (m.parameters ?? []).includes('wholesale-draft')
+        ) {
+          w.__draftWrites += 1;
         }
         return post(msg, transfer as Transferable[]);
       };
@@ -259,8 +270,13 @@ test('an item added and removed while the draft is read does not come back (PR #
   await release(page);
 
   // The clerk emptied the order: nothing comes back, neither Panadol nor the old draft.
+  // The builder saves what it shows once it has read its draft (an empty order deletes it), so
+  // that save means the read is done and anything it brought back is on screen.
+  const writes = () =>
+    page.evaluate(() => (window as unknown as { __draftWrites: number }).__draftWrites);
+  const writesBefore = await writes();
   await page.getByTestId('ws-tab-invoice').click();
   await expect(page.getByTestId('ws-invoice-builder')).toBeVisible();
-  await page.waitForTimeout(300);
+  await expect.poll(writes).toBeGreaterThan(writesBefore);
   await expect(page.getByTestId('ws-order-row')).toHaveCount(0);
 });
