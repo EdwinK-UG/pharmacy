@@ -402,6 +402,7 @@ test('phone: 360px wide, the main screens keep their targets and do not scroll s
   await expectTouchTargets(page, '[role="dialog"]');
   await expectNoSidewaysScroll(page);
   await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Tender Payment' })).toHaveCount(0);
   await goTo(page, 'nav-receiving');
   await page.getByTestId('grn-add-line-btn').click();
   await expectTouchTargets(page, '#root');
