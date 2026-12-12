@@ -820,8 +820,11 @@ function parseCreateTable(
 
     if (depth === 1 && expectingColStart) {
       expectingColStart = false;
+      // A back-quoted name is always a column, even one called `key` or `index` (review R5-S4):
+      // only a bare keyword starts an index or constraint line.
+      const quoted = s.peek(0) === CH_BACKTICK;
       const ident = readIdentifier(s, scratch);
-      if (ident && !NON_COLUMN_KEYWORDS.has(ident.toLowerCase())) {
+      if (ident && (quoted || !NON_COLUMN_KEYWORDS.has(ident.toLowerCase()))) {
         columns.push(ident);
       }
       continue;
