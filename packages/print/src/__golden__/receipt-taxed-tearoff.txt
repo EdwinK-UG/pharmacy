@@ -14,7 +14,7 @@ Subtotal                        UGX 36,000
 Rounding                           UGX -50
 TOTAL                           UGX 35,950
 ------------------------------------------
-cash                            UGX 40,000
+Cash                            UGX 40,000
 CHANGE                           UGX 4,050
 ------------------------------------------
         Thank you. Get well soon!

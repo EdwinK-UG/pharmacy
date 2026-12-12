@@ -236,6 +236,32 @@ describe('labels never lose or clip clinical text', () => {
 });
 
 describe('receipt sections', () => {
+  it('payment methods print as names, never as the till codes (review R4-S1)', () => {
+    const methods = ['cash', 'momo_mtn', 'momo_airtel', 'card', 'credit', 'insurance'];
+    const text = formatReceiptText({
+      ...pilotReceipt,
+      payments: [
+        ...methods.map((method) => ({ method, amountUgx: 1000 })),
+        { method: 'momo_mtn', amountUgx: 1000, ref: 'ABC123' },
+        { method: 'voucher', amountUgx: 1000 },
+      ],
+    });
+    for (const name of [
+      'Cash',
+      'MTN MoMo',
+      'Airtel Money',
+      'Card',
+      'On account',
+      'Insurance',
+      'MTN MoMo (ABC123)',
+    ]) {
+      expect(text).toContain(name);
+    }
+    for (const code of ['momo_mtn', 'momo_airtel', 'credit']) expect(text).not.toContain(code);
+    // A method the catalogue does not know prints as given rather than vanishing.
+    expect(text).toContain('voucher');
+  });
+
   it('dose modes: list, tearOff and none', () => {
     const list = formatReceiptText(pilotReceipt, { dose: 'list' });
     expect(list).toContain('DOSAGE INSTRUCTIONS');
