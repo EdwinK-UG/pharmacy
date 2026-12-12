@@ -9,6 +9,7 @@ import {
 } from '@dawa/core';
 import type { CustomersTable } from '@dawa/db';
 import { getAppLedger } from '../db/client.js';
+import { barcodeFromScan } from '../products/scan-code.js';
 
 export interface WsProduct extends OrderProductInput {
   genericName: string;
@@ -16,6 +17,8 @@ export interface WsProduct extends OrderProductInput {
   dosageForm: string;
   haystack: string;
   sellableBase: number;
+  /** The product's barcodes, so a scanner on the desk's search box finds it (review R4-S4). */
+  barcodes: readonly string[];
 }
 
 export type WsCustomer = CustomersTable;
@@ -68,7 +71,7 @@ function sellableOf(batches: readonly BatchCandidate[], todayIso: string): numbe
 export async function loadWholesaleCatalogue(todayIso: string): Promise<WsProduct[]> {
   const { db } = await getAppLedger();
   // Only the columns the desk reads (review R4-P5): the rows cross from the SQLite worker by copy.
-  const [products, generics, units, batchesByProduct] = await Promise.all([
+  const [products, generics, units, barcodeRows, batchesByProduct] = await Promise.all([
     db
       .selectFrom('products')
       .select([
@@ -87,9 +90,16 @@ export async function loadWholesaleCatalogue(todayIso: string): Promise<WsProduc
       .selectFrom('product_units')
       .select(['product_id', 'level', 'name', 'base_qty', 'sell_price', 'splittable'])
       .execute(),
+    db.selectFrom('product_barcodes').select(['code', 'product_id']).execute(),
     loadStockedBatches(),
   ]);
   const genericById = new Map(generics.map((g) => [g.id, g]));
+  const barcodesByProduct = new Map<string, string[]>();
+  for (const b of barcodeRows) {
+    const list = barcodesByProduct.get(b.product_id) ?? [];
+    list.push(b.code);
+    barcodesByProduct.set(b.product_id, list);
+  }
 
   const unitsByProduct = new Map<string, WsProduct['units'][number][]>();
   for (const u of units) {
@@ -123,6 +133,7 @@ export async function loadWholesaleCatalogue(todayIso: string): Promise<WsProduc
       strengthLabel,
       dosageForm: p.dosage_form ?? '',
       sellableBase: sellableOf(pBatches, todayIso),
+      barcodes: barcodesByProduct.get(p.id) ?? [],
       haystack: [p.brand_name, g?.inn_name ?? '', ...synonyms, strengthLabel, p.dosage_form ?? '']
         .join(' ')
         .toLowerCase(),
@@ -145,7 +156,34 @@ export async function reloadWholesaleStock(
   });
 }
 
-/** Simple all-terms substring search (wholesale desk; the 20k retail search lives in the POS worker). */
+const barcodeIndexes = new WeakMap<readonly WsProduct[], Map<string, WsProduct[]>>();
+
+/**
+ * The products a scanned code belongs to (a GS1 pack code is read down to its GTIN, as on the
+ * Products screen). Usually one; empty when no product has that barcode.
+ */
+export function productsByBarcode(products: readonly WsProduct[], scanned: string): WsProduct[] {
+  const code = barcodeFromScan(scanned);
+  if (!code) return [];
+  let index = barcodeIndexes.get(products);
+  if (!index) {
+    index = new Map();
+    for (const p of products) {
+      for (const bc of p.barcodes) {
+        const list = index.get(bc) ?? [];
+        list.push(p);
+        index.set(bc, list);
+      }
+    }
+    barcodeIndexes.set(products, index);
+  }
+  return index.get(code) ?? [];
+}
+
+/**
+ * Simple all-terms substring search (wholesale desk; the 20k retail search lives in the POS worker).
+ * A whole barcode, typed or from a USB scanner, finds its product first (review R4-S4).
+ */
 export function searchProducts(
   products: readonly WsProduct[],
   query: string,
@@ -153,6 +191,10 @@ export function searchProducts(
 ): WsProduct[] {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (terms.length === 0) return [];
+  if (terms.length === 1) {
+    const scanned = productsByBarcode(products, query);
+    if (scanned.length > 0) return scanned.slice(0, limit);
+  }
   const hits: { p: WsProduct; score: number }[] = [];
   for (const p of products) {
     if (!terms.every((t) => p.haystack.includes(t))) continue;
