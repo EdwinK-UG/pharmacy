@@ -41,6 +41,8 @@ function fakeRelay() {
     disconnects: 0,
     gone: false,
     seq: 0,
+    /** The relay's clock: it stamps each item with the time it received it. */
+    clock: NOW,
     fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const json = (status: number, body: unknown) =>
@@ -86,7 +88,7 @@ function fakeRelay() {
       id = newItemId(),
     ) {
       return sealItem(key, sessionId, { ...header, id, at: 1 }, photo).then((env) => {
-        r.items.push({ seq: ++r.seq, id, phone: 1, at: 1, data: toB64u(env) });
+        r.items.push({ seq: ++r.seq, id, phone: 1, at: r.clock, data: toB64u(env) });
         return id;
       });
     },
@@ -292,6 +294,67 @@ describe('receiving from the phone (polling)', () => {
     relay.gone = true;
     await until(() => link.getState().status === 'ended');
     expect(link.getState()).toMatchObject({ status: 'ended' });
+  });
+});
+
+describe('old barcodes are not typed in (review R4-S3)', () => {
+  it('a barcode that waited over a minute on the relay is deleted but never handed on; a photo still is', async () => {
+    const { relay, got, link } = setup();
+    const told: number[] = [];
+    link.onStaleBarcodes((n) => told.push(n));
+    await link.start();
+    const { sessionId, key } = session(link);
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1]);
+    relay.clock = NOW - 120_000; // two minutes ago, while the PC was asleep
+    const old1 = await relay.push(sessionId, key, { kind: 'barcode', text: 'OLD-1' });
+    const old2 = await relay.push(sessionId, key, { kind: 'barcode', text: 'OLD-2' });
+    const photo = await relay.push(sessionId, key, { kind: 'pack', mime: 'image/jpeg' }, jpeg);
+    relay.clock = NOW - 2_000; // a scan from just now
+    const fresh = await relay.push(sessionId, key, { kind: 'barcode', text: 'NOW' });
+    await until(() => relay.acked.length === 4);
+    expect(relay.acked.sort()).toEqual([old1, old2, photo, fresh].sort());
+    expect(got.map((g) => (g.kind === 'barcode' ? g.text : g.kind))).toEqual(['pack', 'NOW']);
+    expect(link.staleBarcodes).toBe(2);
+    await until(() => told.length === 1);
+    expect(told).toEqual([2]); // one message for the burst
+    await link.disconnect();
+  });
+
+  it('a PC clock set ten minutes wrong either way does not make a fresh scan look old', async () => {
+    for (const offset of [10 * 60_000, -10 * 60_000]) {
+      const { relay, got, link } = setup({ now: () => NOW + offset });
+      await link.start();
+      const { sessionId, key } = session(link);
+      await relay.push(sessionId, key, { kind: 'barcode', text: 'LIVE' });
+      await until(() => relay.acked.length === 1);
+      expect(got).toEqual([{ kind: 'barcode', text: 'LIVE' }]);
+      expect(link.staleBarcodes).toBe(0);
+      await link.disconnect();
+    }
+  });
+
+  it('after a reload, scans queued while the page was closed are not typed in', async () => {
+    const first = setup();
+    await first.link.start();
+    const { sessionId, key } = session(first.link);
+    const reloadedAt = NOW + 5 * 60_000;
+    const second = setup({
+      now: () => reloadedAt,
+      storage: {
+        getItem: (k) => first.store.get(k) ?? null,
+        setItem: (k, v) => void first.store.set(k, v),
+        removeItem: () => undefined,
+      },
+    });
+    second.relay.clock = NOW + 30_000; // scanned 4.5 minutes before the page came back
+    await second.relay.push(sessionId, key, { kind: 'barcode', text: 'QUEUED' });
+    second.relay.clock = reloadedAt - 1_000;
+    await second.relay.push(sessionId, key, { kind: 'barcode', text: 'JUST-NOW' });
+    first.link['stopReceiving'](); // the first page is gone
+    second.link.resume();
+    await until(() => second.relay.acked.length === 2);
+    expect(second.got).toEqual([{ kind: 'barcode', text: 'JUST-NOW' }]);
+    await second.link.disconnect();
   });
 });
 
