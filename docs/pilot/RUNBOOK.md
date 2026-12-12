@@ -551,6 +551,11 @@ On Products, Receive and Opening count, click the barcode or search box before s
    expiry. An expired code is **blocked with a red message**; this block cannot be turned off.
 3. If a scanner adds a prefix or suffix, or types too slowly (some Bluetooth models), tell the
    vendor which model it is.
+   **Test scan for the square code:** on Opening count, scan the square code of a pack that shows
+   a batch, an expiry and a serial number. If the batch or expiry shows **from the pack code: check
+   it** in amber, the scanner is leaving out the code's separators (often called GS or FNC1). The
+   app then splits the code by a guess. Turn on "transmit GS / FNC1" in the scanner's setup (from
+   its manual's setup codes, or ask the vendor) and scan again until the note is grey.
 4. On Sell on a computer, use **Connect phone** to pair a phone for scanning. The dropdown next to
    it offers **This camera** to use the computer's camera or read a barcode from a photo. On Sell
    on a phone, tap **Scan with camera**. On Products, Receive and Opening count, use **Other phone**
