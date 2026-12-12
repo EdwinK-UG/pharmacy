@@ -45,6 +45,9 @@ class CountingExecutor extends NodeSqliteExecutor {
   }
 }
 
+/** Sales a day in the long gate's year: with 4,000 products that is 98,724 ops. */
+const SALES_PER_DAY_100K = 225;
+
 let db: Kysely<LedgerDatabase> | null = null;
 afterEach(async () => {
   await db?.destroy();
@@ -113,5 +116,36 @@ describe('the cost of a full rebuild (R1-T3, R1-P2)', () => {
       expect(elapsedMs).toBeLessThan(10_000);
     },
     120_000,
+  );
+
+  // The long gate (R1-T3 follow-up): the size of ledger that froze a till for minutes before the
+  // replay read a page at a time (R1-P2, 109k ops). It takes about a minute with its set-up, so it
+  // runs only in perf.yml, alone, by `node scripts/run-core-perf.mjs --rebuild-100k`
+  // (REBUILD_100K=1). Its title does not start with "perf:", so `pnpm test:perf` leaves it out.
+  // The budget is in that script (REBUILD_100K_BUDGET_MS), about 3x a local 4-CPU run.
+  it.skipIf(process.env['REBUILD_100K'] !== '1')(
+    'rebuild 100k: rebuilds a 98,724-op ledger (4,000 products, a year of sales) a page at a time',
+    async () => {
+      const { ledger, ex, ops } = await demoLedger({
+        productCount: 4_000,
+        daysOfSales: 365,
+        salesPerDay: SALES_PER_DAY_100K,
+      });
+      expect(ops).toBe(98_724);
+
+      ex.on = true;
+      const started = performance.now();
+      const { replayedOps } = await rebuildProjections(ledger);
+      const elapsedMs = performance.now() - started;
+      ex.on = false;
+
+      console.log(
+        `[REBUILD_100K] ops=${String(ops)} elapsedMs=${String(Math.round(elapsedMs))} statements=${String(ex.statements)} maxRows=${String(ex.maxRows)}`,
+      );
+      expect(replayedOps).toBe(ops);
+      expect(ex.opsPageReads).toBe(Math.ceil(ops / REPLAY_PAGE_OPS));
+      expect(ex.maxRows).toBeLessThanOrEqual(REPLAY_PAGE_OPS);
+    },
+    600_000,
   );
 });
