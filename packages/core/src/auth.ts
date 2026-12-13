@@ -1,6 +1,7 @@
 import type { LedgerDatabase } from '@dawa/db';
 import type { Kysely } from 'kysely';
 import { AttemptLimiter } from './attempt-limiter.js';
+import { dutyPharmacistPresent } from './authorization.js';
 import {
   hasUsableCredentialHash,
   hashSecret,
@@ -216,16 +217,13 @@ export class AuthService {
   }
 
   /** Is a registered pharmacist present at this till: the signed-in user, or one on duty here? */
-  async pharmacistPresent(deviceId: string, actor: SignInUser | null): Promise<boolean> {
+  async pharmacistPresent(
+    deviceId: string,
+    actor: SignInUser | null,
+    nowMs: number = Date.now(),
+  ): Promise<boolean> {
     if (actor && PHARMACIST_ROLES.includes(actor.role)) return true;
-    const rows = await this.db
-      .selectFrom('duty_sessions')
-      .innerJoin('users', 'users.id', 'duty_sessions.user_id')
-      .select(['users.role as role', 'users.active as active'])
-      .where('duty_sessions.device_id', '=', deviceId)
-      .where('duty_sessions.ended_at', 'is', null)
-      .execute();
-    return rows.some((r) => r.active === 1 && isRole(r.role) && PHARMACIST_ROLES.includes(r.role));
+    return dutyPharmacistPresent(this.db, deviceId, nowMs);
   }
 
   /**

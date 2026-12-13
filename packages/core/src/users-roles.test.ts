@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { AttemptLimiter, MemoryAttemptStore, type AttemptPolicy } from './attempt-limiter.js';
 import { AuthService, buildCredentialPayload, buildUserCreatedPayload } from './auth.js';
 import { listAuditEntries } from './audit.js';
-import { PermissionDeniedError, PharmacistRequiredError, UserRuleError } from './authorization.js';
+import {
+  currentDutySessions,
+  PermissionDeniedError,
+  PharmacistRequiredError,
+  UserRuleError,
+} from './authorization.js';
 import type { CommandContext } from './command-bus.js';
 import {
   hashSecret,
@@ -860,6 +865,85 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
           h.ctx({ actorUserId: PHARM }),
         ),
       ).rejects.toThrow(/already ended/);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('duty lasts until shift close on this till, and at most 12 hours', async () => {
+    const h = await setupStaffed();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const hour = 60 * 60 * 1000;
+    const startAt = (dutyId: string, atMs: number) => ({
+      type: 'duty.started' as const,
+      payload: { dutyId, userId: PHARM, startedAt: iso(atMs) },
+    });
+    let shiftId = 'shift-t';
+    const pomSale = () =>
+      h.bus.dispatch(
+        {
+          type: 'sale.completed',
+          payload: salePayload({ productId: 'p-pom', batchId: 'b-pom', extra: { shiftId } }),
+        },
+        h.ctx({ actorUserId: CASH }),
+      );
+    try {
+      await h.bus.dispatch(
+        {
+          type: 'setting.changed',
+          payload: { key: 'compliance.pharmacistOnDuty', value: 'block' },
+        },
+        h.ctx({ actorUserId: OWNER }),
+      );
+
+      // Signed in on duty 13 hours ago and never signed out: no longer covers the cashier.
+      await h.bus.dispatch(
+        startAt('duty-old', TEST_NOW - 13 * hour),
+        h.ctx({ actorUserId: PHARM }),
+      );
+      await expect(pomSale()).rejects.toBeInstanceOf(PharmacistRequiredError);
+      expect(await currentDutySessions(h.db, 'dev-t-1', TEST_NOW)).toEqual([]);
+
+      // Signed in an hour ago: covers it.
+      await h.bus.dispatch(startAt('duty-new', TEST_NOW - hour), h.ctx({ actorUserId: PHARM }));
+      await pomSale();
+      expect((await currentDutySessions(h.db, 'dev-t-1', TEST_NOW)).map((d) => d.id)).toEqual([
+        'duty-new',
+      ]);
+      expect(
+        await new AuthService(h.db, new AttemptLimiter(new MemoryAttemptStore())).pharmacistPresent(
+          'dev-t-1',
+          null,
+          TEST_NOW,
+        ),
+      ).toBe(true);
+
+      // The shift closes on this till: that duty ends with it, even in the next shift.
+      await h.bus.dispatch(
+        {
+          type: 'shift.closed',
+          payload: {
+            shiftId: 'shift-t',
+            closedAt: iso(TEST_NOW + 1000),
+            countedCashUgx: 0,
+            expectedCashUgx: 0,
+          },
+        },
+        h.ctx({ actorUserId: OWNER }),
+      );
+      shiftId = await openTestShift(h, 'shift-2', 0, OWNER);
+      await expect(pomSale()).rejects.toBeInstanceOf(PharmacistRequiredError);
+      expect(
+        await new AuthService(h.db, new AttemptLimiter(new MemoryAttemptStore())).pharmacistPresent(
+          'dev-t-1',
+          null,
+          TEST_NOW + 2000,
+        ),
+      ).toBe(false);
+
+      // Signing in on duty again after the close covers the new shift.
+      await h.bus.dispatch(startAt('duty-next', TEST_NOW + 2000), h.ctx({ actorUserId: PHARM }));
+      await pomSale();
     } finally {
       h.close();
     }
