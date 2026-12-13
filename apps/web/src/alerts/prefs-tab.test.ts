@@ -7,8 +7,10 @@ import { PrefsTab } from './PrefsTab.js';
 const transport = vi.hoisted(() => ({ smtp: null as unknown }));
 vi.mock('./transport.js', () => ({ getSmtpTransport: () => transport.smtp }));
 
-function firstPaint(): string {
-  return renderToStaticMarkup(createElement(PrefsTab, { onChanged: () => undefined }));
+function firstPaint(canManageMail = true): string {
+  return renderToStaticMarkup(
+    createElement(PrefsTab, { onChanged: () => undefined, canManageMail }),
+  );
 }
 
 describe('alert preferences screen', () => {
@@ -36,5 +38,18 @@ describe('alert preferences screen', () => {
     expect(html).not.toContain('data-testid="smtp-host"');
     expect(html).not.toContain('data-testid="smtp-password"');
     expect(html).not.toContain('data-testid="smtp-save"');
+  });
+
+  it('shows the mail account only to someone who may change owner settings', () => {
+    transport.smtp = { configStatus: () => new Promise(() => undefined) };
+    const html = firstPaint(false);
+    expect(html).toContain('data-testid="smtp-owner-only"');
+    expect(html).not.toContain('data-testid="smtp-card"');
+    expect(html).not.toContain('data-testid="smtp-host"');
+    expect(html).not.toContain('data-testid="smtp-test"');
+  });
+
+  it('still says the browser has no mail server, whoever is signed in', () => {
+    expect(firstPaint(false)).toContain('data-testid="smtp-unavailable"');
   });
 });

@@ -26,6 +26,7 @@ export function AlertsView({
   reviewRequest,
   onStockChanged,
   onGoProducts,
+  canManageMail = false,
 }: {
   engine: AlertsEngineState;
   expiry: ExpiryBannerHandle;
@@ -33,6 +34,8 @@ export function AlertsView({
   reviewRequest: { tier: ExpiryBannerTier | null; n: number } | null;
   onStockChanged: () => void;
   onGoProducts: () => void;
+  /** Owner settings: may see and change the mail account used for alerts. */
+  canManageMail?: boolean;
 }) {
   const [tab, setTab] = useState<Tab>(reviewRequest ? 'expiry' : 'centre');
   const [tierFilter, setTierFilter] = useState<ExpiryBannerTier | null>(
@@ -106,7 +109,9 @@ export function AlertsView({
         />
       )}
       {tab === 'rules' && <RulesTab onChanged={() => void engine.runNow()} />}
-      {tab === 'prefs' && <PrefsTab onChanged={() => void engine.runNow()} />}
+      {tab === 'prefs' && (
+        <PrefsTab onChanged={() => void engine.runNow()} canManageMail={canManageMail} />
+      )}
       {tab === 'outbox' && (
         <OutboxTab version={engine.version} onChanged={() => void engine.runNow()} />
       )}

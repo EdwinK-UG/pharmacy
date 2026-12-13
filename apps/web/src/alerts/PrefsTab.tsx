@@ -240,7 +240,7 @@ function SettingsReadStatus({
   return null;
 }
 
-function SmtpCard() {
+function SmtpCard({ canManage }: { canManage: boolean }) {
   const smtp = getSmtpTransport();
   const [status, setStatus] = useState<SmtpConfigStatus | null>(null);
   const [host, setHost] = useState('');
@@ -279,6 +279,17 @@ function SmtpCard() {
         className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
       >
         <strong>E-mail server:</strong> {PWA_SMTP_UNAVAILABLE_REASON}
+      </div>
+    );
+  }
+
+  if (!canManage) {
+    return (
+      <div
+        data-testid="smtp-owner-only"
+        className="rounded border border-slate-200 p-3 text-sm text-slate-600"
+      >
+        <strong>E-mail server:</strong> only the owner can change the mail account and send a test.
       </div>
     );
   }
@@ -445,7 +456,14 @@ function SmtpCard() {
 }
 
 /** Per-user delivery preferences (PLAN §8.2) and the client's own SMTP account. */
-export function PrefsTab({ onChanged }: { onChanged: () => void }) {
+export function PrefsTab({
+  onChanged,
+  canManageMail = false,
+}: {
+  onChanged: () => void;
+  /** The mail account is the owner's (owner settings): only they see and change it. */
+  canManageMail?: boolean;
+}) {
   const [all, setAll] = useState<NotificationPrefs>(DEFAULT_PREFS);
   const [overrides, setOverrides] = useState<
     Record<'expiry' | 'low_stock', NotificationPrefs | null>
@@ -577,7 +595,7 @@ export function PrefsTab({ onChanged }: { onChanged: () => void }) {
           </>
         )}
       </section>
-      <SmtpCard />
+      <SmtpCard canManage={canManageMail} />
     </div>
   );
 }
