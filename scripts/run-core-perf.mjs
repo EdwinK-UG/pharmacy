@@ -3,6 +3,9 @@
 //   node scripts/run-core-perf.mjs             every core test titled "perf: ..." (`pnpm test:perf`,
 //                                              CI's "Performance gates (serial)" and perf.yml)
 //   node scripts/run-core-perf.mjs --move-in   the move-in benchmark (MOVE_IN_BENCH, perf.yml)
+//   node scripts/run-core-perf.mjs --rebuild-100k
+//                                              the full rebuild of a 98,724-op ledger (REBUILD_100K,
+//                                              perf.yml only: about a minute with its set-up)
 //
 // Timing tests are skipped in the parallel unit run (`pnpm test`) because other suites steal the
 // CPU. This script runs them with their flag set and FAILS if none ran: a renamed test, a changed
@@ -31,6 +34,26 @@ export const MOVE_IN_BUDGETS_MS = {
   '700+700': 9_000,
   '6500+700': 42_000,
 };
+
+/**
+ * The full rebuild of a 98,724-op ledger (R1-T3 follow-up): about 3x a local 4-CPU run (19.2-19.5
+ * s, three runs). Only ever tightened, never loosened to make a slower change pass.
+ */
+export const REBUILD_100K_BUDGET_MS = 60_000;
+
+/** The long rebuild's line: `[REBUILD_100K] ops=98724 elapsedMs=19233 statements=… maxRows=2000`. */
+export function parseRebuild100k(output) {
+  const m = /\[REBUILD_100K\] ops=(\d+) elapsedMs=(\d+)/.exec(output);
+  return m ? { ops: Number(m[1]), elapsedMs: Number(m[2]) } : null;
+}
+
+/** Throws unless the long rebuild ran and stayed within its budget. Returns the summary line. */
+export function assertRebuild100k(result, budget = REBUILD_100K_BUDGET_MS) {
+  if (!result) throw new Error('Rebuild 100k: did not run (no "[REBUILD_100K]" line)');
+  const line = `${String(result.elapsedMs)} ms for ${String(result.ops)} ops (budget ${String(budget)} ms)`;
+  if (result.elapsedMs > budget) throw new Error(`Rebuild 100k: ${line}: OVER BUDGET`);
+  return line;
+}
 
 /** The test files under `srcDir` that hold a "perf:" test, as paths relative to its parent. */
 export function perfTestFiles(srcDir, base = 'src') {
@@ -124,7 +147,17 @@ function summary(text) {
 
 function main() {
   const moveIn = process.argv.includes('--move-in');
+  const rebuild100k = process.argv.includes('--rebuild-100k');
   try {
+    if (rebuild100k) {
+      const r = vitest(['src/replay-cost.test.ts', '-t', 'rebuild 100k'], { REBUILD_100K: '1' });
+      if (r.status !== 0) process.exit(r.status ?? 1);
+      assertPerfResult(r.report, 1);
+      const line = assertRebuild100k(parseRebuild100k(r.output));
+      summary(`### Rebuild 100k\n\n- ${line}`);
+      console.log(`[test:perf] rebuild 100k OK: ${line}`);
+      return;
+    }
     if (moveIn) {
       const r = vitest(['src/move-in.test.ts', '-t', 'move-in performance benchmark'], {
         MOVE_IN_BENCH: '1',
