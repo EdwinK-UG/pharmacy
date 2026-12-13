@@ -9,12 +9,16 @@
 #    WebAssembly streaming). `node scripts/verify-deployed-headers.mjs <url>` checks the live site.
 #  * No COOP/COEP: the database is OPFS SAH-pool, which needs neither (ADR-002). Adding them would
 #    block the Google Drive backup sign-in popup.
+#  * Content-Security-Policy: the desktop app's policy (tauri.conf.json), the same bundle, without
+#    its ipc: entries and with the staging reader that test builds use. Keep the two in step
+#    (scripts/cloudflare-files.test.mjs compares them).
 
 /*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY
   X-Robots-Tag: noindex, nofollow
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com https://reader.dawatill.app wss://reader.dawatill.app https://reader-staging.dawatill.app wss://reader-staging.dawatill.app; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'
 
 # Never long-cache the page, the service worker or anything that names the current version.
 # A stale index.html or sw.js would pin a pharmacy to an old app (or an old licence rule).

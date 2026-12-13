@@ -51,7 +51,9 @@ check(
 check(
   'security headers on /',
   header(home, 'x-content-type-options') === 'nosniff' &&
-    header(home, 'x-frame-options') === 'DENY',
+    header(home, 'x-frame-options') === 'DENY' &&
+    /script-src 'self' 'wasm-unsafe-eval';/.test(header(home, 'content-security-policy')),
+  header(home, 'content-security-policy'),
 );
 
 const sw = await get('/sw.js');
