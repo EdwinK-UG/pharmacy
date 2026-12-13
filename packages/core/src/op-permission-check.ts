@@ -1,6 +1,7 @@
 /**
- * Ops that change who may do what, owner settings or patient records count only when the user who
- * wrote them held the right at that point of the ledger (ADR-033). Every device applies ops in the
+ * Ops that change who may do what, owner settings, patient records, device removals or wholesale
+ * price lists count only when the user who wrote them held the right at that point of the ledger
+ * (ADR-033). Every device applies ops in the
  * same (hlc, id) order (ADR-025), so each one reaches the same answer, in a rebuild too.
  */
 import type { LedgerDatabase } from '@dawa/db';
@@ -18,6 +19,9 @@ export const PERMISSION_CHECKED_OPS: ReadonlySet<LedgerOpType> = new Set<LedgerO
   'role.permissions_set',
   'setting.changed',
   'patient.erased',
+  'sync.device_removed',
+  'price_list.upserted',
+  'price_list_item.set',
 ]);
 
 /** The `sync_conflicts` kind for an op that was not applied (ADR-033). */
