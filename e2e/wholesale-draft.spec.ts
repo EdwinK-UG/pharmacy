@@ -242,6 +242,8 @@ test('the set-aside note is about that order: once it is issued, the next order 
   await release(page);
   await expect(page.getByTestId('ws-draft-set-aside')).toBeVisible();
 
+  // No shift is open on this computer, so the order is paid by mobile money (cash needs a drawer).
+  await page.getByTestId('ws-pay-method').selectOption('momo_mtn');
   await page.getByTestId('ws-issue-btn').click();
   await expect(page.getByTestId('ws-document')).toBeVisible();
   await page.getByTestId('ws-doc-close').click();
