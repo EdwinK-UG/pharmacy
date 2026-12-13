@@ -21,14 +21,17 @@ so it cannot be one number for the whole pharmacy.
 1. A new setting, `pos.defaultSaleUnit`, says which unit a pick adds: `strip` (default), `pack`
    or `single`. The owner changes it in Settings, under "Selling at the till".
 2. The strip is found from the product's own units: the smallest unit that holds more than one
-   base unit and is not the whole pack. Each product keeps its own strip size; the quick-add form
-   still suggests 10.
-3. A product with no such unit (only a pack, or pack and tablet) adds the whole pack, as before.
+   base unit and is not the whole pack. Each product keeps its own strip size.
+3. Quick add fills in a strip of 10 (owner: "Quick add should use 10"); the person can change or
+   clear it. When the product comes from the drug register, the register's own pack is used
+   instead. When 10 does not fit the pack (a pack of 10, or of 15), no separate strip is added and
+   the form says so, rather than refusing to save. A strip size the person types must still fit.
+4. A product with no such unit (only a pack, or pack and tablet) adds the whole pack, as before.
    A unit that cannot be sold on its own (`splittable` false on a bigger unit) is never picked;
    the whole pack is used instead.
-4. A scanned barcode still adds the whole pack, and so does "Sell from the next batch". The unit
+5. A scanned barcode still adds the whole pack, and so does "Sell from the next batch". The unit
    can be changed on any cart line as before.
-5. The search list shows the price of the unit a pick will add.
+6. The search list shows the price of the unit a pick will add.
 
 ## Consequences
 
