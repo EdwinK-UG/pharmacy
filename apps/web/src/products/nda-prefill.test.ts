@@ -49,7 +49,7 @@ describe('filling the form from an NDA entry', () => {
       baseUnitName: 'tablet',
       packBaseQty: '100',
       innerQty: '10',
-      innerName: 'blister',
+      innerName: 'strip',
       topName: 'Box',
       splittable: true,
     });
@@ -109,7 +109,7 @@ describe('filling the form from an NDA entry', () => {
 describe('unit levels from the pack fields', () => {
   const pack = packFieldsFrom(firstPack(entry()));
 
-  it('builds tablet, blister and box, priced pro rata in whole UGX (half up), barcode on the box', () => {
+  it('builds tablet, strip and box, priced pro rata in whole UGX (half up), barcode on the box', () => {
     const units = buildUnits({
       dosageForm: 'tablet',
       pack,
@@ -118,7 +118,7 @@ describe('unit levels from the pack fields', () => {
     });
     expect(units.map((u) => [u.level, u.name, u.baseQty, u.sellPriceUgx])).toEqual([
       ['tablet', 'Tablet', 1, 100],
-      ['blister', 'Blister (10)', 10, 1000],
+      ['strip', 'Strip (10)', 10, 1000],
       ['pack', 'Box (100)', 100, 10_000],
     ]);
     expect(units.every((u) => Number.isInteger(u.sellPriceUgx))).toBe(true);
