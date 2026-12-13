@@ -218,8 +218,10 @@ export {
   SETTING_KEYS,
   settingsFromRows,
   GuidedSaleUserModeSchema,
+  DefaultSaleUnitSchema,
   type AppSettings,
   type CreditLimitMode,
+  type DefaultSaleUnit,
   type GuidedSaleSettings,
   type GuidedSaleUserMode,
   type ReadingMode,
@@ -361,11 +363,13 @@ export {
   composeMixedUnits,
   costPerBaseUnitUgx,
   decomposeBaseUnits,
+  defaultSaleUnit,
   positiveBaseQty,
   toBaseUnits,
   ZERO_BASE_QTY,
   type BaseQty,
   type ProductUnitLevel,
+  type SaleUnitChoice,
 } from './units.js';
 export { pluralUnitWord } from './unit-words.js';
 

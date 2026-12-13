@@ -1,4 +1,4 @@
-import { formatUgx, ugx } from '@dawa/core';
+import { defaultSaleUnit, formatUgx, ugx, type DefaultSaleUnit } from '@dawa/core';
 import type { SearchHit } from '@dawa/search';
 import { memo } from 'react';
 import { priceUnitWording, stockWording } from './counter-wording.js';
@@ -8,6 +8,8 @@ export interface SearchResultsListProps {
   hits: readonly SearchHit[];
   selectedIdx: number;
   productsById: ReadonlyMap<string, PosProductRecord>;
+  /** The unit a pick adds (ADR-032); its price is the one shown. Default the strip. */
+  saleUnitChoice?: DefaultSaleUnit;
   /** A result was picked (clicked): add it to the cart. */
   onPick: (productId: string) => void;
   /** "Suggest alternative" on an out-of-stock result. */
@@ -22,6 +24,7 @@ export const SearchResultsList = memo(function SearchResultsList({
   hits,
   selectedIdx,
   productsById,
+  saleUnitChoice = 'strip',
   onPick,
   onSuggest,
 }: SearchResultsListProps) {
@@ -30,7 +33,7 @@ export const SearchResultsList = memo(function SearchResultsList({
       {hits.map((hit, idx) => {
         const prod = productsById.get(hit.productId);
         if (!prod) return null;
-        const defaultUnit = prod.units[0];
+        const defaultUnit = defaultSaleUnit(prod.units, saleUnitChoice);
         const oos = prod.totalSellableBase <= 0;
         return (
           <li

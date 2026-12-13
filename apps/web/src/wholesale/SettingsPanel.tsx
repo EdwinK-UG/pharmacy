@@ -1,6 +1,7 @@
 import {
   compliancePresetChanges,
   type AppSettings,
+  type DefaultSaleUnit,
   type SettingChange,
   type SettingKey,
   type SettingValue,
@@ -191,6 +192,27 @@ export function SettingsPanel({
             />
           </label>
         </div>
+      </section>
+      <section>
+        <h3 className="font-semibold">Selling at the till</h3>
+        <label className="mt-1 flex items-center gap-2 text-sm">
+          The till sells by
+          <select
+            data-testid="ws-set-sale-unit"
+            className={sel}
+            value={settings.pos.defaultSaleUnit}
+            onChange={(e) => change('pos.defaultSaleUnit', e.target.value as DefaultSaleUnit)}
+          >
+            <option value="strip">The strip (default)</option>
+            <option value="pack">The whole pack</option>
+            <option value="single">One tablet or capsule</option>
+          </select>
+        </label>
+        <p className="mt-1 text-xs text-slate-500">
+          This is the unit added when a product is searched. Each product keeps its own strip size,
+          set when it is added. A product with no strip sells by the whole pack. A scanned barcode
+          still adds the whole pack, and the unit can be changed on any line.
+        </p>
       </section>
       <section>
         <h3 className="font-semibold">Receiving</h3>

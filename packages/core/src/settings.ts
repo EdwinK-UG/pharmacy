@@ -43,6 +43,14 @@ export type ReturnExcess = z.infer<typeof ReturnExcessSchema>;
  */
 export const GuidedSaleUserModeSchema = z.enum(['always', 'taper', 'light', 'off']);
 export type GuidedSaleUserMode = z.infer<typeof GuidedSaleUserModeSchema>;
+/**
+ * The unit the till adds when a product is searched or picked without a unit (ADR-032). `strip`
+ * (default): the product's strip, the level between a single unit and the whole pack, or the
+ * whole pack when it has no strip. `pack`: the whole pack. `single`: one tablet, capsule ... when
+ * it can be sold singly. A barcode on a unit, or a unit chosen on the line, always wins.
+ */
+export const DefaultSaleUnitSchema = z.enum(['strip', 'pack', 'single']);
+export type DefaultSaleUnit = z.infer<typeof DefaultSaleUnitSchema>;
 /** JSON text settings are bounded so one setting op stays small. */
 export const GUIDED_SALE_USER_MODES_MAX = 8_000;
 export const GUIDED_SALE_RULE_LIBRARY_MAX = 24_000;
@@ -106,6 +114,8 @@ export const SETTING_SCHEMAS = {
   'guidedSale.userModes': z.string().max(GUIDED_SALE_USER_MODES_MAX),
   /** JSON text of the pharmacy's rule library state, checked by `parseRuleLibrary`. */
   'guidedSale.ruleLibrary': z.string().max(GUIDED_SALE_RULE_LIBRARY_MAX),
+  /** ADR-032: the unit the till sells by default. Strip unless the owner chooses otherwise. */
+  'pos.defaultSaleUnit': DefaultSaleUnitSchema,
 } as const;
 
 export type SettingKey = keyof typeof SETTING_SCHEMAS;
@@ -172,6 +182,10 @@ export interface AppSettings {
   };
   /** Guided sale (experimental). JSON settings are kept as text; the guided-sale module parses them. */
   guidedSale: GuidedSaleSettings;
+  pos: {
+    /** ADR-032: the unit a search or pick adds. Default the strip. */
+    defaultSaleUnit: DefaultSaleUnit;
+  };
 }
 
 export interface GuidedSaleSettings {
@@ -213,6 +227,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     userModesJson: '',
     ruleLibraryJson: '',
   },
+  pos: { defaultSaleUnit: 'strip' },
 };
 
 export function cloneDefaultSettings(): AppSettings {
@@ -231,6 +246,7 @@ export function cloneDefaultSettings(): AppSettings {
       drive: { ...DEFAULT_APP_SETTINGS.backup.drive },
     },
     guidedSale: { ...DEFAULT_APP_SETTINGS.guidedSale },
+    pos: { ...DEFAULT_APP_SETTINGS.pos },
   };
 }
 
@@ -332,6 +348,9 @@ export function applySettingValue(
       return;
     case 'guidedSale.ruleLibrary':
       settings.guidedSale.ruleLibraryJson = value as string;
+      return;
+    case 'pos.defaultSaleUnit':
+      settings.pos.defaultSaleUnit = value as DefaultSaleUnit;
       return;
     default:
       return;
