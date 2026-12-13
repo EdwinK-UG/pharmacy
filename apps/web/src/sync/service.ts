@@ -29,6 +29,7 @@ import {
   type OpRelay,
   type PairingStatus,
   type RemoteOpsSummary,
+  type PendingWipeInfo,
   type RemovalRequestInfo,
   type SyncBlock,
 } from '@dawa/sync';
@@ -105,6 +106,8 @@ export interface SyncStatus {
   keyChangeWarning: string | null;
   /** Pending requests by a newer device to remove an older one (24-hour wait, ADR-026). */
   removalRequests: readonly RemovalRequestInfo[];
+  /** A wipe of the cloud copy that waits (24 hours, any till may cancel), as of the last round. */
+  pendingWipe: PendingWipeInfo | null;
   /** Why this device could not finish a removal it asked for, by device (shown on its row). */
   removalProblems: Record<string, string>;
 }
@@ -185,6 +188,9 @@ export interface LiveRelay extends OpRelay {
   cancelRemovalRequest?(deviceId: string): Promise<'cancelled' | 'removed' | 'none'>;
   /** Pending requests to remove an older device, as of the last round. */
   removalRequests?(): readonly RemovalRequestInfo[];
+  /** A wipe of the cloud copy that waits, as of the last round. */
+  pendingWipe?(): PendingWipeInfo | null;
+  cancelWipe?(): Promise<'cancelled' | 'none'>;
   /**
    * This relay reached through the pharmacy's hub PC (ADR-027 §5): only this device's own pushes,
    * whose answers are provisional (`SyncEngine.pushThrough`).
@@ -209,6 +215,7 @@ const OFF: SyncStatus = {
   clockWarning: null,
   keyChangeWarning: null,
   removalRequests: [],
+  pendingWipe: null,
   removalProblems: {},
 };
 
@@ -535,6 +542,7 @@ export class SyncService {
       removalRequests: listed
         ? all.filter((r) => listed.some((d) => d.deviceId === r.deviceId && d.pubKey === r.pubKey))
         : all,
+      pendingWipe: this.deps.relay.pendingWipe?.() ?? null,
     });
   }
 
@@ -1405,6 +1413,17 @@ export class SyncService {
     }
     const done = await this.deps.relay.cancelRemovalRequest(deviceId);
     publish({ removalRequests: status.removalRequests.filter((r) => r.deviceId !== deviceId) });
+    this.nudge();
+    return done;
+  }
+
+  /** Cancels a wipe of the cloud copy that waits. */
+  async cancelWipe(): Promise<'cancelled' | 'none'> {
+    if (this.stopped || !this.deps.relay.cancelWipe) {
+      throw new Error('Sync is not running on this device. Connect and try again.');
+    }
+    const done = await this.deps.relay.cancelWipe();
+    publish({ pendingWipe: null });
     this.nudge();
     return done;
   }

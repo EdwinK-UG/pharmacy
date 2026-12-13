@@ -337,6 +337,8 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
       ),
     cancelRemovalRequest: (deviceId) => transport.cancelRemovalRequest(deviceId),
     removalRequests: () => transport.removalRequests,
+    pendingWipe: () => transport.pendingWipe,
+    cancelWipe: () => transport.cancelWipe(),
   };
 }
 

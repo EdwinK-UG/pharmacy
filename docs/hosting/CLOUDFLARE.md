@@ -1012,7 +1012,8 @@ they ask about once a minute instead; nothing breaks. Never put it in `wrangler.
 - **Keeping the relay clean is done from the tills, not here** (ADR-026, "Relay lifecycle"): after a
   patient's data is erased, a till compacts the relay (within minutes the old copy is no longer
   served and is deleted from current storage); when a till is removed, the vendor hands the new
-  licence revision to the relay and a till re-keys; an owner can wipe the pharmacy's cloud copy.
+  licence revision to the relay and a till re-keys; an owner can wipe the pharmacy's cloud copy
+  (it runs 24 hours after it is asked for; every till shows it and an owner can cancel it there).
   Nothing to set up in the dashboard for these.
 - **What Cloudflare still keeps after a purge** (for the DPPA record): SQLite-backed Durable Objects
   have **point-in-time recovery for 30 days**, so the old ciphertext can be restored for 30 days
@@ -1024,8 +1025,8 @@ they ask about once a minute instead; nothing breaks. Never put it in `wrangler.
   base that makes every till stop with a signature error; ADR-026 threat model): the data is safe on
   the tills and in their backups. Recovery: the vendor issues a licence revision without that till
   and hands it to the relay (`POST /v1/sync/revision`: refused at once); on a remaining till, wipe
-  the cloud copy with "forget the key"; re-pair the other tills with a new key (pairing QR); each
-  till then pushes its ledger again. Ops of a till that no longer exists return to the cloud only if
+  the cloud copy with "forget the key" (it runs 24 hours later, unless a till cancels it); then
+  re-pair the other tills with a new key (pairing QR); each till then pushes its ledger again. Ops of a till that no longer exists return to the cloud only if
   a till that holds them compacts afterwards.
 - A pharmacy will need the licence feature `cloud-sync` (C7). A lapsed subscription can still **read
   back** its data, but not add to it.

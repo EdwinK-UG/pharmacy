@@ -12,7 +12,7 @@ import {
 import { chain } from '@dawa/sync/testkit';
 import { describe, expect, it } from 'vitest';
 import { ERASED_BLOCK, REKEYS_PER_DAY, STAGING_LEASE_MAX_MS } from './core.js';
-import { TENANT, syncRig, type SyncRig } from './test-sync.js';
+import { TENANT, runDueAlarms, syncRig, wipeAfterWait, type SyncRig } from './test-sync.js';
 
 /** Follow-up to the relay lifecycle review (after PR #92): lease abuse, the erased record. */
 
@@ -127,7 +127,7 @@ describe('the erased record is never trimmed', () => {
     const count = (v: unknown) =>
       (v as { r: [number, number][] }).r.reduce((n, [x, y]) => n + y - x + 1, 0);
     expect(rows.reduce((n, [, v]) => n + count(v), 0)).toBe(10_800);
-    await a.wipe();
+    await wipeAfterWait(rig, a);
     // The oldest erased op (seq 1) is still refused from a till that has not ingested it.
     const lagging = await rig.client('dev-1', key);
     expect(await codeOf(lagging.pushOnce(ops.slice(0, 5)))).toBe('erased_op');
@@ -368,12 +368,18 @@ describe('review of #97 and #98: spooled parts, one run at a time, a line too sl
     const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
     const key = newSyncKey();
     const other = await rig.client('dev-2', key);
+    // The wipe was asked for a day before; it runs while this till's compaction is under way.
+    const asked = await other.wipe();
+    if (!('pending' in asked)) throw new Error('The wipe did not wait');
+    rig.clock.now = asked.pending.due - 5 * MIN;
+    await runDueAlarms(rig);
     let wiped = false;
     const rec = recordingSpool({
       onGet: async () => {
         if (wiped) return;
         wiped = true;
-        await other.wipe();
+        rig.clock.now = asked.pending.due;
+        await runDueAlarms(rig);
       },
     });
     const a = await rig.client('dev-1', key, undefined, {

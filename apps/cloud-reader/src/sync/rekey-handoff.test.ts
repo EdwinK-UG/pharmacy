@@ -40,6 +40,7 @@ import {
   syncLicence,
   syncRig,
   type SyncRig,
+  wipeAfterWait,
 } from './test-sync.js';
 
 /**
@@ -697,7 +698,7 @@ describe('key handoff: the relay keeps the key id and the message together', () 
     await removeAndRekey(rig, pc, k0);
     const state = rig.ns.states.get(`tenant:${TENANT}`)!;
     expect([...state.map.keys()].filter((k) => k.startsWith('K:'))).toHaveLength(1);
-    await pc.t.wipe({ forgetKey: true });
+    await wipeAfterWait(rig, pc.t, { forgetKey: true });
     expect([...state.map.keys()].filter((k) => k.startsWith('K:'))).toHaveLength(0);
   });
 });
