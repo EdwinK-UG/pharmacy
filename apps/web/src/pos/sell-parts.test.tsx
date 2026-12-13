@@ -70,6 +70,32 @@ describe('SearchResultsList', () => {
     expect(html.match(/data-selected="true"/g)).toHaveLength(1);
     expect(html.indexOf('data-selected="true"')).toBeGreaterThan(html.indexOf('Panadol'));
   });
+
+  it('shows the price of the unit a pick adds: the strip by default, the pack if the owner chose it (ADR-032)', () => {
+    const striped = product({
+      id: 'p3',
+      units: [
+        { level: 'box', name: 'Box (100)', baseQty: 100, sellPriceUgx: 25_000, splittable: true },
+        { level: 'strip', name: 'Strip (10)', baseQty: 10, sellPriceUgx: 2_500, splittable: true },
+        { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 300, splittable: true },
+      ],
+    });
+    const list = (choice?: 'strip' | 'pack') =>
+      text(
+        renderToStaticMarkup(
+          <SearchResultsList
+            hits={[hit('p3')]}
+            selectedIdx={0}
+            productsById={new Map([[striped.id, striped]])}
+            {...(choice ? { saleUnitChoice: choice } : {})}
+            onPick={noop}
+            onSuggest={noop}
+          />,
+        ),
+      );
+    expect(list()).toContain('UGX 2,500 / strip (10)');
+    expect(list('pack')).toContain('UGX 25,000 / box (100)');
+  });
 });
 
 describe('CartLineRow', () => {

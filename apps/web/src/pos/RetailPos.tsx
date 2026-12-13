@@ -25,7 +25,9 @@ import {
   type UgxRoundingStep,
   isPomRegClass,
   loadSettings,
+  defaultSaleUnit,
   PHARMACIST_ON_DUTY_RULE_ID,
+  type DefaultSaleUnit,
 } from '@dawa/core';
 import {
   labelDocumentsFromReceipt,
@@ -289,6 +291,26 @@ export function RetailPos({
   const [selectedHitIdx, setSelectedHitIdx] = useState(0);
 
   const [cart, setCart] = useState<CartLine[]>([]);
+  // The unit a search or pick adds (owner setting, ADR-032): the strip unless the owner chose the
+  // whole pack or single units. Read when the till opens; the default holds until then.
+  const [saleUnitChoice, setSaleUnitChoice] = useState<DefaultSaleUnit>('strip');
+  const saleUnitChoiceRef = useRef<DefaultSaleUnit>('strip');
+  useEffect(() => {
+    let alive = true;
+    void getAppLedger()
+      .then(({ db }) => loadSettings(db))
+      .then(
+        (s) => {
+          if (!alive) return;
+          saleUnitChoiceRef.current = s.pos.defaultSaleUnit;
+          setSaleUnitChoice(s.pos.defaultSaleUnit);
+        },
+        () => undefined,
+      );
+    return () => {
+      alive = false;
+    };
+  }, []);
   // Sync replays other devices' changes only while no cart is open (ADR-025).
   useEffect(() => {
     setCartOpen(cart.length > 0);
@@ -774,6 +796,11 @@ export function RetailPos({
       overrideBatchId?: string,
       options?: {
         targetUnitLevel?: string;
+        /**
+         * With no `targetUnitLevel`: which unit to add. Omitted, the owner's choice (ADR-032). A
+         * scan passes `pack`, as before: the barcode is usually on the box.
+         */
+        unitChoice?: DefaultSaleUnit;
         /** Rebuild every line of these requests (all lines of the product for "Set qty"). */
         replaceKeys?: string[];
         /** A request that already carries a no-stock line keeps that approval when it shrinks. */
@@ -802,7 +829,7 @@ export function RetailPos({
       const targetUnit = (options?.targetUnitLevel
         ? prod.units.find((u) => u.level === options.targetUnitLevel)
         : undefined) ??
-        prod.units[0] ?? {
+        defaultSaleUnit(prod.units, options?.unitChoice ?? saleUnitChoiceRef.current) ?? {
           level: 'unit',
           name: 'Unit',
           baseQty: 1,
@@ -932,7 +959,10 @@ export function RetailPos({
         return;
       }
       const { barcodeToProductId, discontinuedBarcodes, productsById } = catalogue.snapshot();
-      const cartOptions = focusSearch ? undefined : { focusSearch: false };
+      // A scan adds the whole pack, as before ADR-032: the barcode is usually on the box.
+      const cartOptions = focusSearch
+        ? { unitChoice: 'pack' as const }
+        : { focusSearch: false, unitChoice: 'pack' as const };
       setSafetyAlert(null);
       setUnknownBatch(null);
       try {
@@ -2636,7 +2666,8 @@ export function RetailPos({
               onClick={() => {
                 const target = unknownBatch;
                 setUnknownBatch(null);
-                addProductToCart(target.productId, 1);
+                // It came from a scan: the whole pack, as a scan adds.
+                addProductToCart(target.productId, 1, undefined, { unitChoice: 'pack' });
               }}
             >
               Sell from the next batch (FEFO)
@@ -2733,6 +2764,7 @@ export function RetailPos({
             hits={hits}
             selectedIdx={selectedHitIdx}
             productsById={productsById}
+            saleUnitChoice={saleUnitChoice}
             onPick={pickSearchHit}
             onSuggest={suggestAlternative}
           />

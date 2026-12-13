@@ -195,6 +195,7 @@ test('R1 Receiving: a line with no catalogue product can create one from the lin
   await product.selectOption({ label: '+ New product…' });
   await expect(page.getByTestId('qa-brand')).toHaveValue('ZENTEL 400MG TABS');
   await expect(page.getByTestId('qa-base-qty')).toHaveValue('100'); // the line's pack (10x10)
+  await expect(page.getByTestId('qa-strip-qty')).toHaveValue('10'); // quick add starts from a strip of 10
   await expect(page.getByTestId('qa-generic')).toHaveValue(''); // a user choice, never guessed
   await expect(page.getByTestId('qa-price')).toHaveValue('');
   await expect(product).toHaveValue(''); // nothing is matched until the product is saved
