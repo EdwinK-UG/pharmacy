@@ -51,6 +51,7 @@ import {
 } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { isWholesaleDraftId } from '../db/draft-ids.js';
+import { guessedSentence } from '../products/scan-code.js';
 import { useClearApproverOnUserChange, usableCarriedApprover } from '../auth/approver.js';
 import { useAuth } from '../auth/context.js';
 import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js';
@@ -315,6 +316,8 @@ export function RetailPos({
     brandName: string;
     batchNo: string;
     stockless: boolean;
+    /** The scanner sent the code without its separators, so the batch was split by a guess. */
+    guessed: boolean;
   } | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
@@ -967,7 +970,9 @@ export function RetailPos({
           // Hard patient-safety expiry check directly from GS1 AI(17)
           if (parsed.expiryDateIso && parsed.expiryDateIso < todayIso) {
             setSafetyAlert(
-              `SAFETY BLOCK: Scanned pack (Batch ${parsed.batchNo ?? 'unknown'}) expired on ${formatExpiryMmYyyy(parsed.expiryDateIso)} (${parsed.expiryDateIso}). Cannot be sold.`,
+              `SAFETY BLOCK: Scanned pack (Batch ${parsed.batchNo ?? 'unknown'}) expired on ${formatExpiryMmYyyy(parsed.expiryDateIso)} (${parsed.expiryDateIso}). Cannot be sold.${
+                parsed.separatorsGuessed ? ` ${guessedSentence('expiry')}` : ''
+              }`,
             );
             return;
           }
@@ -1005,7 +1010,13 @@ export function RetailPos({
                   return;
                 }
               }
-              setUnknownBatch({ productId: prodId, brandName, batchNo, stockless: Boolean(found) });
+              setUnknownBatch({
+                productId: prodId,
+                brandName,
+                batchNo,
+                stockless: Boolean(found),
+                guessed: parsed.separatorsGuessed,
+              });
             };
             void catalogue.findBatch(prodId, batchNo).then(report, () => report(null));
             return;
@@ -1017,6 +1028,7 @@ export function RetailPos({
               brandName: prod?.brandName ?? prodId,
               batchNo: parsed.batchNo,
               stockless: Boolean(matchedBatch),
+              guessed: parsed.separatorsGuessed,
             });
             return;
           }
@@ -2611,6 +2623,11 @@ export function RetailPos({
             It could be a pack that was never received, or a recalled batch. Check the pack before
             selling.
           </p>
+          {unknownBatch.guessed && (
+            <p className="mt-1" data-testid="pos-unknown-batch-guessed">
+              {guessedSentence('batch')}
+            </p>
+          )}
           <div className="mt-2 flex gap-2">
             <Button
               variant="warm"

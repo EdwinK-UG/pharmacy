@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { barcodeFromScan, packFieldsFromScan } from './scan-code.js';
+import { barcodeFromScan, guessedSentence, packFieldsFromScan } from './scan-code.js';
 
 describe('barcodeFromScan', () => {
   it('keeps a plain barcode as it is', () => {
@@ -107,5 +107,14 @@ describe('packFieldsFromScan: lost separators and exact expiry days', () => {
       expiryIso: '2028-06-15',
       guessed: false,
     });
+  });
+});
+
+describe('guessedSentence (R5-S6 follow-up on Receive and Sell)', () => {
+  it('names the field that was split by a guess and asks for a check against the pack', () => {
+    expect(guessedSentence('batch')).toBe(
+      'The scanner sent this code without its separators, so the batch number was worked out by a guess: check it against the pack.',
+    );
+    expect(guessedSentence('expiry')).toContain('the expiry date was worked out by a guess');
   });
 });

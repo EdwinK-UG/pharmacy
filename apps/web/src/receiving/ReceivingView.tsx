@@ -93,7 +93,7 @@ import { loadCloudIdentity } from '../reading/identity.js';
 import { CloudReadError } from '../reading/policy.js';
 import { newReadSessionId } from '../reading/session-id.js';
 import { useReadingFlow } from '../reading/useReadingFlow.js';
-import { packFieldsFromScan } from '../products/scan-code.js';
+import { GUESSED_NOTE, GUESSED_NOTE_TITLE, packFieldsFromScan } from '../products/scan-code.js';
 import { noExpiryAfterRematch, showNoExpiryTick } from './no-expiry.js';
 import {
   buildNewBatchLine,
@@ -171,6 +171,26 @@ function emptyDraft(): DraftInvoice {
 function fit(value: string | number | null | undefined, min: number, max: number): CSSProperties {
   const n = Math.min(max, Math.max(min, String(value ?? '').length + 1));
   return { '--fit': n, '--fit-min': min, '--fit-max': max } as CSSProperties;
+}
+
+/**
+ * "from the pack code" under a batch or expiry a scanned pack filled. When the scanner left out the
+ * code's separators the split was a guess, so the note turns amber and asks for a check (R5-S6).
+ */
+function FromPackNote({ testId, guessed }: { testId: string; guessed: boolean }) {
+  return guessed ? (
+    <div
+      data-testid={testId}
+      className="mt-0.5 text-[11px] text-amber-800"
+      title={GUESSED_NOTE_TITLE}
+    >
+      {GUESSED_NOTE}
+    </div>
+  ) : (
+    <div data-testid={testId} className="mt-0.5 text-[11px] text-slate-500">
+      from the pack code
+    </div>
+  );
 }
 
 /** Product description: wraps onto as many lines as the name needs instead of hiding its end. */
@@ -294,8 +314,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [captureConsent, setCaptureConsent] = useState(false);
 
   // Lines whose batch / expiry came from a GS1 pack code (by row id), until the person edits them.
+  // `guessed`: the scanner sent that code without its separators, so the split was a guess (R5-S6).
   const [packFilled, setPackFilled] = useState<
-    Record<string, { batch?: boolean; expiry?: boolean } | undefined>
+    Record<string, { batch?: boolean; expiry?: boolean; guessed?: boolean } | undefined>
   >({});
   // "Read batch & expiry from a photo": one reading at a time, for the line it was taken for.
   const readingFlow = useReadingFlow();
@@ -307,6 +328,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [scanConflict, setScanConflict] = useState<{
     outcome: Extract<ScanTickOutcome, { kind: 'conflict' }>;
     scan: ScanTickScan;
+    guessed: boolean;
   } | null>(null);
 
   // Status / error banners
@@ -1129,9 +1151,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
 
   /**
    * Apply a scan's patch to a line and remember which of batch / expiry it changed, so the line
-   * says "from the pack code" until the person edits that field.
+   * says "from the pack code" until the person edits that field ("check it" when `guessed`).
    */
-  function applyPackPatch(index: number, patch: Partial<DraftInvoiceLine>) {
+  function applyPackPatch(index: number, patch: Partial<DraftInvoiceLine>, guessed: boolean) {
     const line = draft.lines[index];
     if (!line) return;
     const rowId = line.rowId ?? generateUlid();
@@ -1144,6 +1166,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         [rowId]: {
           batch: batch || prev[rowId]?.batch === true,
           expiry: expiry || prev[rowId]?.expiry === true,
+          guessed,
         },
       }));
     }
@@ -1186,6 +1209,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       batchNo: packFieldsFromScan(trimmed)?.batchNo ?? null,
       expiryDateIso: parsed.kind === 'gs1' ? parsed.expiryDateIso : null,
     };
+    const guessed = parsed.kind === 'gs1' && parsed.separatorsGuessed;
     setScanConflict(null);
     const outcome = resolveScanToTick(draft.lines, scan);
 
@@ -1196,10 +1220,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     if (outcome.kind === 'conflict') {
       setStatusBanner(null);
       setErrorBanner(`Scan-to-tick: ${outcome.message} Nothing was changed; choose below.`);
-      setScanConflict({ outcome, scan });
+      setScanConflict({ outcome, scan, guessed });
       return;
     }
-    applyPackPatch(outcome.lineIndex, outcome.patch);
+    applyPackPatch(outcome.lineIndex, outcome.patch, guessed);
     setErrorBanner(null);
     setStatusBanner(
       outcome.alreadyVerified
@@ -1216,9 +1240,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setStatusBanner('Scan-to-tick: kept the invoice line unchanged.');
       return;
     }
-    const { outcome, scan } = pending;
+    const { outcome, scan, guessed } = pending;
     if (choice === 'use-scanned' && outcome.lineIndex !== null) {
-      applyPackPatch(outcome.lineIndex, buildUseScannedPatch(scan));
+      applyPackPatch(outcome.lineIndex, buildUseScannedPatch(scan), guessed);
       setStatusBanner(
         `Scan-to-tick: line ${String(outcome.lineIndex + 1)} now uses the scanned batch and expiry.`,
       );
@@ -1236,7 +1260,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       }));
       setPackFilled((prev) => ({
         ...prev,
-        [newRowId]: { batch: !!scan.batchNo, expiry: !!scan.expiryDateIso },
+        [newRowId]: { batch: !!scan.batchNo, expiry: !!scan.expiryDateIso, guessed },
       }));
       setStatusBanner(
         'Scan-to-tick: added a new line for the scanned batch. Enter the received quantity.',
@@ -2186,12 +2210,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             }`}
                           />
                           {line.rowId && packFilled[line.rowId]?.batch === true && (
-                            <div
-                              data-testid={`grn-line-batch-frompack-${String(idx)}`}
-                              className="mt-0.5 text-[11px] text-slate-500"
-                            >
-                              from the pack code
-                            </div>
+                            <FromPackNote
+                              testId={`grn-line-batch-frompack-${String(idx)}`}
+                              guessed={packFilled[line.rowId]?.guessed === true}
+                            />
                           )}
                           <label
                             className="mt-1 flex items-center gap-1 text-[11px] text-slate-600"
@@ -2290,12 +2312,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             }
                           />
                           {line.rowId && packFilled[line.rowId]?.expiry === true && (
-                            <div
-                              data-testid={`grn-line-expiry-frompack-${String(idx)}`}
-                              className="mt-0.5 text-[11px] text-slate-500"
-                            >
-                              from the pack code
-                            </div>
+                            <FromPackNote
+                              testId={`grn-line-expiry-frompack-${String(idx)}`}
+                              guessed={packFilled[line.rowId]?.guessed === true}
+                            />
                           )}
                           {showNoExpiryTick(line, expiryOptionalIds) && (
                             <label
