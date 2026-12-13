@@ -91,6 +91,15 @@ fn parse_mailbox(name: Option<&str>, address: &str) -> Result<Mailbox, String> {
     Ok(Mailbox::new(name, addr))
 }
 
+/// A saved password belongs to one mail account on one server. True when `new` still points at
+/// the account `old` was saved for, so the saved password may be kept.
+pub fn same_account(old: &SmtpConfig, new: &SmtpConfig) -> bool {
+    old.host.trim().eq_ignore_ascii_case(new.host.trim())
+        && old.port == new.port
+        && old.security == new.security
+        && old.username.trim() == new.username.trim()
+}
+
 pub fn validate_config(cfg: &SmtpConfig) -> Result<(), String> {
     let host = cfg.host.trim();
     if host.is_empty() || host.contains(char::is_whitespace) || host.contains('/') {
@@ -164,6 +173,28 @@ fn deliver(transport: &SmtpTransport, message: &Message) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_saved_password_stays_only_with_the_same_account() {
+        let old = cfg();
+        let mut same = cfg();
+        same.host = "  SMTP.Example.UG ".into();
+        same.from_name = Some("Alerts".into());
+        same.from_address = "alerts@example.ug".into();
+        assert!(same_account(&old, &same));
+
+        let mut other_host = cfg();
+        other_host.host = "smtp.other.example".into();
+        let mut other_port = cfg();
+        other_port.port = 465;
+        let mut other_security = cfg();
+        other_security.security = Security::Tls;
+        let mut other_user = cfg();
+        other_user.username = "someone@example.ug".into();
+        for changed in [other_host, other_port, other_security, other_user] {
+            assert!(!same_account(&old, &changed));
+        }
+    }
 
     fn cfg() -> SmtpConfig {
         SmtpConfig {

@@ -1602,6 +1602,7 @@ function AppShell() {
                         onStockChanged();
                       }}
                       onGoProducts={() => setDesk('products')}
+                      canManageMail={auth.can('settings.manage')}
                     />
                   ) : desk === 'patients' ? (
                     // A new key per person: opened health details never survive a PIN switch or a lock.

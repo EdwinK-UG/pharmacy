@@ -75,8 +75,8 @@ pub fn smtp_status(app: AppHandle) -> Result<SmtpConfigStatus, String> {
     })
 }
 
-/// Saves the SMTP settings. `password` of `None` or "" keeps the stored password (so the owner
-/// can change the host without retyping it).
+/// Saves the SMTP settings. `password` of `None` or "" keeps the stored password only while the
+/// server, port, security and user name stay the same; for another account it must be typed again.
 #[tauri::command(async)]
 pub fn smtp_save_config(
     app: AppHandle,
@@ -84,10 +84,22 @@ pub fn smtp_save_config(
     password: Option<String>,
 ) -> Result<(), String> {
     smtp_core::validate_config(&config)?;
-    if let Some(pw) = password.filter(|p| !p.is_empty()) {
-        entry()?
+    match password.filter(|p| !p.is_empty()) {
+        Some(pw) => entry()?
             .set_password(&pw)
-            .map_err(|e| format!("could not save the password securely: {e}"))?;
+            .map_err(|e| format!("could not save the password securely: {e}"))?,
+        None => {
+            let previous = read_config(&app).ok().flatten();
+            let keeps_account = previous
+                .as_ref()
+                .is_some_and(|old| smtp_core::same_account(old, &config));
+            if !keeps_account && read_password().is_some() {
+                return Err(
+                    "Type the mail password again: the server or user name has changed."
+                        .to_string(),
+                );
+            }
+        }
     }
     let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     write_settings(&config_path(&app)?, &json).map_err(|e| format!("could not save settings: {e}"))
