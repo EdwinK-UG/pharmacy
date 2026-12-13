@@ -82,6 +82,10 @@ export function extractAuthCode(pasted: string, expectedState: string): string {
     throw new Error(`Google said: ${params.get('error') ?? 'access denied'}. Try connecting again`);
   }
   const state = params.get('state');
+  // A whole address must carry this attempt's state; only a bare code is taken without it.
+  if (state === null && params.get('code')) {
+    throw new Error('That address is missing part of the sign-in. Copy the whole address again');
+  }
   if (state !== null && state !== expectedState) {
     throw new Error('That address belongs to a different sign-in attempt. Start again');
   }
