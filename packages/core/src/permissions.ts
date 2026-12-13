@@ -378,6 +378,7 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'patient.accessed': () => [need('patients.view', 'View patient health details or history')],
     // The record of how the counter guide was used on a sale the same person just made.
     'guided_sale.recorded': () => [need('sale.create', 'Record a guided sale')],
+    'receipt.reprinted': () => [need('sale.create', 'Reprint a receipt')],
     'sync.device_code_shown': () => [need('settings.manage', 'Add a phone or another computer')],
     // Owner only on top of this (`guardUserOp`): the owner role is the root of trust.
     'sync.device_removed': () => [need('settings.manage', 'Remove a device')],

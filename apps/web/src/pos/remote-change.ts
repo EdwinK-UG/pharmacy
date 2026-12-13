@@ -51,6 +51,7 @@ const NOTHING_FOR_THE_TILL = new RegExp(
       'patient',
       'price_list',
       'price_list_item',
+      'receipt',
       'role',
       'setting',
       'shift',

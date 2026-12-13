@@ -440,6 +440,7 @@ export function RetailPos({
 
   // Print jobs of the last sale (receipt and, with a label printer, its labels), kept live.
   const [lastSaleJobs, setLastSaleJobs] = useState<{
+    saleId: string;
     receipt: PrintJobStatus;
     labels: PrintJobStatus | null;
   } | null>(null);
@@ -1396,7 +1397,7 @@ export function RetailPos({
             settings.labelSize !== 'off' && labelDocs.length > 0
               ? queue.enqueueLabels(labelDocs, settings.labelSize, receiptNumber)
               : null;
-          setLastSaleJobs({ receipt, labels });
+          setLastSaleJobs({ saleId, receipt, labels });
         } catch (err) {
           printNote = ` · Printing could not start: ${err instanceof Error ? err.message : String(err)}`;
         }
@@ -2413,13 +2414,35 @@ export function RetailPos({
     if (!phone) searchInputRef.current?.focus();
   });
 
+  // A reprint is written down first (ADR-034): who, which receipt, when. No record, no reprint.
+  const recordReprint = useCallback(
+    async (jobs: { saleId: string; receipt: PrintJobStatus; labels: PrintJobStatus | null }) => {
+      const { bus, deviceId } = await getAppLedger();
+      await bus.dispatch(
+        {
+          type: 'receipt.reprinted',
+          payload: {
+            saleId: jobs.saleId,
+            receiptNumber: jobs.receipt.receiptNumber,
+            at: new Date().toISOString(),
+            labels: jobs.labels !== null,
+          },
+        },
+        { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
+      );
+    },
+    [],
+  );
+
   return (
     <div className="space-y-4" data-area="sales">
       {/* One calm header: the title, the shift, help and the rest behind a menu. */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-2xl font-bold text-fg-1">Sell</h2>
         <div className="flex flex-wrap items-center gap-1.5">
-          {lastSaleJobs && <PrintStatusBar jobs={lastSaleJobs} queue={getPrintQueue()} />}
+          {lastSaleJobs && (
+            <PrintStatusBar jobs={lastSaleJobs} queue={getPrintQueue()} onReprint={recordReprint} />
+          )}
           <Button
             size="sm"
             variant={activeShiftId ? 'tonal' : 'secondary'}

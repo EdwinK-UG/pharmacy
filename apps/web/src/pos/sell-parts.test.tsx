@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { CartLineRow, type CartLineActions } from './CartLineRow.js';
 import { CartTotalsBar } from './CartTotalsBar.js';
 import { PrintStatusBar } from './PrintStatusBar.js';
+import { reprintLastSale } from './reprint.js';
 import type { CartLine, PosProductRecord } from './RetailPos.js';
 import { SearchResultsList } from './SearchResultsList.js';
 import { TenderDialog } from './TenderDialog.js';
@@ -188,8 +189,13 @@ describe('PrintStatusBar', () => {
   it('shows the receipt and label status', () => {
     const html = renderToStaticMarkup(
       <PrintStatusBar
-        jobs={{ receipt: job({}), labels: job({ id: 'j2', kind: 'labels', status: 'queued' }) }}
+        jobs={{
+          saleId: 'sale-1',
+          receipt: job({}),
+          labels: job({ id: 'j2', kind: 'labels', status: 'queued' }),
+        }}
         queue={queue}
+        onReprint={() => Promise.resolve()}
       />,
     );
     expect(text(html)).toContain('Receipt R-0001: printed');
@@ -200,13 +206,46 @@ describe('PrintStatusBar', () => {
   it('a failed job shows its error next to Reprint', () => {
     const html = renderToStaticMarkup(
       <PrintStatusBar
-        jobs={{ receipt: job({ status: 'failed', error: 'Printer is off' }), labels: null }}
+        jobs={{
+          saleId: 'sale-1',
+          receipt: job({ status: 'failed', error: 'Printer is off' }),
+          labels: null,
+        }}
         queue={queue}
+        onReprint={() => Promise.resolve()}
       />,
     );
     expect(text(html)).toContain('Printer is off');
     expect(text(html)).toContain('Reprint');
     expect(html).not.toContain('print-status-labels');
+  });
+
+  it('Reprint writes the record first, then prints the receipt and labels (ADR-034)', async () => {
+    const order: string[] = [];
+    const q = { retry: (id: string) => (order.push(`print ${id}`), null) };
+    const jobs = {
+      saleId: 'sale-1',
+      receipt: job({}),
+      labels: job({ id: 'j2', kind: 'labels' }),
+    };
+    const error = await reprintLastSale(jobs, q, (j) => {
+      order.push(`record ${j.saleId}`);
+      return Promise.resolve();
+    });
+    expect(error).toBeNull();
+    expect(order).toEqual(['record sale-1', 'print j1', 'print j2']);
+  });
+
+  it('when the record cannot be written, nothing is printed and the reason shows', async () => {
+    const printed: string[] = [];
+    const q = { retry: (id: string) => (printed.push(id), null) };
+    const error = await reprintLastSale(
+      { saleId: 'sale-1', receipt: job({}), labels: null },
+      q,
+      () => Promise.reject(new Error('Sign in to continue')),
+    );
+    expect(printed).toEqual([]);
+    expect(error).toBe('Not reprinted: Sign in to continue');
   });
 });
 

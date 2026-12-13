@@ -80,6 +80,8 @@ describe('remoteCatalogueEffect (R3-M4)', () => {
           'prescription.dispensed',
           // the guided sale's coaching notes: read only by its report, no projection (#188)
           'guided_sale.recorded',
+          // a reprint record: audit only (ADR-034)
+          'receipt.reprinted',
         ]),
       ),
     ).toBe('none');

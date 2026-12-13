@@ -67,6 +67,7 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'sale.refunded': 'sales',
   'sale.voided': 'sales',
   'guided_sale.recorded': 'sales',
+  'receipt.reprinted': 'sales',
   'shift.opened': 'sales',
   'shift.closed': 'sales',
   'customer.upserted': 'wholesale',
@@ -284,6 +285,10 @@ export function describeOp(type: string, payload: unknown): string {
     case 'patient.accessed': {
       const v = p as LedgerOpPayloadMap['patient.accessed'];
       return `Opened ${v.scope === 'health' ? 'health details' : v.scope === 'history' ? 'purchase history' : v.scope === 'export' ? 'the exported record' : 'prescriptions'} of patient ${patientRef(v.patientId)}`;
+    }
+    case 'receipt.reprinted': {
+      const r = p as LedgerOpPayloadMap['receipt.reprinted'];
+      return `Printed receipt ${r.receiptNumber} again${r.labels ? ', with its labels' : ''}`;
     }
     case 'guided_sale.recorded': {
       const g = p as LedgerOpPayloadMap['guided_sale.recorded'];
