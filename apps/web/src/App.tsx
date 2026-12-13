@@ -1647,7 +1647,9 @@ function AppShell() {
                     </OwnerConfirm>
                   ) : desk === 'guided_sale' ? (
                     showGuidedSale ? (
-                      <GuidedSaleView key={auth.user?.id ?? 'locked'} />
+                      <OwnerConfirm permission="settings.manage" what="guided sale settings">
+                        <GuidedSaleView key={auth.user?.id ?? 'locked'} />
+                      </OwnerConfirm>
                     ) : (
                       <p className="text-sm text-fg-2">The guided sale is not switched on.</p>
                     )
