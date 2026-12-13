@@ -217,8 +217,10 @@ test('a walk-in order started while the draft is read never gets the draft’s c
   await release(page);
 
   // The clerk's order wins whole: Panadol, walk-in. Not Clinic A's name with the clerk's items.
-  // One plain line says the saved order was not opened.
-  await expect(page.getByTestId('ws-draft-set-aside')).toBeVisible();
+  // One plain line says the saved order was replaced.
+  await expect(page.getByTestId('ws-draft-set-aside')).toHaveText(
+    'A saved order was replaced because you had already started a new one.',
+  );
   await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
   await expect(page.getByTestId('ws-order-row')).toContainText('Panadol');
   expect(await customerShown(page)).toBe('Walk-in (cash)');
@@ -226,6 +228,15 @@ test('a walk-in order started while the draft is read never gets the draft’s c
   await page.getByTestId('ws-tab-invoice').click();
   await expect(page.getByTestId('ws-order-row')).toContainText('Panadol');
   expect(await customerShown(page)).toBe('Walk-in (cash)');
+
+  // The note was about that order: once it is issued, the next order starts without it.
+  await expect(page.getByTestId('ws-draft-set-aside')).toBeVisible();
+  await page.getByTestId('ws-issue-btn').click();
+  await expect(page.getByTestId('ws-document')).toBeVisible();
+  await page.getByTestId('ws-doc-close').click();
+  await expect(page.getByTestId('ws-document')).toHaveCount(0);
+  await expect(page.getByTestId('ws-order-row')).toHaveCount(0);
+  await expect(page.getByTestId('ws-draft-set-aside')).toHaveCount(0);
 });
 
 test('a customer picked while the draft is read never gets the draft’s items (PR #186 review)', async ({

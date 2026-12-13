@@ -87,7 +87,7 @@ export function InvoiceBuilder({
     touched.current = true;
     setOrder((o) => ({ ...o, customerId: id }));
   }, []);
-  /** A saved draft arrived after the clerk had started a new order, so it was not opened. */
+  /** A saved draft arrived after the clerk had started a new order, which was saved over it. */
   const [draftSetAside, setDraftSetAside] = useState(false);
   const [query, setQuery] = useState('');
   const [hitIdx, setHitIdx] = useState(0);
@@ -474,6 +474,8 @@ export function InvoiceBuilder({
 
   const resetAfterIssue = () => {
     setItems([]);
+    // The note was about the order just issued; the next order starts without it.
+    setDraftSetAside(false);
     setIssuedDocId(null);
     setShortReasons({});
     setBadInputs({});
@@ -653,7 +655,7 @@ export function InvoiceBuilder({
     <div className="space-y-4" data-testid="ws-invoice-builder">
       {draftSetAside && (
         <p className="text-sm text-slate-600" data-testid="ws-draft-set-aside">
-          A saved order was not opened because you had already started a new one.
+          A saved order was replaced because you had already started a new one.
         </p>
       )}
       <div className="grid gap-3 md:grid-cols-3">
