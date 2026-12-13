@@ -499,7 +499,16 @@ export class CommandBus {
 
       // Built-in patient-safety stock check & ledger invariant validation (HANDOFF §4 rule 4)
       if (cmd.type === 'sale.completed') {
-        const salePayload = validatedPayload as LedgerOpPayloadMap['sale.completed'];
+        // The receipt number is taken here, in the same transaction as the write, so two quick
+        // sales never share one (as credit notes do).
+        let salePayload = validatedPayload as LedgerOpPayloadMap['sale.completed'];
+        if (salePayload.number === AUTO_DOCUMENT_NUMBER) {
+          salePayload = {
+            ...salePayload,
+            number: await nextDocumentNumber(trx, 'RCP', this.deviceId),
+          };
+          validatedPayload = salePayload as typeof validatedPayload;
+        }
         const expectedTotal =
           salePayload.subtotalUgx -
           salePayload.discountUgx +

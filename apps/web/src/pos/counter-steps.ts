@@ -186,7 +186,7 @@ export interface SaleInput {
 }
 
 /** The `sale.completed` command for a cart and its tender (an existing op; nothing new). */
-export function saleCompletedCommand(input: SaleInput): LedgerCommand {
+export function saleCompletedCommand(input: SaleInput): LedgerCommand<'sale.completed'> {
   const { summary, nowMs } = input;
   return {
     type: 'sale.completed',
