@@ -1107,6 +1107,18 @@ export const PatientAccessedPayloadSchema = z.object({
   at: z.string().min(1),
 });
 
+/**
+ * A receipt printed again from the till (ADR-034): which sale, when, and whether its labels went
+ * with it. Who did it is the op's actor. The record itself is the point (audit view); no
+ * projection holds it.
+ */
+export const ReceiptReprintedPayloadSchema = z.object({
+  saleId: z.string().min(1),
+  receiptNumber: z.string().min(1),
+  at: z.string().min(1),
+  labels: z.boolean(),
+});
+
 /** "Contacted via WhatsApp/SMS by user at time". The message text is never stored. */
 export const PatientContactedPayloadSchema = z.object({
   patientId: z.string().min(1),
@@ -1295,6 +1307,8 @@ export const OP_PAYLOAD_SCHEMAS = {
   'duty.ended': DutyEndedPayloadSchema,
   /** Guided sale (experimental, docs/design/guided-sale/PLAN.md §6.2). No projection. */
   'guided_sale.recorded': GuidedSaleRecordedPayloadSchema,
+  /** A receipt printed again (ADR-034). No projection: the audit view reads the op. */
+  'receipt.reprinted': ReceiptReprintedPayloadSchema,
 } as const;
 
 export type LedgerOpType = keyof typeof OP_PAYLOAD_SCHEMAS;

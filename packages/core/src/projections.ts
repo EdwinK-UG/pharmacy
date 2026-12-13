@@ -2695,6 +2695,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'receipt.reprinted': {
+      // The op itself is the record (audit view, ADR-034). No projection holds it.
+      validateOpPayload('receipt.reprinted', op.payload);
+      return;
+    }
+
     case 'guided_sale.recorded': {
       // Read straight from `ops` by the coaching report (guided-sale/coaching.ts). No projection.
       validateOpPayload('guided_sale.recorded', op.payload);

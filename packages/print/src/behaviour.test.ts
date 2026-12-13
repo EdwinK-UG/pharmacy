@@ -416,6 +416,27 @@ describe('background print queue never blocks the counter', () => {
     expect(seen).toHaveLength(n);
   });
 
+  it('a receipt printed again leaves the cash drawer shut (ADR-034)', async () => {
+    const t = new MockPrinterTransport();
+    const q = new BackgroundPrintQueue(t);
+    const cash = {
+      ...pilotReceipt,
+      payments: [{ method: 'cash', amountUgx: pilotReceipt.totalUgx }],
+    };
+    const job = q.enqueue(cash, { dose: 'none', drawer: 'pin2' });
+    await q.idle();
+    q.retry(job.id);
+    await q.idle();
+    q.retry(job.id);
+    await q.idle();
+    expect(t.printed).toHaveLength(3);
+    expect(describeEscPos(t.printed[0]?.escPosBytes ?? new Uint8Array())).toContain('<DRAWER-2>');
+    for (const again of t.printed.slice(1)) {
+      expect(again.options.drawer).toBe('off');
+      expect(describeEscPos(again.escPosBytes)).not.toContain('<DRAWER');
+    }
+  });
+
   it('retry ignores jobs that are still queued or unknown', async () => {
     const q = new BackgroundPrintQueue(new MockPrinterTransport());
     expect(q.retry('nope')).toBeNull();

@@ -483,6 +483,7 @@ const STOCK_ONLY_OP_TYPES: ReadonlySet<string> = new Set([
   'prescription.dispensed',
   'prescription.items_matched',
   'patient.accessed',
+  'receipt.reprinted',
   'alert.raised',
   'alert.resolved',
   'alert.read',

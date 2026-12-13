@@ -39,3 +39,4 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [027](027-lan-sync.md) | Sync with no internet: the Windows app as a local relay (WebRTC from the PWA, signed QR, v2 request proofs, the hub proxies a till's own cloud pushes) | Proposed | LAN1–LAN5 |
 | [031](031-concurrent-wholesale-returns.md) | The same wholesale goods taken back on two desks: goods kept, the later return's money skipped, a conflict for the owner | Accepted | T48 |
 | [032](032-default-sale-unit.md) | The unit a pick adds at the till: strip by default, per-product strip size, scans add the pack | Accepted | Phase 2 |
+| [034](034-receipt-reprints.md) | Reprinting a receipt: no drawer, and a record of each reprint | Accepted | Phase 3 |
