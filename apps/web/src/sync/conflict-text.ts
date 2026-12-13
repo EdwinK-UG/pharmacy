@@ -48,3 +48,23 @@ export function wholesaleReturnConflictText(
   }
   return [head, ...money].join(' ');
 }
+
+/** What each re-checked change is, in the words of the screens that make it (ADR-033). */
+const CHANGE_LABEL: Record<string, string> = {
+  'user.created': 'add a user',
+  'user.updated': 'change a user',
+  'user.credential_set': 'set a PIN or password',
+  'role.permissions_set': 'change what a role may do',
+  'setting.changed': 'change a setting',
+  'patient.erased': 'erase a patient',
+};
+
+/**
+ * A change from another device that this device did not apply (ADR-033): the person who made it
+ * could not make that change here. Says who, what and where, so the owner can make it again if it
+ * was meant.
+ */
+export function notAppliedChangeText(opType: string, who: string, deviceId: string): string {
+  const what = CHANGE_LABEL[opType] ?? 'make that change';
+  return `A change made on device ${deviceId} was not applied: ${who} may not ${what}. If it was meant, the owner can make it again here.`;
+}
