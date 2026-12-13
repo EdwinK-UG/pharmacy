@@ -1,3 +1,4 @@
+import { openWholesaleSettings } from './nav-helpers.js';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import {
   DISPENSER,
@@ -75,7 +76,7 @@ async function addCustomer(
 }
 
 async function setOwnerSetting(page: Page, testId: string, value: string): Promise<void> {
-  await page.getByTestId('ws-tab-settings').click();
+  await openWholesaleSettings(page);
   await page.getByTestId(testId).selectOption(value);
   // the value is persisted through a ledger op; wait for the UI to reflect it
   await expect(page.getByTestId(testId)).toHaveValue(value);

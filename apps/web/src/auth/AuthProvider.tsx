@@ -34,6 +34,7 @@ import { isIdleTooLong } from './inactivity.js';
 import { LoginScreen } from './LoginScreen.js';
 import { RestoreCredentialsScreen } from '../backup/RestoreCredentialsScreen.js';
 import { getCurrentUser, sessionContext, setCurrentUser } from './session.js';
+import { clearOwnerConfirm, markOwnerConfirmed } from './owner-confirm.js';
 import { canPresentPermission } from './presentation-access.js';
 import { hashCosts, LocalStorageAttemptStore } from './storage.js';
 
@@ -102,6 +103,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const userRef = useRef<SignInUser | null>(null);
 
   const apply = useCallback((u: SignInUser | null) => {
+    // Signing out, locking or a different person never keeps the password confirmation. A refresh
+    // of the same signed-in person (a role change elsewhere, the licence gate swapping providers)
+    // keeps it.
+    if (!u || u.id !== getCurrentUser()?.id) clearOwnerConfirm();
     userRef.current = u;
     setCurrentUser(u);
     setUser(u);
@@ -258,6 +263,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         lastActivity.current = Date.now();
         setLockedUser(null);
         setEverSignedIn(true);
+        // A PIN sign-in never opens the owner's screens by itself.
+        clearOwnerConfirm();
         apply(res.user);
       }
       return res;
@@ -333,6 +340,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (res?.ok) {
         setEverSignedIn(true);
         apply(res.user);
+        // The owner has just typed their password to set up.
+        markOwnerConfirmed(res.user.id);
       }
     },
     [load, service, apply],
@@ -403,6 +412,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             lastActivity.current = Date.now();
             setEverSignedIn(true);
             apply(res.user);
+            // The owner has just set and typed their new password on this screen.
+            markOwnerConfirmed(res.user.id);
           }
         }}
       />

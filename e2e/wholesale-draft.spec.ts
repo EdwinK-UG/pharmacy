@@ -1,3 +1,4 @@
+import { openWholesaleSettings } from './nav-helpers.js';
 import { expect, test, type Page } from '@playwright/test';
 import { openApp } from './auth-helpers.js';
 
@@ -104,7 +105,7 @@ async function boot(page: Page): Promise<void> {
  * connection, so anything else asked of the database waits behind the held read, as on a slow PC.
  */
 async function reopenOrderWithDraftReadHeld(page: Page): Promise<void> {
-  await page.getByTestId('ws-tab-settings').click();
+  await openWholesaleSettings(page);
   await expect(page.getByTestId('ws-invoice-builder')).toHaveCount(0);
   await page.evaluate(() => {
     (window as unknown as { __holdNextDraftRead: boolean }).__holdNextDraftRead = true;
@@ -151,7 +152,7 @@ test('an item added while the draft is still being read is saved, even if the or
   await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
 
   // Leave the order before the draft read has answered: the builder closes.
-  await page.getByTestId('ws-tab-settings').click();
+  await openWholesaleSettings(page);
   await expect(page.getByTestId('ws-invoice-builder')).toHaveCount(0);
   await release(page);
 
@@ -169,7 +170,7 @@ test('a saved draft that arrives late does not replace what was added meanwhile'
   // An earlier order left as a draft: Amoxyl.
   await addToOrder(page, '1*amoxyl');
   await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
-  await page.getByTestId('ws-tab-settings').click();
+  await openWholesaleSettings(page);
   await page.getByTestId('ws-tab-invoice').click();
   await expect(page.getByTestId('ws-order-row')).toContainText('Amoxyl');
 
@@ -183,7 +184,7 @@ test('a saved draft that arrives late does not replace what was added meanwhile'
   // The late draft did not wipe the order on screen, and what is on screen is what is saved.
   await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
   await expect(page.getByTestId('ws-order-row')).toContainText('Panadol');
-  await page.getByTestId('ws-tab-settings').click();
+  await openWholesaleSettings(page);
   await page.getByTestId('ws-tab-invoice').click();
   await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
   await expect(page.getByTestId('ws-order-row')).toContainText('Panadol');
@@ -204,7 +205,7 @@ async function draftForClinicA(page: Page): Promise<void> {
   await page.getByTestId('ws-customer-select').selectOption({ label: 'Synthetic Clinic A' });
   await addToOrder(page, '1*amoxyl');
   await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
-  await page.getByTestId('ws-tab-settings').click();
+  await openWholesaleSettings(page);
   await page.getByTestId('ws-tab-invoice').click();
   await expect(page.getByTestId('ws-order-row')).toContainText('Amoxyl');
   await expect(page.getByTestId('ws-customer-select')).toHaveValue(/.+/);
@@ -235,7 +236,7 @@ test('a walk-in order started while the draft is read never gets the draft’s c
   await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
   await expect(page.getByTestId('ws-order-row')).toContainText('Panadol');
   expect(await customerShown(page)).toBe('Walk-in (cash)');
-  await page.getByTestId('ws-tab-settings').click();
+  await openWholesaleSettings(page);
   await page.getByTestId('ws-tab-invoice').click();
   await expect(page.getByTestId('ws-order-row')).toContainText('Panadol');
   expect(await customerShown(page)).toBe('Walk-in (cash)');
@@ -289,7 +290,7 @@ test('an item added and removed while the draft is read does not come back (PR #
   await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
   await page.getByTestId('ws-order-row').getByRole('button', { name: 'Remove item' }).click();
   await expect(page.getByTestId('ws-order-row')).toHaveCount(0);
-  await page.getByTestId('ws-tab-settings').click();
+  await openWholesaleSettings(page);
   await expect(page.getByTestId('ws-invoice-builder')).toHaveCount(0);
   await release(page);
 

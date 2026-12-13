@@ -379,6 +379,12 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(page.getByTestId('licence-state-message')).toContainText(
       'No licence is installed',
     );
+    // A PIN alone does not open the licence or the export: the owner types the password too.
+    await expect(page.getByTestId('licence-input')).toHaveCount(0);
+    await expect(page.getByTestId('export-data')).toHaveCount(0);
+    await page.getByTestId('owner-confirm-password').fill(OWNER.password);
+    await page.getByTestId('owner-confirm-submit').click();
+    await expect(page.getByTestId('export-data')).toBeVisible();
     await page.getByTestId('licence-input').fill(JSON.stringify(licence));
     await page.getByTestId('licence-install').click();
 

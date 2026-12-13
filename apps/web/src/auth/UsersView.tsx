@@ -18,6 +18,7 @@ import { ReadingSettings } from '../reading/ReadingSettings.js';
 import { getAppLedger } from '../db/client.js';
 import { useAuth } from './context.js';
 import { hashCosts } from './storage.js';
+import { markOwnerConfirmed } from './owner-confirm.js';
 
 type Mode = 'allow' | 'request' | 'deny';
 
@@ -521,6 +522,7 @@ export function UsersView() {
     const res = await service.verifyPassword(user.id, pw);
     if (res.ok) {
       setUnlocked(true);
+      markOwnerConfirmed(user.id);
       setError(null);
     } else
       setError(

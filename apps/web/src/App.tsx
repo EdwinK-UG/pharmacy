@@ -30,6 +30,7 @@ import { currentContentDigest } from './backup/actions.js';
 import { AuthProvider } from './auth/AuthProvider.js';
 import { useAuth } from './auth/context.js';
 import { DutyControl } from './auth/DutyControl.js';
+import { OwnerConfirm } from './auth/OwnerConfirm.js';
 import { actorId, actorIdOr } from './auth/session.js';
 import { hashCosts } from './auth/storage.js';
 import { getAppLedger } from './db/client.js';
@@ -1638,7 +1639,9 @@ function AppShell() {
                   ) : desk === 'licence' ? (
                     <LicencePanel />
                   ) : desk === 'devices' ? (
-                    <DevicesView />
+                    <OwnerConfirm permission="settings.manage" what="devices and sync">
+                      <DevicesView />
+                    </OwnerConfirm>
                   ) : desk === 'guided_sale' ? (
                     showGuidedSale ? (
                       <GuidedSaleView key={auth.user?.id ?? 'locked'} />
@@ -1647,19 +1650,21 @@ function AppShell() {
                     )
                   ) : desk === 'backup' ? (
                     auth.user && auth.can('backup.manage') ? (
-                      <BackupView
-                        key={auth.user.id}
-                        // A backup changes no product: Sell's catalogue is left alone, so a sale in
-                        // progress is never held up by a reload.
-                        onChanged={onStockChanged}
-                        // A move-in writes products, prices and stock: the till's catalogue must be
-                        // read again, as for every other catalogue writer (review R3-M5).
-                        onMovedIn={() => {
-                          catalogueEditedHere();
-                          onStockChanged();
-                        }}
-                        onOpenProducts={() => setDesk('products')}
-                      />
+                      <OwnerConfirm permission="backup.manage" what="backups">
+                        <BackupView
+                          key={auth.user.id}
+                          // A backup changes no product: Sell's catalogue is left alone, so a sale in
+                          // progress is never held up by a reload.
+                          onChanged={onStockChanged}
+                          // A move-in writes products, prices and stock: the till's catalogue must be
+                          // read again, as for every other catalogue writer (review R3-M5).
+                          onMovedIn={() => {
+                            catalogueEditedHere();
+                            onStockChanged();
+                          }}
+                          onOpenProducts={() => setDesk('products')}
+                        />
+                      </OwnerConfirm>
                     ) : (
                       <p className="text-sm text-fg-2" data-testid="backup-denied">
                         Your role cannot open backups.
