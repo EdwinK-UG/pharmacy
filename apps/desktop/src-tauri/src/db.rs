@@ -190,11 +190,25 @@ fn json_to_sql(v: &JsonValue) -> SqlValue {
     }
 }
 
+/// The app only ever works in its own data file: no other database file can be attached (which also
+/// rules out `VACUUM INTO` another path, and a plain `VACUUM`, which the app never runs; raise the
+/// limit around one if it is ever needed), and SQLite's defensive mode refuses statements that could
+/// corrupt the file (writable_schema and the like).
+fn restrict_to_this_file(conn: &Connection) -> Result<(), String> {
+    use rusqlite::config::DbConfig;
+    use rusqlite::limits::Limit;
+    conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0);
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(|e| format!("failed to set defensive mode: {e}"))?;
+    Ok(())
+}
+
 pub fn open_connection(path: &Path) -> Result<(Connection, PragmaStatus), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("failed to create db dir: {e}"))?;
     }
     let conn = Connection::open(path).map_err(|e| format!("failed to open sqlite db: {e}"))?;
+    restrict_to_this_file(&conn)?;
     conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
     conn.execute_batch(&format!(
         "PRAGMA busy_timeout = {BUSY_TIMEOUT_MS};
@@ -426,6 +440,30 @@ pub(crate) mod tests {
         assert_eq!(res.rows.len(), 1);
         assert_eq!(wire(&res)["rows"][0]["key"], json!("k1"));
 
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn works_only_in_its_own_file() {
+        let dir = temp_dir("own-file");
+        let path = dir.join("ledger.sqlite3");
+        let (conn, _) = open_connection(&path).expect("open_connection");
+        run_execute(&conn, "CREATE TABLE t (v TEXT)", &[]).expect("create");
+        let other = dir.join("other.sqlite3");
+        let other = other.to_string_lossy().replace('\'', "''");
+        assert!(run_execute(&conn, &format!("ATTACH DATABASE '{other}' AS o"), &[]).is_err());
+        assert!(run_execute(&conn, &format!("VACUUM INTO '{other}'"), &[]).is_err());
+        assert!(!dir.join("other.sqlite3").exists());
+        assert!(run_execute(&conn, "PRAGMA writable_schema = ON", &[]).is_ok()); // a no-op now
+        let on: i64 = conn
+            .query_row("PRAGMA writable_schema", [], |r| r.get(0))
+            .expect("writable_schema");
+        assert_eq!(on, 0);
+        // Ordinary work still runs. A plain VACUUM needs an attached copy too, so it is refused as
+        // well (the app never runs one: erased data is overwritten by secure_delete instead).
+        run_execute(&conn, "INSERT INTO t (v) VALUES (?)", &[json!("a")]).expect("insert");
+        assert!(conn.execute_batch("VACUUM").is_err());
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
