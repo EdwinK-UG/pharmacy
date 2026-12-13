@@ -1,6 +1,9 @@
 import { expect, type Page } from '@playwright/test';
 import type { Licence } from '../packages/licensing/src/index.js';
 import { activateThroughScreen, type TestLicenceOptions } from './licence-helpers.js';
+import { OWNER } from './test-users.js';
+
+export { CASHIER, DISPENSER, OWNER, PHARMACIST, STOCK_CLERK } from './test-users.js';
 
 /**
  * Every browser test starts on a fresh ledger, so the app first asks for the owner (first-run
@@ -8,11 +11,6 @@ import { activateThroughScreen, type TestLicenceOptions } from './licence-helper
  * Scrypt is set to a cheap cost for the test run only (E2E builds honour the override; the stored
  * hash records its own cost, so production verification is unchanged).
  */
-export const OWNER = { name: 'Olivia Owner', pin: '1234', password: 'owner-pass-1' } as const;
-export const CASHIER = { name: 'Cara Cashier', pin: '4321' } as const;
-export const PHARMACIST = { name: 'Pam Pharmacist', pin: '2468' } as const;
-export const STOCK_CLERK = { name: 'Sam Stock', pin: '1357' } as const;
-export const DISPENSER = { name: 'Dina Dispenser', pin: '8642' } as const;
 
 const CHEAP = { N: 1024, r: 8, p: 1 };
 

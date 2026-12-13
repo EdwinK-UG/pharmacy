@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { OWNER } from './auth-helpers.js';
+import { OWNER } from './test-users.js';
 
 /**
  * Screens that ask the owner for their password again (not just the PIN) before they open, with
