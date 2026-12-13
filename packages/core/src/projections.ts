@@ -8,6 +8,11 @@ import {
   type VerifyChainOptions,
 } from './hash-chain.js';
 import { mergedCostPerBaseUnit } from './batch-merge.js';
+import {
+  NOT_PERMITTED_CONFLICT,
+  opPermittedHere,
+  recordNotPermittedOp,
+} from './op-permission-check.js';
 import { parseHlc } from './hlc.js';
 import { formatUgx, ugx } from './money.js';
 import { canonicalJson } from './canonical.js';
@@ -867,6 +872,13 @@ async function recordShelfClash(
  * movement sums for stock) so ops from multiple devices converge identically.
  */
 export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> {
+  // Who may change users, roles, owner settings and patient records is checked again here, in
+  // ledger order, so an op from another device counts only when its writer held the right
+  // (ADR-033). Ops written on this device passed the same check before they were written.
+  if (!(await opPermittedHere(trx, op))) {
+    await recordNotPermittedOp(trx, op);
+    return;
+  }
   switch (op.type) {
     case 'generic.upserted': {
       const p = validateOpPayload('generic.upserted', op.payload);
@@ -4108,7 +4120,11 @@ export async function listSyncConflicts(db: DbOrTrx): Promise<LedgerDatabase['sy
     .execute();
   const open: LedgerDatabase['sync_conflicts'][] = [];
   for (const r of rows) {
-    if (r.kind === 'sale_reversal' || r.kind === 'wholesale_return') {
+    if (
+      r.kind === 'sale_reversal' ||
+      r.kind === 'wholesale_return' ||
+      r.kind === NOT_PERMITTED_CONFLICT
+    ) {
       // Nothing in the ledger settles these: the owner checks the cash that desk paid out.
       open.push(r);
     } else if (r.kind === 'barcode_code') {
