@@ -121,3 +121,80 @@ describe("changing a medicine's class once it is set", () => {
     expect(await classOf(h, 'p-set')).toBe('ClassB');
   });
 });
+
+describe('a new product that is the same medicine as one already set', () => {
+  const add = (
+    h: TestHarness,
+    productId: string,
+    fields: { brandName: string; regClass?: 'OTC' | 'ClassB'; strengthValue?: string },
+    actor: string,
+    approver?: string,
+  ) =>
+    h.bus.dispatch(
+      { type: 'product.upserted', payload: { productId, fields } },
+      h.ctx({ actorUserId: actor, ...(approver ? { approverUserId: approver } : {}) }),
+    );
+
+  it('takes that class unless an owner or a pharmacist adds it', async () => {
+    const h = await staffed();
+    // p-set is called "p-set", Class B
+    await expect(add(h, 'p-twin', { brandName: 'P SET' }, DISP)).rejects.toThrow(
+      'already in the catalogue as Class B (Prescription)',
+    );
+    await expect(add(h, 'p-twin', { brandName: 'p-set', regClass: 'OTC' }, CLERK)).rejects.toThrow(
+      PermissionDeniedError,
+    );
+    await add(h, 'p-twin', { brandName: 'p-set', regClass: 'ClassB' }, DISP);
+    expect(await classOf(h, 'p-twin')).toBe('ClassB');
+    await add(h, 'p-twin2', { brandName: 'p-set' }, DISP, PHARM);
+    expect(await classOf(h, 'p-twin2')).toBe('OTC');
+    await add(h, 'p-twin3', { brandName: 'p-set' }, OWNER);
+    expect(await classOf(h, 'p-twin3')).toBe('OTC');
+  });
+
+  it('a different strength, or a name not set yet, is a product of its own', async () => {
+    const h = await staffed();
+    await add(h, 'p-500', { brandName: 'p-set', strengthValue: '500' }, DISP);
+    await add(h, 'p-unset2', { brandName: 'Unset' }, DISP);
+    expect(await classOf(h, 'p-500')).toBe('OTC');
+    expect(await classOf(h, 'p-unset2')).toBe('OTC');
+  });
+});
+
+describe('moving a barcode to a product of another class', () => {
+  const tag = (h: TestHarness, productId: string, actor: string, approver?: string) =>
+    h.bus.dispatch(
+      {
+        type: 'product_barcode.upserted',
+        payload: {
+          barcodeId: 'bc-1',
+          productId,
+          code: '6001234567890',
+          symbology: 'EAN13',
+          unitLevel: 'base',
+        },
+      },
+      h.ctx({ actorUserId: actor, ...(approver ? { approverUserId: approver } : {}) }),
+    );
+  const holder = async (h: TestHarness) =>
+    (
+      await h.db
+        .selectFrom('product_barcodes')
+        .select('product_id')
+        .where('id', '=', 'bc-1')
+        .executeTakeFirstOrThrow()
+    ).product_id;
+
+  it('needs an owner or a pharmacist', async () => {
+    const h = await staffed();
+    await addProduct(h, 'p-otc', { brandName: 'Other', regClass: 'OTC' });
+    await addProduct(h, 'p-set2', { brandName: 'Other B', regClass: 'ClassB' });
+    await tag(h, 'p-set', DISP);
+    await expect(tag(h, 'p-otc', DISP)).rejects.toThrow('move this barcode');
+    expect(await holder(h)).toBe('p-set');
+    await tag(h, 'p-set2', DISP); // same class: fine
+    expect(await holder(h)).toBe('p-set2');
+    await tag(h, 'p-otc', DISP, PHARM);
+    expect(await holder(h)).toBe('p-otc');
+  });
+});

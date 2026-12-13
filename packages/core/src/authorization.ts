@@ -637,17 +637,102 @@ export async function guardProductClassChange(
   auth: AuthorizationResult,
 ): Promise<void> {
   const next = payload.fields.regClass;
-  if (next === undefined || auth.bootstrap) return;
+  if (auth.bootstrap) return;
   const row = await trx
     .selectFrom('products')
     .select('reg_class')
     .where('id', '=', payload.productId)
     .executeTakeFirst();
-  if (!row || row.reg_class === 'Unclassified' || row.reg_class === next) return;
+  if (!row) {
+    await guardNewProductClass(trx, payload, auth);
+    return;
+  }
+  if (next === undefined || row.reg_class === 'Unclassified' || row.reg_class === next) return;
   if (mayChangeSetClass(auth.actor?.role) || mayChangeSetClass(auth.approver?.role)) return;
   throw new PermissionDeniedError(
     'denied',
     "Only an owner or a pharmacist can change a medicine's class once it is set",
+    'catalogue.edit',
+  );
+}
+
+const CLASS_WORDS: Record<string, string> = {
+  OTC: 'OTC (General Sale)',
+  ClassC: 'Class C (Pharmacy Only)',
+  ClassB: 'Class B (Prescription)',
+  ClassA: 'Class A (Restricted)',
+  Controlled: 'a controlled drug',
+};
+
+/** Name, strength and form compared loosely: case, spaces and punctuation do not count. */
+function sameProductKey(value: string | null | undefined): string {
+  return (value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * A new product that is the same medicine (same name, strength and form) as one already in the
+ * catalogue takes that medicine's class, unless an owner or a pharmacist gives it another.
+ */
+async function guardNewProductClass(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['product.upserted'],
+  auth: AuthorizationResult,
+): Promise<void> {
+  if (auth.bootstrap) return;
+  if (mayChangeSetClass(auth.actor?.role) || mayChangeSetClass(auth.approver?.role)) return;
+  const f = payload.fields;
+  const name = sameProductKey(f.brandName);
+  if (!name) return;
+  const cls = f.regClass ?? 'OTC';
+  const rows = await trx
+    .selectFrom('products')
+    .select(['brand_name', 'strength_value', 'strength_unit', 'dosage_form', 'reg_class'])
+    .where('reg_class', '!=', 'Unclassified')
+    .where('reg_class', '!=', cls)
+    .execute();
+  const twin = rows.find(
+    (r) =>
+      sameProductKey(r.brand_name) === name &&
+      sameProductKey(r.strength_value) === sameProductKey(f.strengthValue) &&
+      sameProductKey(r.strength_unit) === sameProductKey(f.strengthUnit) &&
+      sameProductKey(r.dosage_form) === sameProductKey(f.dosageForm),
+  );
+  if (!twin) return;
+  throw new PermissionDeniedError(
+    'denied',
+    `${twin.brand_name} is already in the catalogue as ${CLASS_WORDS[twin.reg_class] ?? twin.reg_class}. Use that product, or ask an owner or a pharmacist to add this one`,
+    'catalogue.edit',
+  );
+}
+
+/**
+ * Moving a barcode to another product whose class differs from the one it is on now needs an
+ * owner or a pharmacist: scanning it would sell under the other class.
+ */
+export async function guardBarcodeMove(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['product_barcode.upserted'],
+  auth: AuthorizationResult,
+): Promise<void> {
+  if (auth.bootstrap) return;
+  if (mayChangeSetClass(auth.actor?.role) || mayChangeSetClass(auth.approver?.role)) return;
+  const current = await trx
+    .selectFrom('product_barcodes')
+    .innerJoin('products', 'products.id', 'product_barcodes.product_id')
+    .select(['product_barcodes.product_id as productId', 'products.reg_class as regClass'])
+    .where('product_barcodes.id', '=', payload.barcodeId)
+    .executeTakeFirst();
+  if (!current || current.productId === payload.productId) return;
+  if (current.regClass === 'Unclassified') return;
+  const target = await trx
+    .selectFrom('products')
+    .select('reg_class')
+    .where('id', '=', payload.productId)
+    .executeTakeFirst();
+  if (target?.reg_class === current.regClass) return;
+  throw new PermissionDeniedError(
+    'denied',
+    'Only an owner or a pharmacist can move this barcode to a product of another class',
     'catalogue.edit',
   );
 }

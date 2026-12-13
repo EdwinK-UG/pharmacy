@@ -23,6 +23,7 @@ import {
   canonicalSaleOverrides,
   guardDutyOp,
   guardPharmacistOnDuty,
+  guardBarcodeMove,
   guardProductClassChange,
   guardUserOp,
   PermissionDeniedError,
@@ -473,6 +474,12 @@ export class CommandBus {
         await guardProductClassChange(
           trx,
           validatedPayload as LedgerOpPayloadMap['product.upserted'],
+          auth,
+        );
+      } else if (cmd.type === 'product_barcode.upserted') {
+        await guardBarcodeMove(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['product_barcode.upserted'],
           auth,
         );
       } else if (cmd.type === 'duty.started' || cmd.type === 'duty.ended') {
