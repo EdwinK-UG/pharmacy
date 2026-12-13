@@ -801,8 +801,12 @@ export class LanHub {
     this.tick();
     const n = (this.deviceCount.get(deviceId) ?? 0) + 1;
     this.deviceCount.set(deviceId, n);
+    // A device over its own limit is refused before it is counted toward the hub total, and only
+    // accepted requests count there: one busy device cannot slow every other device down.
+    if (n > this.limits.perDeviceMinute) return false;
+    if (this.hubCount >= this.limits.perHubMinute) return false;
     this.hubCount += 1;
-    return n <= this.limits.perDeviceMinute && this.hubCount <= this.limits.perHubMinute;
+    return true;
   }
 
   private tick(): void {

@@ -4,7 +4,7 @@
  */
 import type { WholesaleReturnConflictDetails } from '@dawa/core';
 import { describe, expect, it } from 'vitest';
-import { wholesaleReturnConflictText } from './conflict-text.js';
+import { notAppliedChangeText, wholesaleReturnConflictText } from './conflict-text.js';
 
 const base: WholesaleReturnConflictDetails = {
   invoiceNumber: 'INV-1',
@@ -89,5 +89,22 @@ describe('a wholesale return clash in plain words', () => {
     const text = wholesaleReturnConflictText({ ...base, notCreditedUgx: 0 }, 'desk-b');
     expect(text).not.toMatch(/\bdesks?\b/i);
     expect(text.endsWith('CN-2 does not.')).toBe(true);
+  });
+});
+
+describe('a change from another device that was not applied', () => {
+  it('says who, what and which device, in plain words', () => {
+    expect(notAppliedChangeText('user.updated', 'Grace', 'TILL-2')).toBe(
+      'A change made on device TILL-2 was not applied: Grace may not change a user. If it was meant, the owner can make it again here.',
+    );
+  });
+  it('names each kind of change', () => {
+    expect(notAppliedChangeText('setting.changed', 'Sam', 'D')).toContain(
+      'may not change a setting',
+    );
+    expect(notAppliedChangeText('patient.erased', 'Sam', 'D')).toContain('may not erase a patient');
+    expect(notAppliedChangeText('role.permissions_set', 'Sam', 'D')).toContain(
+      'may not change what a role may do',
+    );
   });
 });
