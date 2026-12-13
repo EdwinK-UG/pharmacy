@@ -65,6 +65,7 @@ import {
   kampalaDateTimeInputToIso,
   mergeReviewStateAfterReclean,
   readLastBackupsOrNone,
+  noStockRowsText,
   readProblemsText,
   saveColumnMapping,
   saveMoveInProgressNote,
@@ -1093,6 +1094,12 @@ export function MoveInWizard({
                   <span className="font-semibold text-red-700">
                     {' '}
                     · {String(evaluated.lotsNeedingAttention)} need attention
+                  </span>
+                )}
+                {noStockRowsText(cleaned.summary) && (
+                  <span className="text-fg-2" data-testid="move-in-no-stock-rows">
+                    {' '}
+                    · {noStockRowsText(cleaned.summary)}
                   </span>
                 )}
               </div>

@@ -424,6 +424,27 @@ export function readProblemsText(summary: { unreadableQuantityRows: number }): s
     : `${String(n)} rows could not be read: type the quantity, or leave them out.`;
 }
 
+/**
+ * How many stock rows were left out because they hold no stock: a quantity of 0, or an empty
+ * quantity cell. Null when there are none. Shown on the review so the owner sees why fewer
+ * batches come in than the file has rows.
+ */
+export function noStockRowsText(summary: {
+  zeroStockRows: number;
+  blankStockRows: number;
+}): string | null {
+  const zero = Math.max(0, summary.zeroStockRows);
+  const blank = Math.max(0, summary.blankStockRows);
+  const n = zero + blank;
+  if (n <= 0) return null;
+  const rows =
+    n === 1 ? '1 row with no stock left out' : `${String(n)} rows with no stock left out`;
+  if (zero > 0 && blank > 0) {
+    return `${rows} (${String(zero)} with quantity 0, ${String(blank)} with no quantity)`;
+  }
+  return `${rows} (${zero > 0 ? 'quantity 0' : 'no quantity'})`;
+}
+
 function isValidIsoExpiry(raw: string | null | undefined): boolean {
   if (!raw) return false;
   const trimmed = raw.trim();
