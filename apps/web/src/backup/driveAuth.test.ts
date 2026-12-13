@@ -31,5 +31,7 @@ describe('Google sign-in for Drive backup', () => {
     expect(() => extractAuthCode(`${REDIRECT_URI}?state=other&code=x`, 's1')).toThrow(/different/);
     expect(() => extractAuthCode(`${REDIRECT_URI}?state=s1`, 's1')).toThrow(/No code/);
     expect(() => extractAuthCode('   ', 's1')).toThrow(/Paste/);
+    expect(() => extractAuthCode(`${REDIRECT_URI}?code=4%2Fabc&scope=x`, 's1')).toThrow(/missing/);
+    expect(() => extractAuthCode('code=4%2Fabc', 's1')).toThrow(/missing/);
   });
 });
