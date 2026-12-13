@@ -1956,6 +1956,17 @@ async function addDocumentNumberIndexes(trx: Trx): Promise<void> {
 }
 
 /**
+ * The shelf counts in `ops`, by batch (R1-P4). The expression is the one Stock Review's query
+ * joins on (`STOCK_COUNT_BATCH` in core's stock-review.ts): SQLite uses an expression index only
+ * for the same expression, written the same way.
+ */
+async function addStockCountIndex(trx: Trx): Promise<void> {
+  await sql`CREATE INDEX IF NOT EXISTS idx_ops_stock_count_batch ON ops (json_extract(payload, '$.stockCount.batchId')) WHERE json_extract(payload, '$.stockCount.batchId') IS NOT NULL`.execute(
+    trx,
+  );
+}
+
+/**
  * The built-in migrations, in order. To change the schema after the pilot starts: ADD a step at
  * the end (new column, new table, new index, a data backfill). Never edit an earlier step.
  */
@@ -2056,6 +2067,13 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     up: async (trx) => {
       await sql`DROP INDEX IF EXISTS idx_ops_device_seq`.execute(trx);
     },
+  },
+  {
+    id: 14,
+    name: 'index of the shelf counts in ops by batch (R1-P4)',
+    // Only ops that carry a shelf count are in it (a partial index), so it stays small and a sale
+    // writes nothing to it. Stock Review finds a batch's counts by a seek on it. No data changes.
+    up: (trx) => addStockCountIndex(trx),
   },
 ];
 

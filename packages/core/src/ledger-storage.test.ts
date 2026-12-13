@@ -77,7 +77,8 @@ describe('ledger storage: one index on ops (device_id, seq) (R1-P7)', () => {
     // No `rebuild` is passed: the step only drops an index, so it must not ask for a replay.
     const r = await runLedgerMigrations(db);
     expect(r.from).toBe(12);
-    expect(r.applied).toEqual([expect.stringMatching(/^13: /)]);
+    // Step 14 (R1-P4) comes after it and only adds the shelf-count index.
+    expect(r.applied).toEqual([expect.stringMatching(/^13: /), expect.stringMatching(/^14: /)]);
     expect(await readSchemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
     expect(await opsIndexes(db)).not.toContain('idx_ops_device_seq: device_id,seq');
     expect(onDeviceAndSeq(await opsIndexes(db))).toHaveLength(1);
@@ -88,7 +89,7 @@ describe('ledger storage: one index on ops (device_id, seq) (R1-P7)', () => {
 
     // Repeating the step (a power cut before the version was written) is harmless.
     await sql`PRAGMA user_version = 12`.execute(db);
-    expect((await runLedgerMigrations(db)).applied).toHaveLength(1);
+    expect((await runLedgerMigrations(db)).applied).toHaveLength(2);
     expect(onDeviceAndSeq(await opsIndexes(db))).toHaveLength(1);
   });
 

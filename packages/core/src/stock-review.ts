@@ -129,19 +129,27 @@ async function ledgerHead(db: Kysely<LedgerDatabase>): Promise<string> {
   return `${rows[0]?.head ?? ''}:${rows[0]?.due ?? ''}`;
 }
 
+/**
+ * The batch an op's shelf count is for. Written exactly as ledger migration 14's partial index
+ * `idx_ops_stock_count_batch` (R1-P4), so the join seeks that index by batch instead of reading
+ * every stock op: SQLite matches an expression index by the expression's text.
+ */
+const STOCK_COUNT_BATCH = sql<string>`json_extract(o.payload, '$.stockCount.batchId')`;
+
 async function readStockReviews(
   db: Kysely<LedgerDatabase>,
   only: string | { productId: string } | undefined,
 ): Promise<StockReview[]> {
   const batchId = typeof only === 'string' ? only : undefined;
+  // Batches first, then each batch's counts by a seek on the index (SQLite keeps the order of a
+  // CROSS JOIN): read the other way, it walks every stock op, as before migration 14. `+b.id`
+  // drops the column's TEXT affinity, which would otherwise be applied to the expression and keep
+  // the index from being searched by it (batch ids are text, so the result is the same).
   let countsQuery = db
-    .selectFrom('ops as o')
-    .innerJoin('batches as b', (join) =>
-      join.on((eb) =>
-        eb(sql<string>`json_extract(o.payload, '$.stockCount.batchId')`, '=', eb.ref('b.id')),
-      ),
-    )
+    .selectFrom('batches as b')
+    .crossJoin('ops as o')
     .leftJoin('stock_levels as s', 's.batch_id', 'b.id')
+    .where(STOCK_COUNT_BATCH, '=', sql<string>`+${sql.ref('b.id')}`)
     .select([
       'o.id',
       'o.device_id',
