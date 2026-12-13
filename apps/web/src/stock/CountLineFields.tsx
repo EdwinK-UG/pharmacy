@@ -1,3 +1,4 @@
+import { GUESSED_NOTE, GUESSED_NOTE_TITLE } from '../products/scan-code.js';
 import { Input } from '../ui/components.js';
 
 /**
@@ -33,9 +34,9 @@ function FromPackNote({ field, guessed }: { field: 'batch' | 'expiry'; guessed?:
     <div
       data-testid={`oc-${field}-from-pack`}
       className="mt-1 text-[11px] text-amber-800"
-      title="The scanner sent the 2D code without its separators, so this was worked out by a guess. Check it against the printing; you can change it."
+      title={GUESSED_NOTE_TITLE}
     >
-      from the pack code: check it
+      {GUESSED_NOTE}
     </div>
   ) : (
     <div

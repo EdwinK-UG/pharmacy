@@ -43,6 +43,21 @@ export interface PackFields {
   guessed: boolean;
 }
 
+/**
+ * The words for a batch or expiry split by a guess (the scanner sent the code without its
+ * separators, review R5-S6), shared by Receive, Sell and the count screens.
+ */
+export const GUESSED_NOTE = 'from the pack code: check it';
+export const GUESSED_NOTE_TITLE =
+  'The scanner sent the 2D code without its separators, so this was worked out by a guess. Check it against the printing; you can change it.';
+
+/** One sentence for a message that names a batch number or expiry the scanner's code gave. */
+export function guessedSentence(field: 'batch' | 'expiry'): string {
+  return `The scanner sent this code without its separators, so the ${
+    field === 'batch' ? 'batch number' : 'expiry date'
+  } was worked out by a guess: check it against the pack.`;
+}
+
 /** GS1 allows at most 20 characters in AI(10). Longer means a separator was lost: do not trust it. */
 const MAX_BATCH_LEN = 20;
 

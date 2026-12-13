@@ -13,6 +13,8 @@ const WEDGE_WITH_SERIAL = `]d201061611001234561728063010B24017${GS}21SN0099887`;
 // A camera decoder returns the data without the symbology identifier, same FNC1 separators.
 const CAMERA_PLAIN = `010616110012345617271100${'10'}CAM-55${GS}2100123`;
 const PRINTED_FORM = '(01)06161100123456(17)290200(10)PF-1(21)777';
+// A scanner that drops FNC1: serial, expiry and batch run together (review R5-S6).
+const NO_SEPARATORS = '0106161100123456' + '21SN0099887' + '17280630' + '10B24017';
 
 async function seed(page: Page): Promise<void> {
   await openApp(page);
@@ -123,6 +125,40 @@ test('receive: a scanned GS1 pack fills the blank batch and expiry of its line, 
   await page.getByTestId('grn-line-batch-0').fill('B24099');
   await expect(page.getByTestId('grn-line-batch-frompack-0')).toHaveCount(0);
   await expect(page.getByTestId('grn-line-expiry-frompack-0')).toBeVisible();
+});
+
+test('receive: a scanner that drops the separators still fills batch and expiry, marked "check it"', async ({
+  page,
+}) => {
+  await seed(page);
+  await page.getByTestId('nav-receiving').click();
+  await page.getByTestId('grn-add-line-btn').click();
+  await page.getByTestId('grn-line-product-0').selectOption('prod-e2e-pcm');
+  // Serial, expiry and batch run together with no FNC1 between them (review R5-S6).
+  await page.getByTestId('grn-scan-tick').fill(NO_SEPARATORS);
+  await page.getByTestId('grn-scan-tick').press('Enter');
+  await expect(page.getByTestId('grn-line-batch-0')).toHaveValue('B24017');
+  await expect(page.getByTestId('grn-line-expiry-0')).toHaveValue('2028-06-30');
+  await expect(page.getByTestId('grn-line-batch-frompack-0')).toHaveText(
+    'from the pack code: check it',
+  );
+  await expect(page.getByTestId('grn-line-expiry-frompack-0')).toHaveText(
+    'from the pack code: check it',
+  );
+});
+
+test('sell: a scanner that drops the separators still blocks an expired pack, and says the date was a guess', async ({
+  page,
+}) => {
+  await seed(page);
+  const search = page.getByTestId('pos-search-input');
+  await search.focus();
+  await search.fill('0106161100123456' + '21SN0099887' + '17250131' + '10EXP-LOT');
+  await search.press('Enter');
+  const alert = page.getByTestId('pos-safety-alert');
+  await expect(alert).toContainText('SAFETY BLOCK');
+  await expect(alert).toContainText('the expiry date was worked out by a guess');
+  await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');
 });
 
 test('count screen: a real wedge sends FNC1 as Ctrl+], so the serial never becomes the batch; the exact expiry day is kept', async ({
