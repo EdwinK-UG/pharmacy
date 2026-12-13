@@ -171,10 +171,22 @@ describe('the owner removes a device in the app (ADR-026)', () => {
     const phone = await rig.client('dev-2', KEY);
     const ops = await chain('dev-2', 1, 3, undefined, TENANT);
     expect(await asOpRelay(phone).push('dev-2', ops)).toEqual({ acceptedSeq: 3 });
+    // The phone has its notification socket open.
+    const { ticket } = (await (
+      await rig.send(await rig.req({ method: 'POST', path: '/v1/sync/ticket', deviceId: 'dev-2' }))
+    ).json()) as { ticket: string };
+    await rig.send(
+      new Request(`https://reader.test/v1/sync/ws?ticket=${ticket}`, {
+        headers: { upgrade: 'websocket' },
+      }),
+    );
+    const phoneSocket = rig.ns.states.get(`tenant:${TENANT}`)!.sockets.at(-1)!;
+    expect(phoneSocket.closed).toBeNull();
 
     const pc = await rig.client('dev-1', KEY);
     const n = signedBy(device.secretKeyHex, { lastSeq: 3, lastHash: ops[2]!.hash });
     expect(await pc.postRemoval(n)).toEqual({ notice: n, duplicate: false });
+    expect(phoneSocket.closed).toBe('removed'); // it hears nothing more
     // Sent again (a lost reply): the same answer, nothing changes.
     expect(await pc.postRemoval(n)).toEqual({ notice: n, duplicate: true });
 
