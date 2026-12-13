@@ -28,9 +28,7 @@ import {
   normalizeDescriptionKey,
   normalizeExpiry,
   normalizePack,
-  parseCsvText,
   parsePhotoLayout,
-  parseXlsxBuffer,
   PHOTO_COLUMN_KEYS,
   rowNumberRemovedFrom,
   serializePhotoLayout,
@@ -71,6 +69,7 @@ import {
   type StaffChoice,
 } from './batch-merge-plan.js';
 import { applyLineEdit } from './line-edit.js';
+import { readInvoiceTable } from './read-table.js';
 import { appendPhotoPageLines, dropLineConfidences, newPageConfidences } from './photo-append.js';
 import { resolveReaderFlags } from './reader-flags.js';
 import {
@@ -656,9 +655,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const isXlsx = /\.xlsx?$/i.test(file.name);
-      const rows = isXlsx
-        ? parseXlsxBuffer(bytes)
-        : parseCsvText(new TextDecoder('utf-8').decode(bytes));
+      const rows = await readInvoiceTable(bytes, isXlsx);
       if (rows.length < 2) {
         setErrorBanner('File needs a header row and at least one invoice line.');
         return;
