@@ -3,11 +3,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { Button, Modal, Pill } from '../ui/components.js';
 import { useAuth } from './context.js';
+import { dutyReminder } from './duty-reminder.js';
 
 interface OpenDuty {
   id: string;
   userId: string;
   name: string;
+  startedAt: string;
 }
 
 /**
@@ -24,13 +26,18 @@ export function DutyControl() {
   const [who, setWho] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
   // Duty ends at shift close on this till or after DUTY_HOURS_LIMIT hours (the bus applies the
   // same rule), so the list is read again every minute.
   const load = useCallback(async () => {
     const { db, deviceId } = await getAppLedger();
-    const rows = await currentDutySessions(db, deviceId, Date.now());
-    setOpen(rows.map((r) => ({ id: r.id, userId: r.userId, name: r.name })));
+    const at = Date.now();
+    const rows = await currentDutySessions(db, deviceId, at);
+    setNow(at);
+    setOpen(
+      rows.map((r) => ({ id: r.id, userId: r.userId, name: r.name, startedAt: r.startedAt })),
+    );
   }, []);
 
   useEffect(() => {
@@ -149,6 +156,16 @@ export function DutyControl() {
           Pharmacist sign-in
         </Button>
       )}
+      {open.map((d) => {
+        const reminder = dutyReminder(d.startedAt, now);
+        return (
+          reminder && (
+            <span key={d.id} data-testid="duty-ends-soon" className="font-medium text-amber-700">
+              {open.length > 1 ? `${d.name}: ${reminder}` : reminder}
+            </span>
+          )
+        );
+      })}
       {error && (
         <span role="alert" className="font-medium text-st-expired-ink">
           {error}
