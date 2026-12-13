@@ -70,6 +70,7 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
 export const UNAUTH_PER_IP_MINUTE = 20;
 const fallbackIp = new Map<string, number>();
 let fallbackMinute = -1;
+let fallbackWarned = false;
 
 /**
  * Before any Durable Object is woken for a call that carries no licence (WebSocket, licence fetch,
@@ -87,6 +88,10 @@ async function ipAllowed(env: Env, request: Request, now: number): Promise<boole
     } catch {
       // Fall through to the local counter.
     }
+  } else if (env.ALLOW_TEST_LICENCE !== 'true' && !fallbackWarned) {
+    // Production always binds it (check-bundle.mjs): say so in the logs if it is ever missing.
+    fallbackWarned = true;
+    console.warn('[sync] SYNC_UNAUTH_LIMIT is not bound: using the per-isolate fallback limit');
   }
   const minute = Math.floor(now / 60_000);
   if (minute !== fallbackMinute) {
