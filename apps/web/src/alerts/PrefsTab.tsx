@@ -8,6 +8,7 @@ import {
   type SmtpSecurity,
 } from '@dawa/notify';
 import { useCallback, useEffect, useState } from 'react';
+import { OwnerConfirm } from '../auth/OwnerConfirm.js';
 import { getAppLedger } from '../db/client.js';
 import { getSmtpTransport } from './transport.js';
 import { currentUserId } from './user.js';
@@ -242,36 +243,6 @@ function SettingsReadStatus({
 
 function SmtpCard({ canManage }: { canManage: boolean }) {
   const smtp = getSmtpTransport();
-  const [status, setStatus] = useState<SmtpConfigStatus | null>(null);
-  const [host, setHost] = useState('');
-  const [port, setPort] = useState('587');
-  const [security, setSecurity] = useState<SmtpSecurity>('starttls');
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-  const [fromAddress, setFromAddress] = useState('');
-  const [fromName, setFromName] = useState('');
-  const [testTo, setTestTo] = useState('');
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  const load = useCallback(
-    async (wanted: () => boolean = () => true) => {
-      if (!smtp) return;
-      const s = await smtp.configStatus();
-      if (!wanted()) return;
-      setStatus(s);
-      if (s.configured) {
-        setHost(s.host ?? '');
-        setPort(String(s.port ?? 587));
-        setSecurity(s.security ?? 'starttls');
-        setUsername(s.username ?? '');
-        setFromAddress(s.fromAddress ?? '');
-        setFromName(s.fromName ?? '');
-      }
-    },
-    [smtp],
-  );
-  // As for the preferences: the fields show only once the saved server is read.
-  const read = useSettingsRead(load);
-
   if (!smtp) {
     return (
       <div
@@ -293,6 +264,44 @@ function SmtpCard({ canManage }: { canManage: boolean }) {
       </div>
     );
   }
+
+  // The mail account is read and shown only once the owner typed their password again.
+  return (
+    <OwnerConfirm permission="settings.manage" what="alert mail settings">
+      <SmtpForm smtp={smtp} />
+    </OwnerConfirm>
+  );
+}
+
+function SmtpForm({ smtp }: { smtp: NonNullable<ReturnType<typeof getSmtpTransport>> }) {
+  const [status, setStatus] = useState<SmtpConfigStatus | null>(null);
+  const [host, setHost] = useState('');
+  const [port, setPort] = useState('587');
+  const [security, setSecurity] = useState<SmtpSecurity>('starttls');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [fromAddress, setFromAddress] = useState('');
+  const [fromName, setFromName] = useState('');
+  const [testTo, setTestTo] = useState('');
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const load = useCallback(
+    async (wanted: () => boolean = () => true) => {
+      const s = await smtp.configStatus();
+      if (!wanted()) return;
+      setStatus(s);
+      if (s.configured) {
+        setHost(s.host ?? '');
+        setPort(String(s.port ?? 587));
+        setSecurity(s.security ?? 'starttls');
+        setUsername(s.username ?? '');
+        setFromAddress(s.fromAddress ?? '');
+        setFromName(s.fromName ?? '');
+      }
+    },
+    [smtp],
+  );
+  // As for the preferences: the fields show only once the saved server is read.
+  const read = useSettingsRead(load);
 
   const save = async () => {
     setMessage(null);
