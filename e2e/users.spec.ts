@@ -141,6 +141,11 @@ test.describe('M10 users, roles & audit', () => {
     await expect(rows.first()).toContainText('discount UGX 500');
     await page.getByTestId('audit-verify').click();
     await expect(page.getByTestId('audit-integrity')).toContainText('Intact');
+    // The full check rebuilds every total from the records in the database worker and compares.
+    await page.getByTestId('audit-full-check').click();
+    await expect(page.getByTestId('audit-full-check-result')).toContainText(
+      'matches what is saved',
+    );
 
     expect(external).toEqual([]);
   });
