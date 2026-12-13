@@ -91,6 +91,8 @@ export interface SyncDurableObjectState {
 declare const WebSocketPair: new () => { 0: SyncSocketLike; 1: SyncSocketLike };
 
 const MAX_SOCKETS = 32;
+/** A device needs one live socket (two while it reconnects): a new one replaces its own oldest. */
+const MAX_SOCKETS_PER_DEVICE = 2;
 
 function int(v: string | undefined, fallback: number): number {
   const n = v === undefined ? NaN : Number.parseInt(v, 10);
@@ -557,6 +559,8 @@ export class TenantSync {
       }
       const r = await core.recordRemoval(v.notice, text, who.licence.devices, now);
       if (!r.ok) return failure(r);
+      // A removed device gets no more notices: its next request is refused with the notice.
+      this.closeDeviceSockets(v.notice.deviceId, 4003, 'removed');
       // The seat frees only with the vendor's revision: queue it (never for the test licence,
       // whose devices re-sign it themselves).
       // A duplicate enqueues again (idempotent): a lost index write is repaired by the retry.
@@ -1180,6 +1184,23 @@ export class TenantSync {
     }
   }
 
+  private socketsOf(deviceId: string): SyncSocketLike[] {
+    return this.ctx.getWebSockets().filter((ws) => {
+      const a = ws.deserializeAttachment() as Attachment | null;
+      return a?.d === deviceId;
+    });
+  }
+
+  private closeDeviceSockets(deviceId: string, code: number, reason: string): void {
+    for (const ws of this.socketsOf(deviceId)) {
+      try {
+        ws.close(code, reason);
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
   private closeSockets(code: number, reason: string): void {
     for (const ws of this.ctx.getWebSockets()) {
       try {
@@ -1211,10 +1232,15 @@ export class TenantSync {
     ) {
       return refuse(401, 'licence_invalid', 'The ticket is not valid');
     }
+    // A device's new socket replaces its own oldest first, so a device that keeps reconnecting
+    // never pushes other devices off.
+    const own = this.socketsOf(claims.d);
     const open = this.ctx.getWebSockets();
-    if (open.length >= MAX_SOCKETS) {
+    const evict =
+      own.length >= MAX_SOCKETS_PER_DEVICE ? own[0] : open.length >= MAX_SOCKETS ? open[0] : null;
+    if (evict) {
       try {
-        open[0]?.close(1013, 'replaced');
+        evict.close(1013, 'replaced');
       } catch {
         // Already closed.
       }

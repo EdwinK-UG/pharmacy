@@ -642,6 +642,32 @@ describe('sync notifications and blobs', () => {
     expect(sock.closed).toBe('licence changed');
   });
 
+  it("a device's new socket replaces its own oldest, never another device's", async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const open = async (deviceId: string) => {
+      const { ticket } = (await (
+        await rig.send(await rig.req({ method: 'POST', path: '/v1/sync/ticket', deviceId }))
+      ).json()) as { ticket: string };
+      const res = await rig.send(
+        new Request(`https://reader.test/v1/sync/ws?ticket=${ticket}`, {
+          headers: { upgrade: 'websocket' },
+        }),
+      );
+      expect(res.headers.get('x-switched')).toBe('websocket');
+      rig.clock.now += 1_000;
+    };
+    await open('dev-2');
+    const state = rig.ns.states.get(`tenant:${TENANT}`)!;
+    const other = state.sockets[0]!;
+    for (let i = 0; i < 40; i++) {
+      if (i % 10 === 0) rig.clock.now += 60_000; // a fresh minute's rate
+      await open('dev-1');
+    }
+    expect(other.closed).toBeNull();
+    const live = state.sockets.filter((s) => s.closed === null);
+    expect(live).toHaveLength(3); // dev-2's one, and dev-1's newest two
+  });
+
   it('stores sealed blobs by name: owned by their writer, versions never go down', async () => {
     const rig = syncRig();
     const seal = (d: string, key: string, ver: number) =>
