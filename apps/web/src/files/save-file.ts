@@ -58,12 +58,34 @@ function defaultEnv(): SaveEnv {
   };
 }
 
+/** What the desktop app saves (the same list as the shell's `SAVED_EXTENSIONS`, savefile.rs). */
+export const SAVED_EXTENSIONS = [
+  'pdf',
+  'csv',
+  'xlsx',
+  'xls',
+  'json',
+  'dawabak',
+  'txt',
+  'png',
+  'jpg',
+];
+
+export function isSavedKind(fileName: string): boolean {
+  const dot = fileName.lastIndexOf('.');
+  return dot > 0 && SAVED_EXTENSIONS.includes(fileName.slice(dot + 1).toLowerCase());
+}
+
 export async function saveFile(
   fileName: string,
   data: Uint8Array | string,
   mime: string,
   env: SaveEnv = defaultEnv(),
 ): Promise<SavedFile> {
+  // The desktop app never writes any other kind of file, by its own save or the fallback below.
+  if (env.isDesktop && !isSavedKind(fileName)) {
+    throw new Error('DawaTill does not save this kind of file');
+  }
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
   let fallbackReason: string | undefined;
   if (env.isDesktop && env.invoke) {
