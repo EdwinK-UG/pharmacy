@@ -13,7 +13,7 @@ import { chain } from '@dawa/sync/testkit';
 import { describe, expect, it } from 'vitest';
 import { licenceBody } from '../test-helpers.js';
 import { COMPACT_BEGINS_PER_DAY, REKEY_LEASE_MS } from './core.js';
-import { TENANT, syncRig, type SyncRig } from './test-sync.js';
+import { TENANT, syncRig, wipeAfterWait, type SyncRig } from './test-sync.js';
 
 /** Review round 1 of the relay lifecycle (PR #92): budgets, the rekey lease, keys, erasures. */
 
@@ -211,12 +211,12 @@ describe('keys across wipe, compaction and test licences (review SHOULD 1, 2)', 
     await a.push(await chain('dev-1', 1, 1));
     const newKey = newSyncKey();
     await a.rekey(newKey);
-    await a.wipe();
+    await wipeAfterWait(rig, a);
     // The till still on the old key cannot pin it by pushing first.
     expect(await codeOf(stale.pushOnce(await chain('dev-2', 1, 1)))).toBe('wrong_key');
     await expect(a.pushOnce(await chain('dev-1', 1, 2))).resolves.toEqual({ acceptedSeq: 2 });
     // forgetKey lets a newly paired key in (the owner is starting over with new keys).
-    await a.wipe({ forgetKey: true });
+    await wipeAfterWait(rig, a, { forgetKey: true });
     const fresh = await rig.client('dev-2', newSyncKey());
     await expect(fresh.pushOnce(await chain('dev-2', 1, 1))).resolves.toEqual({ acceptedSeq: 1 });
   });
@@ -261,6 +261,21 @@ describe('keys across wipe, compaction and test licences (review SHOULD 1, 2)', 
     // A plain compaction (same key) is fine.
     await expect(a.compact()).resolves.toBeTruthy();
   });
+
+  it('the test licence (made-up data only) is wiped at once', async () => {
+    const testLicence = JSON.stringify(
+      signLicence(
+        { ...licenceBody(), licenceId: TEST_LICENCE_ID, kid: keyIdOf(TEST_PUBLIC_KEY_HEX) },
+        testSecretKeyHex(),
+      ),
+    );
+    const rig = syncRig({ LICENCE_PUBLIC_KEYS: TEST_PUBLIC_KEY_HEX, ALLOW_TEST_LICENCE: 'true' });
+    const a: CloudSyncTransport = await rig.client('dev-1', newSyncKey(), testLicence);
+    await a.push(await chain('dev-1', 1, 1));
+    const r = await a.wipe({ forgetKey: true });
+    if (!('epoch' in r)) throw new Error('The test licence wipe waited');
+    expect(await a.heads()).toMatchObject({ epoch: r.epoch, devices: {} });
+  });
 });
 
 describe('erased data does not come back (review SHOULD 5)', () => {
@@ -282,7 +297,7 @@ describe('erased data does not come back (review SHOULD 5)', () => {
     expect(rig.ns.states.get(NAME)!.map.get(`E:dev-1\u0000${'0'.repeat(10)}`)).toEqual({
       r: [[2, 2]],
     });
-    await a.wipe();
+    await wipeAfterWait(rig, a);
     // A till that never ingested the erasure re-pushes its ledger: refused.
     const lagging = await rig.client('dev-1', key);
     expect(await codeOf(lagging.pushOnce(ops))).toBe('erased_op');

@@ -144,6 +144,24 @@ export const REMOVAL_FREEZE_MS = 60 * 60 * 1000;
 
 /** Housekeeping (expired counters, nonces, tickets, pairings) runs at most this often. */
 const PURGE_EVERY_MS = 15 * 60_000;
+
+/** How long a requested wipe of the cloud copy waits, so any till can still cancel it. */
+export const WIPE_WAIT_MS = 24 * 60 * 60 * 1000;
+
+/** A wipe asked for and not yet run (row `V`). */
+export interface PendingWipe {
+  /** When it was asked for, and when it runs (ms). */
+  at: number;
+  due: number;
+  /** The device that asked. */
+  by: string;
+  forgetKey: boolean;
+}
+
+interface PendingWipeRow extends PendingWipe {
+  /** The sync key id when it was asked for: it does not run once that key has changed. */
+  kid: string | null;
+}
 /** The shared KV revision mark is read at most this often per object. */
 const MIRROR_EVERY_MS = 5 * 60_000;
 
@@ -356,6 +374,10 @@ interface RemovalRequestRow {
  * May a request be finished now (ADR-026)? 24 hours over, and either the target pulled since
  * (it could see the banner and cancel) or a week has passed (it stayed offline); not lapsed.
  */
+function pendingOf(r: PendingWipeRow): PendingWipe {
+  return { at: r.at, due: r.due, by: r.by, forgetKey: r.forgetKey };
+}
+
 function requestMatured(r: RemovalRequestRow, now: number): boolean {
   return now >= maturesAt(r) && now < r.from + REMOVAL_REQUEST_TTL_MS;
 }
@@ -1406,12 +1428,79 @@ export class TenantSyncCore {
     return result;
   }
 
+  /**
+   * Asks for a wipe: it runs `WIPE_WAIT_MS` later (from the alarm), unless a till cancels it
+   * first. Every till sees it on its pulls meanwhile. Asking again while one waits changes nothing
+   * and answers the one that waits.
+   */
+  async requestWipe(device: string, now: number, forgetKey = false): Promise<PendingWipe> {
+    const row = await this.store.transaction(async (tx) => {
+      const held = await tx.get<PendingWipeRow>('V');
+      if (held) return held;
+      const fresh: PendingWipeRow = {
+        at: now,
+        due: now + WIPE_WAIT_MS,
+        by: device,
+        forgetKey,
+        kid: (await this.meta(now, tx)).kid,
+      };
+      await tx.put('V', fresh);
+      return fresh;
+    });
+    const cur = await this.store.getAlarm();
+    if (cur === null || cur > row.due) await this.store.setAlarm(row.due);
+    return pendingOf(row);
+  }
+
+  /** The wipe that waits, if any (shown on every till's pulls). */
+  async pendingWipe(): Promise<PendingWipe | null> {
+    const row = await this.store.get<PendingWipeRow>('V');
+    return row ? pendingOf(row) : null;
+  }
+
+  /** Cancels the wipe that waits. Says whether there was one. */
+  async cancelWipe(): Promise<'cancelled' | 'none'> {
+    return this.store.transaction(async (tx) => {
+      if (!(await tx.get<PendingWipeRow>('V'))) return 'none';
+      await tx.delete('V');
+      return 'cancelled';
+    });
+  }
+
+  /**
+   * From the alarm: runs the wipe that waits once it is due. One asked for under a sync key that
+   * has since changed is dropped (its till was on a key the pharmacy no longer uses).
+   */
+  async runDueWipe(now: number): Promise<{ epoch: string } | null> {
+    const row = await this.store.get<PendingWipeRow>('V');
+    if (!row || now < row.due) return null;
+    const result = await this.store.transaction(async (tx) => {
+      const held = await tx.get<PendingWipeRow>('V');
+      if (!held || now < held.due) return null;
+      const meta = await this.meta(now, tx);
+      if (held.kid !== null && held.kid !== meta.kid) {
+        await tx.delete('V');
+        return null;
+      }
+      return this.wipeInTransaction(tx, meta, held.forgetKey);
+    });
+    if (result) await this.scheduleGc(now);
+    return result;
+  }
+
+  /** When the wipe that waits is due (for the alarm), or null. */
+  async wipeDue(): Promise<number | null> {
+    return (await this.store.get<PendingWipeRow>('V'))?.due ?? null;
+  }
+
   private async wipeInTransaction(
     tx: SyncStorage,
     meta: Meta,
     forgetKey: boolean,
     reset?: PharmacyReset,
   ): Promise<{ epoch: string }> {
+    // Whatever wipes the copy settles a wipe that was waiting.
+    await tx.delete('V');
     const garbage = [...(meta.garbage ?? []), meta.epoch];
     const st = await tx.get<StagingRow>('S');
     if (st && st.next > 1) garbage.push(st.epoch);
@@ -2276,7 +2365,12 @@ export class TenantSyncCore {
 
   private async schedulePurge(now: number): Promise<void> {
     const cur = await this.store.getAlarm();
-    if (cur === null || cur <= now) await this.store.setAlarm(now + PURGE_EVERY_MS);
+    if (cur !== null && cur > now) return;
+    // Never past a wipe that waits: the alarm runs it.
+    const due = await this.wipeDue();
+    await this.store.setAlarm(
+      due === null ? now + PURGE_EVERY_MS : Math.min(now + PURGE_EVERY_MS, due),
+    );
   }
 
   /**

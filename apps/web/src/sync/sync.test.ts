@@ -137,6 +137,7 @@ describe('sync status words', () => {
     clockWarning: null,
     keyChangeWarning: null,
     removalRequests: [],
+    pendingWipe: null,
     removalProblems: {},
   };
   it('says when it last synced and what is waiting', () => {

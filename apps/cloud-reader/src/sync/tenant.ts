@@ -447,9 +447,11 @@ export class TenantSync {
       // This device pulled: a request to remove it could be seen (the finish may then go ahead).
       await core.markRequestShown(device, pubKey, now);
       const removalRequests = await core.removalRequests(now, who.licence.devices);
+      const wipe = await core.pendingWipe();
       const { batches, ...rest } = r;
       const page = {
         ...rest,
+        ...(wipe !== null ? { wipe } : {}),
         ...(removals.length > 0 ? { removals } : {}),
         ...(removing !== null ? { removing } : {}),
         ...(removalRequests.length > 0 ? { removalRequests } : {}),
@@ -842,9 +844,19 @@ export class TenantSync {
       if (!req || req.confirm !== core.tenant) {
         return refuse(400, 'invalid_request', 'Confirm with the licence id');
       }
-      const { epoch } = await core.wipe(now, req.forgetKey === true);
-      this.announce(`${epoch}:0`, null);
-      return reply(200, { epoch });
+      // The public test licence holds made-up data only: its wipe runs at once (staging checks).
+      if (who.viaTestKey) {
+        const { epoch } = await core.wipe(now, req.forgetKey === true);
+        this.announce(`${epoch}:0`, null);
+        return reply(200, { epoch });
+      }
+      // Otherwise it waits a day, and every till sees it and can cancel it (ADR-026, Wipe).
+      const pending = await core.requestWipe(device, now, req.forgetKey === true);
+      return reply(202, { pending });
+    }
+    if (op === 'wipe/cancel' && request.method === 'POST') {
+      // Any listed device may cancel (the owner PIN is asked there): cancelling only protects.
+      return reply(200, { outcome: await core.cancelWipe() });
     }
     if (op === 'blobs' && request.method === 'GET') {
       const prefix = url.searchParams.get('prefix') ?? '';
@@ -1270,7 +1282,12 @@ export class TenantSync {
     // Cleanup uses only the storage keys and does not need to know the tenant.
     const core =
       this.core ?? new TenantSyncCore(wrapStorage(this.ctx.storage), '', readQuotas(this.env));
-    const next = await core.purge(this.now());
-    if (next !== null) await this.ctx.storage.setAlarm(next);
+    const now = this.now();
+    const wiped = await core.runDueWipe(now);
+    if (wiped) this.announce(`${wiped.epoch}:0`, null);
+    const next = await core.purge(now);
+    const due = await core.wipeDue();
+    const at = next === null ? due : due === null ? next : Math.min(next, due);
+    if (at !== null) await this.ctx.storage.setAlarm(at);
   }
 }

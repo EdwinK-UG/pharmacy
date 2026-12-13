@@ -97,6 +97,7 @@ import {
   type HeadsResponse,
   type PullResponse,
   type PulledBatch,
+  type PendingWipeInfo,
   type PushResponse,
   type RemovalRequestInfo,
   type SyncErrorBody,
@@ -213,6 +214,21 @@ const HISTORY_BATCH_BYTES = Math.ceil(SYNC_LIMITS.maxBatchBytes / 3) * 4;
 
 /** A pulled batch as it came: base64url in a JSON page, raw bytes in a binary one (R2-P4). */
 type WireBatch = Omit<PulledBatch, 'data'> & { data?: string; bytes?: Uint8Array };
+/** A wipe that waits, as the relay sent it (anything else: none). */
+function pendingWipeOf(v: unknown): PendingWipeInfo | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const w = v as Record<string, unknown>;
+  if (
+    typeof w.at !== 'number' ||
+    typeof w.due !== 'number' ||
+    typeof w.by !== 'string' ||
+    w.by.length > 128
+  ) {
+    return null;
+  }
+  return { at: w.at, due: w.due, by: w.by, forgetKey: w.forgetKey === true };
+}
+
 type PullWire = Omit<PullResponse, 'batches'> & { batches: WireBatch[]; licence?: unknown };
 type HistoryBudget = { pages: number; signal?: AbortSignal };
 interface HistoryScan {
@@ -889,6 +905,23 @@ export class CloudSyncTransport implements SyncTransport {
 
   private removalAsk: unknown = null;
   private pendingRequests: RemovalRequestInfo[] = [];
+  private waitingWipe: PendingWipeInfo | null = null;
+
+  /** A wipe of the cloud copy that waits, as of the last pull: every till shows it with Cancel. */
+  get pendingWipe(): PendingWipeInfo | null {
+    return this.waitingWipe;
+  }
+
+  /** Cancels a wipe of the cloud copy that waits. `none` when there was none (or it already ran). */
+  async cancelWipe(): Promise<'cancelled' | 'none'> {
+    const r = (await (
+      await this.send('POST', SYNC_PATHS.wipeCancel, new Uint8Array(0))
+    ).json()) as {
+      outcome?: unknown;
+    };
+    this.waitingWipe = null;
+    return r.outcome === 'cancelled' ? 'cancelled' : 'none';
+  }
 
   /**
    * Pending requests by a newer device to remove an older one, as of the last pull (ADR-026): the
@@ -2073,6 +2106,7 @@ export class CloudSyncTransport implements SyncTransport {
     await this.applyPullNotices(res);
     this.removalAsk = res.removing ?? null;
     this.pendingRequests = Array.isArray(res.removalRequests) ? res.removalRequests : [];
+    this.waitingWipe = pendingWipeOf(res.wipe);
     const batches = await this.openPullBatches(res.batches, after, this.r.keys);
     return {
       batches,
@@ -2540,7 +2574,13 @@ export class CloudSyncTransport implements SyncTransport {
    * id (only the same key may write afterwards; `forgetKey` lets a newly paired key in) and the
    * record of erased ops (an unscrubbed copy is still refused).
    */
-  async wipe(options: { forgetKey?: boolean } = {}): Promise<{ epoch: string }> {
+  /**
+   * Asks the relay to wipe the pharmacy's cloud copy. It waits 24 hours (`pending`), and every till
+   * can cancel it meanwhile; only the public test licence's copy is wiped at once (`epoch`).
+   */
+  async wipe(
+    options: { forgetKey?: boolean } = {},
+  ): Promise<{ epoch: string } | { pending: PendingWipeInfo }> {
     const body = new TextEncoder().encode(
       JSON.stringify({
         confirm: this.r.keys.tenant,
@@ -2548,13 +2588,22 @@ export class CloudSyncTransport implements SyncTransport {
       }),
     );
     const res = (await (await this.send('POST', SYNC_PATHS.wipe, body)).json()) as {
-      epoch: string;
+      epoch?: unknown;
+      pending?: unknown;
     };
+    const pending = pendingWipeOf(res.pending);
+    if (pending) {
+      this.waitingWipe = pending;
+      return { pending };
+    }
+    if (typeof res.epoch !== 'string') {
+      throw new SyncHttpError(502, 'server', 'The cloud gave an unexpected answer to a wipe');
+    }
     this.acked = null;
     this.ackedLoaded = false;
     this.ackedVerified = false;
     this.outbox = [];
-    return res;
+    return { epoch: res.epoch };
   }
 
   /** Commits the signed reset once, even when a retry only has the previous key. */

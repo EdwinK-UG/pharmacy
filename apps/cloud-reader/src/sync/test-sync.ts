@@ -382,3 +382,35 @@ export function syncRig(over: Partial<Env> = {}): SyncRig {
     },
   };
 }
+
+/** Runs the relay objects' alarms that are due by the rig's clock, as the platform would. */
+export async function runDueAlarms(rig: SyncRig): Promise<void> {
+  for (let i = 0; i < 50; i++) {
+    let ran = false;
+    for (const [name, state] of rig.ns.states) {
+      const obj = rig.ns.objects.get(name);
+      if (obj && state.alarm !== null && state.alarm <= rig.clock.now) {
+        state.alarm = null;
+        await obj.alarm();
+        ran = true;
+      }
+    }
+    if (!ran) return;
+  }
+}
+
+/**
+ * A till asks to wipe the cloud copy; the rig's clock moves on to when it is due (a day later)
+ * and the relay's alarm runs it. Answers the new epoch.
+ */
+export async function wipeAfterWait(
+  rig: SyncRig,
+  t: CloudSyncTransport,
+  options: { forgetKey?: boolean } = {},
+): Promise<{ epoch: string }> {
+  const r = await t.wipe(options);
+  if (!('pending' in r)) throw new Error('The wipe did not wait');
+  rig.clock.now = Math.max(rig.clock.now, r.pending.due);
+  await runDueAlarms(rig);
+  return { epoch: (await t.heads()).epoch };
+}

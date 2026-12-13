@@ -31,6 +31,7 @@ import {
   syncLicence,
   syncRig,
   type SyncRig,
+  wipeAfterWait,
 } from './test-sync.js';
 
 /**
@@ -152,7 +153,7 @@ describe('starting a new ledger after removing the other devices', () => {
       signedBy(device.secretKeyHex, { lastSeq: 2, lastHash: phoneOps[1]!.hash }),
     );
 
-    await owner.wipe({ forgetKey: true });
+    await wipeAfterWait(rig, owner, { forgetKey: true });
     const fresh = await rig.client('dev-1', newSyncKey());
     const newOwnerOps = await chain('dev-1', 1, 1, undefined, 'ten-reset-fixture');
     expect(newOwnerOps[0]!.hash).not.toBe(oldOwnerOps[0]!.hash);

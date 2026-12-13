@@ -38,8 +38,13 @@ export const SYNC_PATHS = {
   revision: '/v1/sync/revision',
   /** `compact/begin`, `compact/part?id=`, `compact/commit?id=`: replace the history with a base. */
   compact: '/v1/sync/compact/',
-  /** Delete the pharmacy's whole cloud copy (tills push again to rebuild it). */
+  /**
+   * Delete the pharmacy's whole cloud copy (tills push again to rebuild it). It runs 24 hours
+   * after it is asked for, unless a till cancels it (`wipeCancel`); every pull shows it meanwhile.
+   */
   wipe: '/v1/sync/wipe',
+  /** `POST wipe/cancel`: cancel a wipe that is waiting. */
+  wipeCancel: '/v1/sync/wipe/cancel',
   reset: '/v1/sync/reset',
   /** `GET blobs?prefix=`: names, writers and versions of stored blobs (no content). */
   blobs: '/v1/sync/blobs',
@@ -655,6 +660,19 @@ export interface PullResponse {
   removing?: unknown;
   /** Pending requests by a newer device to remove an older one (24-hour wait, ADR-026). */
   removalRequests?: RemovalRequestInfo[];
+  /** A wipe of the cloud copy that is waiting (24 hours from when it was asked for). */
+  wipe?: PendingWipeInfo;
+}
+
+/** A wipe of the pharmacy's cloud copy that waits: any till may cancel it until `due`. */
+export interface PendingWipeInfo {
+  /** When it was asked for, and when it runs (ms since the epoch, the relay's clock). */
+  at: number;
+  due: number;
+  /** The device that asked. */
+  by: string;
+  /** The sync key is forgotten too (every till is then paired again with a new key). */
+  forgetKey: boolean;
 }
 
 /**
