@@ -828,7 +828,7 @@ export interface SyncConflictsTable {
    * `wholesale_return`: the same goods of an invoice taken back on two desks (ADR-031); the later
    * return keeps its goods but not its money.
    */
-  kind: 'barcode_code' | 'shelf_code' | 'sale_reversal' | 'wholesale_return';
+  kind: 'barcode_code' | 'shelf_code' | 'sale_reversal' | 'wholesale_return' | 'not_permitted';
   /** The contested value (the barcode, the shelf code, the reversed sale's id, the invoice id). */
   code: string;
   /**

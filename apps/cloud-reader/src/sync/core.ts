@@ -534,10 +534,14 @@ export class TenantSyncCore {
   hit(device: string, now: number): boolean {
     this.tick(now);
     const d = (this.rate.get(`d:${device}`) ?? 0) + 1;
-    const t = (this.rate.get('t') ?? 0) + 1;
     this.rate.set(`d:${device}`, d);
-    this.rate.set('t', t);
-    return d <= this.quotas.perDeviceMinute && t <= this.quotas.perTenantMinute;
+    // Only requests the device may make count toward the pharmacy's total, and only accepted ones:
+    // one busy device cannot use up what the others may do.
+    if (d > this.quotas.perDeviceMinute) return false;
+    const t = this.rate.get('t') ?? 0;
+    if (t >= this.quotas.perTenantMinute) return false;
+    this.rate.set('t', t + 1);
+    return true;
   }
 
   /**

@@ -374,6 +374,18 @@ describe('sync push', () => {
   });
 });
 
+describe('sync rate shared by a pharmacy', () => {
+  it('one busy device does not use up the minute for the others', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '3', SYNC_RATE_PER_TENANT_MINUTE: '5' });
+    const heads = (deviceId?: string) =>
+      rig.req({ path: '/v1/sync/heads', ...(deviceId ? { deviceId } : {}) });
+    for (let i = 0; i < 3; i++) expect((await rig.send(await heads())).status).toBe(200);
+    for (let i = 0; i < 10; i++) expect((await rig.send(await heads())).status).toBe(429);
+    for (let i = 0; i < 2; i++) expect((await rig.send(await heads('dev-2'))).status).toBe(200);
+    expect((await rig.send(await heads('dev-2'))).status).toBe(429);
+  });
+});
+
 describe('sync pull', () => {
   it("pages by cursor, oldest first, skipping the puller's own batches", async () => {
     const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
