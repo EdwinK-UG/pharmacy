@@ -86,6 +86,16 @@ if (!/^SYNC_ENABLED\s*=\s*"false"/m.test(prodPart)) {
   );
   process.exit(1);
 }
+// The per-IP limit for sync calls without a licence must be the real (shared) one in both Workers:
+// without the binding, only a per-isolate counter applies (routes.ts ipAllowed).
+if (!/^\[\[ratelimits\]\]\s*\nname\s*=\s*"SYNC_UNAUTH_LIMIT"/m.test(prodPart)) {
+  console.error('[cloud-reader] FAILED: production must declare the SYNC_UNAUTH_LIMIT rate limit');
+  process.exit(1);
+}
+if (!/^\[\[env\.staging\.ratelimits\]\]\s*\nname\s*=\s*"SYNC_UNAUTH_LIMIT"/m.test(stagingPart)) {
+  console.error('[cloud-reader] FAILED: staging must declare the SYNC_UNAUTH_LIMIT rate limit');
+  process.exit(1);
+}
 if (/pattern\s*=\s*"reader\.dawatill\.app"/.test(stagingPart)) {
   console.error('[cloud-reader] FAILED: staging claims the production address');
   process.exit(1);
