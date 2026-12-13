@@ -18,7 +18,13 @@ export class LocalStorageAttemptStore implements AttemptStore {
       if (!raw) return null;
       const parsed = JSON.parse(raw) as Partial<AttemptState>;
       if (typeof parsed.failures === 'number' && typeof parsed.lockedUntilMs === 'number') {
-        return { failures: parsed.failures, lockedUntilMs: parsed.lockedUntilMs };
+        return {
+          failures: parsed.failures,
+          lockedUntilMs: parsed.lockedUntilMs,
+          ...(typeof parsed.lastFailureMs === 'number'
+            ? { lastFailureMs: parsed.lastFailureMs }
+            : {}),
+        };
       }
     } catch {
       // unreadable: treated as no record

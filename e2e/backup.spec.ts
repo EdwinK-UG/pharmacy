@@ -6,7 +6,7 @@ import { installMockDrive, newMockDrive } from './drive-mock.js';
 import { issueForRequest } from './licence-helpers.js';
 
 const PASS = 'correct horse battery staple';
-const NEW_OWNER = { pin: '7788', password: 'brand-new-pass-9' } as const;
+const NEW_OWNER = { pin: '778899', password: 'brand-new-pass-9' } as const;
 /** Cheap Argon2 for the browser tests only; the cost is stored in every backup header. */
 const CHEAP_KDF = { m: 64, t: 1, p: 1 };
 
@@ -200,7 +200,7 @@ test.describe('M12 backup & restore', () => {
     await fresh.getByTestId('user-reset-save').click();
     await expect(fresh.getByTestId('users-ok')).toContainText('PIN set');
 
-    // the owner signs in with the NEW pin; the old one (1234) is gone with the old PC
+    // the owner signs in with the NEW pin; the old one (123456) is gone with the old PC
     await fresh.getByTestId('session-lock').click();
     await fresh.getByTestId(`login-user-${OWNER.name}`).click();
     await fresh.getByTestId('login-pin').fill(OWNER.pin);

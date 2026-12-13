@@ -4,7 +4,7 @@ import {
   PASSWORD_ROLES,
   PERMISSION_LABELS,
   PERMISSIONS,
-  pinProblem,
+  pinProblemFor,
   passwordProblem,
   ROLE_LABELS,
   ROLES,
@@ -19,6 +19,7 @@ import { getAppLedger } from '../db/client.js';
 import { useAuth } from './context.js';
 import { hashCosts } from './storage.js';
 import { markOwnerConfirmed } from './owner-confirm.js';
+import { clearShortPin } from './short-pin.js';
 
 type Mode = 'allow' | 'request' | 'deny';
 
@@ -35,7 +36,8 @@ function MyAccount() {
 
   const save = async () => {
     setNote(null);
-    const problem = pinProblem(pin) ?? (pin === pin2 ? null : 'The two PINs do not match');
+    const problem =
+      pinProblemFor(pin, user.role) ?? (pin === pin2 ? null : 'The two PINs do not match');
     if (problem) return setNote(problem);
     const check = await service.verifyPin(user.id, current);
     if (!check.ok) return setNote('Your current PIN is wrong.');
@@ -57,6 +59,7 @@ function MyAccount() {
       setCurrent('');
       setPin('');
       setPin2('');
+      clearShortPin();
       setNote('PIN changed.');
     } catch (err) {
       setNote(msg(err));
@@ -170,7 +173,7 @@ function Admin() {
     run('User added.', async () => {
       const problem =
         (nu.name.trim() ? null : 'Enter a name') ??
-        pinProblem(nu.pin) ??
+        pinProblemFor(nu.pin, nu.role) ??
         (PASSWORD_ROLES.includes(nu.role) ? passwordProblem(nu.pw) : null);
       if (problem) throw new Error(problem);
       const payload = await buildUserCreatedPayload(
@@ -197,7 +200,9 @@ function Admin() {
   const applyReset = () =>
     run(reset?.kind === 'pin' ? 'PIN set.' : 'Password set.', async () => {
       if (!reset) return;
-      const problem = reset.kind === 'pin' ? pinProblem(reset.value) : passwordProblem(reset.value);
+      const role = users.find((u) => u.id === reset.id)?.role ?? 'cashier';
+      const problem =
+        reset.kind === 'pin' ? pinProblemFor(reset.value, role) : passwordProblem(reset.value);
       if (problem) throw new Error(problem);
       await dispatch({
         type: 'user.credential_set',

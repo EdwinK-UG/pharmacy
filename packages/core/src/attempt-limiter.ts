@@ -12,6 +12,12 @@
 export interface AttemptState {
   failures: number;
   lockedUntilMs: number;
+  /**
+   * When the last wrong try was made. If the clock later reads earlier than this, it was turned
+   * back: the lockout starts again in full from the new time instead of ending early. Absent in
+   * records written before it was added.
+   */
+  lastFailureMs?: number;
 }
 
 export interface AttemptStore {
@@ -58,8 +64,9 @@ export class AttemptLimiter {
   ) {}
 
   check(key: string): AttemptCheck {
-    const state = this.store.get(key);
-    if (!state) return { allowed: true, retryAfterMs: 0, attemptsLeft: this.policy.freeAttempts };
+    const found = this.store.get(key);
+    if (!found) return { allowed: true, retryAfterMs: 0, attemptsLeft: this.policy.freeAttempts };
+    const state = this.settle(key, found);
     const wait = state.lockedUntilMs - this.now();
     if (wait > 0) return { allowed: false, retryAfterMs: wait, attemptsLeft: 0 };
     return {
@@ -70,7 +77,9 @@ export class AttemptLimiter {
   }
 
   recordFailure(key: string): AttemptCheck {
-    const prev = this.store.get(key) ?? { failures: 0, lockedUntilMs: 0 };
+    const found = this.store.get(key);
+    const prev = found ? this.settle(key, found) : { failures: 0, lockedUntilMs: 0 };
+    const now = this.now();
     const failures = prev.failures + 1;
     let lockedUntilMs = 0;
     if (failures >= this.policy.freeAttempts) {
@@ -79,10 +88,25 @@ export class AttemptLimiter {
         this.policy.baseLockMs * 2 ** Math.min(doublings, 20),
         this.policy.maxLockMs,
       );
-      lockedUntilMs = this.now() + lockMs;
+      lockedUntilMs = now + lockMs;
     }
-    this.store.set(key, { failures, lockedUntilMs });
+    this.store.set(key, { failures, lockedUntilMs, lastFailureMs: now });
     return this.check(key);
+  }
+
+  /** A clock turned back to before the last wrong try restarts that lockout from now. */
+  private settle(key: string, state: AttemptState): AttemptState {
+    const now = this.now();
+    const last = state.lastFailureMs;
+    if (last === undefined || now >= last) return state;
+    const lockMs = Math.max(0, state.lockedUntilMs - last);
+    const fixed: AttemptState = {
+      failures: state.failures,
+      lockedUntilMs: lockMs > 0 ? now + lockMs : 0,
+      lastFailureMs: now,
+    };
+    this.store.set(key, fixed);
+    return fixed;
   }
 
   recordSuccess(key: string): void {

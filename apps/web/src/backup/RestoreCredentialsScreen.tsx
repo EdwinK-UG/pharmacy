@@ -1,6 +1,6 @@
 import {
   passwordProblem,
-  pinProblem,
+  pinProblemFor,
   buildCredentialPayload,
   type AuthService,
   type SignInUser,
@@ -76,7 +76,7 @@ export function RestoreCredentialsScreen({
     setError(null);
     const problem =
       (ownerId ? null : 'Choose which owner you are') ??
-      pinProblem(pin) ??
+      pinProblemFor(pin, 'owner') ??
       (pin === pin2 ? null : 'The two PINs do not match') ??
       passwordProblem(password) ??
       (password === password2 ? null : 'The two passwords do not match');
@@ -221,7 +221,7 @@ export function RestoreCredentialsScreen({
                 />
               </label>
               <label className="block text-sm">
-                New PIN (4 to 6 digits)
+                New PIN (6 digits)
                 <input
                   type="password"
                   inputMode="numeric"

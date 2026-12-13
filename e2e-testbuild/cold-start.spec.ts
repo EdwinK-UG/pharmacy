@@ -17,7 +17,7 @@ import { expect, test, type Page } from '@playwright/test';
  *
  * Budgets: asserted at 4x with margin (see BUDGET_* below, PLAN §4.1).
  */
-const OWNER = { name: 'Olivia Owner', pin: '1234', password: 'owner-pass-1' };
+const OWNER = { name: 'Olivia Owner', pin: '123456', password: 'owner-pass-1' };
 // COLD_UNIFORM=1: run Chromium (via scripts/chromium-one-core.sh) on one core shared with three busy
 // loops, so EVERY thread (SQLite and search workers too) is about 4x slower, not only the main thread.
 const UNIFORM = process.env['COLD_UNIFORM'] === '1';
