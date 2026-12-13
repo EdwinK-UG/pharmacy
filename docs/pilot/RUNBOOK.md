@@ -795,7 +795,8 @@ with the warning; signing is about trust, not function. When you want to remove 
 4. Run the **Windows Desktop Build** workflow again. With the secrets present it imports the
    certificate on the build machine, signs the installer, and **checks the signature**; without
    them it builds unsigned, as before. The `.pfx` is deleted from the build machine at once and is
-   never stored in the repository.
+   never stored in the repository. Only builds of `dev/phase-1` or the default branch are signed;
+   pull request builds, and runs started from any other branch, are always unsigned.
 5. Delete the `.pfx` and the base64 text from your computer when done, keeping the original in your
    safe place.
 
