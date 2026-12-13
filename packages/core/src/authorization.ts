@@ -525,15 +525,76 @@ async function lineRegClasses(trx: Trx, productIds: readonly string[]): Promise<
   return rows.map((r) => r.reg_class);
 }
 
-async function openDutyPharmacistExists(trx: Trx, deviceId: string): Promise<boolean> {
-  const rows = await trx
+/** A pharmacist's duty at a till lasts at most this long; signing in on duty again starts a new one. */
+export const DUTY_HOURS_LIMIT = 12;
+
+export interface CurrentDuty {
+  id: string;
+  userId: string;
+  name: string;
+  role: string;
+  active: boolean;
+  startedAt: string;
+}
+
+/**
+ * The duty sessions that still count at this till now: not signed out, started less than
+ * `DUTY_HOURS_LIMIT` hours ago, and no shift closed on this till since they started (duty ends at
+ * shift close). An older session stays open in the records until someone signs it out, but no
+ * longer covers sales.
+ */
+export async function currentDutySessions(
+  db: Pick<Kysely<LedgerDatabase>, 'selectFrom'>,
+  deviceId: string,
+  nowMs: number,
+): Promise<CurrentDuty[]> {
+  const rows = await db
     .selectFrom('duty_sessions')
     .innerJoin('users', 'users.id', 'duty_sessions.user_id')
-    .select(['users.role as role', 'users.active as active'])
+    .select([
+      'duty_sessions.id as id',
+      'duty_sessions.started_at as started_at',
+      'users.id as user_id',
+      'users.display_name as name',
+      'users.role as role',
+      'users.active as active',
+    ])
     .where('duty_sessions.device_id', '=', deviceId)
     .where('duty_sessions.ended_at', 'is', null)
     .execute();
-  return rows.some((r) => r.active === 1 && isRole(r.role) && PHARMACIST_ROLES.includes(r.role));
+  if (rows.length === 0) return [];
+  const lastClose = await db
+    .selectFrom('shifts')
+    .select((eb) => eb.fn.max('closed_at').as('closed_at'))
+    .where('device_id', '=', deviceId)
+    .where('closed_at', 'is not', null)
+    .executeTakeFirst();
+  const lastCloseMs = lastClose?.closed_at ? Date.parse(lastClose.closed_at) : Number.NaN;
+  const limitMs = DUTY_HOURS_LIMIT * 60 * 60 * 1000;
+  return rows
+    .filter((r) => {
+      const startMs = Date.parse(r.started_at);
+      if (!Number.isFinite(startMs) || nowMs - startMs >= limitMs) return false;
+      return !(Number.isFinite(lastCloseMs) && lastCloseMs > startMs);
+    })
+    .map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      name: r.name,
+      role: r.role,
+      active: r.active === 1,
+      startedAt: r.started_at,
+    }));
+}
+
+/** Is a pharmacist on duty at this till now (see `currentDutySessions`)? */
+export async function dutyPharmacistPresent(
+  db: Pick<Kysely<LedgerDatabase>, 'selectFrom'>,
+  deviceId: string,
+  nowMs: number,
+): Promise<boolean> {
+  const rows = await currentDutySessions(db, deviceId, nowMs);
+  return rows.some((r) => r.active && isRole(r.role) && PHARMACIST_ROLES.includes(r.role));
 }
 
 /**
@@ -548,13 +609,14 @@ export async function guardPharmacistOnDuty(
   auth: AuthorizationResult,
   deviceId: string,
   settings: AppSettings,
+  nowMs: number,
 ): Promise<void> {
   const mode = settings.compliance.pharmacistOnDuty;
   if (mode === 'off') return;
   const actingPharmacist = [auth.actor, auth.approver].some(
     (u) => u !== null && PHARMACIST_ROLES.includes(u.role),
   );
-  const present = actingPharmacist || (await openDutyPharmacistExists(trx, deviceId));
+  const present = actingPharmacist || (await dutyPharmacistPresent(trx, deviceId, nowMs));
   const finding = evaluatePharmacistOnDuty({
     mode,
     scope: settings.compliance.pharmacistOnDutyScope,

@@ -533,6 +533,7 @@ export class CommandBus {
           auth,
           this.deviceId,
           saleSettings,
+          ctx.nowMs ?? Date.now(),
         );
         validatedPayload = canonicalSaleOverrides(
           salePayload,
@@ -715,6 +716,7 @@ export class CommandBus {
           auth,
           this.deviceId,
           await loadSettings(trx),
+          ctx.nowMs ?? Date.now(),
         );
         validatedPayload = (await guardWholesaleInvoice(trx, invoicePayload, {
           creditOverrideApproved: auth.holds('wholesale.credit_override'),

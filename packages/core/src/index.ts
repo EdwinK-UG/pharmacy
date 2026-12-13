@@ -480,9 +480,12 @@ export {
   type AttemptStore,
 } from './attempt-limiter.js';
 export {
+  currentDutySessions,
+  DUTY_HOURS_LIMIT,
   PermissionDeniedError,
   PharmacistRequiredError,
   UserRuleError,
+  type CurrentDuty,
   type PermissionDeniedCode,
 } from './authorization.js';
 export {
