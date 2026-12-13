@@ -504,6 +504,7 @@ export {
   verifySecret,
   type ScryptParams,
 } from './credentials.js';
+export { isShortPinFor, LONG_PIN_LENGTH, needsLongPin, pinProblemFor } from './pin-rules.js';
 export {
   DEFAULT_ROLE_PERMISSIONS,
   isPermission,

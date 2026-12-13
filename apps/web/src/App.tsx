@@ -114,6 +114,7 @@ import { LicenceProvider } from './licence/LicenceProvider.js';
 import { useTenantIdentity } from './tenant.js';
 import { RemovedGate } from './sync/RemovedGate.js';
 import { CloudWipeBanner } from './sync/CloudWipeBanner.js';
+import { ShortPinBanner } from './auth/ShortPinBanner.js';
 import { RemovalRequestBanner } from './sync/RemovalRequestBanner.js';
 import { SyncProvider } from './sync/SyncProvider.js';
 import { SyncChip } from './sync/SyncChip.js';
@@ -724,7 +725,7 @@ function AppShell() {
     };
     // E2E only: a batch 20 days from expiry (critical under the built-in 6/3/1-month rule) and a
     // product whose stock sits below a 5-box minimum rule the test sets through the UI.
-    // E2E only: a cashier, pharmacist, stock clerk and dispenser with known PINs (4321, 2468, 1357, 8642),
+    // E2E only: a cashier, pharmacist, stock clerk and dispenser with known PINs (4321, 246813, 1357, 8642),
     // created by the signed-in owner with the cheap test hash cost.
     win.__DAWA_TEST_SEED_USERS__ = async () => {
       const { bus, deviceId } = await getAppLedger();
@@ -733,7 +734,7 @@ function AppShell() {
         {
           name: 'Pam Pharmacist',
           role: 'pharmacist',
-          pin: '2468',
+          pin: '246813',
           password: 'pharmacist-pass',
           initials: 'PP',
         },
@@ -1523,6 +1524,7 @@ function AppShell() {
           <LicenceBanner onOpenLicence={() => setDesk('licence')} />
           <RemovalRequestBanner />
           <CloudWipeBanner />
+          <ShortPinBanner />
           <ExpiryBanner
             expiry={expiry}
             compact={desk === 'retail_pos'}

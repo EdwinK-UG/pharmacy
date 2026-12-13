@@ -37,6 +37,7 @@ import { getCurrentUser, sessionContext, setCurrentUser } from './session.js';
 import { clearOwnerConfirm, markOwnerConfirmed } from './owner-confirm.js';
 import { canPresentPermission } from './presentation-access.js';
 import { hashCosts, LocalStorageAttemptStore } from './storage.js';
+import { noteSignInPin } from './short-pin.js';
 
 type Phase = 'loading' | 'first_run' | 'awaiting_data' | 'restore_credentials' | 'ready' | 'error';
 
@@ -265,6 +266,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setEverSignedIn(true);
         // A PIN sign-in never opens the owner's screens by itself.
         clearOwnerConfirm();
+        noteSignInPin(res.user.id, res.user.role, pin);
         apply(res.user);
       }
       return res;

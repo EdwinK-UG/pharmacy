@@ -7,7 +7,7 @@ import { expect, test, type Page } from '@playwright/test';
  * "Load sample data" button.
  */
 const STAMP = 'TEST — NOT FOR SALE';
-const OWNER = { name: 'Olivia Owner', pin: '1234', password: 'owner-pass-1' };
+const OWNER = { name: 'Olivia Owner', pin: '123456', password: 'owner-pass-1' };
 
 interface Captured {
   kind: 'receipt' | 'label';

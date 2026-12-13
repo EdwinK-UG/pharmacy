@@ -211,6 +211,21 @@ describe('M10 attempt limiter: failed PIN tries are rate limited', () => {
     expect(lim.check('u')).toMatchObject({ allowed: true, attemptsLeft: 3 });
   });
 
+  it('turning the clock back does not end a lockout early', () => {
+    let now = 1_000_000;
+    const lim = new AttemptLimiter(new MemoryAttemptStore(), () => now, policy);
+    for (let i = 0; i < 3; i += 1) lim.recordFailure('u');
+    expect(lim.check('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
+    now -= 60 * 60_000; // an hour back
+    expect(lim.check('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
+    now += 999;
+    expect(lim.check('u').allowed).toBe(false);
+    now += 1;
+    expect(lim.check('u').allowed).toBe(true);
+    // the count of wrong tries is kept, so the next one locks for longer
+    expect(lim.recordFailure('u').retryAfterMs).toBe(2000);
+  });
+
   it('tracks each user separately', () => {
     const lim = new AttemptLimiter(new MemoryAttemptStore(), () => 0, policy);
     for (let i = 0; i < 3; i += 1) lim.recordFailure('a');

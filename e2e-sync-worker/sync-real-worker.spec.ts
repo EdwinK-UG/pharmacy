@@ -22,7 +22,7 @@ import {
 
 const RELAY = 'http://127.0.0.1:8788';
 
-const OWNER = { name: 'Olivia Owner', pin: '1234', password: 'owner-pass-1' };
+const OWNER = { name: 'Olivia Owner', pin: '123456', password: 'owner-pass-1' };
 
 async function cheapHashes(context: BrowserContext): Promise<void> {
   await context.route('**/*', (route) => {
