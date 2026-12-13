@@ -207,7 +207,7 @@ export function QuickAddProductModal({
         parsedBaseQty % inner !== 0
       ) {
         setError(
-          `A strip or blister must hold fewer units than the pack, and fit it exactly (${String(parsedBaseQty)} ÷ ${pack.innerQty}).`,
+          `A strip must hold fewer units than the pack, and fit it exactly (${String(parsedBaseQty)} ÷ ${pack.innerQty}).`,
         );
         return;
       }
@@ -624,7 +624,7 @@ export function QuickAddProductModal({
                   htmlFor="qa-strip-qty"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Units per strip / blister (optional)
+                  Units per strip (optional)
                 </label>
                 <input
                   id="qa-strip-qty"

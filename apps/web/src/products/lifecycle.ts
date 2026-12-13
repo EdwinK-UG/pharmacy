@@ -92,8 +92,8 @@ export async function setProductKind(productId: string, kind: ProductKind): Prom
 }
 
 /**
- * Gives a medicine with no class yet its class; a Controlled Drug is also marked controlled, as
- * Quick add does. A class already set is not changed here (left for a later task).
+ * Gives a medicine its class; a Controlled Drug is also marked controlled, as Quick add does. A
+ * class that is already set is changed only by an owner or a pharmacist (the command bus checks).
  */
 export async function setProductClass(productId: string, regClass: RegulatoryClass): Promise<void> {
   const { db, bus, deviceId } = await getAppLedger();
@@ -102,9 +102,8 @@ export async function setProductClass(productId: string, regClass: RegulatoryCla
     .select('reg_class')
     .where('id', '=', productId)
     .executeTakeFirstOrThrow();
-  if (p.reg_class !== 'Unclassified') {
-    throw new Error('This medicine already has a class.');
-  }
+  // Changing a class that is already set is for an owner or a pharmacist: the command bus checks.
+  if (p.reg_class === regClass) return;
   await bus.dispatch(
     {
       type: 'product.upserted',

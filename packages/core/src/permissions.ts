@@ -70,6 +70,14 @@ export const PASSWORD_ROLES: readonly Role[] = ['owner', 'pharmacist'];
 /** Roles that count as a registered pharmacist for the pharmacist-on-duty rule. */
 export const PHARMACIST_ROLES: readonly Role[] = ['pharmacist'];
 
+/** Roles that may change a medicine's class once it is set (Ed, 2026-12-13). */
+export const CLASS_CHANGE_ROLES: readonly Role[] = ['owner', 'pharmacist'];
+
+/** True when someone with this role may change a medicine's class that is already set. */
+export function mayChangeSetClass(role: Role | null | undefined): boolean {
+  return role !== null && role !== undefined && CLASS_CHANGE_ROLES.includes(role);
+}
+
 export const PERMISSIONS = [
   'sale.create',
   'sale.discount',
