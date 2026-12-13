@@ -506,6 +506,8 @@ export {
   PERMISSION_LABELS,
   PERMISSIONS,
   PHARMACIST_ROLES,
+  CLASS_CHANGE_ROLES,
+  mayChangeSetClass,
   requiredPermissions,
   resolveRolePermissions,
   roleCan,

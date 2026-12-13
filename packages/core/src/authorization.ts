@@ -9,6 +9,7 @@ import {
   isSystemPrincipal,
   PASSWORD_ROLES,
   PHARMACIST_ROLES,
+  mayChangeSetClass,
   requiredPermissions,
   resolveRolePermissions,
   roleCan,
@@ -622,4 +623,31 @@ export async function guardDutyOp(
       'Only that pharmacist (or an owner) can end their duty',
     );
   }
+}
+
+// ---- medicine class ----------------------------------------------------------------------
+
+/**
+ * A medicine's class can be given freely while it is not set yet ('Unclassified'). Once set, only
+ * an owner or a pharmacist (acting or approving) may change it (Ed, 2026-12-13).
+ */
+export async function guardProductClassChange(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['product.upserted'],
+  auth: AuthorizationResult,
+): Promise<void> {
+  const next = payload.fields.regClass;
+  if (next === undefined || auth.bootstrap) return;
+  const row = await trx
+    .selectFrom('products')
+    .select('reg_class')
+    .where('id', '=', payload.productId)
+    .executeTakeFirst();
+  if (!row || row.reg_class === 'Unclassified' || row.reg_class === next) return;
+  if (mayChangeSetClass(auth.actor?.role) || mayChangeSetClass(auth.approver?.role)) return;
+  throw new PermissionDeniedError(
+    'denied',
+    "Only an owner or a pharmacist can change a medicine's class once it is set",
+    'catalogue.edit',
+  );
 }

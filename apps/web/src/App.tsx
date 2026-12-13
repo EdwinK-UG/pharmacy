@@ -3,6 +3,7 @@ import {
   addMonthsIso,
   buildUserCreatedPayload,
   generateDemoCatalogueAndSales,
+  mayChangeSetClass,
   NO_EXPIRY_DATE,
   quickAddProduct,
   searchPatients,
@@ -1553,6 +1554,9 @@ function AppShell() {
                       onAdd={() => openQuickAdd()}
                       canEdit={auth.can('catalogue.edit')}
                       canRemove={auth.can('catalogue.remove')}
+                      canChangeClass={
+                        auth.can('catalogue.edit') && mayChangeSetClass(auth.user?.role)
+                      }
                       canAdjust={auth.can('stock.adjust')}
                       onStockAdjusted={onStockChanged}
                       {...(auth.can('stock.adjust')

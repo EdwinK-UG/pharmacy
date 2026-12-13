@@ -50,6 +50,7 @@ export function ProductsView({
   onCatalogChanged,
   canEdit = false,
   canRemove = false,
+  canChangeClass = false,
   canAdjust = false,
   onStockAdjusted,
   footer,
@@ -65,6 +66,8 @@ export function ProductsView({
   canEdit?: boolean;
   /** May remove, discontinue and reactivate a product (owner, pharmacist). */
   canRemove?: boolean;
+  /** May change a medicine's class once it is set (owner, pharmacist). */
+  canChangeClass?: boolean;
   canAdjust?: boolean;
   onStockAdjusted?: () => void;
   /** Test builds: the sample-data panel. */
@@ -499,6 +502,7 @@ export function ProductsView({
           productId={editing}
           canEdit={canEdit}
           canRemove={canRemove}
+          canChangeClass={canChangeClass}
           onClose={() => setEditing(null)}
           {...(canAdjust
             ? {

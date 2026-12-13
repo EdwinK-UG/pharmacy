@@ -1,4 +1,7 @@
-/** R1-S3: a medicine that came in with no class can be given one in Edit product. Made-up data. */
+/**
+ * R1-S3: a medicine that came in with no class can be given one in Edit product, and a set class
+ * can be changed (by an owner or a pharmacist: the command bus checks). Made-up data.
+ */
 import { CommandBus, quickAddProduct } from '@dawa/core';
 import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db';
 import { NodeSqliteExecutor } from '@dawa/db/node';
@@ -48,11 +51,11 @@ describe('Edit product: medicine class', () => {
     });
   });
 
-  it('does not change a class that is already set', async () => {
+  it('changes a class that is already set (who may is checked by the command bus)', async () => {
+    await setProductClass('prod-unclassified', 'Controlled');
     await setProductClass('prod-unclassified', 'ClassB');
-    await expect(setProductClass('prod-unclassified', 'OTC')).rejects.toThrow(
-      'This medicine already has a class.',
-    );
+    // The same class again writes nothing.
+    await setProductClass('prod-unclassified', 'ClassB');
     const db = h.ledger?.db as ReturnType<typeof createDawaDb<LedgerDatabase>>;
     expect(
       await db
@@ -61,5 +64,11 @@ describe('Edit product: medicine class', () => {
         .where('id', '=', 'prod-unclassified')
         .executeTakeFirstOrThrow(),
     ).toEqual({ reg_class: 'ClassB', is_controlled: 0 });
+    const classOps = await db
+      .selectFrom('ops')
+      .select('payload')
+      .where('type', '=', 'product.upserted')
+      .execute();
+    expect(classOps.filter((o) => o.payload.includes('"regClass":"ClassB"'))).toHaveLength(1);
   });
 });
