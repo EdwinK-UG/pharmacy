@@ -603,3 +603,9 @@ export * from './guided-sale/step-ids.js';
 export * from './guided-sale/mode.js';
 export * from './guided-sale/record.js';
 export * from './guided-sale/guard.js';
+export {
+  NOT_PERMITTED_CONFLICT,
+  opPermittedHere,
+  PERMISSION_CHECKED_OPS,
+  recordNotPermittedOp,
+} from './op-permission-check.js';

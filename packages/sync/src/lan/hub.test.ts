@@ -982,6 +982,21 @@ describe('LanHub: resource bounds', () => {
     expect(await code((await lanClient(hub, ph, b)).pullPage(null))).toBe('ok');
   });
 
+  it('one busy device does not use up the shared minute for the others', async () => {
+    wallClockCrossingAMinuteEachRead();
+    const { ph, a, b } = await setup();
+    const hub = testHub(ph, {
+      now: frozenClock(),
+      limits: { perDeviceMinute: 3, perHubMinute: 5 },
+    });
+    const ta = await lanClient(hub, ph, a);
+    for (let i = 0; i < 3; i++) expect(await code(ta.pullPage(null))).toBe('ok');
+    for (let i = 0; i < 10; i++) expect(await code(ta.pullPage(null))).toBe('rate_limited');
+    const tb = await lanClient(hub, ph, b);
+    for (let i = 0; i < 2; i++) expect(await code(tb.pullPage(null))).toBe('ok');
+    expect(await code(tb.pullPage(null))).toBe('rate_limited');
+  });
+
   it('refuses a body over the batch limit before reading it', async () => {
     const { hub } = await setup();
     const res = await hub.handle(
