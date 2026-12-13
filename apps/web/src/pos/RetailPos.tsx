@@ -12,7 +12,7 @@ import {
   formatExpiryMmYyyy,
   formatUgx,
   generateUlid,
-  nextDocumentNumber,
+  AUTO_DOCUMENT_NUMBER,
   parseDosageShorthand,
   parseQtyPrefixedSearch,
   parseScanInput,
@@ -1252,7 +1252,6 @@ export function RetailPos({
         const nowMs = Date.now();
         const createdAt = new Date(nowMs).toISOString();
         const saleId = `sale-${generateUlid(nowMs)}`;
-        const receiptNumber = await nextDocumentNumber(db, 'RCP', deviceId);
 
         const hasManagerApproval = cart.some((l) => l.discountUgx > 0 || l.unallocatedNegative);
         const cashier = requireUser();
@@ -1298,7 +1297,8 @@ export function RetailPos({
               bus.dispatch(
                 saleCompletedCommand({
                   saleId,
-                  receiptNumber,
+                  // taken by the ledger as the sale is written (two quick sales never share one)
+                  receiptNumber: AUTO_DOCUMENT_NUMBER,
                   cashierId: cashier.id,
                   customerLabel,
                   patientId,
@@ -1328,6 +1328,7 @@ export function RetailPos({
           return;
         }
         cartApproverRef.current = null;
+        const receiptNumber = sale.payload.number;
 
         // Supplied against a prescription: counted only if the cart holds a product the pharmacist
         // matched to one of its lines (best effort: the sale is already committed). A refusal is shown.

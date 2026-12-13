@@ -609,6 +609,38 @@ describe('SHOULD 8: cash taken on wholesale receivables', () => {
     }
   });
 
+  it('a sale numbered AUTO gets its receipt number inside the dispatch, and the next one follows on', async () => {
+    const h = await setup();
+    try {
+      await receiveBatch(h, {
+        batchId: 'b1',
+        productId: 'p1',
+        expiryDate: '2028-12-31',
+        qtyBase: 1000,
+      });
+      const auto = () =>
+        h.bus.dispatch(
+          {
+            type: 'sale.completed',
+            payload: { ...salePayload({ batchId: 'b1' }), number: AUTO_DOCUMENT_NUMBER },
+          },
+          h.ctx(),
+        );
+      const [a, b] = await Promise.all([auto(), auto()]);
+      expect(a.payload.number).toMatch(/^RCP-.+-000001$/);
+      expect(b.payload.number).toMatch(/^RCP-.+-000002$/);
+      // the stored op carries the real number, so replay gives the same sales rows
+      const stored = await h.db.selectFrom('sales').select('number').orderBy('number').execute();
+      expect(stored.map((r) => r.number)).toEqual([a.payload.number, b.payload.number]);
+
+      // the next AUTO number still follows on
+      expect((await auto()).payload.number).toMatch(/^RCP-.+-000003$/);
+      await expectRebuildParity(h);
+    } finally {
+      h.close();
+    }
+  });
+
   it('mobile money needs no shift and never touches the drawer', async () => {
     const h = await setup();
     try {
