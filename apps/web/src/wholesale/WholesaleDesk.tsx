@@ -14,6 +14,7 @@ import { PriceListsPanel } from './PriceListsPanel.js';
 import { ReceivablesPanel } from './ReceivablesPanel.js';
 import { ReturnsPanel } from './ReturnsPanel.js';
 import { SettingsPanel } from './SettingsPanel.js';
+import { OwnerConfirm } from '../auth/OwnerConfirm.js';
 import { InfoTip } from '../ui/InfoTip.js';
 
 type Tab = 'invoice' | 'customers' | 'receivables' | 'returns' | 'pricelists' | 'settings';
@@ -179,7 +180,11 @@ export function WholesaleDesk({
         <ReturnsPanel customers={customers} version={version} onLedgerChanged={changed} />
       )}
       {tab === 'pricelists' && <PriceListsPanel products={products} onLedgerChanged={changed} />}
-      {tab === 'settings' && <SettingsPanel settings={settings} onLedgerChanged={changed} />}
+      {tab === 'settings' && (
+        <OwnerConfirm permission="settings.manage" what="wholesale settings">
+          <SettingsPanel settings={settings} onLedgerChanged={changed} />
+        </OwnerConfirm>
+      )}
     </section>
   );
 }

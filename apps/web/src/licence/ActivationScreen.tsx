@@ -1,6 +1,7 @@
 import { EULA_DRAFT_MARKER, EULA_TEXT, EULA_VERSION } from '@dawa/licensing';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../auth/context.js';
+import { OwnerConfirm } from '../auth/OwnerConfirm.js';
 import { openExternalUrl } from '../backup/openExternal.js';
 import { RestoreWizard } from '../backup/RestoreWizard.js';
 import { downloadAllData } from './export-data.js';
@@ -447,14 +448,24 @@ export function RecoveryScreen() {
           </p>
         )}
         {auth.can('settings.manage') ? (
-          <LicenceInstallForm />
+          <OwnerConfirm permission="settings.manage" what="the licence and data export">
+            <LicenceInstallForm />
+          </OwnerConfirm>
         ) : (
           <p data-testid="recovery-owner-only" className="text-sm text-slate-700">
             Only the owner can install a licence. Ask the owner to sign in (Switch user).
           </p>
         )}
         <div className="flex items-center gap-3 border-t border-slate-100 pt-3">
-          {auth.can('data.export') && <ExportDataButton />}
+          {auth.can('data.export') && (
+            <OwnerConfirm
+              permission="data.export"
+              what="the data export"
+              hiddenUntilConfirmed={auth.can('settings.manage')}
+            >
+              <ExportDataButton />
+            </OwnerConfirm>
+          )}
           <button
             type="button"
             data-testid="recovery-switch-user"
