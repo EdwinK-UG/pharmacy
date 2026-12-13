@@ -57,6 +57,9 @@ const CHANGE_LABEL: Record<string, string> = {
   'role.permissions_set': 'change what a role may do',
   'setting.changed': 'change a setting',
   'patient.erased': 'erase a patient',
+  'sync.device_removed': 'remove a device',
+  'price_list.upserted': 'change a price list',
+  'price_list_item.set': 'change a price list price',
 };
 
 /**

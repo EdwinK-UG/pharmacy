@@ -115,6 +115,52 @@ describe('changes from another device are checked again (ADR-033)', () => {
     }
   });
 
+  it('a device removal or a wholesale price from someone without the right is not applied', async () => {
+    const [a, b] = await twoDevices();
+    try {
+      await b.db.updateTable('users').set({ role: 'owner' }).where('id', '=', 'usr-cash').execute();
+      b.actorUserId = 'usr-cash';
+      await simDispatch(b, {
+        type: 'price_list.upserted',
+        payload: { priceListId: 'pl-1', fields: { name: 'Clinics', kind: 'wholesale' } },
+      });
+      await simDispatch(b, {
+        type: 'sync.device_removed',
+        payload: {
+          deviceId: 'dev-a',
+          pubKey: 'a'.repeat(64),
+          reason: 'lost',
+          lastSeq: 0,
+          removedAt: '2026-12-01T08:00:00.000Z',
+        },
+      });
+      await a.bus.ingestRemoteOps(await missing(a, b), a.clockMs);
+      const codes = (await listSyncConflicts(a.db)).map((c) => c.code).sort();
+      expect(codes).toEqual(['price_list.upserted', 'sync.device_removed']);
+      const lists = await a.db.selectFrom('price_lists').select('id').execute();
+      expect(lists).toHaveLength(0);
+    } finally {
+      await Promise.all([a.db.destroy(), b.db.destroy()]);
+    }
+  });
+
+  it('the owner can still set wholesale prices from another device', async () => {
+    const [a, b] = await twoDevices();
+    try {
+      b.actorUserId = 'usr-owner';
+      await simDispatch(b, {
+        type: 'price_list.upserted',
+        payload: { priceListId: 'pl-1', fields: { name: 'Clinics', kind: 'wholesale' } },
+      });
+      await a.bus.ingestRemoteOps(await missing(a, b), a.clockMs);
+      const lists = await a.db.selectFrom('price_lists').select('id').execute();
+      expect(lists).toHaveLength(1);
+      expect(await listSyncConflicts(a.db)).toHaveLength(0);
+    } finally {
+      await Promise.all([a.db.destroy(), b.db.destroy()]);
+    }
+  });
+
   it('both devices end with the same data', async () => {
     const [a, b] = await twoDevices();
     try {

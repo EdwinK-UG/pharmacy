@@ -17,8 +17,10 @@ reach that answer itself, from its own copy of the ledger.
 
 1. While applying an op to the projections, a device checks these types again with
    `authorizeOp`, using the op's own actor, approver and device: `user.created`, `user.updated`,
-   `user.credential_set`, `role.permissions_set`, `setting.changed` and `patient.erased`
-   (`PERMISSION_CHECKED_OPS`).
+   `user.credential_set`, `role.permissions_set`, `setting.changed`, `patient.erased`,
+   `sync.device_removed`, `price_list.upserted` and `price_list_item.set`
+   (`PERMISSION_CHECKED_OPS`). The last three were added in Dec 2026; their checks also read only
+   users and role permissions.
 2. The check runs on the projections as they stand at that point of the ledger order (HLC, id;
    ADR-025). It is the same on every device and on a rebuild, so devices converge.
 3. An op that fails the check stays in the ledger (the chain is unchanged) but changes no
@@ -32,6 +34,9 @@ reach that answer itself, from its own copy of the ledger.
 5. Ops written before any user exists (first set-up) pass, as `authorizeOp` already allows.
 6. Prices and stock are not re-checked here: their refinement depends on order in other ways and is
    left to their own guards.
+   Catalogue changes (products, pack prices, barcodes) and the licence are not re-checked either:
+   checking every catalogue op would add a statement per op to a full rebuild, and a joining
+   device installs its licence before it has any users.
 
 ## Consequences
 

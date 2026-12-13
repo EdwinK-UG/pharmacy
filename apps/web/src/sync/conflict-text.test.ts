@@ -103,6 +103,12 @@ describe('a change from another device that was not applied', () => {
       'may not change a setting',
     );
     expect(notAppliedChangeText('patient.erased', 'Sam', 'D')).toContain('may not erase a patient');
+    expect(notAppliedChangeText('sync.device_removed', 'Sam', 'D')).toContain(
+      'may not remove a device',
+    );
+    expect(notAppliedChangeText('price_list_item.set', 'Sam', 'D')).toContain(
+      'may not change a price list price',
+    );
     expect(notAppliedChangeText('role.permissions_set', 'Sam', 'D')).toContain(
       'may not change what a role may do',
     );
