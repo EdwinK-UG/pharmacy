@@ -121,26 +121,107 @@ pub fn register(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let Some(section) = section else {
         return Ok(());
     };
-    let channel = channel_from_config(&section);
-    match (channel, app.handle().plugin(tauri_plugin_updater::Builder::new().build())) {
-        (Some(channel), Ok(())) => {
+    // Check the feed address and the public key before the plugin is started, so a build with a
+    // wrong section reports "not set up" instead of failing later at a check or a download (T59).
+    let channel = match check_updater_section(&section) {
+        Ok(channel) => channel,
+        Err(reason) => {
+            eprintln!("updates: {reason}; updates are off");
+            return Ok(());
+        }
+    };
+    match app
+        .handle()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+    {
+        Ok(()) => {
             if let Ok(mut inner) = app.state::<UpdateState>().inner.lock() {
                 inner.configured = true;
                 inner.channel = channel;
             }
         }
-        (None, _) => eprintln!("updates: the feed address has no brand channel; updates are off"),
-        (_, Err(e)) => eprintln!("updates: could not start the updater ({e}); updates are off"),
+        Err(e) => eprintln!("updates: could not start the updater ({e}); updates are off"),
     }
     Ok(())
 }
 
-/// The brand channel from the feed address `.../updates/<brand>/latest.json`.
-fn channel_from_config(section: &serde_json::Value) -> Option<String> {
-    let url = section.get("endpoints")?.get(0)?.as_str()?;
-    channel_from_endpoint(url)
+/// The start-up check of the build's `updater` section (T59). Returns the brand channel when the
+/// section has exactly one feed address that is https (or a local test feed that the section
+/// itself marks as such), a brand channel in that address, and one public update key. Otherwise
+/// returns the reason, and the app starts with updates off. The same rules are applied when the
+/// build is made (`apps/desktop/scripts/update-config.mjs`); this repeats them in the app itself.
+fn check_updater_section(section: &serde_json::Value) -> Result<String, &'static str> {
+    let endpoints = section
+        .get("endpoints")
+        .and_then(|e| e.as_array())
+        .ok_or("the update section has no feed address")?;
+    let [endpoint] = endpoints.as_slice() else {
+        return Err("the update section must have exactly one feed address");
+    };
+    let endpoint = endpoint.as_str().ok_or("the feed address is not text")?;
+    let local_test = section
+        .get("dangerousInsecureTransportProtocol")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !endpoint_is_allowed(endpoint, local_test) {
+        return Err("the feed address must be https");
+    }
+    let channel = channel_from_endpoint(endpoint).ok_or("the feed address has no brand channel")?;
+    let pubkey = section
+        .get("pubkey")
+        .and_then(|k| k.as_str())
+        .ok_or("the update section has no public key")?;
+    if !is_update_public_key(pubkey) {
+        return Err("the update public key is not a valid public key");
+    }
+    Ok(channel)
 }
 
+/// An https address, or an http address on this computer only when the section marks a local
+/// test feed (the CI update test). No other http address is accepted.
+fn endpoint_is_allowed(url: &str, local_test: bool) -> bool {
+    let host_part = |rest: &str| {
+        rest.split(['/', '?', '#'])
+            .next()
+            .is_some_and(|h| !h.is_empty() && !h.contains('@'))
+    };
+    if let Some(rest) = url.strip_prefix("https://") {
+        return host_part(rest);
+    }
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let name = host.rsplit_once(':').map_or(host, |(name, port)| {
+        if !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) {
+            name
+        } else {
+            ""
+        }
+    });
+    local_test && (name == "127.0.0.1" || name == "localhost")
+}
+
+/// True for the text of a Tauri update public key: one base64 line whose content is a minisign
+/// public key (a first line `untrusted comment: minisign public key...`, then the key itself:
+/// "Ed", an 8-byte key id and a 32-byte Ed25519 key). Anything else, a private key included, is
+/// refused.
+fn is_update_public_key(value: &str) -> bool {
+    let Some(text) = base64_decode(value).and_then(|b| String::from_utf8(b).ok()) else {
+        return false;
+    };
+    let mut lines = text.lines();
+    let first_line_ok = lines
+        .next()
+        .is_some_and(|l| l.starts_with("untrusted comment: minisign public key"));
+    let key_ok = lines
+        .next()
+        .and_then(base64_decode)
+        .is_some_and(|key| key.len() == 42 && key.starts_with(b"Ed"));
+    first_line_ok && key_ok && lines.all(|l| l.trim().is_empty())
+}
+
+/// The brand channel from the feed address `.../updates/<brand>/latest.json`.
 fn channel_from_endpoint(url: &str) -> Option<String> {
     let path = url.split(['?', '#']).next()?;
     let mut parts = path.rsplit('/');
@@ -435,8 +516,8 @@ pub fn update_progress(state: State<'_, UpdateState>) -> Progress {
 #[cfg(test)]
 mod tests {
     use super::{
-        channel_from_endpoint, signed_file_matches, signed_file_name, stalled, version_is_newer,
-        STALL_LIMIT,
+        channel_from_endpoint, check_updater_section, signed_file_matches, signed_file_name,
+        stalled, version_is_newer, STALL_LIMIT,
     };
     use std::time::{Duration, Instant};
 
@@ -560,5 +641,106 @@ mod tests {
         assert!(!version_is_newer("0.2.0", ""));
         assert!(!version_is_newer("0.2.0", "latest"));
         assert!(!version_is_newer("nonsense", "0.3.0"));
+    }
+
+    /// A public key in the shape `tauri signer generate` writes: base64 of the two-line .pub text.
+    fn public_key(key_bytes: usize) -> String {
+        let mut key = b"Ed".to_vec();
+        key.extend((0..key_bytes - 2).map(|i| i as u8));
+        let text = format!(
+            "untrusted comment: minisign public key: 0102030405060708\n{}\n",
+            base64_encode(&key)
+        );
+        base64_encode(text.as_bytes())
+    }
+
+    fn section(endpoints: serde_json::Value, pubkey: &str) -> serde_json::Value {
+        serde_json::json!({ "pubkey": pubkey, "endpoints": endpoints })
+    }
+
+    const FEED: &str = "https://downloads.example.test/updates/generic/latest.json";
+
+    #[test]
+    fn a_good_updater_section_passes_the_start_up_check() {
+        let s = section(serde_json::json!([FEED]), &public_key(42));
+        assert_eq!(check_updater_section(&s), Ok("generic".to_string()));
+    }
+
+    #[test]
+    fn the_feed_address_must_be_one_https_address() {
+        let key = public_key(42);
+        for endpoints in [
+            serde_json::json!([]),
+            serde_json::json!([FEED, FEED]),
+            serde_json::json!(["http://downloads.example.test/updates/generic/latest.json"]),
+            serde_json::json!(["ftp://downloads.example.test/updates/generic/latest.json"]),
+            serde_json::json!(["https:///updates/generic/latest.json"]),
+            serde_json::json!(["https://user@downloads.example.test/updates/generic/latest.json"]),
+            serde_json::json!([7]),
+            serde_json::json!(FEED),
+        ] {
+            assert!(
+                check_updater_section(&section(endpoints.clone(), &key)).is_err(),
+                "{endpoints}"
+            );
+        }
+        let no_endpoints = serde_json::json!({ "pubkey": key });
+        assert!(check_updater_section(&no_endpoints).is_err());
+    }
+
+    #[test]
+    fn a_local_http_feed_is_accepted_only_when_the_section_marks_a_test_feed() {
+        let local = "http://127.0.0.1:8123/updates/generic/latest.json";
+        let mut s = section(serde_json::json!([local]), &public_key(42));
+        assert!(check_updater_section(&s).is_err());
+        s["dangerousInsecureTransportProtocol"] = serde_json::json!(true);
+        assert_eq!(check_updater_section(&s), Ok("generic".to_string()));
+        // Even then, only this computer: never another http host.
+        let other = "http://192.168.1.5:8123/updates/generic/latest.json";
+        s["endpoints"] = serde_json::json!([other]);
+        assert!(check_updater_section(&s).is_err());
+        let tricky = "http://127.0.0.1.example.test/updates/generic/latest.json";
+        s["endpoints"] = serde_json::json!([tricky]);
+        assert!(check_updater_section(&s).is_err());
+    }
+
+    #[test]
+    fn the_feed_address_must_name_a_brand_channel() {
+        let s = section(
+            serde_json::json!(["https://downloads.example.test/updates/Bad_Name/latest.json"]),
+            &public_key(42),
+        );
+        assert!(check_updater_section(&s).is_err());
+    }
+
+    #[test]
+    fn only_a_minisign_public_key_passes() {
+        let feed = serde_json::json!([FEED]);
+        // A key of the wrong length, plain text, an empty key, a missing key.
+        for pubkey in [
+            public_key(41),
+            public_key(43),
+            "not base64!".into(),
+            String::new(),
+        ] {
+            assert!(check_updater_section(&section(feed.clone(), &pubkey)).is_err());
+        }
+        assert!(check_updater_section(&serde_json::json!({ "endpoints": [FEED] })).is_err());
+        // The private key file has a different first line, so it is refused.
+        let private = format!(
+            "untrusted comment: rsign encrypted secret key\n{}\n",
+            base64_encode(&[0u8; 158])
+        );
+        let s = section(feed.clone(), &base64_encode(private.as_bytes()));
+        assert!(check_updater_section(&s).is_err());
+        // A key that is not Ed25519 is refused.
+        let mut key = b"XX".to_vec();
+        key.extend([0u8; 40]);
+        let text = format!(
+            "untrusted comment: minisign public key: 0102030405060708\n{}\n",
+            base64_encode(&key)
+        );
+        let s = section(feed, &base64_encode(text.as_bytes()));
+        assert!(check_updater_section(&s).is_err());
     }
 }
