@@ -557,6 +557,11 @@ export {
   type PatientHealthField,
 } from './ops.js';
 export { patientScrubDigest } from './projections.js';
+export {
+  checkProjectionsAgainstOps,
+  type ProjectionDifference,
+  type ReplayCheckReport,
+} from './replay-check.js';
 export * from './patient-queries.js';
 export * from './prescription-queries.js';
 export * from './rx-checklist.js';

@@ -1,10 +1,12 @@
 import {
   AUDIT_CATEGORY_LABELS,
+  checkProjectionsAgainstOps,
   listAuditEntries,
   verifyLedgerIntegrity,
   type AuditCategory,
   type AuditEntry,
   type LedgerIntegrityReport,
+  type ReplayCheckReport,
 } from '@dawa/core';
 import { useCallback, useEffect, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
@@ -41,6 +43,9 @@ export function AuditView() {
   const [loading, setLoading] = useState(false);
   const [integrity, setIntegrity] = useState<LedgerIntegrityReport | null>(null);
   const [checking, setChecking] = useState(false);
+  const [fullCheck, setFullCheck] = useState<ReplayCheckReport | null>(null);
+  const [fullProgress, setFullProgress] = useState<{ done: number; total: number } | null>(null);
+  const [fullChecking, setFullChecking] = useState(false);
 
   const load = useCallback(
     async (more: boolean, cursor: { hlc: string; id: string } | null) => {
@@ -89,6 +94,26 @@ export function AuditView() {
       setIntegrity(await verifyLedgerIntegrity(db, { localDeviceId: deviceId }));
     } finally {
       setChecking(false);
+    }
+  };
+
+  // The full check rebuilds every total from the records (slow on a big ledger) and compares it
+  // with what is saved; nothing saved is changed by it.
+  const runFullCheck = async () => {
+    setFullChecking(true);
+    setFullCheck(null);
+    setFullProgress(null);
+    try {
+      const { db, replayRunner } = await getAppLedger();
+      setFullCheck(
+        await checkProjectionsAgainstOps(db, {
+          runner: replayRunner,
+          onProgress: (done, total) => setFullProgress({ done, total }),
+        }),
+      );
+    } finally {
+      setFullChecking(false);
+      setFullProgress(null);
     }
   };
 
@@ -154,7 +179,54 @@ export function AuditView() {
         >
           {checking ? 'Checking…' : 'Verify ledger integrity'}
         </button>
+        <button
+          type="button"
+          data-testid="audit-full-check"
+          title="Rebuilds every total from the records and compares. Sales wait until it ends."
+          onClick={() => void runFullCheck()}
+          disabled={fullChecking}
+          className="rounded-lg border border-slate-400 px-3 py-1.5 text-sm"
+        >
+          {fullChecking
+            ? fullProgress
+              ? `Checking ${String(fullProgress.done)} of ${String(fullProgress.total)}…`
+              : 'Checking…'
+            : 'Full check (slow)'}
+        </button>
       </div>
+
+      {fullCheck && (
+        <div
+          role="status"
+          data-testid="audit-full-check-result"
+          className={`rounded-lg border px-3 py-2 text-sm ${
+            fullCheck.valid
+              ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+              : 'border-red-300 bg-red-50 text-red-900'
+          }`}
+        >
+          {fullCheck.valid ? (
+            `Full check: every total rebuilt from ${String(fullCheck.replayedOps)} records matches what is saved.`
+          ) : (
+            <>
+              <p className="font-semibold">
+                PROBLEM: some saved figures do not match what the records give.
+              </p>
+              <p className="text-xs">
+                Keep this computer as it is and ask your support contact before going on.
+              </p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5" data-testid="audit-full-check-tables">
+                {fullCheck.differences.map((d) => (
+                  <li key={d.table}>
+                    {d.table.replace(/_/g, ' ')}: {d.unexplainedRows} saved row(s) not from a
+                    record, {d.missingRows} row(s) missing
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
 
       {integrity && (
         <div
