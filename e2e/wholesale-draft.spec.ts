@@ -228,9 +228,20 @@ test('a walk-in order started while the draft is read never gets the draft’s c
   await page.getByTestId('ws-tab-invoice').click();
   await expect(page.getByTestId('ws-order-row')).toContainText('Panadol');
   expect(await customerShown(page)).toBe('Walk-in (cash)');
+});
 
-  // The note was about that order: once it is issued, the next order starts without it.
+test('the set-aside note is about that order: once it is issued, the next order starts without it (PR #186 review)', async ({
+  page,
+}) => {
+  await boot(page);
+  await openWholesale(page);
+  await draftForClinicA(page);
+  await reopenOrderWithDraftReadHeld(page);
+  await addToOrder(page, '1*pcm');
+  await expect(page.getByTestId('ws-order-row')).toHaveCount(1);
+  await release(page);
   await expect(page.getByTestId('ws-draft-set-aside')).toBeVisible();
+
   await page.getByTestId('ws-issue-btn').click();
   await expect(page.getByTestId('ws-document')).toBeVisible();
   await page.getByTestId('ws-doc-close').click();
