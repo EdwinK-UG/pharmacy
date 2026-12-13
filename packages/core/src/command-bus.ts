@@ -23,6 +23,7 @@ import {
   canonicalSaleOverrides,
   guardDutyOp,
   guardPharmacistOnDuty,
+  guardProductClassChange,
   guardUserOp,
   PermissionDeniedError,
   type AuthorizationResult,
@@ -468,6 +469,12 @@ export class CommandBus {
         cmd.type === 'sync.device_removed'
       ) {
         await guardUserOp(trx, cmd.type, validatedPayload, auth, ctx.actorUserId);
+      } else if (cmd.type === 'product.upserted') {
+        await guardProductClassChange(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['product.upserted'],
+          auth,
+        );
       } else if (cmd.type === 'duty.started' || cmd.type === 'duty.ended') {
         await guardDutyOp(trx, cmd.type, validatedPayload, auth, await loadSettings(trx));
       } else if (cmd.type === 'guided_sale.recorded') {
