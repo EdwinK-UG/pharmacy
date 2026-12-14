@@ -447,7 +447,8 @@ test('start over keeps the catalogue and lets a removed phone join the new ledge
   await dialog.getByLabel('Owner PIN').fill(OWNER.pin);
   await dialog.getByRole('button', { name: 'Erase and start over' }).click();
   await expect(pc.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 60_000 });
-  await signIn(pc);
+  // Starting over erases the PINs kept on this till: the owner sets theirs again.
+  await setPinHereAndSignIn(pc);
   await expect(phone.getByTestId('device-removed-screen')).toContainText(
     'The owner started this pharmacy over',
     { timeout: 45_000 },
