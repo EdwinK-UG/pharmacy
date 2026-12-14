@@ -545,6 +545,37 @@ describe('M07 wholesale desk: ledger flow', () => {
     }
   });
 
+  it("the next automatic invoice skips a number another device's sale already holds", async () => {
+    const h = await setup();
+    try {
+      await seedCatalogue(h);
+      await addCustomer(h, 'c1');
+      const wanted = await nextDocumentNumber(h.db, 'INV', 'dev-ws-1');
+      expect(wanted).toMatch(/^INV-[A-Z0-9]+-000001$/);
+      // A sale synced from another device already holds this till's first invoice number.
+      await sql`
+        INSERT INTO sales (id, number, branch_id, device_id, cashier_id, channel, status, subtotal,
+                           discount, tax, total, rounding, created_at)
+        VALUES ('sale-other', ${wanted}, 'br-main', 'dev-other-till', 'usr-clerk', 'wholesale',
+                'completed', 400, 0, 0, 400, 0, '2026-11-28T09:00:00.000Z')
+      `.execute(h.db);
+      const op = await h.bus.dispatch(
+        {
+          type: 'wholesale.invoice_issued',
+          payload: {
+            ...invoicePayload(h, '1', 'c1', [AMOX_LATE]),
+            number: AUTO_DOCUMENT_NUMBER,
+            deliveryNoteNo: AUTO_DOCUMENT_NUMBER,
+          },
+        },
+        h.ctx(),
+      );
+      expect((op.payload as { number: string }).number).toBe(wanted.replace(/000001$/, '000002'));
+    } finally {
+      h.close();
+    }
+  });
+
   it('issues invoice + delivery note with batch and expiry on every line; stock only via movements', async () => {
     const h = await setup();
     try {

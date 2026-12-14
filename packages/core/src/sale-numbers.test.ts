@@ -59,6 +59,15 @@ async function setup(): Promise<TestHarness> {
 const sell = (h: TestHarness, saleId: string, number: string, qty?: number) =>
   h.bus.dispatch({ type: 'sale.completed', payload: salePayload(saleId, number, qty) }, h.ctx());
 
+/** A sale another device wrote, as it stands here once synced (made-up). */
+const otherDeviceSale = (h: TestHarness, id: string, number: string) =>
+  sql`
+    INSERT INTO sales (id, number, branch_id, device_id, cashier_id, channel, status, subtotal,
+                       discount, tax, total, rounding, created_at)
+    VALUES (${id}, ${number}, 'br-main', 'dev-other-till', 'usr-clerk', 'retail', 'completed',
+            400, 0, 0, 400, 0, '2026-11-28T09:00:00.000Z')
+  `.execute(h.db);
+
 const stockLeft = async (h: TestHarness) =>
   (
     await h.db
@@ -87,6 +96,37 @@ describe('one sale for each receipt number', () => {
       expect(auto).toMatch(/^RCP-[A-Z0-9]+-\d{6}$/);
       const numbers = await h.db.selectFrom('sales').select('number').orderBy('id').execute();
       expect(numbers.map((r) => r.number)).toEqual(['RCP-T1-000001', auto]);
+    } finally {
+      h.close();
+    }
+  });
+
+  it("the next automatic receipt skips a number another device's sale already holds", async () => {
+    const h = await setup();
+    try {
+      const own = await sell(h, 'sale-1', AUTO_DOCUMENT_NUMBER);
+      const first = (own.payload as { number: string }).number;
+      const series = first.slice(0, -6);
+      // A sale synced from another device holds this till's next two numbers.
+      await otherDeviceSale(h, 'sale-x2', `${series}000002`);
+      await otherDeviceSale(h, 'sale-x3', `${series}000003`);
+      const op = await sell(h, 'sale-2', AUTO_DOCUMENT_NUMBER);
+      expect((op.payload as { number: string }).number).toBe(`${series}000004`);
+      expect(await stockLeft(h)).toBe(96);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('a sale holding the largest number of the series does not stop the till', async () => {
+    const h = await setup();
+    try {
+      const own = await sell(h, 'sale-1', AUTO_DOCUMENT_NUMBER);
+      const series = (own.payload as { number: string }).number.slice(0, -6);
+      await otherDeviceSale(h, 'sale-top', `${series}${String(Number.MAX_SAFE_INTEGER)}`);
+      await otherDeviceSale(h, 'sale-x2', `${series}000002`);
+      const op = await sell(h, 'sale-2', AUTO_DOCUMENT_NUMBER);
+      expect((op.payload as { number: string }).number).toBe(`${series}000003`);
     } finally {
       h.close();
     }

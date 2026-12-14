@@ -285,6 +285,10 @@ type DocumentType = 'RCP' | 'INV' | 'DN' | 'CN' | 'GRN';
  * `<DOC_TYPE>-<DEVICE_PREFIX>-<SEQ_6>` per PLAN §3.4 / QUESTIONS.md Q08: one more than the
  * largest SEQ in this till's series. SEQ is zero-padded to six digits and simply grows past
  * 999,999 (`RCP-A1B2-1000000`).
+ *
+ * Receipts and invoices count every sale in the series, whichever device wrote it, so the number
+ * is free even when a synced sale already holds this till's next one. If such a sale holds the
+ * largest number a series can have, the next free number after this till's own is used.
  */
 export async function nextDocumentNumber(
   db: Kysely<LedgerDatabase>,
@@ -294,15 +298,61 @@ export async function nextDocumentNumber(
   const prefix = await documentPrefix(db, deviceId);
   const seriesPrefix = `${docType}-${prefix}-`;
 
-  let maxSeq = 0;
-  for (const num of await highestNumberOfEachLength(db, docType, deviceId, seriesPrefix)) {
-    const n = Number.parseInt(num.slice(seriesPrefix.length), 10);
-    if (Number.isSafeInteger(n) && n > maxSeq) {
-      maxSeq = n;
+  const highest = async (byDevice: boolean): Promise<number> => {
+    let maxSeq = 0;
+    for (const num of await highestNumberOfEachLength(
+      db,
+      docType,
+      deviceId,
+      seriesPrefix,
+      byDevice,
+    )) {
+      const n = Number.parseInt(num.slice(seriesPrefix.length), 10);
+      if (Number.isSafeInteger(n) && n > maxSeq) {
+        maxSeq = n;
+      }
     }
+    return maxSeq;
+  };
+  const format = (seq: number) => `${seriesPrefix}${String(seq).padStart(6, '0')}`;
+
+  const next = (await highest(NUMBER_COLUMNS[docType].byDevice)) + 1;
+  if (Number.isSafeInteger(next) || !UNIQUE_SALE_NUMBER[docType]) return format(next);
+
+  // Only another device can have pushed a sale's number to the very top of this till's series.
+  // Look for a free number after this till's own highest instead, a batch at a time.
+  let from = (await highest(true)) + 1;
+  for (let batch = 0; batch < FREE_NUMBER_BATCHES; batch += 1) {
+    const wanted = Array.from({ length: FREE_NUMBER_BATCH }, (_, i) => from + i).filter((n) =>
+      Number.isSafeInteger(n),
+    );
+    if (wanted.length === 0) break;
+    const taken = new Set(
+      (
+        await db
+          .selectFrom('sales')
+          .select('number')
+          .where('number', 'in', wanted.map(format))
+          .execute()
+      ).map((r) => r.number),
+    );
+    const free = wanted.find((n) => !taken.has(format(n)));
+    if (free !== undefined) return format(free);
+    from += FREE_NUMBER_BATCH;
   }
-  return `${seriesPrefix}${String(maxSeq + 1).padStart(6, '0')}`;
+  throw new Error('No free receipt or invoice number was found. Type a number by hand.');
 }
+
+/** Receipts and invoices: one sale per number (migration 17). */
+const UNIQUE_SALE_NUMBER: Record<DocumentType, boolean> = {
+  RCP: true,
+  INV: true,
+  DN: false,
+  CN: false,
+  GRN: false,
+};
+const FREE_NUMBER_BATCH = 200;
+const FREE_NUMBER_BATCHES = 5;
 
 const shortPrefix = (deviceId: string, len: number): string =>
   deviceId
@@ -348,8 +398,10 @@ const NUMBER_COLUMNS: Record<
   DocumentType,
   { table: string; column: string; byDevice: boolean; credit?: boolean }
 > = {
-  RCP: { table: 'sales', column: 'number', byDevice: true },
-  INV: { table: 'sales', column: 'number', byDevice: true },
+  // One sale per number (migration 17), so every sale in the series counts, whichever device
+  // wrote it: a number a synced sale already holds is never handed out again.
+  RCP: { table: 'sales', column: 'number', byDevice: false },
+  INV: { table: 'sales', column: 'number', byDevice: false },
   DN: { table: 'sales_documents', column: 'delivery_note_no', byDevice: true },
   CN: { table: 'sales_documents', column: 'number', byDevice: true, credit: true },
   // A goods-received note carries no device: every GRN in the series counts, as it always has.
@@ -362,7 +414,8 @@ const MAX_SEQ_DIGITS = 16;
 /**
  * The highest number of each length in the series (one row per length that has any), in ONE
  * statement. Within one length, numbers whose SEQ is all digits sort in number order, so each is a
- * single step down the `*_number_series` index (device, length(number), number) of migration 12;
+ * single step down a `*_number_series` index: (device, length(number), number) of migration 12, or
+ * (length(number), number) when every device counts (receipts and invoices, migration 17);
  * no other row is read. The caller compares them by value, so `RCP-A1B2-1000000` beats
  * `RCP-A1B2-999999`, and a series never collides with a longer prefix or another document type.
  * A SEQ that is not all digits is not part of the series (the app never writes one).
@@ -372,8 +425,9 @@ async function highestNumberOfEachLength(
   docType: DocumentType,
   deviceId: string,
   seriesPrefix: string,
+  byDevice: boolean,
 ): Promise<string[]> {
-  const { table, column, byDevice, credit } = NUMBER_COLUMNS[docType];
+  const { table, column, credit } = NUMBER_COLUMNS[docType];
   const t = sql.raw(table);
   const c = sql.raw(column);
   // Exactly the texts that start with the series prefix: it ends in '-', and '.' comes next.
