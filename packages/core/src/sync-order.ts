@@ -137,7 +137,13 @@ type Entry = readonly [string, AccessMode];
  *  - `barcodes:P`: barcodes of a product; `barcode-codes`, `loccodes`: who holds which unique
  *    code. One coarse key per uniqueness domain, because an op can free a code its payload does not
  *    name (a re-pointed barcode, a renamed shelf, a removed product);
- *  - `reversal:S`: the first void or refund of a sale wins.
+ *  - `reversal:S`: the first void or refund of a sale wins;
+ *  - `class:P`: a product's medicine class, which a class change from another device is checked
+ *    against (ADR-033);
+ *  - `classes`: the classes of all products, which a barcode move from another device is checked
+ *    against (ADR-033). Product ops give them ('create') and barcode ops read them ('need'), so
+ *    the two are ordered against each other while product ops commute with product ops and
+ *    barcode ops with barcode ops on this key.
  * Anything not listed is `global`: a late one always makes the ingest replay.
  */
 export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'global' {
@@ -199,6 +205,11 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
     case 'product.upserted': {
       const out: Entry[] = [[`product:${s('productId')}`, 'create']];
       if (fields.active !== undefined) out.push([`lifecycle:${s('productId')}`, 'add']);
+      // Who may change a set class is checked again on every device (ADR-033): an op that sets a
+      // class reads the product's class ('rw'); any product op may create it with one ('add').
+      out.push([`class:${s('productId')}`, fields.regClass !== undefined ? 'rw' : 'add']);
+      // Barcode moves read the classes too (see `classes` above).
+      out.push(['classes', 'create']);
       return out;
     }
     case 'product.discontinued':
@@ -216,16 +227,20 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
         ['barcode-codes', 'rw'],
       ];
     case 'product_unit.upserted': {
-      const out: Entry[] = [[`unit:${s('productId')}:${s('level')}`, 'add']];
+      // 'rw': the check of who may change a price (ADR-033) reads the pack's current price.
+      const out: Entry[] = [[`unit:${s('productId')}:${s('level')}`, 'rw']];
       if (p.barcode) out.push([`barcodes:${s('productId')}`, 'add']);
       return out;
     }
     case 'product_barcode.upserted':
       // Codes are unique across the catalogue and first-wins. Re-pointing a barcode row frees its
       // old code, which is not in the payload: one coarse key for all codes (rare ops).
+      // Moving a barcode to a product of another class is checked again too (ADR-033): it reads
+      // the classes (see `classes` above).
       return [
         [`barcodes:${s('productId')}`, 'add'],
         ['barcode-codes', 'rw'],
+        ['classes', 'need'],
       ];
     case 'batch.status_changed':
       return [

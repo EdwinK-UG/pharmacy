@@ -137,6 +137,54 @@ function roleTableFrom(
   return resolveRolePermissions(overrides);
 }
 
+/** What `authorizeOp` reads: how many users there are, the role table and the users' rows. */
+export interface AuthFacts {
+  userCount: number;
+  table: RolePermissionTable;
+  users: ReadonlyMap<string, AuthUser | null>;
+}
+
+/**
+ * Reads the users and roles in one round trip (R1-P5: each statement is an IPC hop on the PWA and
+ * the desktop): the rows of `userIds` only, or every user when it is not given.
+ */
+export async function loadAuthFacts(trx: Trx, userIds?: readonly string[]): Promise<AuthFacts> {
+  const who = userIds ? sql`WHERE id IN (${sql.join(userIds.map((id) => sql`${id}`))})` : sql``;
+  const { rows } = await sql<{
+    k: 'n' | 'role' | 'user';
+    a: string | null;
+    b: string | null;
+    c: string | null;
+    d: number | null;
+  }>`
+    SELECT 'n' AS k, NULL AS a, NULL AS b, NULL AS c, (SELECT COUNT(*) FROM users) AS d
+    UNION ALL
+    SELECT 'role', role, allow_json, request_json, NULL FROM role_permissions
+    UNION ALL
+    SELECT 'user', id, display_name, role, active FROM users ${who}
+  `.execute(trx);
+  const userCount = Number(rows.find((r) => r.k === 'n')?.d ?? 0);
+  const table = roleTableFrom(
+    rows
+      .filter((r) => r.k === 'role')
+      .map((r) => ({ role: r.a ?? '', allow_json: r.b ?? '[]', request_json: r.c ?? '[]' })),
+  );
+  const users = new Map(
+    rows
+      .filter((r) => r.k === 'user')
+      .map((r) => [
+        r.a ?? '',
+        toAuthUser({
+          id: r.a ?? '',
+          display_name: r.b ?? '',
+          role: r.c ?? '',
+          active: Number(r.d),
+        }),
+      ]),
+  );
+  return { userCount, table, users };
+}
+
 /**
  * Decides whether `ctx.actorUserId` may issue this op, with `ctx.approverUserId` approving the
  * parts that need it (PLAN §2.1, §13). Runs inside the dispatch transaction, before any other
@@ -150,43 +198,14 @@ export async function authorizeOp(
   type: LedgerOpType,
   payload: unknown,
   ctx: AuthorizationContext,
+  /** Users and roles already read (a replay keeps them until a user or role op changes them). */
+  facts?: AuthFacts,
 ): Promise<AuthorizationResult> {
-  // One round trip for the user count, the role table and the actor and approver rows (R1-P5:
-  // each statement is an IPC hop on the PWA and the desktop). Read fresh on every dispatch, not
-  // cached: users and roles also change through start-over, restore and sync paths.
-  const { rows } = await sql<{
-    k: 'n' | 'role' | 'user';
-    a: string | null;
-    b: string | null;
-    c: string | null;
-    d: number | null;
-  }>`
-    SELECT 'n' AS k, NULL AS a, NULL AS b, NULL AS c, (SELECT COUNT(*) FROM users) AS d
-    UNION ALL
-    SELECT 'role', role, allow_json, request_json, NULL FROM role_permissions
-    UNION ALL
-    SELECT 'user', id, display_name, role, active FROM users
-    WHERE id IN (${ctx.actorUserId}, ${ctx.approverUserId ?? ctx.actorUserId})
-  `.execute(trx);
-  const userCount = Number(rows.find((r) => r.k === 'n')?.d ?? 0);
-  const table = roleTableFrom(
-    rows
-      .filter((r) => r.k === 'role')
-      .map((r) => ({ role: r.a ?? '', allow_json: r.b ?? '[]', request_json: r.c ?? '[]' })),
-  );
-  const userRows = new Map(
-    rows
-      .filter((r) => r.k === 'user')
-      .map((r) => [
-        r.a ?? '',
-        toAuthUser({
-          id: r.a ?? '',
-          display_name: r.b ?? '',
-          role: r.c ?? '',
-          active: Number(r.d),
-        }),
-      ]),
-  );
+  const {
+    userCount,
+    table,
+    users: userRows,
+  } = facts ?? (await loadAuthFacts(trx, [ctx.actorUserId, ctx.approverUserId ?? ctx.actorUserId]));
 
   if (userCount === 0) {
     return {
@@ -250,7 +269,13 @@ export async function authorizeOp(
     }
   }
 
-  requirements = await refinePriceRequirements(trx, type, payload, requirements);
+  // Whether a pack price is a change only matters to someone who may not change prices; for
+  // anyone else it reads nothing (pack prices are also checked again on every device, ADR-033).
+  const holdsAll = requirements.every(
+    (r) => roleDecision(table, actor.role, r.permission) === 'allow',
+  );
+  if (!(type === 'product_unit.upserted' && holdsAll))
+    requirements = await refinePriceRequirements(trx, type, payload, requirements);
   requirements = await refineReleaseRequirements(trx, type, payload, requirements);
   requirements = await refineWholesalePriceRequirements(trx, type, payload, requirements);
 
@@ -697,20 +722,29 @@ export async function guardProductClassChange(
   trx: Trx,
   payload: LedgerOpPayloadMap['product.upserted'],
   auth: AuthorizationResult,
+  /**
+   * Whether a new product is compared with the same medicine already in the catalogue. Off when
+   * an op from another device is checked again (ADR-033): that comparison reads products by name,
+   * which op footprints cannot name.
+   */
+  sameMedicine = true,
 ): Promise<void> {
   const next = payload.fields.regClass;
   if (auth.bootstrap) return;
+  // An owner or a pharmacist may give any class: nothing to read (it is also checked again on
+  // every device, ADR-033, so it is kept cheap).
+  if (mayChangeSetClass(auth.actor?.role) || mayChangeSetClass(auth.approver?.role)) return;
+  if (next === undefined && !sameMedicine) return;
   const row = await trx
     .selectFrom('products')
     .select('reg_class')
     .where('id', '=', payload.productId)
     .executeTakeFirst();
   if (!row) {
-    await guardNewProductClass(trx, payload, auth);
+    if (sameMedicine) await guardNewProductClass(trx, payload, auth);
     return;
   }
   if (next === undefined || row.reg_class === 'Unclassified' || row.reg_class === next) return;
-  if (mayChangeSetClass(auth.actor?.role) || mayChangeSetClass(auth.approver?.role)) return;
   throw new PermissionDeniedError(
     'denied',
     "Only an owner or a pharmacist can change a medicine's class once it is set",

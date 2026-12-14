@@ -20,7 +20,9 @@ reach that answer itself, from its own copy of the ledger.
    `user.credential_set`, `role.permissions_set`, `setting.changed`, `patient.erased`,
    `sync.device_removed`, `price_list.upserted` and `price_list_item.set`
    (`PERMISSION_CHECKED_OPS`). The last three were added in Dec 2026; their checks also read only
-   users and role permissions.
+   users and role permissions. `product.upserted`, `product_unit.upserted` and
+   `product_barcode.upserted` were added after them, with the same guards the command layer runs
+   for them (who may change a set medicine class, who may move a barcode, who may change a price).
 2. The check runs on the projections as they stand at that point of the ledger order (HLC, id;
    ADR-025). It is the same on every device and on a rebuild, so devices converge.
 3. An op that fails the check stays in the ledger (the chain is unchanged) but changes no
@@ -28,21 +30,32 @@ reach that answer itself, from its own copy of the ledger.
    `code` and the author as `winner_id`. Devices & sync lists it, in plain words, until the owner
    makes the change again if it was meant. Like other clashes it is a projection, rebuilt with the
    ledger.
-4. The check reads only users and role permissions, and every op that changes them is global in
+4. The check reads users and role permissions, and every op that changes them is global in
    `opFootprint`. So a re-checked op that arrives late is either decided on the same users and
-   roles as a rebuild would use, or the device replays from that point.
+   roles as a rebuild would use, or the device replays from that point. The catalogue checks also
+   read catalogue state, which their footprints name: `class:P` (`rw` for a product op that sets
+   a class, `add` for other product ops, which may create the product), `classes` (`create` for
+   product ops, `need` for barcode ops, so the two are ordered against each other but product ops
+   still commute with product ops) and `unit:P:L` (`rw`, the pack's current price).
+   `sync-scenarios.testkit.ts` has a late-arriving case for each, and `sync-controls.test.ts`
+   checks that weakening any of them is caught. The comparison of a new product with the same
+   medicine already in the catalogue is not repeated: it reads products by name, which a
+   footprint cannot name.
 5. Ops written before any user exists (first set-up) pass, as `authorizeOp` already allows.
-6. Prices and stock are not re-checked here: their refinement depends on order in other ways and is
-   left to their own guards.
-   Catalogue changes (products, pack prices, barcodes) and the licence are not re-checked either:
-   checking every catalogue op would add a statement per op to a full rebuild, and a joining
-   device installs its licence before it has any users.
+6. Stock is not re-checked here: its refinement depends on order in other ways and is left to its
+   own guards. The licence is not re-checked either: a joining device installs it before it has
+   any users.
+7. To keep a full rebuild cheap, the users and role permissions are read once per rebuild
+   (`withCheckFactsKept`) and read again only after an op that changes them; an owner's or a
+   pharmacist's product op reads nothing more, and a pack price by someone who may set prices
+   does not read the old price. A full rebuild costs one statement more than before.
 
 ## Consequences
 
 - No new op type, no schema version change (`OP_SCHEMA_VERSION` stays 1); `sync_conflicts.kind`
   gains one value in a TEXT column.
 - A rebuild applies the check to old history too. Ops made by the owner, or by a role that holds
-  the permission, are unaffected.
+  the permission, are unaffected. Catalogue changes in old history made by someone who did not
+  hold the right are listed as not applied after the update.
 - Tests: `op-permission-check.test.ts` (not applied and listed, owner's change applied, devices
-  converge after a rebuild); `conflict-text.test.ts` (the sentence shown).
+  converge after a rebuild, catalogue changes); `conflict-text.test.ts` (the sentence shown).

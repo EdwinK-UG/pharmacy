@@ -126,6 +126,27 @@ const CONTROLS: Control[] = [
     to: 'add',
   },
   {
+    name: 'a class change is checked against the class set before it',
+    types: ['product.upserted'],
+    key: 'class:',
+    from: 'rw',
+    to: 'add',
+  },
+  {
+    name: 'a barcode move is checked against the classes set before it',
+    types: ['product_barcode.upserted'],
+    key: 'classes',
+    from: 'need',
+    to: 'add',
+  },
+  {
+    name: 'a price check sees the price set before it',
+    types: ['product_unit.upserted'],
+    key: 'unit:',
+    from: 'rw',
+    to: 'add',
+  },
+  {
     name: 'alert status moves are first-wins',
     types: ['alert.resolved', 'alert.dismissed'],
     key: 'alert:',

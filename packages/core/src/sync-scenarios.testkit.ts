@@ -1327,3 +1327,166 @@ it('a patient edit that arrives before the patient was created (another device r
     await Promise.all([pc, phone, tab].map((d) => d.db.destroy()));
   }
 });
+
+/**
+ * Two devices with an owner and a dispenser (made-up), and `prod-x` (class `cls`, pack `tab` at
+ * UGX 500) on both. The PC acts as the owner, the phone as the dispenser.
+ */
+async function ownerAndDispenser(cls: 'OTC' | 'Unclassified'): Promise<[SimDevice, SimDevice]> {
+  const [pc, phone] = await setup(2);
+  if (!pc || !phone) throw new Error('setup');
+  const fast = { N: 2 ** 10, r: 8, p: 1 };
+  for (const [userId, role] of [
+    ['usr-owner', 'owner'],
+    ['usr-disp', 'dispenser'],
+  ] as const) {
+    expect(
+      await simDispatch(pc, {
+        type: 'user.created',
+        payload: await buildUserCreatedPayload(
+          {
+            userId,
+            displayName: `Sim ${role}`,
+            role,
+            pin: '1234',
+            password: role === 'owner' ? 'password-123' : null,
+            createdAt: new Date(pc.clockMs).toISOString(),
+          },
+          { pin: fast, password: fast },
+        ),
+      }),
+    ).not.toBeNull();
+    pc.actorUserId = 'usr-owner';
+  }
+  await product(pc);
+  if (cls !== 'OTC') {
+    await simDispatch(pc, {
+      type: 'product.upserted',
+      payload: { productId: 'prod-x', fields: { regClass: cls } },
+    });
+  }
+  await simIngest(phone, await missing(phone, pc), phone.clockMs);
+  phone.actorUserId = 'usr-disp';
+  return [pc, phone];
+}
+
+/** The not-applied changes listed on a device, as [op type, author]. */
+async function notPermitted(d: SimDevice): Promise<string[][]> {
+  return (await listSyncConflicts(d.db))
+    .filter((c) => c.kind === 'not_permitted')
+    .map((c) => [c.code, c.winner_id]);
+}
+
+it("a class given on one device, and another device's class change that arrives first", async () => {
+  const [pc, phone] = await ownerAndDispenser('Unclassified');
+  try {
+    // The owner sets the class first; the dispenser, not seeing it yet, gives the medicine a class.
+    pc.clockMs += 10_000;
+    expect(
+      await simDispatch(pc, {
+        type: 'product.upserted',
+        payload: { productId: 'prod-x', fields: { regClass: 'ClassB' } },
+      }),
+    ).not.toBeNull();
+    phone.clockMs += 60_000;
+    expect(
+      await simDispatch(phone, {
+        type: 'product.upserted',
+        payload: { productId: 'prod-x', fields: { regClass: 'OTC' } },
+      }),
+    ).not.toBeNull();
+    // The phone hears of the owner's earlier change after its own.
+    const res = await simIngest(phone, await missing(phone, pc), phone.clockMs);
+    expect(res.replayed).toBe(true);
+    await expectEqualsRebuild(phone);
+    const row = await phone.db
+      .selectFrom('products')
+      .select('reg_class')
+      .where('id', '=', 'prod-x')
+      .executeTakeFirstOrThrow();
+    expect(row.reg_class).toBe('ClassB');
+    expect(await notPermitted(phone)).toEqual([['product.upserted', 'usr-disp']]);
+  } finally {
+    await Promise.all([pc, phone].map((d) => d.db.destroy()));
+  }
+});
+
+it('a pack priced on one device, and the same pack priced on another that arrives first', async () => {
+  const [pc, phone] = await ownerAndDispenser('OTC');
+  try {
+    const strip = (price: number) => ({
+      type: 'product_unit.upserted' as const,
+      payload: {
+        productId: 'prod-x',
+        level: 'strip',
+        name: 'Strip',
+        baseQty: 10,
+        sellPriceUgx: price,
+        splittable: true,
+      },
+    });
+    // The owner adds the strip first; the dispenser, not seeing it yet, adds it at another price.
+    pc.clockMs += 10_000;
+    expect(await simDispatch(pc, strip(5_000))).not.toBeNull();
+    phone.clockMs += 60_000;
+    expect(await simDispatch(phone, strip(4_500))).not.toBeNull();
+    const res = await simIngest(phone, await missing(phone, pc), phone.clockMs);
+    expect(res.replayed).toBe(true);
+    await expectEqualsRebuild(phone);
+    const row = await phone.db
+      .selectFrom('product_units')
+      .select('sell_price')
+      .where('product_id', '=', 'prod-x')
+      .where('level', '=', 'strip')
+      .executeTakeFirstOrThrow();
+    expect(row.sell_price).toBe(5_000);
+    expect(await notPermitted(phone)).toEqual([['product_unit.upserted', 'usr-disp']]);
+  } finally {
+    await Promise.all([pc, phone].map((d) => d.db.destroy()));
+  }
+});
+
+it("a barcode moved on one device, and another device's class change that arrives late", async () => {
+  const [pc, phone] = await ownerAndDispenser('OTC');
+  try {
+    const tag = (productId: string) => ({
+      type: 'product_barcode.upserted' as const,
+      payload: {
+        barcodeId: 'bc-1',
+        productId,
+        code: '6001234567890',
+        symbology: 'EAN13' as const,
+        unitLevel: 'tab',
+      },
+    });
+    await simDispatch(pc, {
+      type: 'product.upserted',
+      payload: { productId: 'prod-y', fields: { brandName: 'Sim Ibuprofen 200', regClass: 'OTC' } },
+    });
+    expect(await simDispatch(pc, tag('prod-x'))).not.toBeNull();
+    await simIngest(phone, await missing(phone, pc), phone.clockMs);
+    // The owner makes prod-y prescription-only; the dispenser, not seeing it yet, moves the barcode
+    // from prod-x to prod-y (both over the counter on the phone).
+    pc.clockMs += 10_000;
+    expect(
+      await simDispatch(pc, {
+        type: 'product.upserted',
+        payload: { productId: 'prod-y', fields: { regClass: 'ClassB' } },
+      }),
+    ).not.toBeNull();
+    phone.clockMs += 60_000;
+    expect(await simDispatch(phone, tag('prod-y'))).not.toBeNull();
+    const res = await simIngest(phone, await missing(phone, pc), phone.clockMs);
+    expect(res.replayed).toBe(true);
+    await expectEqualsRebuild(phone);
+    const row = await phone.db
+      .selectFrom('product_barcodes')
+      .select('product_id')
+      .where('id', '=', 'bc-1')
+      .executeTakeFirstOrThrow();
+    expect(row.product_id).toBe('prod-x');
+    expect(await notPermitted(phone)).toEqual([['product_barcode.upserted', 'usr-disp']]);
+  } finally {
+    await Promise.all([pc, phone].map((d) => d.db.destroy()));
+  }
+});

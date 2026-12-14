@@ -1,5 +1,5 @@
 /**
- * Changes to users, roles, settings and patient erasure are checked again on the device that
+ * Changes to users, roles, settings, the catalogue and patient erasure are checked again on the device that
  * receives them (ADR-033): one that its author could not make is kept in the ledger but not
  * applied, and is listed for the owner. Made-up data only.
  */
@@ -174,6 +174,91 @@ describe('changes from another device are checked again (ADR-033)', () => {
       await rebuildProjections(b.db);
       expect(await projectionSnapshot(b.db)).toEqual(await projectionSnapshot(a.db));
       expect((await listSyncConflicts(a.db))[0]).toMatchObject({ code: 'setting.changed' });
+    } finally {
+      await Promise.all([a.db.destroy(), b.db.destroy()]);
+    }
+  });
+  it("catalogue changes its author could not make are not applied, and an owner's are", async () => {
+    const [a, b] = await twoDevices();
+    try {
+      a.actorUserId = 'usr-owner';
+      await simDispatch(a, {
+        type: 'product.upserted',
+        payload: {
+          productId: 'prod-1',
+          fields: { brandName: 'Sim Amoxicillin', regClass: 'ClassB' },
+        },
+      });
+      await simDispatch(a, {
+        type: 'product_unit.upserted',
+        payload: {
+          productId: 'prod-1',
+          level: 'strip',
+          name: 'Strip',
+          baseQty: 10,
+          sellPriceUgx: 3_000,
+          splittable: true,
+        },
+      });
+      await exchange(a, b);
+      // Device b's own copy says the cashier is an owner; its bus lets the changes through.
+      await b.db.updateTable('users').set({ role: 'owner' }).where('id', '=', 'usr-cash').execute();
+      b.actorUserId = 'usr-cash';
+      await simDispatch(b, {
+        type: 'product.upserted',
+        payload: { productId: 'prod-1', fields: { regClass: 'OTC' } },
+      });
+      await simDispatch(b, {
+        type: 'product_unit.upserted',
+        payload: {
+          productId: 'prod-1',
+          level: 'strip',
+          name: 'Strip',
+          baseQty: 10,
+          sellPriceUgx: 1_000,
+          splittable: true,
+        },
+      });
+      // A name change needs only the right to edit the catalogue, which a cashier lacks too.
+      await simDispatch(b, {
+        type: 'product.upserted',
+        payload: { productId: 'prod-1', fields: { manufacturer: 'Sim Labs' } },
+      });
+      await a.bus.ingestRemoteOps(await missing(a, b), a.clockMs);
+
+      const product = await a.db
+        .selectFrom('products')
+        .select('reg_class')
+        .where('id', '=', 'prod-1')
+        .executeTakeFirstOrThrow();
+      expect(product.reg_class).toBe('ClassB');
+      const unit = await a.db
+        .selectFrom('product_units')
+        .select('sell_price')
+        .where('product_id', '=', 'prod-1')
+        .where('level', '=', 'strip')
+        .executeTakeFirstOrThrow();
+      expect(unit.sell_price).toBe(3_000);
+      const codes = (await listSyncConflicts(a.db)).map((c) => c.code).sort();
+      expect(codes).toEqual(['product.upserted', 'product.upserted', 'product_unit.upserted']);
+
+      // The owner's own change from device b is applied.
+      b.actorUserId = 'usr-owner';
+      await simDispatch(b, {
+        type: 'product.upserted',
+        payload: { productId: 'prod-1', fields: { regClass: 'ClassC' } },
+      });
+      await a.bus.ingestRemoteOps(await missing(a, b), a.clockMs);
+      const after = await a.db
+        .selectFrom('products')
+        .select('reg_class')
+        .where('id', '=', 'prod-1')
+        .executeTakeFirstOrThrow();
+      expect(after.reg_class).toBe('ClassC');
+
+      const before = await projectionSnapshot(a.db);
+      await rebuildProjections(a.db);
+      expect(await projectionSnapshot(a.db)).toEqual(before);
     } finally {
       await Promise.all([a.db.destroy(), b.db.destroy()]);
     }

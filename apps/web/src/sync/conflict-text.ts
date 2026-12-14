@@ -60,6 +60,9 @@ const CHANGE_LABEL: Record<string, string> = {
   'sync.device_removed': 'remove a device',
   'price_list.upserted': 'change a price list',
   'price_list_item.set': 'change a price list price',
+  'product.upserted': 'change a product',
+  'product_unit.upserted': 'change a pack or its price',
+  'product_barcode.upserted': 'change a barcode',
 };
 
 /**

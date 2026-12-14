@@ -10,8 +10,10 @@ import {
 import { mergedCostPerBaseUnit } from './batch-merge.js';
 import {
   NOT_PERMITTED_CONFLICT,
+  noteOpApplied,
   opPermittedHere,
   recordNotPermittedOp,
+  withCheckFactsKept,
 } from './op-permission-check.js';
 import { parseHlc } from './hlc.js';
 import { formatUgx, ugx } from './money.js';
@@ -3373,18 +3375,22 @@ export async function replayProjections(
   // reads them as they are now, as a fresh replay from that point would.
   let done = 0;
   let after: OpPosition | null = from;
-  for (;;) {
-    const rows = await opsPage(trx, after, pageOps);
-    for (const row of rows) {
-      await applyOpToProjections(trx, rowToOp(row));
-      done += 1;
-      if (report && done % REPLAY_PROGRESS_EVERY === 0) report(done, total);
+  await withCheckFactsKept(trx, async () => {
+    for (;;) {
+      const rows = await opsPage(trx, after, pageOps);
+      for (const row of rows) {
+        const op = rowToOp(row);
+        await applyOpToProjections(trx, op);
+        noteOpApplied(trx, op);
+        done += 1;
+        if (report && done % REPLAY_PROGRESS_EVERY === 0) report(done, total);
+      }
+      const last = rows[rows.length - 1];
+      if (!last || rows.length < pageOps) break;
+      after = { hlc: last.hlc, id: last.id };
+      await yieldToEventLoop();
     }
-    const last = rows[rows.length - 1];
-    if (!last || rows.length < pageOps) break;
-    after = { hlc: last.hlc, id: last.id };
-    await yieldToEventLoop();
-  }
+  });
   if (report && done % REPLAY_PROGRESS_EVERY !== 0) report(done, total);
   // Every stored op is now shown: a replay sync deferred is no longer due.
   await trx.deleteFrom('sync_local').where('key', '=', 'replay_due').execute();
