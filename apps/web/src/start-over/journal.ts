@@ -131,6 +131,21 @@ export async function resumeStartOver(driver: StartOverDriver): Promise<void> {
   driver.clearNote();
 }
 
+/**
+ * After a no to erasing: when nothing was sent anywhere yet (not shared, still before the erase),
+ * drop the request so the device starts as before. Returns whether it was dropped; otherwise the
+ * request stays and the next start asks again.
+ */
+export async function dropUnstartedStartOver(
+  driver: Pick<StartOverDriver, 'readNote' | 'clearNote' | 'deleteSnapshot'>,
+): Promise<boolean> {
+  const note = driver.readNote();
+  if (note?.step !== 'wipe' || note.shared) return false;
+  await driver.deleteSnapshot();
+  driver.clearNote();
+  return true;
+}
+
 async function readSetup(
   driver: StartOverDriver,
   note: StartOverNote,

@@ -11,6 +11,10 @@
  *   - then this origin's private files (OPFS), IndexedDB, session storage, and LAST local storage,
  *     which holds the device key, the device id, the sync key, the removed mark and this note.
  *
+ * On the desktop the computer's own window asks first (`confirm_device_wipe`), when the person
+ * chooses to erase; `device_wipe` asks again only if that yes was not given or is too old. A no
+ * there drops the note: nothing is erased and the device starts as before.
+ *
  * Crash-safe: the note is cleared only with local storage, as the very last step. A start that is
  * interrupted part-way (power cut, closed tab, a file still held by another window) keeps the note,
  * so the next start finishes the wipe before anything else runs. Until then the device still holds
@@ -49,8 +53,28 @@ export const FRESH_START_PHRASE = 'RESET';
 
 export type NativeInvoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
+/** What the desktop shell answers when the person says no in its own window. */
+export const WIPE_DECLINED = 'WIPE_DECLINED';
+
+/** Whether an error from the desktop shell is the person's no to erasing. */
+export function wipeDeclined(e: unknown): boolean {
+  return (e instanceof Error ? e.message : String(e)).includes(WIPE_DECLINED);
+}
+
+/**
+ * Asks in the desktop's own window whether to erase this computer. In a browser (no shell) the
+ * typed word on the page is the only check, and the answer is yes.
+ */
+export async function confirmWipeNatively(
+  invoke: NativeInvoke | null,
+  reason: 'fresh_start' | 'start_over',
+): Promise<boolean> {
+  if (!invoke) return true;
+  return (await invoke('confirm_device_wipe', { reason })) === true;
+}
+
 export interface FreshStartEnv {
-  localStorage: Pick<Storage, 'getItem' | 'setItem'>;
+  localStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   /** The desktop shell's command call, or null in a browser. */
   invoke: NativeInvoke | null;
   /** The browser-side wipe (all or nothing): returns what it could not remove. */
@@ -80,7 +104,8 @@ export function confirmsFreshStart(typed: string): boolean {
 
 /**
  * First thing at start-up. Returns:
- *  - 'none'  nothing was asked for;
+ *  - 'none'  nothing was asked for, or the person said no in the desktop's own window (the note is
+ *            dropped);
  *  - 'done'  everything is gone: this is a clean first run;
  *  - 'stuck' something could not be removed (it is listed in `stuck`); the note stays and the next
  *            start tries again. Local storage was not touched. The caller must NOT open the
@@ -96,6 +121,10 @@ export async function runPendingFreshStart(
       const out = await env.invoke('device_wipe');
       left = Array.isArray(out) ? out.map(String) : ['device_wipe'];
     } catch (e) {
+      if (wipeDeclined(e)) {
+        env.localStorage.removeItem(FRESH_START_KEY);
+        return { result: 'none', stuck: [] };
+      }
       left = [`device_wipe: ${e instanceof Error ? e.message : String(e)}`];
     }
     // Native files first: while any is left, local storage (the note with it) is not touched.
@@ -106,16 +135,19 @@ export async function runPendingFreshStart(
   return { result: 'done', stuck: [] };
 }
 
-function defaultStorage(): Pick<Storage, 'getItem' | 'setItem'> {
+function defaultStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> {
   return window.localStorage;
 }
 
-function defaultEnv(): FreshStartEnv {
+export function nativeInvoke(): NativeInvoke | null {
   const w = window as unknown as {
     __TAURI_INTERNALS__?: { invoke?: NativeInvoke };
   };
-  const invoke =
-    typeof w.__TAURI_INTERNALS__?.invoke === 'function' ? w.__TAURI_INTERNALS__.invoke : null;
+  return typeof w.__TAURI_INTERNALS__?.invoke === 'function' ? w.__TAURI_INTERNALS__.invoke : null;
+}
+
+function defaultEnv(): FreshStartEnv {
+  const invoke = nativeInvoke();
   return {
     localStorage: window.localStorage,
     invoke,

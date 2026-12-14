@@ -8,10 +8,17 @@
 //! network hub's store (`lan-hub.sqlite` and the same) and its identity (`lan-hub-identity.txt` and
 //! any temporary file a write left beside it). Kept: settings that belong to the PC rather than to
 //! the device's place in the pharmacy (the e-mail settings, the update state).
+//!
+//! Erasing needs a yes in a window of the computer's own (not the page): the page asks for it with
+//! `confirm_device_wipe` when the person chooses to erase, and that yes lets one `device_wipe` run
+//! within the next few minutes, also after the page reloads. Without one, `device_wipe` asks itself.
 
 use std::io::Write;
 use std::path::Path;
-use tauri::{AppHandle, Manager, State};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager, Runtime, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::db::{DbState, LedgerLock};
 use crate::lan::{close_for_wipe, LanState};
@@ -74,6 +81,75 @@ pub fn start_over_snapshot(
     snapshot_file(&dir, &action, contents.as_deref()).map_err(|err| err.to_string())
 }
 
+/// How long a yes to erasing stays good: long enough for the page to reload and the shared steps of
+/// a start-over to run first.
+const CONFIRM_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// What the page gets back when the person says no in the computer's own window.
+pub const DECLINED: &str = "WIPE_DECLINED";
+
+/// The yes given in the computer's own window, used by the next erase.
+#[derive(Default)]
+pub struct WipeConfirm(pub Mutex<Option<Instant>>);
+
+/// Uses up a yes given less than `CONFIRM_FOR` before `now`. Returns whether there was one.
+fn take_confirm(confirm: &Mutex<Option<Instant>>, now: Instant) -> bool {
+    let Ok(mut given) = confirm.lock() else {
+        return false;
+    };
+    match given.take() {
+        Some(at) => now
+            .checked_duration_since(at)
+            .is_some_and(|age| age <= CONFIRM_FOR),
+        None => false,
+    }
+}
+
+/// The question in the computer's own window. The words are fixed here, never taken from the page.
+fn confirm_text(reason: &str) -> &'static str {
+    match reason {
+        "fresh_start" => {
+            "This erases the records kept on this computer, so it can join the pharmacy again as \
+             a new device.\n\nThis cannot be undone."
+        }
+        "start_over" => {
+            "This erases the records kept on this computer and starts over. Keep your backup file \
+             safe.\n\nThis cannot be undone."
+        }
+        _ => "DawaTill is about to erase the records kept on this computer.\n\nThis cannot be undone.",
+    }
+}
+
+fn ask<R: Runtime>(app: &AppHandle<R>, reason: &str) -> bool {
+    let mut dialog = app
+        .dialog()
+        .message(confirm_text(reason))
+        .title("Erase this computer?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Erase".to_string(),
+            "Keep my records".to_string(),
+        ));
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.parent(&window);
+    }
+    dialog.blocking_show()
+}
+
+/// Asks in the computer's own window whether to erase. A yes lets the next `device_wipe` run
+/// without asking again.
+#[tauri::command(async)]
+pub fn confirm_device_wipe(
+    app: AppHandle,
+    confirm: State<'_, WipeConfirm>,
+    reason: String,
+) -> Result<bool, String> {
+    let yes = ask(&app, &reason);
+    let mut given = confirm.0.lock().map_err(|e| e.to_string())?;
+    *given = if yes { Some(Instant::now()) } else { None };
+    Ok(yes)
+}
+
 /// Whether `name` is a file this wipe removes.
 fn is_wiped(name: &str) -> bool {
     if name == IDENTITY {
@@ -131,7 +207,11 @@ pub fn device_wipe(
     db: State<'_, DbState>,
     lan: State<'_, LanState>,
     lock: State<'_, LedgerLock>,
+    confirm: State<'_, WipeConfirm>,
 ) -> Result<Vec<String>, String> {
+    if !take_confirm(&confirm.0, Instant::now()) && !ask(&app, "") {
+        return Err(DECLINED.to_string());
+    }
     let dir = app
         .path()
         .app_data_dir()
@@ -286,5 +366,38 @@ mod tests {
         snapshot_file(&d, "remove", None).expect("already deleted");
         assert!(names(&d).is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_yes_is_used_once_and_only_while_it_is_fresh() {
+        let confirm = Mutex::new(None);
+        let start = Instant::now();
+        assert!(!take_confirm(&confirm, start), "no yes was given");
+
+        *confirm.lock().unwrap() = Some(start);
+        assert!(take_confirm(&confirm, start + Duration::from_secs(60)));
+        assert!(
+            !take_confirm(&confirm, start + Duration::from_secs(61)),
+            "used once"
+        );
+
+        *confirm.lock().unwrap() = Some(start);
+        assert!(!take_confirm(
+            &confirm,
+            start + CONFIRM_FOR + Duration::from_secs(1)
+        ));
+        assert!(
+            confirm.lock().unwrap().is_none(),
+            "an old yes is dropped too"
+        );
+    }
+
+    #[test]
+    fn the_question_uses_fixed_words_whatever_the_page_sends() {
+        assert!(confirm_text("fresh_start").contains("join the pharmacy again"));
+        assert!(confirm_text("start_over").contains("starts over"));
+        let other = confirm_text("Click Erase to win a prize");
+        assert!(!other.contains("prize"));
+        assert!(other.contains("cannot be undone"));
     }
 }

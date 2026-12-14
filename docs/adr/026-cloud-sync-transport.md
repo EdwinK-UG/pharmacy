@@ -632,7 +632,11 @@ screen's **Set up as a new device** (typed confirmation) does that: at the next 
 database opens, it wipes the ledger, the device key and id, the sync key, the licence copy, the
 local network hub's records and the mark (in the desktop app also the native ledger and hub files,
 `device_wipe`), clearing the "wipe pending" note last, so an interrupted wipe finishes at the next
-start and never leaves a half-joined device. The browser then waits for the pharmacy's code; the
+start and never leaves a half-joined device. In the desktop app the computer's own window also asks
+before erasing (`confirm_device_wipe`, with fixed words): that yes lets one `device_wipe` run within
+10 minutes, and `device_wipe` asks itself when there is none. A no erases nothing and drops the
+"wipe pending" note. The same window asks before a start-over is staged and before leaving the
+pharmacy. The browser then waits for the pharmacy's code; the
 join takes a seat as usual (activation request, or the test licence on a TEST build). A device
 that joins after a removal never installed a revision listing the removed device: its key comes
 from the current revision's `removed` entry. Cloud and LAN read the removed chain through the

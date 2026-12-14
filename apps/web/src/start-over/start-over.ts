@@ -8,6 +8,7 @@ import {
 import { TEST_LICENCE_ID } from '@dawa/licensing';
 import { checkStartOverInMemory, getAppLedger, getTauriInvoke } from '../db/client.js';
 import { wipeBrowserForStartOver } from '../demo/reset.js';
+import { confirmWipeNatively, wipeDeclined } from '../sync/fresh-start.js';
 import { loadSyncSecret, pendingJoin } from '../sync/sync-key.js';
 import {
   prepareSharedStartOver,
@@ -19,6 +20,7 @@ import {
   START_OVER_FILE,
   START_OVER_NOTE,
   clearOrphanStartOverSnapshot,
+  dropUnstartedStartOver,
   resumeStartOver,
   stageStartOver,
   seedLicence,
@@ -143,7 +145,14 @@ function driver(): StartOverDriver {
     publish: publishNewLedger,
     wipe: async (mode) => {
       if (invoke) {
-        const left = await invoke<string[]>('device_wipe');
+        let left: string[];
+        try {
+          left = await invoke<string[]>('device_wipe');
+        } catch (err) {
+          // The person said no in the computer's own window.
+          if (wipeDeclined(err)) throw new WipeCancelled('Erasing was cancelled.', { cause: err });
+          throw err;
+        }
         if (left.length)
           throw new Error('Close other DawaTill windows to finish erasing this device.');
       }
@@ -191,6 +200,9 @@ export async function requestStartOver(
     const plan = shared
       ? await prepareSharedStartOver(licence.licence, snapshot.licence.licenceJson, deviceId)
       : undefined;
+    // On the desktop the computer's own window asks too, before anything is changed.
+    if (!(await confirmWipeNatively(getTauriInvoke(), 'start_over')))
+      throw new Error('Start over was cancelled. Nothing was erased.');
     await stageStartOver(driver(), mode, snapshot, {
       id: plan?.reset.id ?? generateUlid(now),
       at: new Date(now).toISOString(),
@@ -211,12 +223,21 @@ export function runPendingStartOver(): Promise<void> {
         await recovery.deleteSnapshot();
         recovery.clearNote();
       }
+      // A no before erasing, with nothing sent anywhere yet: drop the request, as if never asked.
+      if (err instanceof WipeCancelled) await dropUnstartedStartOver(recovery);
       throw err;
     }
   });
 }
 
 export { ResetDeclined };
+
+/**
+ * The person said no to erasing in the computer's own window. Before anything was sent, the
+ * request is dropped and the records stay as they were; after the pharmacy's copy was reset, the
+ * request stays and the next start asks again.
+ */
+export class WipeCancelled extends ResetDeclined {}
 
 export function cleanStartOverOnStartup(): Promise<void> {
   return withStartOverLock(() => clearOrphanStartOverSnapshot(driver()));

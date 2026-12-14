@@ -8,6 +8,7 @@ import {
 import { canConfirmStartOver } from './confirmation.js';
 import {
   clearOrphanStartOverSnapshot,
+  dropUnstartedStartOver,
   stageStartOver,
   resumeStartOver,
   type StartOverDriver,
@@ -200,6 +201,27 @@ describe('start-over journal', () => {
     driver.readSnapshot = () => Promise.resolve('[]');
     await expect(resumeStartOver(driver)).rejects.toThrow('could not be checked');
     expect(ledger()).toBe('old');
+    expect(driver.readNote()?.step).toBe('wipe');
+  });
+
+  it('a no to erasing drops a request that has not touched anything yet', async () => {
+    const { driver, ledger, file } = harness();
+    await stageStartOver(driver, 'keep', setup, meta);
+    driver.wipe = () => Promise.reject(new Error('Erasing was cancelled.'));
+    await expect(resumeStartOver(driver)).rejects.toThrow('cancelled');
+    expect(await dropUnstartedStartOver(driver)).toBe(true);
+    expect(driver.readNote()).toBeNull();
+    expect(file()).toBeNull();
+    expect(ledger()).toBe('old');
+  });
+
+  it('a no to erasing after the shared copy was reset keeps the request for the next start', async () => {
+    const { driver } = harness();
+    await stageStartOver(driver, 'keep', setup, meta);
+    const staged = driver.readNote();
+    if (!staged) throw new Error('not staged');
+    driver.saveNote({ ...staged, shared: {} as StartOverNote['shared'] });
+    expect(await dropUnstartedStartOver(driver)).toBe(false);
     expect(driver.readNote()?.step).toBe('wipe');
   });
 

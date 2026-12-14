@@ -18,7 +18,13 @@ import {
   seatCodeText,
   canChangeSyncKey,
 } from './remove-device.js';
-import { confirmsFreshStart, FRESH_START_PHRASE, requestFreshStart } from './fresh-start.js';
+import {
+  confirmsFreshStart,
+  confirmWipeNatively,
+  FRESH_START_PHRASE,
+  nativeInvoke,
+  requestFreshStart,
+} from './fresh-start.js';
 import { getSyncService } from './service.js';
 import { loadSyncSecret, restartSync } from './sync-key.js';
 
@@ -450,6 +456,8 @@ export function RetireDeviceModal({
 
   const retire = async () => {
     if (!self || (leave && !confirmsFreshStart(typed))) return;
+    // On the desktop the computer's own window asks before anything is sent; a no changes nothing.
+    if (leave && !(await confirmWipeNatively(nativeInvoke(), 'fresh_start'))) return;
     setBusy(true);
     setError(null);
     try {

@@ -13,7 +13,13 @@ import { getAppLedger } from '../db/client.js';
 import { useLicence } from '../licence/context.js';
 import { getDeviceKeys } from '../licence/device.js';
 import { Button, Input, Modal } from '../ui/components.js';
-import { FRESH_START_PHRASE, confirmsFreshStart, requestFreshStart } from './fresh-start.js';
+import {
+  FRESH_START_PHRASE,
+  confirmWipeNatively,
+  confirmsFreshStart,
+  nativeInvoke,
+  requestFreshStart,
+} from './fresh-start.js';
 import { onRemovedMark, readRemovedMark, type RemovedMark } from './remove-device.js';
 
 export function RemovedGate({ children }: { children: ReactNode }) {
@@ -230,8 +236,12 @@ function FreshStart({ how }: { how: RemovedMark['how'] }) {
                 data-testid="fresh-start-go"
                 disabled={!confirmsFreshStart(typed)}
                 onClick={() => {
-                  requestFreshStart();
-                  window.location.reload();
+                  void (async () => {
+                    // On the desktop the computer's own window asks too; a no changes nothing.
+                    if (!(await confirmWipeNatively(nativeInvoke(), 'fresh_start'))) return;
+                    requestFreshStart();
+                    window.location.reload();
+                  })();
                 }}
               >
                 Clear and set up
