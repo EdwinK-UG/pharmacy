@@ -24,6 +24,7 @@ export {
   type DayCloseShift,
   type DayCloseUserRow,
 } from './day-close.js';
+export { checkDayNumbers, MISSING_LISTED, type DayNumberCheck } from './sale-numbers.js';
 export {
   dailySalesSummary,
   productLabel,

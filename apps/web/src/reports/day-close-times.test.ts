@@ -34,6 +34,7 @@ function report(openedAt: string): DayCloseReport {
     ],
     cash: { expectedUgx: 50_000, countedUgx: null, varianceUgx: null },
     byUser: [],
+    numbers: { missing: [], missingCount: 0, repeated: [] },
   } as unknown as DayCloseReport;
 }
 

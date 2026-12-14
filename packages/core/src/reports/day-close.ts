@@ -3,6 +3,7 @@ import { sql, type Kysely } from 'kysely';
 import { computeShiftZReport, type ShiftZReport } from '../pos-rules.js';
 import { requireReportAccess } from './access.js';
 import { addDaysIso, assertIsoDay, hlcBounds, rangeBounds } from './dates.js';
+import { checkDayNumbers, type DayNumberCheck } from './sale-numbers.js';
 
 /** One person's counter activity on the day (PLAN §11.4: "voids, discounts and refunds by user"). */
 export interface DayCloseUserRow {
@@ -59,6 +60,8 @@ export interface DayCloseReport {
     varianceUgx: number | null;
     openShifts: number;
   };
+  /** Receipt and invoice numbers missing from a till's series, or given to two sales. */
+  numbers: DayNumberCheck;
 }
 
 interface OpRow {
@@ -315,5 +318,6 @@ export async function dayCloseReport(
       varianceUgx,
       openShifts: shifts.filter((s) => s.status === 'open').length,
     },
+    numbers: await checkDayNumbers(db, fromIso, toExclusiveIso),
   };
 }

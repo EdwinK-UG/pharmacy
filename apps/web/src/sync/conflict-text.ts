@@ -49,6 +49,18 @@ export function wholesaleReturnConflictText(
   return [head, ...money].join(' ');
 }
 
+/**
+ * Two sales given one receipt or invoice number: the first in ledger order keeps it, the later one
+ * is shown under its own name. Both sales and their money count.
+ */
+export function saleNumberConflictText(
+  number: string,
+  laterNumber: string,
+  deviceId: string,
+): string {
+  return `Two sales were given number ${number}. The first keeps it; the other one, from device ${deviceId}, is shown as ${laterNumber}. Both sales count. Check the paper receipts with this number.`;
+}
+
 /** What each re-checked change is, in the words of the screens that make it (ADR-033). */
 const CHANGE_LABEL: Record<string, string> = {
   'user.created': 'add a user',

@@ -709,9 +709,9 @@ type SaleCompletedPayload = LedgerOpPayloadMap['sale.completed'];
 
 /** Inserts the `sales` / `sale_lines` / `payments` rows and stock movements for one sale. */
 async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload): Promise<void> {
-  await runSql(trx, insertSql('sales', SALE_COLUMNS, 1, ON_ID_DO_NOTHING), [
+  const saleRow = (number: string) => [
     p.saleId,
-    p.number,
+    number,
     op.branchId,
     op.deviceId,
     p.cashierId,
@@ -727,7 +727,14 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
     p.createdAt,
     p.shiftId ?? null,
     p.efrisFdn ?? null,
-  ]);
+  ];
+  // Nothing comes back when the sale is already there, or when another sale has its number.
+  const inserted = await runSql(
+    trx,
+    insertSql('sales', SALE_COLUMNS, 1, ON_ANY_DO_NOTHING_RETURNING_ID),
+    saleRow(p.number),
+  );
+  if (inserted.length === 0) await saleNumberTaken(trx, op, p, saleRow);
 
   // One multi-row INSERT per table instead of one per line (R1-P5: each statement is an IPC hop on
   // the PWA and the desktop). Rows keep the order of the lines.
@@ -799,6 +806,66 @@ async function applySaleCompleted(trx: DbOrTrx, op: Op, p: SaleCompletedPayload)
 }
 
 const ON_ID_DO_NOTHING = 'ON CONFLICT ("id") DO NOTHING';
+const ON_ANY_DO_NOTHING_RETURNING_ID = 'ON CONFLICT DO NOTHING RETURNING "id"';
+
+/** The `sync_conflicts` kind for a sale whose number another sale already had. */
+export const SALE_NUMBER_CONFLICT = 'sale_number';
+
+/** Numbers this transaction found taken while writing a sale (see `takeSaleNumberClash`). */
+const numberClashes = new WeakMap<object, string>();
+
+/**
+ * The number a sale written in this transaction asked for, when another sale already had it.
+ * The command bus refuses such a sale on the device that writes it; from another device it is
+ * kept under its own name (see `saleNumberTaken`). Reading it clears it.
+ */
+export function takeSaleNumberClash(trx: DbOrTrx): string | null {
+  const number = numberClashes.get(trx) ?? null;
+  numberClashes.delete(trx);
+  return number;
+}
+
+/**
+ * A receipt or invoice number names one sale. When a sale's number is already taken (two devices,
+ * or a number given twice), the first sale in ledger order keeps it; the later one is kept, with
+ * its stock and money, as "<number> (<sale id>)", and the pair is listed for the owner. The
+ * footprint `salenumber:N` orders the two, so every device and a rebuild agree.
+ */
+async function saleNumberTaken(
+  trx: DbOrTrx,
+  op: Op,
+  p: SaleCompletedPayload,
+  saleRow: (number: string) => unknown[],
+): Promise<void> {
+  const taken = async (number: string) =>
+    trx.selectFrom('sales').select('id').where('number', '=', number).executeTakeFirst();
+  const same = await trx
+    .selectFrom('sales')
+    .select('id')
+    .where('id', '=', p.saleId)
+    .executeTakeFirst();
+  if (same) return; // already written (the sale id is its key)
+  const holder = await taken(p.number);
+  let number = `${p.number} (${p.saleId})`;
+  for (let n = 2; await taken(number); n += 1) number = `${p.number} (${p.saleId}) (${String(n)})`;
+  await runSql(trx, insertSql('sales', SALE_COLUMNS, 1, ON_ID_DO_NOTHING), saleRow(number));
+  await trx
+    .insertInto('sync_conflicts')
+    .values({
+      op_id: op.id,
+      kind: SALE_NUMBER_CONFLICT,
+      code: p.number,
+      winner_id: holder?.id ?? '',
+      winner_product_id: null,
+      loser_id: p.saleId,
+      loser_product_id: null,
+      device_id: op.deviceId,
+      at_hlc: op.hlc,
+    })
+    .onConflict((oc) => oc.column('op_id').doNothing())
+    .execute();
+  numberClashes.set(trx, p.number);
+}
 const SALE_COLUMNS = [
   'id',
   'number',
@@ -4135,9 +4202,11 @@ export async function listSyncConflicts(db: DbOrTrx): Promise<LedgerDatabase['sy
     if (
       r.kind === 'sale_reversal' ||
       r.kind === 'wholesale_return' ||
-      r.kind === NOT_PERMITTED_CONFLICT
+      r.kind === NOT_PERMITTED_CONFLICT ||
+      r.kind === SALE_NUMBER_CONFLICT
     ) {
-      // Nothing in the ledger settles these: the owner checks the cash that desk paid out.
+      // Nothing in the ledger settles these: the owner checks the cash that desk paid out (or,
+      // for a number given to two sales, the paper receipts with that number).
       open.push(r);
     } else if (r.kind === 'barcode_code') {
       // Keyed by the losing PRODUCT, not the losing barcode id (which never got a row): it is

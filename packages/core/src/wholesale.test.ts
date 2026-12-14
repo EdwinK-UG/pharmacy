@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { quickAddProduct } from './catalogue-seeds.js';
 import { CommandBus, type CommandContext } from './command-bus.js';
 import { SafetyBlockError } from './fefo.js';
-import { nextDocumentNumber } from './pos-rules.js';
+import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
 import {
   addMonthsIso,
   isBelowMinimumMargin,
@@ -478,6 +478,99 @@ describe('M07 wholesale desk: ledger flow', () => {
         .executeTakeFirstOrThrow();
       expect(customer.tin).toBeNull();
       expect(customer.licence_no).toBeNull();
+    } finally {
+      h.close();
+    }
+  });
+
+  it('takes the invoice and delivery note numbers as the invoice is written, and refuses a number in use', async () => {
+    const h = await setup();
+    try {
+      await seedCatalogue(h);
+      await addCustomer(h, 'c1');
+      const first = await h.bus.dispatch(
+        {
+          type: 'wholesale.invoice_issued',
+          payload: {
+            ...invoicePayload(h, '1', 'c1', [AMOX_LATE]),
+            number: AUTO_DOCUMENT_NUMBER,
+            deliveryNoteNo: AUTO_DOCUMENT_NUMBER,
+          },
+        },
+        h.ctx(),
+      );
+      const second = await h.bus.dispatch(
+        {
+          type: 'wholesale.invoice_issued',
+          payload: {
+            ...invoicePayload(h, '2', 'c1', [{ ...AMOX_LATE, qty: 1 }]),
+            number: AUTO_DOCUMENT_NUMBER,
+            deliveryNoteNo: AUTO_DOCUMENT_NUMBER,
+          },
+        },
+        h.ctx(),
+      );
+      const nums = (op: typeof first): [string, string] => {
+        const p = op.payload as { number: string; deliveryNoteNo: string };
+        return [p.number, p.deliveryNoteNo];
+      };
+      const [inv1, dn1] = nums(first);
+      const [inv2, dn2] = nums(second);
+      expect(inv1).toMatch(/^INV-[A-Z0-9]+-000001$/);
+      expect(dn1).toMatch(/^DN-[A-Z0-9]+-000001$/);
+      expect(inv2).toMatch(/^INV-[A-Z0-9]+-000002$/);
+      expect(dn2).toMatch(/^DN-[A-Z0-9]+-000002$/);
+      const docs = await h.db
+        .selectFrom('sales_documents')
+        .select(['number', 'delivery_note_no'])
+        .orderBy('number')
+        .execute();
+      expect(docs).toEqual([
+        { number: inv1, delivery_note_no: dn1 },
+        { number: inv2, delivery_note_no: dn2 },
+      ]);
+      // An invoice number another sale has is refused, and nothing is written.
+      await expect(
+        h.bus.dispatch(
+          {
+            type: 'wholesale.invoice_issued',
+            payload: { ...invoicePayload(h, '3', 'c1', [{ ...AMOX_LATE, qty: 1 }]), number: inv1 },
+          },
+          h.ctx(),
+        ),
+      ).rejects.toThrow(/already used/);
+      expect(await h.db.selectFrom('sales_documents').select('id').execute()).toHaveLength(2);
+    } finally {
+      h.close();
+    }
+  });
+
+  it("the next automatic invoice skips a number another device's sale already holds", async () => {
+    const h = await setup();
+    try {
+      await seedCatalogue(h);
+      await addCustomer(h, 'c1');
+      const wanted = await nextDocumentNumber(h.db, 'INV', 'dev-ws-1');
+      expect(wanted).toMatch(/^INV-[A-Z0-9]+-000001$/);
+      // A sale synced from another device already holds this till's first invoice number.
+      await sql`
+        INSERT INTO sales (id, number, branch_id, device_id, cashier_id, channel, status, subtotal,
+                           discount, tax, total, rounding, created_at)
+        VALUES ('sale-other', ${wanted}, 'br-main', 'dev-other-till', 'usr-clerk', 'wholesale',
+                'completed', 400, 0, 0, 400, 0, '2026-11-28T09:00:00.000Z')
+      `.execute(h.db);
+      const op = await h.bus.dispatch(
+        {
+          type: 'wholesale.invoice_issued',
+          payload: {
+            ...invoicePayload(h, '1', 'c1', [AMOX_LATE]),
+            number: AUTO_DOCUMENT_NUMBER,
+            deliveryNoteNo: AUTO_DOCUMENT_NUMBER,
+          },
+        },
+        h.ctx(),
+      );
+      expect((op.payload as { number: string }).number).toBe(wanted.replace(/000001$/, '000002'));
     } finally {
       h.close();
     }

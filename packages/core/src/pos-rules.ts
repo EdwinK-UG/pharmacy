@@ -285,6 +285,10 @@ type DocumentType = 'RCP' | 'INV' | 'DN' | 'CN' | 'GRN';
  * `<DOC_TYPE>-<DEVICE_PREFIX>-<SEQ_6>` per PLAN §3.4 / QUESTIONS.md Q08: one more than the
  * largest SEQ in this till's series. SEQ is zero-padded to six digits and simply grows past
  * 999,999 (`RCP-A1B2-1000000`).
+ *
+ * Receipts and invoices: one sale per number (migration 17). The count still starts from this
+ * till's own highest number, so another device's sales cannot move it, and a number another sale
+ * already holds (a synced sale from a device that used this till's series) is skipped.
  */
 export async function nextDocumentNumber(
   db: Kysely<LedgerDatabase>,
@@ -294,6 +298,8 @@ export async function nextDocumentNumber(
   const prefix = await documentPrefix(db, deviceId);
   const seriesPrefix = `${docType}-${prefix}-`;
 
+  if (UNIQUE_SALE_NUMBER[docType]) return nextFreeSaleNumber(db, deviceId, seriesPrefix);
+
   let maxSeq = 0;
   for (const num of await highestNumberOfEachLength(db, docType, deviceId, seriesPrefix)) {
     const n = Number.parseInt(num.slice(seriesPrefix.length), 10);
@@ -302,6 +308,74 @@ export async function nextDocumentNumber(
     }
   }
   return `${seriesPrefix}${String(maxSeq + 1).padStart(6, '0')}`;
+}
+
+/** Receipts and invoices: one sale per number (migration 17). */
+const UNIQUE_SALE_NUMBER: Record<DocumentType, boolean> = {
+  RCP: true,
+  INV: true,
+  DN: false,
+  CN: false,
+  GRN: false,
+};
+/** Numbers looked at in one statement after this till's highest. */
+const FREE_NUMBER_BATCH = 64;
+
+/**
+ * The first number after this till's own highest that no sale holds. One statement finds the
+ * highest (as `highestNumberOfEachLength`) and which of the next numbers are taken, by a step
+ * down the one-sale-per-number index for each. Only if all of those are taken (another device
+ * wrote that many sales in this till's series) does it look further, a batch at a time; there
+ * are only so many sales, so a free number is always found.
+ */
+async function nextFreeSaleNumber(
+  db: Kysely<LedgerDatabase>,
+  deviceId: string,
+  seriesPrefix: string,
+): Promise<string> {
+  const upper = `${seriesPrefix.slice(0, -1)}.`;
+  const shortest = sql.lit(seriesPrefix.length + 1);
+  const longest = sql.lit(seriesPrefix.length + MAX_SEQ_DIGITS);
+  const batch = sql.lit(FREE_NUMBER_BATCH);
+  for (let skip = 0; ; skip += FREE_NUMBER_BATCH) {
+    const r = await sql<{ base: number; taken: string }>`
+      WITH RECURSIVE len(n) AS (
+        SELECT ${shortest} UNION ALL SELECT n + 1 FROM len WHERE n < ${longest}
+      ),
+      tops(number) AS (
+        SELECT (
+          SELECT number FROM sales
+          WHERE device_id = ${deviceId} AND length(number) = len.n
+            AND number >= ${seriesPrefix} AND number < ${upper}
+            AND substr(number, ${shortest}) NOT GLOB '*[^0-9]*'
+          ORDER BY number DESC
+          LIMIT 1
+        ) FROM len
+      ),
+      own(seq) AS (
+        SELECT coalesce(max(CAST(substr(number, ${shortest}) AS INTEGER)), 0) FROM tops
+        WHERE number IS NOT NULL
+          AND CAST(substr(number, ${shortest}) AS INTEGER) <= ${sql.lit(Number.MAX_SAFE_INTEGER)}
+      ),
+      cand(i, seq) AS (
+        SELECT 1, seq + 1 + ${skip} FROM own
+        UNION ALL SELECT i + 1, seq + 1 FROM cand WHERE i < ${batch}
+      )
+      SELECT (SELECT seq FROM own) AS base,
+             (SELECT json_group_array(c.seq) FROM cand c
+              WHERE EXISTS (SELECT 1 FROM sales s
+                            WHERE s.number = ${seriesPrefix} || printf('%06d', c.seq))) AS taken
+    `.execute(db);
+    const row = r.rows[0];
+    const base = Number(row?.base ?? 0);
+    const taken = new Set((JSON.parse(row?.taken ?? '[]') as number[]).map(Number));
+    for (let seq = base + 1 + skip; seq <= base + skip + FREE_NUMBER_BATCH; seq += 1) {
+      if (!Number.isSafeInteger(seq)) {
+        throw new Error('This till has no receipt or invoice numbers left.');
+      }
+      if (!taken.has(seq)) return `${seriesPrefix}${String(seq).padStart(6, '0')}`;
+    }
+  }
 }
 
 const shortPrefix = (deviceId: string, len: number): string =>

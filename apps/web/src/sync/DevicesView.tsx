@@ -23,7 +23,11 @@ import { Banner, Button, Modal } from '../ui/components.js';
 import { LocalNetworkCard } from './lan/LocalNetworkCard.js';
 import { isHistoryProgress } from './history-status.js';
 import { licenceIncludesSync } from './relay.js';
-import { notAppliedChangeText, wholesaleReturnConflictText } from './conflict-text.js';
+import {
+  notAppliedChangeText,
+  saleNumberConflictText,
+  wholesaleReturnConflictText,
+} from './conflict-text.js';
 import { canChangeSyncKey } from './remove-device.js';
 import { ChangeKeyModal, RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
 import { CancelRemovalModal } from './RemovalRequestBanner.js';
@@ -110,6 +114,17 @@ async function describeConflicts(): Promise<string[]> {
       out.push(
         wholesaleReturnConflictText(await wholesaleReturnConflictDetails(db, c), c.device_id),
       );
+    } else if (c.kind === 'sale_number') {
+      // Two sales given one number: the later one is kept under its own name.
+      const later =
+        (
+          await db
+            .selectFrom('sales')
+            .select('number')
+            .where('id', '=', c.loser_id)
+            .executeTakeFirst()
+        )?.number ?? c.code;
+      out.push(saleNumberConflictText(c.code, later, c.device_id));
     } else if (c.kind === 'not_permitted') {
       // A change from another device that this device did not apply (ADR-033).
       const who = c.winner_id

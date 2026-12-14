@@ -343,6 +343,7 @@ export {
   takeCheckpoint,
   rebuildProjections,
   listSyncConflicts,
+  SALE_NUMBER_CONFLICT,
   saleReversalConflictDetails,
   wholesaleReturnConflictDetails,
   replayProjections,

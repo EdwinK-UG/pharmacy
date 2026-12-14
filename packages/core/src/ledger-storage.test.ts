@@ -78,12 +78,13 @@ describe('ledger storage: one index on ops (device_id, seq) (R1-P7)', () => {
     const r = await runLedgerMigrations(db);
     expect(r.from).toBe(12);
     // Step 14 (R1-P4) comes after it and only adds the shelf-count index; steps 15 and 16
-    // device-only tables.
+    // device-only tables; step 17 the one-sale-per-number index.
     expect(r.applied).toEqual([
       expect.stringMatching(/^13: /),
       expect.stringMatching(/^14: /),
       expect.stringMatching(/^15: /),
       expect.stringMatching(/^16: /),
+      expect.stringMatching(/^17: /),
     ]);
     expect(await readSchemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
     expect(await opsIndexes(db)).not.toContain('idx_ops_device_seq: device_id,seq');
@@ -95,7 +96,7 @@ describe('ledger storage: one index on ops (device_id, seq) (R1-P7)', () => {
 
     // Repeating the step (a power cut before the version was written) is harmless.
     await sql`PRAGMA user_version = 12`.execute(db);
-    expect((await runLedgerMigrations(db)).applied).toHaveLength(4);
+    expect((await runLedgerMigrations(db)).applied).toHaveLength(5);
     expect(onDeviceAndSeq(await opsIndexes(db))).toHaveLength(1);
   });
 
