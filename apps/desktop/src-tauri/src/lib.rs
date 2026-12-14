@@ -182,6 +182,7 @@ pub fn run() {
             lan::lan_store_list,
             lan::lan_store_commit,
             wipe::confirm_device_wipe,
+            wipe::forget_device_wipe_confirm,
             wipe::device_wipe,
             wipe::start_over_snapshot
         ]);

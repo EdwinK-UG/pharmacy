@@ -21,6 +21,7 @@ import {
 import {
   confirmsFreshStart,
   confirmWipeNatively,
+  forgetNativeWipeConfirm,
   FRESH_START_PHRASE,
   nativeInvoke,
   requestFreshStart,
@@ -460,6 +461,7 @@ export function RetireDeviceModal({
     if (leave && !(await confirmWipeNatively(nativeInvoke(), 'fresh_start'))) return;
     setBusy(true);
     setError(null);
+    let erasing = false;
     try {
       const service = getSyncService();
       if (!service) throw new Error('Sync is not running on this device. Connect and try again.');
@@ -475,6 +477,7 @@ export function RetireDeviceModal({
           const notice = await service.retire();
           await testBuildFollowUp(licence, notice, undefined);
           if (leave) {
+            erasing = true;
             requestFreshStart();
             window.location.reload();
           }
@@ -484,6 +487,8 @@ export function RetireDeviceModal({
       setPin('');
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      // The yes was for leaving now: when that did not go through, it may not erase later.
+      if (leave && !erasing) await forgetNativeWipeConfirm(nativeInvoke());
       setBusy(false);
     }
   };

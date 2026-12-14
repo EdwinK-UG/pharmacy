@@ -73,6 +73,20 @@ export async function confirmWipeNatively(
   return (await invoke('confirm_device_wipe', { reason })) === true;
 }
 
+/**
+ * Drops the yes given in the desktop's own window, when the step after it did not go through, so
+ * no later erase can use it without asking again. Nothing to do in a browser; a failure here is
+ * not shown (the yes still runs out by itself).
+ */
+export async function forgetNativeWipeConfirm(invoke: NativeInvoke | null): Promise<void> {
+  if (!invoke) return;
+  try {
+    await invoke('forget_device_wipe_confirm');
+  } catch {
+    // An older desktop shell without the command: its yes runs out by itself.
+  }
+}
+
 export interface FreshStartEnv {
   localStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   /** The desktop shell's command call, or null in a browser. */
