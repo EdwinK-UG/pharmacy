@@ -117,6 +117,12 @@ if (blocked) {
     }
     // Checked against the pharmacy whose key this device already holds, now that it is loaded.
     if (scannedJoin) acceptJoinLink(scannedJoin);
+    // This computer's own id, part of its fingerprint for the licence (licence/device.ts).
+    const invoke = nativeInvoke();
+    if (invoke) {
+      const { loadMachineId } = await import('./licence/device.js');
+      await loadMachineId(invoke);
+    }
     if (startOverPending()) {
       const { runPendingStartOver, ResetDeclined } = await import('./start-over/start-over.js');
       try {

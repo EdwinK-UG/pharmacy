@@ -2,6 +2,7 @@ mod db;
 mod lan;
 mod lan_host;
 mod licence;
+mod machine;
 mod print_commands;
 mod printing;
 mod savefile;
@@ -182,6 +183,7 @@ pub fn run() {
             lan::lan_store_get,
             lan::lan_store_list,
             lan::lan_store_commit,
+            machine::machine_id_hash,
             secrets::secrets_read_all,
             secrets::secrets_write,
             secrets::secrets_delete,

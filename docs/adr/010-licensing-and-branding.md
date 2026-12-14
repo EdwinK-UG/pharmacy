@@ -94,3 +94,13 @@ cryptography are unchanged.
 - Seat re-activation allowance per year ("N self-service re-activations") is not counted until the
   Phase 3 service; the CLI issuer simply refuses when all seats are used.
 - PWA fingerprints are weak (browser facts). The key binding and the identity binding do the work.
+
+## Update: the computer's own id in the desktop fingerprint
+
+- In the desktop app the device key lives in the computer's credential store, and the fingerprint
+  also holds a hash of the computer's own id (Windows `MachineGuid`, Linux `/etc/machine-id`; the
+  raw id never leaves the shell, `machine.rs`). At start-up and at every licence refresh the app
+  compares it with the fingerprint the licence lists for this device. A mismatch is a warning on
+  the licence banner, not a block: sales go on, and sending the activation request code again
+  records the new fingerprint. A licence set up before this change lists browser facts alone; those
+  still match. A browser is not checked (its facts change with the screen).
