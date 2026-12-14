@@ -192,8 +192,6 @@ const indexNames = async (db: Kysely<LedgerDatabase>): Promise<string[]> =>
 
 const NUMBER_INDEXES = [
   'idx_grns_number_series',
-  // Step 17: receipts and invoices count every device's sales in the series.
-  'idx_sales_any_device_number_series',
   'idx_sales_documents_dn_number_series',
   'idx_sales_documents_number_series',
   'idx_sales_number_series',

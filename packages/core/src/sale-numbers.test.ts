@@ -132,6 +132,25 @@ describe('one sale for each receipt number', () => {
     }
   });
 
+  it("another device's sales do not move this till's numbers, however high or many", async () => {
+    const h = await setup();
+    try {
+      const own = await sell(h, 'sale-1', AUTO_DOCUMENT_NUMBER);
+      const series = (own.payload as { number: string }).number.slice(0, -6);
+      // One just below the largest number a series can have, and the next 70 after this till's.
+      await otherDeviceSale(h, 'sale-near-top', `${series}${String(Number.MAX_SAFE_INTEGER - 1)}`);
+      for (let n = 2; n <= 71; n += 1) {
+        await otherDeviceSale(h, `sale-x${String(n)}`, `${series}${String(n).padStart(6, '0')}`);
+      }
+      const a = await sell(h, 'sale-2', AUTO_DOCUMENT_NUMBER, 1);
+      const b = await sell(h, 'sale-3', AUTO_DOCUMENT_NUMBER, 1);
+      expect((a.payload as { number: string }).number).toBe(`${series}000072`);
+      expect((b.payload as { number: string }).number).toBe(`${series}000073`);
+    } finally {
+      h.close();
+    }
+  });
+
   it('the database holds one sale per number', async () => {
     const h = await setup();
     try {

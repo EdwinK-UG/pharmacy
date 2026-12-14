@@ -175,8 +175,8 @@ building from the same ops holds.
   ledger step 17). When two sales arrive with one number, the earliest in ledger order keeps it;
   the later sale still counts (stock and money) and is shown as `<number> (<sale id>)`, recorded in
   `sync_conflicts` (kind `sale_number`) and listed under Devices & sync. A sale written on this
-  device with a number already in use is refused. The next automatic number counts every sale in
-  the till's series, whichever device wrote it, so a number a synced sale holds is skipped. The day
+  device with a number already in use is refused. The next automatic number still counts from the
+  till's own highest, and skips a number another sale already holds. The day
   close lists numbers missing from each till's series and numbers given to two sales.
 - **Wholesale returns** of the same goods on two desks: the later one in ledger order keeps its
   goods (quarantine) but not its money, and is recorded as a `wholesale_return` conflict (ADR-031).

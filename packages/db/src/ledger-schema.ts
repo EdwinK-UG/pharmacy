@@ -2035,11 +2035,6 @@ async function addUniqueSaleNumbers(trx: Trx): Promise<void> {
     }
   }
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS ux_sales_number ON sales (number)`.execute(trx);
-  // The next automatic number looks at every sale in the till's series, whichever device wrote
-  // it, so a number already taken by a synced sale is never handed out again.
-  await sql`CREATE INDEX IF NOT EXISTS idx_sales_any_device_number_series ON sales (length(number), number)`.execute(
-    trx,
-  );
 }
 
 /**
