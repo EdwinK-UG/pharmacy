@@ -73,12 +73,18 @@ async function receive(d: SimDevice, batchId: string, qty: number, productId = '
   });
 }
 
-async function sell(d: SimDevice, saleId: string, qty: number, batchId: string | null) {
+async function sell(
+  d: SimDevice,
+  saleId: string,
+  qty: number,
+  batchId: string | null,
+  number = `RCP-${saleId}`,
+) {
   return simDispatch(d, {
     type: 'sale.completed',
     payload: {
       saleId,
-      number: `RCP-${saleId}`,
+      number,
       channel: 'retail',
       cashierId: 'usr-sim',
       shiftId: d.shiftId,
@@ -1488,5 +1494,50 @@ it("a barcode moved on one device, and another device's class change that arrive
     expect(await notPermitted(phone)).toEqual([['product_barcode.upserted', 'usr-disp']]);
   } finally {
     await Promise.all([pc, phone].map((d) => d.db.destroy()));
+  }
+});
+
+it('one receipt number on sales from two devices: the earlier sale keeps it everywhere', async () => {
+  const [pc, phone, tab] = await setup(3);
+  if (!pc || !phone || !tab) throw new Error('setup');
+  try {
+    await product(pc);
+    await receive(pc, 'b1', 50);
+    await simIngest(phone, await missing(phone, pc), phone.clockMs);
+    await simIngest(tab, await missing(tab, pc), tab.clockMs);
+    await shift(pc);
+    phone.shiftId = 'shift-phone';
+    await shift(phone);
+    phone.clockMs += 5_000;
+    expect(await sell(phone, 'sale-phone', 2, 'b1', 'RCP-SIM-000001')).not.toBeNull();
+    pc.clockMs += 60_000;
+    expect(await sell(pc, 'sale-pc', 3, 'b1', 'RCP-SIM-000001')).not.toBeNull();
+    // The tablet hears from the PC first, then gets the phone's earlier sale.
+    await simIngest(tab, await missing(tab, pc), tab.clockMs);
+    expect((await simIngest(tab, await missing(tab, phone), tab.clockMs)).replayed).toBe(true);
+    await simIngest(pc, await missing(pc, phone), pc.clockMs);
+    await expectEqualsRebuild(tab);
+    await expectEqualsRebuild(pc);
+    expect(
+      firstDifference(await projectionSnapshot(pc.db), await projectionSnapshot(tab.db)),
+    ).toBeNull();
+    const sales = await tab.db.selectFrom('sales').select(['id', 'number']).orderBy('id').execute();
+    expect(sales).toEqual([
+      { id: 'sale-pc', number: 'RCP-SIM-000001 (sale-pc)' },
+      { id: 'sale-phone', number: 'RCP-SIM-000001' },
+    ]);
+    // Both sales count: stock went out for each.
+    const lvl = await tab.db
+      .selectFrom('stock_levels')
+      .select('qty_base')
+      .where('batch_id', '=', 'b1')
+      .executeTakeFirst();
+    expect(lvl?.qty_base).toBe(45);
+    const clash = await listSyncConflicts(tab.db);
+    expect(clash.map((c) => [c.kind, c.code, c.winner_id, c.loser_id])).toEqual([
+      ['sale_number', 'RCP-SIM-000001', 'sale-phone', 'sale-pc'],
+    ]);
+  } finally {
+    await Promise.all([pc, phone, tab].map((d) => d.db.destroy()));
   }
 });

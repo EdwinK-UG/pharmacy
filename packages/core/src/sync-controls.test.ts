@@ -40,6 +40,13 @@ const CONTROLS: Control[] = [
     to: 'add',
   },
   {
+    name: 'the first sale keeps a receipt or invoice number',
+    types: ['sale.completed', 'wholesale.invoice_issued'],
+    key: 'salenumber:',
+    from: 'rw',
+    to: 'add',
+  },
+  {
     name: 'a reversal needs its sale',
     types: ['sale.voided', 'sale.refunded'],
     key: 'sale:',

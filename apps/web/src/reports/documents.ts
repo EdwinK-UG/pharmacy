@@ -172,6 +172,34 @@ export function dayCloseDocument(r: DayCloseReport): ReportDocument {
       ]),
     },
   ];
+  const n = r.numbers;
+  tables.push({
+    heading: 'Receipt and invoice numbers',
+    columns: [
+      { header: 'Number', kind: 'text', weight: 2 },
+      { header: 'What', kind: 'text', weight: 3 },
+    ],
+    rows: [
+      ...n.missing.map(
+        (num) => [num, 'Missing: no sale with this number on this device'] as [string, string],
+      ),
+      ...n.repeated.map(
+        (x) =>
+          [x.number, `Given to two sales: the later one is shown as ${x.laterNumber}`] as [
+            string,
+            string,
+          ],
+      ),
+    ],
+    note:
+      n.missingCount === 0 && n.repeated.length === 0
+        ? 'No number is missing or given twice.'
+        : n.missingCount > n.missing.length
+          ? `${String(n.missingCount)} numbers are missing; the first ${String(n.missing.length)} are listed. A number missing from another till's series may only mean that till has not synced yet.`
+          : n.missingCount > 0
+            ? "A number missing from another till's series may only mean that till has not synced yet."
+            : undefined,
+  });
   return {
     kind: 'day-close',
     title: 'Day close (Z-report)',

@@ -7,7 +7,7 @@ import {
   formatExpiryMmYyyy,
   formatUgx,
   generateUlid,
-  nextDocumentNumber,
+  AUTO_DOCUMENT_NUMBER,
   parseQtyPrefixedSearch,
   resolveUnitPrice,
   toKampalaIsoDate,
@@ -519,8 +519,9 @@ export function InvoiceBuilder({
         );
         return;
       }
-      const number = await nextDocumentNumber(db, 'INV', handle.deviceId);
-      const deliveryNoteNo = await nextDocumentNumber(db, 'DN', handle.deviceId);
+      // The numbers are taken as the invoice is written, so two quick invoices never share one.
+      const number = AUTO_DOCUMENT_NUMBER;
+      const deliveryNoteNo = AUTO_DOCUMENT_NUMBER;
 
       const signedOrder =
         compliance.signedOrder.applies && signed.ref.trim() !== ''

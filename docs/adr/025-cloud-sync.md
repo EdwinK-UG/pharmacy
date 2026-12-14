@@ -97,9 +97,9 @@ one always replays. The listed ones, and why:
 | `stock.moved` | `add inflow:B` when positive, nothing when negative |
 | `batch.received` | `create batch:B`, `add status:B`, `add inflow:B`, `rw unalloc:P` (settles no-stock sales) |
 | `grn.posted` | per line: `create batch:B`, `add status:B`, `rw inflow:B` (cost merge averages over inflow), `rw unalloc:P`; `rw unit:P:L` with a price suggestion |
-| `sale.completed` | `create sale:S`; `add unalloc:P` per no-stock line (a line from a batch touches nothing order-sensitive) |
+| `sale.completed` | `create sale:S`, `rw salenumber:N` (the first sale keeps its number); `add unalloc:P` per no-stock line (a line from a batch touches nothing order-sensitive) |
 | `sale.voided` / `sale.refunded` | `need sale:S`, `rw reversal:S` (first reversal wins), `add inflow:B` per batch line, `rw unalloc:P` per no-stock line |
-| `wholesale.invoice_issued` | `create sale:S`, `create doc:D` (+ `add unalloc:P` per no-stock line) |
+| `wholesale.invoice_issued` | `create sale:S`, `rw salenumber:N`, `create doc:D` (+ `add unalloc:P` per no-stock line) |
 | `wholesale.payment_received` | per allocation `need doc:D`, `add docpaid:D` (the status is recomputed from totals) |
 | `alert.raised` | `add alert:K` (highest tier, then earliest HLC: a maximum); a `downgraded` refresh `rw` |
 | `alert.resolved` / `alert.dismissed` | `rw alert:K` |
@@ -171,6 +171,12 @@ building from the same ops holds.
   reversal ids) and listed under Devices & sync with the amount that till's cash may be short by.
   (Whole-project review R1-M1: a void used to apply after a refund, so stock came back twice and
   both drawers counted a cash-out.)
+- **Receipt and invoice numbers**: one sale for each number (a unique index on `sales.number`,
+  ledger step 17). When two sales arrive with one number, the earliest in ledger order keeps it;
+  the later sale still counts (stock and money) and is shown as `<number> (<sale id>)`, recorded in
+  `sync_conflicts` (kind `sale_number`) and listed under Devices & sync. A sale written on this
+  device with a number already in use is refused. The day close lists numbers missing from each
+  till's series and numbers given to two sales.
 - **Wholesale returns** of the same goods on two desks: the later one in ledger order keeps its
   goods (quarantine) but not its money, and is recorded as a `wholesale_return` conflict (ADR-031).
 - **Unique codes**: the earliest claim in ledger order keeps a barcode or shelf code; the later

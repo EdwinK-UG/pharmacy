@@ -827,8 +827,16 @@ export interface SyncConflictsTable {
    * `sale_reversal`: one sale voided or refunded on two tills (R1-M1); the first one counts.
    * `wholesale_return`: the same goods of an invoice taken back on two desks (ADR-031); the later
    * return keeps its goods but not its money.
+   * `sale_number`: two sales given one receipt or invoice number; the later sale (`loser_id`) is
+   * kept as "<number> (<sale id>)".
    */
-  kind: 'barcode_code' | 'shelf_code' | 'sale_reversal' | 'wholesale_return' | 'not_permitted';
+  kind:
+    | 'barcode_code'
+    | 'shelf_code'
+    | 'sale_reversal'
+    | 'wholesale_return'
+    | 'not_permitted'
+    | 'sale_number';
   /** The contested value (the barcode, the shelf code, the reversed sale's id, the invoice id). */
   code: string;
   /**
@@ -1980,6 +1988,56 @@ async function addDocumentNumberIndexes(trx: Trx): Promise<void> {
 }
 
 /**
+ * One sale for each receipt or invoice number. Sales that already share a number are told apart
+ * first, as the projection does from now on: the first in ledger order (hlc, id) keeps the number,
+ * each later one is shown as "<number> (<sale id>)" and listed in `sync_conflicts` (kind
+ * `sale_number`), so no rebuild is needed and a rebuild gives the same rows. Repeatable: a second
+ * run finds no repeats and an index that is already there.
+ */
+async function addUniqueSaleNumbers(trx: Trx): Promise<void> {
+  const repeated = await sql<{
+    id: string;
+    number: string;
+    op_id: string | null;
+    device_id: string | null;
+    hlc: string | null;
+  }>`
+    SELECT s.id, s.number, o.id AS op_id, o.device_id, o.hlc
+    FROM sales s
+    LEFT JOIN ops o
+      ON o.type IN ('sale.completed', 'wholesale.invoice_issued')
+      AND json_extract(o.payload, '$.saleId') = s.id
+    WHERE s.number IN (SELECT number FROM sales GROUP BY number HAVING count(*) > 1)
+    ORDER BY s.number, o.hlc IS NULL, o.hlc, o.id, s.created_at, s.id
+  `.execute(trx);
+  const taken = async (number: string) =>
+    (await sql<{ id: string }>`SELECT id FROM sales WHERE number = ${number}`.execute(trx)).rows
+      .length > 0;
+  let winnerId = '';
+  let winnerNumber: string | null = null;
+  for (const r of repeated.rows) {
+    if (winnerNumber !== r.number) {
+      winnerId = r.id;
+      winnerNumber = r.number;
+      continue;
+    }
+    let number = `${r.number} (${r.id})`;
+    for (let n = 2; await taken(number); n += 1) number = `${r.number} (${r.id}) (${String(n)})`;
+    await sql`UPDATE sales SET number = ${number} WHERE id = ${r.id}`.execute(trx);
+    if (r.op_id && r.device_id && r.hlc) {
+      await sql`
+        INSERT INTO sync_conflicts (op_id, kind, code, winner_id, winner_product_id, loser_id,
+                                    loser_product_id, device_id, at_hlc)
+        VALUES (${r.op_id}, 'sale_number', ${r.number}, ${winnerId}, NULL, ${r.id}, NULL,
+                ${r.device_id}, ${r.hlc})
+        ON CONFLICT (op_id) DO NOTHING
+      `.execute(trx);
+    }
+  }
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS ux_sales_number ON sales (number)`.execute(trx);
+}
+
+/**
  * The shelf counts in `ops`, by batch (R1-P4). The expression is the one Stock Review's query
  * joins on (`STOCK_COUNT_BATCH` in core's stock-review.ts): SQLite uses an expression index only
  * for the same expression, written the same way.
@@ -2127,6 +2185,12 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
         )
       `.execute(trx);
     },
+  },
+  {
+    id: 17,
+    name: 'sales.number unique: one sale for each receipt or invoice number',
+    // Adds an index and tells apart old repeats as the projection would: no rebuild needed.
+    up: addUniqueSaleNumbers,
   },
 ];
 

@@ -144,6 +144,7 @@ type Entry = readonly [string, AccessMode];
  *    against (ADR-033). Product ops give them ('create') and barcode ops read them ('need'), so
  *    the two are ordered against each other while product ops commute with product ops and
  *    barcode ops with barcode ops on this key.
+ *  - `salenumber:N`: the first sale in ledger order keeps receipt or invoice number N.
  * Anything not listed is `global`: a late one always makes the ingest replay.
  */
 export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'global' {
@@ -275,7 +276,11 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
       return out;
     }
     case 'sale.completed': {
-      const out: Entry[] = [[`sale:${s('saleId')}`, 'create']];
+      // The first sale in ledger order keeps a receipt number (see `saleNumberTaken`).
+      const out: Entry[] = [
+        [`sale:${s('saleId')}`, 'create'],
+        [`salenumber:${s('number')}`, 'rw'],
+      ];
       // A sale from a named batch is a negative movement, which nothing reads order-sensitively.
       for (const l of lines) if (!l.batchId) out.push([`unalloc:${l.productId}`, 'add']);
       return out;
@@ -297,6 +302,7 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
       // own ids; stock as for a retail sale.
       const out: Entry[] = [
         [`sale:${s('saleId')}`, 'create'],
+        [`salenumber:${s('number')}`, 'rw'],
         [`doc:${s('documentId')}`, 'create'],
       ];
       for (const l of lines) if (!l.batchId) out.push([`unalloc:${l.productId}`, 'add']);

@@ -80,6 +80,7 @@ import {
   replayProjections,
   type ReplayRunner,
   scrubPatientOps,
+  takeSaleNumberClash,
 } from './projections.js';
 import { canonicalJson } from './canonical.js';
 import { isScrubPlaceholder } from './patients.js';
@@ -725,7 +726,21 @@ export class CommandBus {
       }
 
       if (cmd.type === 'wholesale.invoice_issued') {
-        const invoicePayload = validatedPayload as LedgerOpPayloadMap['wholesale.invoice_issued'];
+        let invoicePayload = validatedPayload as LedgerOpPayloadMap['wholesale.invoice_issued'];
+        // The invoice and delivery note numbers are taken here, in the same transaction as the
+        // write, as for receipts and credit notes.
+        if (invoicePayload.number === AUTO_DOCUMENT_NUMBER) {
+          invoicePayload = {
+            ...invoicePayload,
+            number: await nextDocumentNumber(trx, 'INV', this.deviceId),
+          };
+        }
+        if (invoicePayload.deliveryNoteNo === AUTO_DOCUMENT_NUMBER) {
+          invoicePayload = {
+            ...invoicePayload,
+            deliveryNoteNo: await nextDocumentNumber(trx, 'DN', this.deviceId),
+          };
+        }
         await guardPharmacistOnDuty(
           trx,
           invoicePayload.lines.map((l) => l.productId),
@@ -896,7 +911,13 @@ export class CommandBus {
         })
         .execute();
 
+      takeSaleNumberClash(trx); // only this op's own sale counts below
       await applyOpToProjections(trx, op);
+      // A receipt or invoice number names one sale: one written here may not take another's.
+      const taken = takeSaleNumberClash(trx);
+      if (taken !== null) {
+        throw new Error(`Number ${taken} is already used by another sale. Try again.`);
+      }
       return op;
     };
     return transaction ? write(transaction) : this.db.transaction().execute(write);

@@ -4,7 +4,11 @@
  */
 import type { WholesaleReturnConflictDetails } from '@dawa/core';
 import { describe, expect, it } from 'vitest';
-import { notAppliedChangeText, wholesaleReturnConflictText } from './conflict-text.js';
+import {
+  notAppliedChangeText,
+  saleNumberConflictText,
+  wholesaleReturnConflictText,
+} from './conflict-text.js';
 
 const base: WholesaleReturnConflictDetails = {
   invoiceNumber: 'INV-1',
@@ -121,5 +125,11 @@ describe('a change from another device that was not applied', () => {
     expect(notAppliedChangeText('product_barcode.upserted', 'Sam', 'D')).toContain(
       'may not change a barcode',
     );
+  });
+  it('says which sale keeps a number given twice', () => {
+    const text = saleNumberConflictText('RCP-A1B2-000123', 'RCP-A1B2-000123 (s-2)', 'D');
+    expect(text).toContain('Two sales were given number RCP-A1B2-000123.');
+    expect(text).toContain('is shown as RCP-A1B2-000123 (s-2)');
+    expect(text).toContain('Both sales count.');
   });
 });
