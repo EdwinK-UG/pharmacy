@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AttemptLimiter, MemoryAttemptStore, type AttemptPolicy } from './attempt-limiter.js';
+import { DbAttemptStore } from './attempt-store-db.js';
 import { AuthService, buildCredentialPayload, buildUserCreatedPayload } from './auth.js';
 import { listAuditEntries } from './audit.js';
 import {
@@ -191,46 +192,84 @@ describe('M10 credentials: slow salted hash for PINs and passwords', () => {
 describe('M10 attempt limiter: failed PIN tries are rate limited', () => {
   const policy: AttemptPolicy = { freeAttempts: 3, baseLockMs: 1000, maxLockMs: 4000 };
 
-  it('locks after the free tries, doubles up to the cap, and a right PIN resets it', () => {
+  it('locks after the free tries, doubles up to the cap, and a right PIN resets it', async () => {
     let now = 0;
     const lim = new AttemptLimiter(new MemoryAttemptStore(), () => now, policy);
-    expect(lim.check('u').attemptsLeft).toBe(3);
-    lim.recordFailure('u');
-    lim.recordFailure('u');
-    expect(lim.check('u').allowed).toBe(true);
-    expect(lim.recordFailure('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
+    expect((await lim.check('u')).attemptsLeft).toBe(3);
+    await lim.recordFailure('u');
+    await lim.recordFailure('u');
+    expect((await lim.check('u')).allowed).toBe(true);
+    expect(await lim.recordFailure('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
     now += 1000;
-    expect(lim.check('u').allowed).toBe(true);
-    expect(lim.recordFailure('u').retryAfterMs).toBe(2000); // 4th wrong try
+    expect((await lim.check('u')).allowed).toBe(true);
+    expect((await lim.recordFailure('u')).retryAfterMs).toBe(2000); // 4th wrong try
     now += 2000;
-    expect(lim.recordFailure('u').retryAfterMs).toBe(4000); // 5th: at the cap
+    expect((await lim.recordFailure('u')).retryAfterMs).toBe(4000); // 5th: at the cap
     now += 4000;
-    expect(lim.recordFailure('u').retryAfterMs).toBe(4000); // stays capped
+    expect((await lim.recordFailure('u')).retryAfterMs).toBe(4000); // stays capped
     now += 4000;
-    lim.recordSuccess('u');
-    expect(lim.check('u')).toMatchObject({ allowed: true, attemptsLeft: 3 });
+    await lim.recordSuccess('u');
+    expect(await lim.check('u')).toMatchObject({ allowed: true, attemptsLeft: 3 });
   });
 
-  it('turning the clock back does not end a lockout early', () => {
+  it('turning the clock back does not end a lockout early', async () => {
     let now = 1_000_000;
     const lim = new AttemptLimiter(new MemoryAttemptStore(), () => now, policy);
-    for (let i = 0; i < 3; i += 1) lim.recordFailure('u');
-    expect(lim.check('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
+    for (let i = 0; i < 3; i += 1) await lim.recordFailure('u');
+    expect(await lim.check('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
     now -= 60 * 60_000; // an hour back
-    expect(lim.check('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
+    expect(await lim.check('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
     now += 999;
-    expect(lim.check('u').allowed).toBe(false);
+    expect((await lim.check('u')).allowed).toBe(false);
     now += 1;
-    expect(lim.check('u').allowed).toBe(true);
+    expect((await lim.check('u')).allowed).toBe(true);
     // the count of wrong tries is kept, so the next one locks for longer
-    expect(lim.recordFailure('u').retryAfterMs).toBe(2000);
+    expect((await lim.recordFailure('u')).retryAfterMs).toBe(2000);
   });
 
-  it('tracks each user separately', () => {
+  it('tracks each user separately', async () => {
     const lim = new AttemptLimiter(new MemoryAttemptStore(), () => 0, policy);
-    for (let i = 0; i < 3; i += 1) lim.recordFailure('a');
-    expect(lim.check('a').allowed).toBe(false);
-    expect(lim.check('b').allowed).toBe(true);
+    for (let i = 0; i < 3; i += 1) await lim.recordFailure('a');
+    expect((await lim.check('a')).allowed).toBe(false);
+    expect((await lim.check('b')).allowed).toBe(true);
+  });
+
+  it('counts a lock down by running time, not by the date and time', async () => {
+    const lim = new AttemptLimiter(new MemoryAttemptStore(), undefined, policy);
+    for (let i = 0; i < 3; i += 1) await lim.recordFailure('u');
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 24 * 60 * 60_000);
+    try {
+      expect((await lim.check('u')).allowed).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps the tries in the database, so a new screen or a reload starts from them', async () => {
+    const h = await setupStaffed();
+    try {
+      let now = 0;
+      const store = new DbAttemptStore(() => h.db);
+      const first = new AttemptLimiter(store, () => now, policy);
+      for (let i = 0; i < 3; i += 1) await first.recordFailure('u');
+      // A new limiter (a reload) sees the lock; time it was not running is not counted.
+      now += 10_000;
+      const second = new AttemptLimiter(store, () => now, policy);
+      expect(await second.check('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
+      now += 1000;
+      expect((await second.check('u')).allowed).toBe(true);
+      expect((await second.recordFailure('u')).retryAfterMs).toBe(2000);
+      const row = await h.db
+        .selectFrom('local_sign_in_attempts')
+        .selectAll()
+        .where('key', '=', 'u')
+        .executeTakeFirstOrThrow();
+      expect(row).toMatchObject({ failures: 4, lock_remaining_ms: 2000 });
+      await second.recordSuccess('u');
+      expect(await store.get('u')).toBeNull();
+    } finally {
+      h.close();
+    }
   });
 });
 

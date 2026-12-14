@@ -84,11 +84,12 @@ describe('Stock Review reads shelf counts by an index (R1-P4)', () => {
     // No `rebuild` is passed: the step only adds an index, so it must not ask for a replay.
     const r = await runLedgerMigrations(h.db);
     expect(r.from).toBe(13);
-    expect(r.applied).toEqual([expect.stringMatching(/^14: /)]);
+    // Step 15 comes after it and only adds a device-only table.
+    expect(r.applied).toEqual([expect.stringMatching(/^14: /), expect.stringMatching(/^15: /)]);
     expect(await readSchemaVersion(h.db)).toBe(LATEST_SCHEMA_VERSION);
     expect(await hasIndex(h.db)).toBe(true);
     await sql`PRAGMA user_version = 13`.execute(h.db);
-    expect((await runLedgerMigrations(h.db)).applied).toHaveLength(1);
+    expect((await runLedgerMigrations(h.db)).applied).toHaveLength(2);
     expect(await hasIndex(h.db)).toBe(true);
   });
 

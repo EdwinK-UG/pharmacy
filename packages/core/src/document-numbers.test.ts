@@ -306,11 +306,13 @@ describe('document numbers from an index (R1-P1, R3-P3)', () => {
     // No `rebuild` is passed: the step only adds indexes, so it must not ask for a replay.
     const r = await runLedgerMigrations(l.db);
     expect(r.from).toBe(11);
-    // Steps 13 (R1-P7) and 14 (R1-P4) come after it and only drop or add an ops index.
+    // Steps 13 (R1-P7) and 14 (R1-P4) come after it and only drop or add an ops index; step 15
+    // adds a device-only table.
     expect(r.applied).toEqual([
       expect.stringMatching(/^12: /),
       expect.stringMatching(/^13: /),
       expect.stringMatching(/^14: /),
+      expect.stringMatching(/^15: /),
     ]);
     expect(await readSchemaVersion(l.db)).toBe(LATEST_SCHEMA_VERSION);
     expect(await indexNames(l.db)).toEqual(NUMBER_INDEXES);
@@ -319,7 +321,7 @@ describe('document numbers from an index (R1-P1, R3-P3)', () => {
     expect(await nextDocumentNumber(l.db, 'GRN', TILL_A)).toBe('GRN-A1B2-000004');
     // Repeating the step (a power cut before the version was written) is harmless.
     await sql`PRAGMA user_version = 11`.execute(l.db);
-    expect((await runLedgerMigrations(l.db)).applied).toHaveLength(3);
+    expect((await runLedgerMigrations(l.db)).applied).toHaveLength(4);
     expect(await indexNames(l.db)).toEqual(NUMBER_INDEXES);
   });
 });

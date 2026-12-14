@@ -5,8 +5,8 @@
  * confirmation) and starts again at first run, ready to scan the pharmacy's code (fresh-start.ts).
  */
 import { useEffect, useState, type ReactNode } from 'react';
-import { AttemptLimiter, AuthService } from '@dawa/core';
-import { LocalStorageAttemptStore } from '../auth/storage.js';
+import { AuthService } from '@dawa/core';
+import { signInLimiter } from '../auth/sign-in-limiter.js';
 import { backupToFile, hasBackupKeys } from '../backup/actions.js';
 import { KeySetup } from '../backup/KeySetup.js';
 import { getAppLedger } from '../db/client.js';
@@ -128,10 +128,7 @@ function RemovedBackup() {
                   event.preventDefault();
                   void work(async () => {
                     const { db } = await getAppLedger();
-                    const auth = new AuthService(
-                      db,
-                      new AttemptLimiter(new LocalStorageAttemptStore()),
-                    );
+                    const auth = new AuthService(db, signInLimiter());
                     const owners = (await auth.listUsers({ activeOnly: true })).filter(
                       (user) => user.role === 'owner',
                     );
