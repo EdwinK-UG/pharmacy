@@ -701,6 +701,10 @@ export interface UsersTable {
   pin_hash: string | null;
   password_hash: string | null;
   created_at: string;
+  /** Ed25519 public key that signs this person's changes to users, roles and settings (ADR-035). */
+  signing_public_key: string | null;
+  /** The secret half, wrapped under their password: unlocked on the till they type it on. */
+  signing_key_wrapped: string | null;
 }
 
 /** The owner's per-role overrides of the built-in permission table (`role.permissions_set`). */
@@ -829,6 +833,9 @@ export interface SyncConflictsTable {
    * return keeps its goods but not its money.
    * `sale_number`: two sales given one receipt or invoice number; the later sale (`loser_id`) is
    * kept as "<number> (<sale id>)".
+   * `not_signed`: a change that needed its writer's signature and had none that fits (ADR-035).
+   * `signing_key_restored`: a person's signing key set again right after a restore (ADR-035);
+   * `code` is the restore op, `winner_id` the person.
    */
   kind:
     | 'barcode_code'
@@ -836,7 +843,9 @@ export interface SyncConflictsTable {
     | 'sale_reversal'
     | 'wholesale_return'
     | 'not_permitted'
-    | 'sale_number';
+    | 'sale_number'
+    | 'not_signed'
+    | 'signing_key_restored';
   /** The contested value (the barcode, the shelf code, the reversed sale's id, the invoice id). */
   code: string;
   /**
@@ -2191,6 +2200,21 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     name: 'sales.number unique: one sale for each receipt or invoice number',
     // Adds an index and tells apart old repeats as the projection would: no rebuild needed.
     up: addUniqueSaleNumbers,
+  },
+  {
+    id: 18,
+    name: 'users signing keys: people sign their changes to users, roles and settings',
+    // No op written before this step carries a key, so the empty columns are already right.
+    up: async (trx) => {
+      const cols = await sql<{ name: string }>`PRAGMA table_info(users)`.execute(trx);
+      const has = (name: string) => cols.rows.some((c) => c.name === name);
+      if (!has('signing_public_key')) {
+        await sql`ALTER TABLE users ADD COLUMN signing_public_key TEXT`.execute(trx);
+      }
+      if (!has('signing_key_wrapped')) {
+        await sql`ALTER TABLE users ADD COLUMN signing_key_wrapped TEXT`.execute(trx);
+      }
+    },
   },
 ];
 

@@ -17,7 +17,7 @@ import { ReadingSettings } from '../reading/ReadingSettings.js';
 import { getAppLedger } from '../db/client.js';
 import { useAuth } from './context.js';
 import { hashCosts } from './storage.js';
-import { markOwnerConfirmed } from './owner-confirm.js';
+import { confirmPassword, keyForNewPassword } from './signing.js';
 import { clearShortPin } from './short-pin.js';
 import { addUserHere, changePinHere } from './device-pins.js';
 
@@ -195,13 +195,17 @@ function Admin() {
       } else {
         await dispatch({
           type: 'user.credential_set',
-          payload: await buildCredentialPayload(
-            reset.id,
-            'password',
-            reset.value,
-            new Date().toISOString(),
-            hashCosts(),
-          ),
+          payload: {
+            ...(await buildCredentialPayload(
+              reset.id,
+              'password',
+              reset.value,
+              new Date().toISOString(),
+              hashCosts(),
+            )),
+            // Their own key goes with them under the new password; anyone else gets a new key.
+            signingKey: await keyForNewPassword(reset.id, reset.value, user?.id ?? null),
+          },
         });
       }
       setReset(null);
@@ -516,10 +520,9 @@ export function UsersView() {
 
   const unlock = async () => {
     if (!user) return;
-    const res = await service.verifyPassword(user.id, pw);
+    const res = await confirmPassword(service, getAppLedger, user.id, pw);
     if (res.ok) {
       setUnlocked(true);
-      markOwnerConfirmed(user.id);
       setError(null);
     } else
       setError(

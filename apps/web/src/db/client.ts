@@ -32,6 +32,7 @@ import { copyOpsInPages } from './copy-ops.js';
 import { migrateAndOpenBus } from './open-ledger.js';
 import { setOpenProgress } from './open-progress.js';
 import { isTauriRuntime } from '../pwa.js';
+import { installSigning } from '../auth/signing.js';
 
 export type DawaLedgerDb = ReturnType<typeof createDawaDb<LedgerDatabase>>;
 
@@ -280,22 +281,24 @@ export function getAppLedger(startOver?: {
       // Versioned, ordered, transactional migrations (ADR-013), then the bus. After a rebuild, a
       // device that syncs gets the projection checkpoint once the bus is open (R1-P2 (e)); the
       // opening screen shows the rebuild's progress.
-      const bus = await migrateAndOpenBus(db, {
-        replayRunner,
-        openBus,
-        onRebuildProgress: (done, total) => setOpenProgress({ done, total }),
-        onMigrated: () => {
-          setOpenProgress(null);
-          perfMark('migrated');
-        },
-      });
+      const bus = installSigning(
+        await migrateAndOpenBus(db, {
+          replayRunner,
+          openBus,
+          onRebuildProgress: (done, total) => setOpenProgress({ done, total }),
+          onMigrated: () => {
+            setOpenProgress(null);
+            perfMark('migrated');
+          },
+        }),
+      );
       const handle: AppLedgerHandle = {
         db,
         bus,
         deviceId,
         trustedKeys: trusted,
         reopenBus: async () => {
-          handle.bus = await openBus();
+          handle.bus = installSigning(await openBus());
           return handle.bus;
         },
         replayRunner,

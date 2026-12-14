@@ -1,12 +1,9 @@
 import type { Permission } from '@dawa/core';
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useAuth } from './context.js';
-import {
-  isOwnerConfirmed,
-  markOwnerConfirmed,
-  OWNER_CONFIRM_MS,
-  subscribeOwnerConfirm,
-} from './owner-confirm.js';
+import { getAppLedger } from '../db/client.js';
+import { isOwnerConfirmed, OWNER_CONFIRM_MS, subscribeOwnerConfirm } from './owner-confirm.js';
+import { confirmPassword } from './signing.js';
 
 /**
  * Shows `children` once the signed-in user has typed their password (owner-confirm.ts). A user
@@ -50,12 +47,12 @@ export function OwnerConfirm({
 
   const submit = async () => {
     setBusy(true);
-    const res = await service.verifyPassword(user.id, pw);
+    // Also unlocks (or makes) the signing key for this person's changes (auth/signing.ts).
+    const res = await confirmPassword(service, getAppLedger, user.id, pw);
     setPw('');
     setBusy(false);
     if (res.ok) {
       setError(null);
-      markOwnerConfirmed(user.id);
     } else if (res.reason === 'locked') {
       setError('Too many wrong tries. Wait a moment.');
     } else if (res.reason === 'no_credential') {

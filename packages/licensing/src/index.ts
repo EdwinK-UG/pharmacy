@@ -10,6 +10,8 @@ export {
   keyIdOf,
   publicKeyFromSecret,
   sha256Hex,
+  signBytes,
+  verifyBytes,
   type KeyPair,
 } from './keys.js';
 export * from './licence.js';

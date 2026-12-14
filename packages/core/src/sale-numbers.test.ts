@@ -176,7 +176,7 @@ describe('one sale for each receipt number', () => {
 
       // No `rebuild` is passed: the step tells the old repeats apart as the projection does.
       const r = await runLedgerMigrations(h.db);
-      expect(r.applied).toEqual([expect.stringMatching(/^17: /)]);
+      expect(r.applied).toEqual([expect.stringMatching(/^17: /), expect.stringMatching(/^18: /)]);
       expect(await readSchemaVersion(h.db)).toBe(LATEST_SCHEMA_VERSION);
       const sales = await h.db.selectFrom('sales').select(['id', 'number']).orderBy('id').execute();
       expect(sales).toEqual([

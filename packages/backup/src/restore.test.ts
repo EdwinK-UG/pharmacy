@@ -1,13 +1,19 @@
 import {
   AuthService,
   AttemptLimiter,
+  buildCredentialPayload,
   checkpointPosition,
   CommandBus,
   hasUsableCredentialHash,
   hashSecret,
   loadPrescriptionImage,
   LOCKED_CREDENTIAL_HASH,
+  LOCKED_SIGNING_KEY_WRAP,
+  listSyncConflicts,
+  makeSigningKey,
   rebuildProjections,
+  SignatureNeededError,
+  signOpMessage,
   storePrescriptionImage,
   scrubbedUpsertPayload,
   takeCheckpoint,
@@ -1236,5 +1242,96 @@ describe('prescriptions in a backup (PT1 part B)', () => {
       expect(b.rows).toHaveLength(1);
     }
     expect(await loadPrescriptionImage(target.db, 'usr-owner', sha)).toBe(jpeg);
+  });
+});
+
+describe('signing keys in a backup (ADR-035)', () => {
+  it('leaves the wrapped key behind; after a restore the owner sets a new key once, listed', async () => {
+    const { l, keys } = await source();
+    const cheap = { N: 2 ** 10, r: 8, p: 1 };
+    const first = await makeSigningKey('owner-pass-1', cheap);
+    await l.bus.dispatch(
+      {
+        type: 'user.credential_set',
+        payload: {
+          ...(await buildCredentialPayload('usr-owner', 'password', 'owner-pass-1', 'x', {
+            pin: cheap,
+            password: cheap,
+          })),
+          signingKey: first.record,
+        },
+      },
+      l.ctx(),
+    );
+    const sign = (secret: string) => ({ signOp: (m: Uint8Array) => signOpMessage(secret, m) });
+    await l.bus.dispatch(
+      { type: 'setting.changed', payload: { key: 'security.autoLockMinutes', value: 9 } },
+      l.ctx(sign(first.secretKey)),
+    );
+
+    const snap = await createSnapshot(l.db, {
+      deviceId: 'dev-old',
+      nowMs: Date.now(),
+      backupId: 'bk-k',
+    });
+    const wrapped =
+      fromUtf8(snap.plaintext).match(
+        /scrypt\$\d+\$\d+\$\d+\$[A-Za-z0-9_-]+\$[A-Za-z0-9_-]+\$[A-Za-z0-9_-]+/g,
+      ) ?? [];
+    expect(wrapped.length).toBeGreaterThan(0);
+    expect(new Set(wrapped)).toEqual(new Set([LOCKED_SIGNING_KEY_WRAP]));
+
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+    const owner = await target.db
+      .selectFrom('users')
+      .select(['signing_public_key', 'signing_key_wrapped'])
+      .where('id', '=', 'usr-owner')
+      .executeTakeFirstOrThrow();
+    expect(owner).toEqual({
+      signing_public_key: first.record.publicKey,
+      signing_key_wrapped: LOCKED_SIGNING_KEY_WRAP,
+    });
+    // The old key's signed change still counts after a rebuild.
+    await rebuildProjections(target.db);
+    const lockAfter = async () =>
+      (
+        await target.db
+          .selectFrom('settings')
+          .select('value_json')
+          .where('key', '=', 'security.autoLockMinutes')
+          .executeTakeFirst()
+      )?.value_json;
+    expect(await lockAfter()).toBe('9');
+
+    // The owner's new key, signed by itself, right after the restore on this device.
+    const bus = await CommandBus.open(target.db, target.deviceId, 'unenforced');
+    const next = await makeSigningKey('owner-pass-2', cheap);
+    const newKey = async (record: typeof next.record) => ({
+      type: 'user.credential_set' as const,
+      payload: {
+        ...(await buildCredentialPayload('usr-owner', 'password', 'owner-pass-2', 'y', {
+          pin: cheap,
+          password: cheap,
+        })),
+        signingKey: record,
+      },
+    });
+    await bus.dispatch(await newKey(next.record), target.ctx(sign(next.secretKey)));
+    expect(
+      (await listSyncConflicts(target.db)).map((c) => [c.kind, c.winner_id, c.device_id]),
+    ).toEqual([['signing_key_restored', 'usr-owner', target.deviceId]]);
+    await bus.dispatch(
+      { type: 'setting.changed', payload: { key: 'security.autoLockMinutes', value: 11 } },
+      target.ctx(sign(next.secretKey)),
+    );
+    expect(await lockAfter()).toBe('11');
+    // Once only: a further new key needs the current key's signature.
+    const third = await makeSigningKey('owner-pass-3', cheap);
+    await expect(
+      bus.dispatch(await newKey(third.record), target.ctx(sign(third.secretKey))),
+    ).rejects.toBeInstanceOf(SignatureNeededError);
   });
 });

@@ -1,5 +1,6 @@
 import {
   buildUserCreatedWithDevicePin,
+  makeSigningKey,
   pinChangedPayload,
   saveDevicePin,
   saveDevicePinHash,
@@ -14,12 +15,24 @@ import { hashCosts } from './storage.js';
  * till receives. These write the op first, so a refused op changes nothing here.
  */
 
-/** Adds a person; their PIN works on this till, and they set one on each other till they use. */
-export async function addUserHere(input: NewUserInput, ctx: CommandContext): Promise<void> {
+/**
+ * Adds a person; their PIN works on this till, and they set one on each other till they use. A
+ * person with a password gets a signing key with it (ADR-035); returns its unlocked half.
+ */
+export async function addUserHere(
+  input: NewUserInput,
+  ctx: CommandContext,
+): Promise<string | null> {
   const { bus, db } = await getAppLedger();
-  const { payload, pinHash } = await buildUserCreatedWithDevicePin(input, hashCosts());
-  await bus.dispatch({ type: 'user.created', payload }, ctx);
+  const costs = hashCosts();
+  const { payload, pinHash } = await buildUserCreatedWithDevicePin(input, costs);
+  const key = input.password ? await makeSigningKey(input.password, costs?.password) : null;
+  await bus.dispatch(
+    { type: 'user.created', payload: key ? { ...payload, signingKey: key.record } : payload },
+    ctx,
+  );
   await saveDevicePinHash(db, input.userId, pinHash, input.createdAt);
+  return key?.secretKey ?? null;
 }
 
 /** Records a PIN change or reset (with no PIN in it) and keeps the new PIN on this till. */

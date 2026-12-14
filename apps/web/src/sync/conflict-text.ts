@@ -86,3 +86,20 @@ export function notAppliedChangeText(opType: string, who: string, deviceId: stri
   const what = CHANGE_LABEL[opType] ?? 'make that change';
   return `A change made on device ${deviceId} was not applied: ${who} may not ${what}. If it was meant, the owner can make it again here.`;
 }
+
+/**
+ * A change to users, roles or settings from another device that this device did not apply
+ * (ADR-035): it was made in someone's name without their password.
+ */
+export function notSignedChangeText(opType: string, who: string, deviceId: string): string {
+  const what = CHANGE_LABEL[opType] ?? 'make that change';
+  return `A change made on device ${deviceId} was not applied: it was made in ${who}'s name, to ${what}, without their password. If it was meant, ${who} can make it again here.`;
+}
+
+/**
+ * The owner set a new signing key straight after a restore (ADR-035): accepted, and listed on
+ * every device, because a backup carries no keys.
+ */
+export function keyAfterRestoreText(who: string, deviceId: string): string {
+  return `The owner's signing key (${who}) was replaced after a restore on device ${deviceId}. If nobody restored a backup there, remove that device and change ${who}'s password.`;
+}

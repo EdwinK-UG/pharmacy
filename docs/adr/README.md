@@ -41,3 +41,4 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [032](032-default-sale-unit.md) | The unit a pick adds at the till: strip by default, per-product strip size, scans add the pack | Accepted | Phase 2 |
 | [033](033-recheck-access-changes.md) | Each device checks again who may change users, roles and settings | Accepted | Phase 3 |
 | [034](034-receipt-reprints.md) | Reprinting a receipt: no drawer, and a record of each reprint | Accepted | Phase 3 |
+| [035](035-signed-access-changes.md) | People sign their own changes to users, roles and settings | Accepted | Phase 3 |

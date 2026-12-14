@@ -5,7 +5,9 @@
 import type { WholesaleReturnConflictDetails } from '@dawa/core';
 import { describe, expect, it } from 'vitest';
 import {
+  keyAfterRestoreText,
   notAppliedChangeText,
+  notSignedChangeText,
   saleNumberConflictText,
   wholesaleReturnConflictText,
 } from './conflict-text.js';
@@ -131,5 +133,16 @@ describe('a change from another device that was not applied', () => {
     expect(text).toContain('Two sales were given number RCP-A1B2-000123.');
     expect(text).toContain('is shown as RCP-A1B2-000123 (s-2)');
     expect(text).toContain('Both sales count.');
+  });
+});
+
+describe('changes in another person name, and keys set after a restore (ADR-035)', () => {
+  it('says who, what and where, and what to do', () => {
+    expect(notSignedChangeText('setting.changed', 'Grace', 'TILL-2')).toBe(
+      "A change made on device TILL-2 was not applied: it was made in Grace's name, to change a setting, without their password. If it was meant, Grace can make it again here.",
+    );
+    expect(keyAfterRestoreText('Grace', 'TILL-2')).toBe(
+      "The owner's signing key (Grace) was replaced after a restore on device TILL-2. If nobody restored a backup there, remove that device and change Grace's password.",
+    );
   });
 });

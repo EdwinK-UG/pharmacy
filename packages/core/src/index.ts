@@ -111,7 +111,29 @@ export {
   PRODUCT_KINDS,
   type ProductKind,
 } from './product-kind.js';
-export { CommandBus, type CommandContext, type LedgerCommand } from './command-bus.js';
+export {
+  CommandBus,
+  SignatureNeededError,
+  type CommandContext,
+  type LedgerCommand,
+} from './command-bus.js';
+export {
+  LOCKED_SIGNING_KEY_WRAP,
+  makeSigningKey,
+  opSignatureValid,
+  opSigningMessage,
+  SIGNED_OPS,
+  signOpMessage,
+  unlockSigningKey,
+  wrapSigningKey,
+  type SignedOpParts,
+  type SigningKeyRecord,
+} from './op-signing.js';
+export {
+  KEY_AFTER_RESTORE_CONFLICT,
+  NOT_SIGNED_CONFLICT,
+  opSignatureState,
+} from './op-signature-check.js';
 export {
   assertMayExport,
   buildDataExport,

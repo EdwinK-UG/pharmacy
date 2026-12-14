@@ -91,11 +91,12 @@ describe('Stock Review reads shelf counts by an index (R1-P4)', () => {
       expect.stringMatching(/^15: /),
       expect.stringMatching(/^16: /),
       expect.stringMatching(/^17: /),
+      expect.stringMatching(/^18: /),
     ]);
     expect(await readSchemaVersion(h.db)).toBe(LATEST_SCHEMA_VERSION);
     expect(await hasIndex(h.db)).toBe(true);
     await sql`PRAGMA user_version = 13`.execute(h.db);
-    expect((await runLedgerMigrations(h.db)).applied).toHaveLength(4);
+    expect((await runLedgerMigrations(h.db)).applied).toHaveLength(5);
     expect(await hasIndex(h.db)).toBe(true);
   });
 
