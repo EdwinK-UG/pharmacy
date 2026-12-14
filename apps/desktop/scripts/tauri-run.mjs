@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseBrandPack, windowsSigningConfig } from '../../../packages/licensing/dist/index.js';
+import { applyIdentity, resolveBrandIdentity } from '../../../scripts/brand-identity.mjs';
 import { buildBrandOverlay } from './brand-overlay.mjs';
 import { updaterPluginConfig } from './update-config.mjs';
 
@@ -24,6 +25,10 @@ import { updaterPluginConfig } from './update-config.mjs';
  *   DAWA_UPDATE_BASE_URL     OPTIONAL. Where the update feeds live (default https://downloads.dawatill.app).
  *                            http is accepted only for a local test feed (127.0.0.1 / localhost).
  *   DAWA_LICENCE_ID          the client's licence id, embedded in the build for traceability
+ *   DAWA_UPDATE_CHANNEL, DAWA_APP_NAME, DAWA_SHORT_NAME, DAWA_RELEASE_BUILD
+ *                            a brand whose real update channel and app name are kept outside the
+ *                            repository (scripts/brand-identity.mjs, docs/pilot/BRAND_OVERRIDE.md).
+ *                            A release build of that brand without them FAILS (never the neutral one).
  *   DAWA_WINDOWS_CERT_THUMBPRINT  OPTIONAL. Thumbprint of a code-signing certificate already in
  *                            the Windows certificate store: the installer is then signed (M14, Q12).
  *                            Unset: the installer is built unsigned.
@@ -37,7 +42,21 @@ if (!existsSync(brandPath)) {
   console.error(`Brand pack not found: brand/${brandName}.json`);
   process.exit(1);
 }
-const brand = parseBrandPack(JSON.parse(readFileSync(brandPath, 'utf8')));
+const pack = parseBrandPack(JSON.parse(readFileSync(brandPath, 'utf8')));
+let identity;
+try {
+  identity = resolveBrandIdentity({ brandName, pack, env: process.env });
+} catch (e) {
+  console.error(e instanceof Error ? e.message : String(e));
+  process.exit(1);
+}
+// The app name, update channel and short name this build carries (the pack's, unless overridden).
+const brand = applyIdentity(pack, identity);
+console.log(
+  identity.overridden
+    ? `Brand "${brandName}": its own app name and update channel (from the build settings)`
+    : `Brand "${brandName}": the pack's app name and update channel`,
+);
 
 const baseConfig = JSON.parse(
   readFileSync(resolve(__dirname, '../src-tauri/tauri.conf.json'), 'utf8'),
@@ -65,7 +84,7 @@ if (smokeDebugPort) {
 // In-app updates: this brand's own feed and the PUBLIC key the app will trust for update files.
 const pubkeyFile = resolve(__dirname, '../updater/pubkey.txt');
 const updater = updaterPluginConfig({
-  channel: brandName,
+  channel: identity.channel,
   pubkey:
     process.env['DAWA_UPDATE_PUBKEY']?.trim() ||
     (existsSync(pubkeyFile) ? readFileSync(pubkeyFile, 'utf8') : ''),

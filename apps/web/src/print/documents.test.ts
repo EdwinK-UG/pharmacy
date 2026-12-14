@@ -16,10 +16,10 @@ import {
 } from './print-settings.js';
 
 const PILOT: TenantIdentity = {
-  legalName: 'TITANIUM FAMILY MEDICARE LIMITED',
-  tradingName: 'Titanium Family Medicare',
-  premisesLicenceNo: 'NDA/PRE/WHP/0020',
-  address: 'Masanafu, Sentema Road, Kampala',
+  legalName: 'SAMPLE RIDGE PHARMACY LIMITED',
+  tradingName: 'Sample Ridge Pharmacy',
+  premisesLicenceNo: 'NDA/PRE/TEST/0007',
+  address: 'Plot 7, Sample Road, Kampala',
   tin: null,
 };
 
@@ -95,8 +95,8 @@ describe('dose instructions come from the 1x3x5 shorthand', () => {
 describe('identity comes only from the tenant source', () => {
   it('prints name and address, and no TIN for the pilot', () => {
     const text = formatReceiptText(build(), { dose: 'tearOff' });
-    expect(text).toContain('TITANIUM FAMILY MEDICARE');
-    expect(text).toContain('Masanafu, Sentema Road, Kampala');
+    expect(text).toContain('SAMPLE RIDGE PHARMACY');
+    expect(text).toContain('Plot 7, Sample Road, Kampala');
     expect(text).not.toContain('TIN');
   });
 

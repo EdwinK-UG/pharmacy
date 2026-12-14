@@ -1,8 +1,10 @@
 /**
  * In-app update settings (UPD1), shared by the build overlay and the publish script.
  *
- * Each brand pack has its OWN update feed ("channel"): `<base>/updates/<brand>/latest.json`. A
- * Titanium till therefore only ever finds Titanium-branded builds (built with the real licence
+ * Each brand pack has its OWN update feed ("channel"): `<base>/updates/<channel>/latest.json`, where
+ * the channel is the brand name, or for the pilot brand its real channel from the build settings
+ * (scripts/brand-identity.mjs, docs/pilot/BRAND_OVERRIDE.md). A
+ * client brand's till therefore only ever finds that brand's builds (built with the real licence
  * keys), and the generic installer only finds generic builds.
  *
  * The app trusts ONE public update-signing key, compiled into the build. The matching private key

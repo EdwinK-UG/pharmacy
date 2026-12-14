@@ -137,8 +137,8 @@ Put them in `docs/references/`.
 4. The first ~30 priority drugs (or the planner proposes a list from the EMHSLU)
 5. A drug-interaction reference the product owner trusts and may use commercially
 6. The NDA adverse-reaction reporting form or format
-7. Optional: the Prescription Book and Classified Drugs Book formats Titanium uses
-8. Past sales and stock records from Titanium, for forecasting
+7. Optional: the Prescription Book and Classified Drugs Book formats the pilot pharmacy uses
+8. Past sales and stock records from the pilot pharmacy, for forecasting
 9. SMS provider choice (email works without one)
 
 ## Open decisions

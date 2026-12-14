@@ -14,8 +14,8 @@ const SECRET = b64('untrusted comment: rsign encrypted secret key\nRWRTY0Iy...\n
 
 test('each brand gets its own feed address', () => {
   assert.equal(
-    feedUrl('https://downloads.dawatill.app/', 'titanium'),
-    'https://downloads.dawatill.app/updates/titanium/latest.json',
+    feedUrl('https://downloads.dawatill.app/', 'pilot2'),
+    'https://downloads.dawatill.app/updates/pilot2/latest.json',
   );
   assert.equal(
     feedUrl('https://downloads.dawatill.app', 'default'),
@@ -35,9 +35,9 @@ test('no key means no updater section (the build still works)', () => {
 });
 
 test('a public key gives the brand feed, passive install and https only', () => {
-  const cfg = updaterPluginConfig({ channel: 'titanium', pubkey: `${PUB}\n` });
+  const cfg = updaterPluginConfig({ channel: 'pilot2', pubkey: `${PUB}\n` });
   assert.equal(cfg.pubkey, PUB);
-  assert.deepEqual(cfg.endpoints, ['https://downloads.dawatill.app/updates/titanium/latest.json']);
+  assert.deepEqual(cfg.endpoints, ['https://downloads.dawatill.app/updates/pilot2/latest.json']);
   assert.equal(cfg.windows.installMode, 'passive');
   assert.equal(cfg.dangerousInsecureTransportProtocol, undefined);
 });

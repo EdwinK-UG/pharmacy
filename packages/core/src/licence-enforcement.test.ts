@@ -36,8 +36,8 @@ const day = (iso: string, hourUtc = 9) => {
 };
 
 const TENANT = {
-  legalName: 'TITANIUM TEST LIMITED',
-  tradingName: 'Titanium Test',
+  legalName: 'SAMPLE RIDGE TEST LIMITED',
+  tradingName: 'Sample Ridge Test',
   premisesLicenceNo: 'NDA/PRE/TEST/0020',
   address: 'Kampala',
   tin: null,
@@ -303,7 +303,10 @@ describe('M11 licence enforcement in the command bus', () => {
         .selectFrom('licence_state')
         .select('raw_json')
         .executeTakeFirstOrThrow();
-      const edited = stored.raw_json.replace('TITANIUM TEST LIMITED', 'RESOLD PHARMACY LIMITED');
+      const edited = stored.raw_json.replace(
+        'SAMPLE RIDGE TEST LIMITED',
+        'RESOLD PHARMACY LIMITED',
+      );
       expect(edited).not.toBe(stored.raw_json);
       await sql`UPDATE licence_state SET raw_json = ${edited}`.execute(h.db);
 
@@ -466,7 +469,7 @@ describe('M11 licence enforcement in the command bus', () => {
       expect(await h.db.selectFrom('licence_state').selectAll().execute()).toEqual(before);
       expect(await h.db.selectFrom('eula_acceptances').selectAll().execute()).toHaveLength(1);
       expect((await h.bus.readLicence(day('2026-01-10')))?.status.identity?.legalName).toBe(
-        'TITANIUM TEST LIMITED',
+        'SAMPLE RIDGE TEST LIMITED',
       );
       h.close();
     });
@@ -515,7 +518,7 @@ describe('M11 data export always works, and is watermarked with the licence id',
       .selectFrom('licence_state')
       .select('raw_json')
       .executeTakeFirstOrThrow();
-    await sql`UPDATE licence_state SET raw_json = ${stored.raw_json.replace('TITANIUM TEST LIMITED', 'X')}`.execute(
+    await sql`UPDATE licence_state SET raw_json = ${stored.raw_json.replace('SAMPLE RIDGE TEST LIMITED', 'X')}`.execute(
       h.db,
     );
     const exp2 = await buildDataExport(h.db, { deviceId: DEVICE, nowMs: day('2026-06-02') });

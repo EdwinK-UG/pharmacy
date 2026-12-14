@@ -27,7 +27,7 @@ description's claims on trust; check them against the code and the CI results.
   - Business records (sales, voids, refunds, discounts, price changes) stay in the ledger.
 - **No TIN or government identifiers required anywhere.** Nothing is sent to any government
   system unless the owner enables that integration.
-- **Pilot:** Titanium Family Medicare Limited.
+- **Pilot:** the pilot pharmacy (the pilot brand).
   - Profile `wholesale_and_retail`, one premises and one stock pool, retail POS as the home
     screen.
   - No TIN. Logo pending.

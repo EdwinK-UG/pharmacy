@@ -7,9 +7,9 @@ import { SettingsRoutedTransport } from './queue.js';
 import { DEFAULT_PRINT_SETTINGS, type PrintSettings } from './print-settings.js';
 
 const receipt: ReceiptDocument = {
-  tradingName: 'Titanium Family Medicare',
+  tradingName: 'Sample Ridge Pharmacy',
   legalName: null,
-  address: 'Masanafu, Kampala',
+  address: 'Sample Road, Kampala',
   tin: null,
   receiptNumber: 'RCP-1',
   issuedAtIso: '2026-11-28T09:15:00.000Z',

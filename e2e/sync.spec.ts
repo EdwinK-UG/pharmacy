@@ -225,7 +225,7 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
     };
   });
   await phone.goto(link.replace(/^https:\/\/[^/]+/, ''));
-  await expect(phone.getByTestId('join-banner')).toContainText('Titanium Family Medicare');
+  await expect(phone.getByTestId('join-banner')).toContainText('Sample Ridge Pharmacy');
   await shot(phone, '2-phone-join');
   // The key left the address bar at once.
   expect(phone.url()).not.toContain('k=');

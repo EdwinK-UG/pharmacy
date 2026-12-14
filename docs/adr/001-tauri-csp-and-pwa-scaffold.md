@@ -44,7 +44,7 @@ Two M01 security and offline-readiness decisions need explicit documentation:
 
 3. **Build-time brand/profile selection (`brand/<name>.json`):**
    - Source code contains no hardcoded pilot identity. `DAWA_BRAND` (default: `default` →
-     `brand/default.json`; pilot: `titanium` → `brand/titanium.json`) feeds Vite, the PWA
+     `brand/default.json`; pilot: `pilot` → `brand/pilot.json`) feeds Vite, the PWA
      manifest, `index.html`, and Tauri `--config` overlays.
    - Temporary tenant identity lookup is isolated in a single module (`apps/web/src/tenant.ts`)
      so M11 only needs to swap that one source to the Ed25519-verified licence file (PLAN §14.2,

@@ -145,13 +145,13 @@ describe('email rendering', () => {
   ];
   it('renders tables, escapes HTML and formats integer UGX', () => {
     const r = renderAlertEmail({
-      pharmacyName: 'Titanium',
+      pharmacyName: 'Sample Ridge',
       kind: 'alert',
       items,
       nowMs: SAT_2230,
       showCosts: true,
     });
-    expect(r.subject).toBe('[Titanium] Alert: 1 batch expiring, 1 item low');
+    expect(r.subject).toBe('[Sample Ridge] Alert: 1 batch expiring, 1 item low');
     expect(r.text).toContain('UGX 1,200,000');
     expect(r.text).toContain('02/2027');
     expect(r.text).toContain('by 15/12/2026');
@@ -162,7 +162,7 @@ describe('email rendering', () => {
   it('leaves the value at cost out unless the recipient may see costs (costs.view)', () => {
     for (const showCosts of [undefined, false]) {
       const r = renderAlertEmail({
-        pharmacyName: 'Titanium',
+        pharmacyName: 'Sample Ridge',
         kind: 'alert',
         items,
         nowMs: SAT_2230,

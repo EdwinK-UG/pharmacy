@@ -8,7 +8,7 @@
 
 1. **Product name.** User-facing names are **DawaTill** (`brand/default.json` appName and shortName, the
    generic installer `productName`, the window title, the PWA manifest default, RUNBOOK and
-   LICENSING). The `@dawa/*` scope and `.dawabak` stay. A branded pack (Titanium) keeps its own name.
+   LICENSING). The `@dawa/*` scope and `.dawabak` stay. A branded pack (the pilot brand) keeps its own name (docs/pilot/BRAND_OVERRIDE.md).
 2. **The built installer is launched in CI.** `desktop-windows.yml` installs the NSIS installer
    silently on `windows-latest`, starts the app with WebView2 remote debugging
    and drives it with Playwright over CDP
@@ -29,7 +29,7 @@
    port, and the workflow expression is false there). A remote debugging port lets anything on the
    machine drive the app, which is why it never goes into an installer a pharmacy receives. The
    default brand ignores the `LICENCE_PUBLIC_KEYS` variable (so the smoke test still runs once the
-   pilot key is set; the pilot installer is the titanium brand), and the smoke installer is uploaded
+   pilot key is set; the pilot installer is the `pilot` brand), and the smoke installer is uploaded
    as `dawa-pos-windows-installer-default-SMOKE-DO-NOT-SHIP`.
 3. **Files are saved by the shell, not by a `blob:` link.** `save_download` (Tauri) writes the bytes
    (raw request body, so a large backup is not inflated into JSON) to `Downloads\DawaTill\` under a

@@ -3,14 +3,17 @@
  * Helpers for the in-app update feeds (UPD1), used by .github/workflows/publish-installer.yml.
  *
  * Every brand pack (brand/<name>.json) has its OWN update channel:
- *   updates/<brand>/latest.json                       the feed the app checks (Tauri static JSON)
- *   updates/<brand>/<version>/<brand>-<version>-x64-setup.exe   the signed installer the feed points to
- * so a Titanium till only ever finds Titanium-branded builds that trust the real licence keys.
+ *   updates/<channel>/latest.json                       the feed the app checks (Tauri static JSON)
+ *   updates/<channel>/<version>/<channel>-<version>-x64-setup.exe   the signed installer it points to
+ * so a client brand's till only ever finds that brand's builds that trust the real licence keys.
+ * The channel is the brand name, except for a brand whose real channel is kept outside the
+ * repository (scripts/brand-identity.mjs, docs/pilot/BRAND_OVERRIDE.md): `prepare` takes it from
+ * the build's environment, exactly as the app was compiled, and records it in update-meta.json.
  *
  *   list-brands [--only a,b]   JSON array of the brand names to build ("default" first)
  *   prepare --brand B --installer F --out DIR [--notes-dir DIR]
  *       Copies the built installer to DIR under its public name and writes DIR/update-meta.json
- *       { brand, version, file, sha256, size, notes }.
+ *       { brand, channel, version, file, sha256, size, notes }.
  *   decide --published FILE|none --version V [--republish true]
  *       Prints publish=true|false. A version that is already in the feed is not overwritten unless
  *       "republish" is ticked, and a feed is NEVER moved back to an OLDER version.
@@ -50,6 +53,7 @@ import {
   assertChannel,
   buildLatestJson,
 } from '../apps/desktop/scripts/update-config.mjs';
+import { resolveBrandIdentity } from './brand-identity.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -140,18 +144,20 @@ export function readNotes(notesDir, version) {
   return 'This version has improvements and fixes.';
 }
 
-export function prepareUpdate({ brand, installer, version, outDir, notesDir }) {
+/** `channel` is the feed the app was compiled with (the brand name unless overridden). */
+export function prepareUpdate({ brand, channel = brand, installer, version, outDir, notesDir }) {
   if (!basename(installer).includes(version)) {
     throw new Error(
       `The installer "${basename(installer)}" does not carry the app version ${version}: the version ` +
         'numbers disagree (pnpm test:scripts checks them).',
     );
   }
-  const file = updateFileName(brand, version);
+  const file = updateFileName(channel, version);
   mkdirSync(outDir, { recursive: true });
   copyFileSync(installer, join(outDir, file));
   const meta = {
     brand,
+    channel,
     version,
     file,
     sha256: createHash('sha256').update(readFileSync(installer)).digest('hex'),
@@ -222,7 +228,8 @@ export function gateProblem(gate, commit) {
 }
 
 export function feedFromMeta({ meta, signature, baseUrl, pubDate = new Date().toISOString() }) {
-  const url = `${baseUrl.replace(/\/+$/, '')}/updates/${assertChannel(meta.brand)}/${meta.version}/${meta.file}`;
+  const channel = assertChannel(meta.channel ?? meta.brand);
+  const url = `${baseUrl.replace(/\/+$/, '')}/updates/${channel}/${meta.version}/${meta.file}`;
   return buildLatestJson({
     version: meta.version,
     notes: meta.notes,
@@ -273,14 +280,24 @@ function main(argv) {
     const version = JSON.parse(
       readFileSync(join(root, 'apps/desktop/src-tauri/tauri.conf.json'), 'utf8'),
     ).version;
+    // The same channel the app was compiled with (tauri-run.mjs): fails closed as the build does.
+    const pack = JSON.parse(readFileSync(join(root, 'brand', `${brand}.json`), 'utf8'));
+    const { channel, overridden } = resolveBrandIdentity({
+      brandName: brand,
+      pack,
+      env: process.env,
+    });
     const meta = prepareUpdate({
       brand,
+      channel,
       installer,
       version,
       outDir,
       notesDir: arg(args, '--notes-dir') ?? join(root, 'apps/desktop/updater/notes'),
     });
-    console.log(JSON.stringify(meta, null, 2));
+    // A private channel stays out of the public log (it is in update-meta.json for the upload job).
+    const shown = overridden ? { ...meta, channel: '(private)', file: '(private)' } : meta;
+    console.log(JSON.stringify(shown, null, 2));
     return;
   }
   if (cmd === 'decide') {

@@ -19,7 +19,7 @@ export interface PrintIdentity {
   legalName?: string | null;
   address: string;
   phone?: string | null;
-  /** Printed ONLY when non-blank (the Titanium pilot has no TIN: PLAN §3.1 principle 6). */
+  /** Printed ONLY when non-blank (the pilot pharmacy has no TIN: PLAN §3.1 principle 6). */
   tin?: string | null;
   /** Licence-ID watermark (PLAN §14.3 layer 4): written into the document's metadata, never printed. */
   watermark?: DocumentWatermark | null;

@@ -21,12 +21,12 @@ import {
 const KEYS = join(dirname(fileURLToPath(import.meta.url)), '.keys');
 const secretKeyHex = readFileSync(join(KEYS, 'secret.hex'), 'utf8').trim();
 
-/** The pilot identity (HANDOFF §7): no TIN. */
+/** A made-up pharmacy shaped like the pilot (HANDOFF §7): no TIN. Not a real name, licence or address. */
 export const PILOT_TENANT = {
-  legalName: 'TITANIUM FAMILY MEDICARE LIMITED',
-  tradingName: 'Titanium Family Medicare',
-  premisesLicenceNo: 'NDA/PRE/WHP/0020',
-  address: 'Masanafu, Sentema Road, Kampala',
+  legalName: 'SAMPLE RIDGE PHARMACY LIMITED',
+  tradingName: 'Sample Ridge Pharmacy',
+  premisesLicenceNo: 'NDA/PRE/TEST/0007',
+  address: 'Plot 7, Sample Road, Kampala',
   tin: null,
 } as const;
 

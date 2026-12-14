@@ -14,16 +14,13 @@ import {
 } from './publish-updates.mjs';
 
 test('every brand pack is a channel and "default" comes first', () => {
-  assert.deepEqual(brandNames(['titanium.json', 'default.json', 'README.md']), [
-    'default',
-    'titanium',
-  ]);
+  assert.deepEqual(brandNames(['pilot2.json', 'default.json', 'README.md']), ['default', 'pilot2']);
 });
 
 test('UPDATE_BRANDS narrows the list and unknown names are refused', () => {
-  assert.deepEqual(brandNames(['titanium.json', 'default.json'], 'titanium'), ['titanium']);
+  assert.deepEqual(brandNames(['pilot2.json', 'default.json'], 'pilot2'), ['pilot2']);
   assert.throws(() => brandNames(['default.json'], 'nope'), /does not exist/);
-  assert.throws(() => brandNames(['titanium.json']), /default.json is missing/);
+  assert.throws(() => brandNames(['pilot2.json']), /default.json is missing/);
 });
 
 test('versions compare numerically', () => {
@@ -46,24 +43,24 @@ test('a feed never goes back to an older version, even with "republish"', () => 
 });
 
 test('public file names carry the brand and version, with no spaces', () => {
-  assert.equal(updateFileName('titanium', '0.3.0'), 'titanium-0.3.0-x64-setup.exe');
-  assert.throws(() => updateFileName('Titanium Co', '0.3.0'));
-  assert.throws(() => updateFileName('titanium', '0.3'));
+  assert.equal(updateFileName('pilot2', '0.3.0'), 'pilot2-0.3.0-x64-setup.exe');
+  assert.throws(() => updateFileName('Pilot2 Co', '0.3.0'));
+  assert.throws(() => updateFileName('pilot2', '0.3'));
 });
 
 test('prepare copies the installer, hashes it and reads the release notes', () => {
   const dir = mkdtempSync(join(tmpdir(), 'upd-'));
-  const installer = join(dir, 'Titanium Family Medicare POS_0.3.0_x64-setup.exe');
+  const installer = join(dir, 'Sample Ridge Pharmacy POS_0.3.0_x64-setup.exe');
   writeFileSync(installer, 'installer-bytes');
   writeFileSync(join(dir, '0.3.0.txt'), '  Faster search.\nNew receipt layout.\n');
   const meta = prepareUpdate({
-    brand: 'titanium',
+    brand: 'pilot2',
     installer,
     version: '0.3.0',
     outDir: join(dir, 'out'),
     notesDir: dir,
   });
-  assert.equal(meta.file, 'titanium-0.3.0-x64-setup.exe');
+  assert.equal(meta.file, 'pilot2-0.3.0-x64-setup.exe');
   assert.equal(meta.size, 'installer-bytes'.length);
   assert.equal(meta.notes, 'Faster search.\nNew receipt layout.');
   assert.match(meta.sha256, /^[0-9a-f]{64}$/);
@@ -86,7 +83,7 @@ test('prepare refuses an installer that does not carry the version', () => {
 
 test('the feed points at the brand folder and carries the signature', () => {
   const feed = feedFromMeta({
-    meta: { brand: 'titanium', version: '0.3.0', file: 'titanium-0.3.0-x64-setup.exe', notes: 'N' },
+    meta: { brand: 'pilot2', version: '0.3.0', file: 'pilot2-0.3.0-x64-setup.exe', notes: 'N' },
     signature: 'SIG\n',
     baseUrl: 'https://downloads.dawatill.app/',
     pubDate: '2026-12-03T00:00:00.000Z',
@@ -95,7 +92,7 @@ test('the feed points at the brand folder and carries the signature', () => {
   assert.equal(feed.notes, 'N');
   assert.deepEqual(feed.platforms['windows-x86_64'], {
     signature: 'SIG',
-    url: 'https://downloads.dawatill.app/updates/titanium/0.3.0/titanium-0.3.0-x64-setup.exe',
+    url: 'https://downloads.dawatill.app/updates/pilot2/0.3.0/pilot2-0.3.0-x64-setup.exe',
   });
 });
 

@@ -59,7 +59,7 @@ validated, it is marked **[VALIDATE]**.
    - Resale is blocked mainly by binding each signed licence to the pharmacy's legal identity
      (legal name and NDA premises licence number; TIN only if the client chooses), which is
      printed on every receipt and regulatory record (§14).
-9. **Pilot-first.** Titanium Family Medicare Limited gets a working branded build on the first visit, and the AI
+9. **Pilot-first.** The pilot pharmacy gets a working branded build on the first visit, and the AI
    is tuned on the invoices collected there (§15).
 10. **Retail-first, with wholesale built in.**
     - The pilot is a wholesale pharmacy, so the wholesale desk is in Phase 1. It includes B2B
@@ -1418,7 +1418,7 @@ notification_outbox(id, channel, to, subject, body, status, attempts, sent_at)
 ## 10. Wholesale mode (retail-first, wholesale built in)
 
 The product is designed **primarily for retail**. Wholesale is a first-class mode of the same
-system, switched on by the licence profile. The pilot, Titanium Family Medicare Limited, is a
+system, switched on by the licence profile. The pilot pharmacy is a
 **wholesale pharmacy**, so the wholesale essentials are in Phase 1 (§15).
 
 ### 10.1 Licence profiles
@@ -1971,9 +1971,9 @@ patients and our reputation, and it is consistent with the Data Protection and P
 
 ## 15. Roadmap: pilot-first
 
-The pilot is **Titanium Family Medicare Limited**:
-- NDA licence No. NDA/PRE/WHP/0020
-- Masanafu, Sentema Road, Kampala
+The pilot is **the pilot pharmacy** (its real details are kept by the owner, outside this repository):
+- NDA licence No. <premises licence no.>
+- <address>
 - Logo to follow
 - **No TIN.** The client prefers not to share it, and the system must not need it (§3.1,
   principle 6).
@@ -1989,7 +1989,7 @@ and it must include a way to collect those fixtures.
 | Phase | Duration (indicative) | Deliverables | Exit criteria |
 |---|---|---|---|
 | **0: Spikes** | 1–2 weeks | SQLite-WASM/OPFS + Tauri SQLite behind the shared Kysely layer; search index perf on 20k synthetic products on a low-end PC; PaddleOCR-in-browser spike on **synthetic and public sample invoices** (does not wait for real fixtures); licence-file and brand-pack ADR; confirm regs status | §4.1 perf met in spike; OCR spike runs offline on target hardware |
-| **1: Pilot build (Titanium Family Medicare edition)** | 8–10 weeks | Monorepo; core ops/projections; catalogue + units + seed import + quick product add; batches/FEFO; POS per §4 (without line-busting); shifts/Z-report; GRN smart grid + CSV/XLSX + digital-PDF (T0) **+ invoice photo capture with first-pass T1 OCR as an assistant** (user corrects in the grid); expiry and stock alerts with user-set levels (§8.1), in-app + email via SMTP; dispensing labels and receipts with manual/shorthand dose instructions; users/roles/PIN/audit; basic reports; local + Google Drive encrypted backup/restore; **branded build + offline-signed licence for the pilot** (§14); **"Data capture kit"**: consented capture of invoices + pack photos into a redacted fixtures package (§5.6); **wholesale desk essentials (§10): licence profiles, B2B accounts, price lists, invoices + delivery notes with batch/expiry, credit sales and receivables, returns to quarantine, buyer-licence and signed-order settings**; PWA + Windows installer; **retail patients (PT1, ADR-024): a patient record with separate consents (keep records, be contacted, online reading), health details by permission with every opening audited, erasure on request, a Patients screen, a patient picker on Sell, and WhatsApp/SMS from the staff's own phone** (part A); **photographing a prescription and reading it with the cloud reader (Sonnet 5.5) only once the patient consents, a review screen with the s.20 checklist, the prescription kept 5 years, and "Add items to cart" on Sell** (part B, ADR-024). *Adding wholesale may extend Phase 1 to about 10–12 weeks.* | Runs real retail **and wholesale** sales at the pilot for 2 weeks; restore-on-new-PC passes; §4.1 targets met; fixtures collected |
+| **1: Pilot build (pilot brand edition)** | 8–10 weeks | Monorepo; core ops/projections; catalogue + units + seed import + quick product add; batches/FEFO; POS per §4 (without line-busting); shifts/Z-report; GRN smart grid + CSV/XLSX + digital-PDF (T0) **+ invoice photo capture with first-pass T1 OCR as an assistant** (user corrects in the grid); expiry and stock alerts with user-set levels (§8.1), in-app + email via SMTP; dispensing labels and receipts with manual/shorthand dose instructions; users/roles/PIN/audit; basic reports; local + Google Drive encrypted backup/restore; **branded build + offline-signed licence for the pilot** (§14); **"Data capture kit"**: consented capture of invoices + pack photos into a redacted fixtures package (§5.6); **wholesale desk essentials (§10): licence profiles, B2B accounts, price lists, invoices + delivery notes with batch/expiry, credit sales and receivables, returns to quarantine, buyer-licence and signed-order settings**; PWA + Windows installer; **retail patients (PT1, ADR-024): a patient record with separate consents (keep records, be contacted, online reading), health details by permission with every opening audited, erasure on request, a Patients screen, a patient picker on Sell, and WhatsApp/SMS from the staff's own phone** (part A); **photographing a prescription and reading it with the cloud reader (Sonnet 5.5) only once the patient consents, a review screen with the s.20 checklist, the prescription kept 5 years, and "Add items to cart" on Sell** (part B, ADR-024). *Adding wholesale may extend Phase 1 to about 10–12 weeks.* | Runs real retail **and wholesale** sales at the pilot for 2 weeks; restore-on-new-PC passes; §4.1 targets met; fixtures collected |
 | **2: No more typing + assisted dispensing v1** | 8–10 weeks | OCR tuned on the pilot's fixtures + supplier templates + digital-tick UI + scan-to-tick; pack-photo onboarding with barcode-like scanning (auto-capture, background reads, one scan per batch; §6); stock taking (§7); Prescription Book, Classified Drugs Book, controlled register; LAN hub multi-till + phone line-busting; customer credit (retail patients arrived early, in PT1); **assisted dispensing engine (§9)** + first reviewed guideline pack for a **priority list of about 30 drugs** chosen from the pilot's sales data (common paediatric and antimalarial/antibiotic/analgesic items) + guideline document lookup; **forecasting v1 and reorder suggestions (§8.3)**; wholesale quotes/orders, WhatsApp-order parsing, statements, recall lists (§10.4); SMS plugin | §5.1 verification-time target met on the fixtures; CDS test suite 100% green and pharmacist sign-off; CDS time budget (§9.4) met; rule-pack sign-off |
 | **3: Connected business & selling at scale** | 8 weeks | Cloud sync (Cloudflare) + subscription tier + owner mobile dashboard + server-side alerts + multi-branch & transfers; licensing service + activation + branded-build pipeline + partner portal (§14); EFRIS; MoMo collections; **WhatsApp Business orders inbox (§12.1) and pharmacy web shop on own domain (§12.2)**; T2 local VLM; T3 hosted inference (opt-in); invoice training-data collection (§5.5.1, built early, right after phone sync); self-host server | Owner sees live sales remotely; a second, non-pilot client onboarded end-to-end through the licensing service; EFRIS sandbox certified **[VALIDATE]** |
 | **4: Intelligence** | ongoing | Global forecasting model; expanded interaction table; more guideline packs; generated (cited) guideline answers; multi-language and pictogram labels; LoRA fine-tune on collected fixtures and the collected page records (§5.5.1); supplier e-invoice network; pill-counting R&D | |
@@ -2067,8 +2067,7 @@ and it must include a way to collect those fixtures.
   rules are included, and the owner can allow sales without the buyer's NDA licence (§10.3).
 - **Pricing.** Two offers: one-time purchase with white-label branding, or a monthly
   subscription. Resale must be prevented (§14).
-- **Pilot.** Titanium Family Medicare Limited (NDA/PRE/WHP/0020, Masanafu, Sentema Road,
-  Kampala). It provides the 40 invoices and 60 pack photos, collected
+- **Pilot.** The pilot pharmacy (<premises licence no.>, <address>). It provides the 40 invoices and 60 pack photos, collected
   mostly during the pilot, so Phase 1 must already work (§15).
 - **Assisted dispensing.** Wanted, toggleable, and driven by guidelines the product owner
   supplies (§9).

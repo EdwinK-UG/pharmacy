@@ -686,15 +686,17 @@ Check for updates → Update now**. It makes a backup first, downloads the new i
 and restarts. The owner's data, licence and settings are kept.
 
 The workflow **Publish public installer** (the same one as above) now also builds **every brand pack** in `brand/`
-(`default`, `titanium`, ...) and publishes each brand's update to its **own** feed in the same R2 bucket:
+(`default`, `pilot`, ...) and publishes each brand's update to its **own** feed in the same R2 bucket. The feed is named after
+the brand (its **channel**), except the pilot brand, whose real channel is a secret kept outside the repository
+(docs/pilot/BRAND_OVERRIDE.md):
 
 | File | Cache | What it is |
 |---|---|---|
-| `updates/<brand>/<version>/<brand>-<version>-x64-setup.exe` | never cached (so a republish can never pair a new signature with an old cached file) | the signed installer the feed points to |
-| `updates/<brand>/latest.json` | never cached | the feed the app checks (Tauri static JSON: version, notes, signature, address) |
+| `updates/<channel>/<version>/<channel>-<version>-x64-setup.exe` | never cached (so a republish can never pair a new signature with an old cached file) | the signed installer the feed points to |
+| `updates/<channel>/latest.json` | never cached | the feed the app checks (Tauri static JSON: version, notes, signature, address) |
 
-- **Per brand.** An installed Titanium app only asks `updates/titanium/latest.json`, so it only ever receives Titanium-branded
-  builds that trust the real licence keys. The generic public installer asks `updates/default/latest.json`.
+- **Per brand.** An installed pilot-brand app only asks its own channel's `latest.json`, so it only ever receives
+  pilot-brand builds that trust the real licence keys. The generic public installer asks `updates/default/latest.json`.
 - **Signing happens in the Linux upload job only**, inside the Environment `public-installer`, with the **private** update key
   (`TAURI_SIGNING_PRIVATE_KEY`, password `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). The Windows build job never sees it. Before
   anything is uploaded the job checks that the signature matches the **public** key in the repository
@@ -705,7 +707,7 @@ The workflow **Publish public installer** (the same one as above) now also build
   `RELEASES_LIVE=true`: a missing secret or public key then **fails** the run instead (docs/pilot/RUNBOOK.md §15.2).
 - **Release gate.** The upload job needs the update and start-up test of the same commit (`desktop-update-test.yml`, called
   from this workflow) and a start-up check of each exact installer (matched by SHA-256). Without both, nothing is uploaded.
-- Optional repository variable `UPDATE_BRANDS` (comma separated, for example `default,titanium`) limits which brands are built and published.
+- Optional repository variable `UPDATE_BRANDS` (comma separated, for example `default,pilot`) limits which brands are built and published.
 - A throw-away-key test (`.github/workflows/desktop-update-test.yml`, label `run-update-test` or **Run workflow**) installs version N,
   updates it to N+1 from a local feed and checks that the data survived and that an older version is refused. It uses no real keys.
 
@@ -734,7 +736,7 @@ U4. **Add the two secrets (desktop assistant).** GitHub → `EdwinK-UG/pharmacy`
     2. Name `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, Value = the password from U1 → **Add secret**.
 U5. **Run it and check.** GitHub → **Actions** → **Publish public installer** → **Run workflow** (default branch; tick **republish** only if
     this app version is already published). When it is green, open
-    `https://downloads.dawatill.app/updates/default/latest.json` and `https://downloads.dawatill.app/updates/titanium/latest.json`:
+    `https://downloads.dawatill.app/updates/default/latest.json` and the pilot brand's feed (`updates/<the PILOT_UPDATE_CHANNEL value>/latest.json`):
     each shows a version, notes and a long `signature`.
 U6. **First time at each pharmacy.** Install one build that contains the updater by hand (RUNBOOK §15.2). After that, updates come from
     inside the app.

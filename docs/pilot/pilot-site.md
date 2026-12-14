@@ -1,10 +1,12 @@
-# Pilot site: Titanium Family Medicare Limited
+# Pilot site: the pilot pharmacy
+
+The real legal name, licence number and address are kept by the owner, outside this repository.
 
 | Field | Value |
 |---|---|
-| Legal name | TITANIUM FAMILY MEDICARE LIMITED |
-| NDA licence No. | NDA/PRE/WHP/0020 |
-| Address | Masanafu, Sentema Road, Kampala |
+| Legal name | `<legal name>` |
+| NDA licence No. | `<premises licence no.>` |
+| Address | `<address>` |
 | TIN | **Not provided, by the client's choice.** The system must work without it (PLAN §3.1, principle 6). |
 | Logo | _To be supplied._ Place it in this folder as `logo.svg` or `logo.png`. Until then, use a text logo with the trading name. |
 | Licence profile | `wholesale_and_retail`. Legally a wholesale pharmacy, but in practice **mostly retail, from one premises** (PLAN §10.1). |

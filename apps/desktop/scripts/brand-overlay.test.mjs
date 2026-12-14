@@ -16,18 +16,18 @@ const base = JSON.parse(
 
 test('the branded window keeps its size and minimum size; only the title changes', () => {
   const overlay = buildBrandOverlay({
-    brand: { appName: 'Titanium Family Medicare POS' },
+    brand: { appName: 'Sample Ridge Pharmacy POS' },
     baseConfig: base,
   });
   const merged = mergePatch(base, overlay);
   const w = merged.app.windows[0];
   const original = base.app.windows[0];
-  assert.equal(w.title, 'Titanium Family Medicare POS');
+  assert.equal(w.title, 'Sample Ridge Pharmacy POS');
   for (const k of ['width', 'height', 'minWidth', 'minHeight']) {
     assert.equal(w[k], original[k], k);
     assert.ok(typeof w[k] === 'number', `${k} must survive the merge`);
   }
-  assert.equal(merged.productName, 'Titanium Family Medicare POS');
+  assert.equal(merged.productName, 'Sample Ridge Pharmacy POS');
   assert.equal(merged.app.windows.length, 1);
 });
 
@@ -98,7 +98,7 @@ test('the overlay carries the brand update feed only when an updater section is 
   assert.equal('plugins' in none, false);
   const updater = {
     pubkey: 'K',
-    endpoints: ['https://downloads.dawatill.app/updates/titanium/latest.json'],
+    endpoints: ['https://downloads.dawatill.app/updates/pilot2/latest.json'],
     windows: { installMode: 'passive' },
   };
   const merged = mergePatch(

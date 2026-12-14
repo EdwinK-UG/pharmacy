@@ -1,6 +1,6 @@
-<INIT><CP437><FONT-A><BOLD>         TITANIUM FAMILY MEDICARE</BOLD>
-     TITANIUM FAMILY MEDICARE LIMITED
-     Masanafu, Sentema Road, Kampala
+<INIT><CP437><FONT-A><BOLD>          SAMPLE RIDGE PHARMACY</BOLD>
+      SAMPLE RIDGE PHARMACY LIMITED
+       Plot 7, Sample Road, Kampala
 ------------------------------------------
 Receipt: RCP-T1-000042    28/11/2026 12:15
 Cashier: Counter Cashier
@@ -23,8 +23,8 @@ CHANGE                           UGX 5,000
         Thank you. Get well soon!
     Powered by DawaTill - dawatill.app
           - - - tear here - - -
-<BOLD>TITANIUM FAMILY MEDICARE</BOLD>
-Masanafu, Sentema Road, Kampala
+<BOLD>SAMPLE RIDGE PHARMACY</BOLD>
+Plot 7, Sample Road, Kampala
 ------------------------------------------
 Patient: Nakato Sarah
 <BOLD>Amoxicillin 500mg</BOLD>
@@ -35,8 +35,8 @@ Dispensed by: EK
 ! Keep out of reach of children
 ! Complete the course
           - - - tear here - - -
-<BOLD>TITANIUM FAMILY MEDICARE</BOLD>
-Masanafu, Sentema Road, Kampala
+<BOLD>SAMPLE RIDGE PHARMACY</BOLD>
+Plot 7, Sample Road, Kampala
 ------------------------------------------
 Patient: Nakato Sarah
 <BOLD>Panadol 500mg</BOLD>

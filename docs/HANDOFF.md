@@ -13,7 +13,7 @@ something is unclear, choose the sensible default, record it, and keep going.
 - **Source of truth:** `docs/PLAN.md`. **Read all of it before writing any code.** Read these
   sections twice: §3 (architecture), §4 (POS), §5 (invoice ingestion), §10 (wholesale), §14
   (licensing), §15 (roadmap) and §16 (engineering rules and reviewer checklist).
-- **Pilot site configuration:** `docs/pilot/titanium-family-medicare.md`.
+- **Pilot site configuration:** `docs/pilot/pilot-site.md`.
 - **Source documents** (clinical guidelines and other documents the product owner supplies):
   `docs/references/`. This folder is currently empty.
 - **Plan branch:** `claude/nice-rubin-dz8yqk` holds the plan and is currently the repo's default
@@ -51,7 +51,7 @@ EFRIS and mobile money.
 
 ## 3. Your assignment: Phase 0 + Phase 1 ("pilot build")
 
-The goal is a **working, branded build** for the pilot, **Titanium Family Medicare Limited**.
+The goal is a **working, branded build** for **the pilot pharmacy** (the pilot brand).
 It is legally a wholesale pharmacy, but it operates **mostly retail from one premises with one
 stock pool**, and it has **no TIN**. The product owner will take this build to the pilot and use
 it to collect real supplier invoices and pack photos.
@@ -74,7 +74,7 @@ Deliver these milestones in order, one PR each. Every PR must meet §5 (definiti
 | M11 | **Licensing & branding** | Ed25519 licence file per §14.4 (TIN nullable). CLI to issue and sign licences offline. Licence verification in the core; identity fields on all documents come only from the verified licence. Brand pack (logo, colours, names) applied through CSS tokens. **CI job producing a branded Windows installer** from a brand pack. Tampering is detected and blocks sales, but **export always works**. | §14 |
 | M12 | **Backup & restore** | Encrypted `.dawabak` file backup (Argon2id + AES-GCM, recovery key). Google Drive backup with the `drive.file` scope. Restore on a fresh install, verified by DB hash comparison in an E2E test. | §3.4 |
 | M13 | **Reports** | Z-report, sales and gross profit (batch cost), stock valuation, expiry value-at-risk, receivables ageing. Excel and PDF export. | §11.4 |
-| M14 | **Pilot hardening** | Performance CI on the 20k database, kill-the-process crash test, installer signing placeholder, `docs/pilot/RUNBOOK.md` (install, first-run setup for Titanium, printer setup, backup setup, troubleshooting), and a demo script. | §16 |
+| M14 | **Pilot hardening** | Performance CI on the 20k database, kill-the-process crash test, installer signing placeholder, `docs/pilot/RUNBOOK.md` (install, first-run setup for the pilot pharmacy, printer setup, backup setup, troubleshooting), and a demo script. | §16 |
 
 **Out of scope for this assignment** (do not build yet, but don't block it architecturally):
 - assisted dispensing and guideline packs (§9)
@@ -151,10 +151,10 @@ and `file` implemented, and `Extractor` exists with T0 and T1.
 
 ```yaml
 tenant:
-  legalName: "TITANIUM FAMILY MEDICARE LIMITED"
-  tradingName: "Titanium Family Medicare"
-  premisesLicenceNo: "NDA/PRE/WHP/0020"
-  address: "Masanafu, Sentema Road, Kampala"
+  legalName: "<legal name>"           # the real values are kept by the owner, outside this repository
+  tradingName: "<trading name>"
+  premisesLicenceNo: "<premises licence no.>"
+  address: "<address>"
   tin: null                       # client chose not to provide; must not be required
 licenceProfile: wholesale_and_retail
 stock:

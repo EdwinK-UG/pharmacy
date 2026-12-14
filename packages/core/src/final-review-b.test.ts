@@ -165,7 +165,7 @@ describe('SHOULD 7: inactive users and roles without alerts.use are not e-mailed
 
       const t = new FakeTransport();
       const rep = await deliverDueOutbox(h.db, h.bus, at(h, T0 + 1000), t, {
-        pharmacyName: 'Titanium',
+        pharmacyName: 'Sample Ridge',
       });
       expect(rep.cancelled).toBe(2);
       expect(rep.sent).toBe(1);
@@ -214,7 +214,7 @@ describe('SHOULD 7: cost values need costs.view', () => {
 
       await queueImmediateNotifications(h.db, h.bus, at(h, T0));
       const t = new FakeTransport();
-      await deliverDueOutbox(h.db, h.bus, at(h, T0 + 1000), t, { pharmacyName: 'Titanium' });
+      await deliverDueOutbox(h.db, h.bus, at(h, T0 + 1000), t, { pharmacyName: 'Sample Ridge' });
       const toOwner = t.sent.find((m) => m.to === 'usr-owner@example.ug');
       const toCashier = t.sent.find((m) => m.to === 'usr-cash@example.ug');
       expect(toOwner?.text).toContain('UGX 60,000');

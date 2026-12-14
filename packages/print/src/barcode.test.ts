@@ -243,14 +243,14 @@ describe('scan book', () => {
   it('sorts by name and puts 36 on an A4 page, with the range and page count in each header', () => {
     expect(SCAN_BOOK_PER_PAGE).toBe(36);
     const html = formatScanBookHtml(entries, {
-      pharmacyName: 'Titanium Family Medicare',
+      pharmacyName: 'Sample Ridge Pharmacy',
       printedOn: '02/12/2026',
     });
     expect(html).toContain('@page { size: A4 portrait');
     expect(html.match(/class="page"/g)).toHaveLength(3); // 80 products = 36 + 36 + 8
     expect(html).toContain('page 1 of 3');
     expect(html).toContain('page 3 of 3');
-    expect(html).toContain('Titanium Family Medicare');
+    expect(html).toContain('Sample Ridge Pharmacy');
     expect(html).toContain('02/12/2026');
     expect(html.match(/class="cell"/g)).toHaveLength(80);
     for (const e of entries) expect(html).toContain(`data-code="${e.code}"`);
