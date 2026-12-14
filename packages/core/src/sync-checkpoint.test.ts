@@ -332,6 +332,8 @@ describe('the journal covers every projection table, and only those can change b
         'prescription_images',
         // Wrong sign-in tries on this device (every `local_` table stays on its device).
         'local_sign_in_attempts',
+        // PINs set on this device.
+        'local_pins',
       ];
       const tables = await sql<{ name: string; sql: string }>`
         SELECT name, sql FROM sqlite_master

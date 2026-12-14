@@ -53,12 +53,32 @@ export async function openApp(
   return installed;
 }
 
-/** Picks a name on the sign-in or lock screen and enters the PIN. */
+/**
+ * Picks a name on the sign-in or lock screen and enters the PIN. PINs are kept on each till: on a
+ * till where this person has none yet, the owner's password sets `pin` here first.
+ */
 export async function signIn(page: Page, name: string, pin: string): Promise<void> {
   await page.getByTestId(`login-user-${name}`).click();
-  await page.getByTestId('login-pin').fill(pin);
-  await page.getByTestId('login-submit').click();
+  await enterPinOrSetHere(page, name, pin);
   await expect(page.getByTestId('session-user')).toHaveText(name, { timeout: 30_000 });
+}
+
+/** After a name is picked: types the PIN, or sets it on this till with the owner's password. */
+export async function enterPinOrSetHere(page: Page, name: string, pin: string): Promise<void> {
+  const pinBox = page.getByTestId('login-pin');
+  const here = page.getByTestId('login-here');
+  await expect(pinBox.or(here)).toBeVisible();
+  if (await here.isVisible()) {
+    const helper = page.getByTestId('login-here-helper');
+    if (await helper.isVisible()) await helper.selectOption({ label: OWNER.name });
+    await page.getByTestId('login-here-password').fill(OWNER.password);
+    await page.getByTestId('login-here-pin').fill(pin);
+    await page.getByTestId('login-here-pin2').fill(pin);
+    await page.getByTestId('login-here-submit').click();
+    return;
+  }
+  await pinBox.fill(pin);
+  await page.getByTestId('login-submit').click();
 }
 
 export async function signInOwner(page: Page): Promise<void> {

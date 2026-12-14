@@ -1,6 +1,7 @@
 import type { LedgerDatabase } from '@dawa/db';
 import type { Kysely } from 'kysely';
 import type { LedgerCommand } from './command-bus.js';
+import { LOCKED_CREDENTIAL_HASH } from './credentials.js';
 import { type LedgerOpType, validateOpPayload } from './ops.js';
 
 export const START_OVER_SETUP_OPS: ReadonlySet<LedgerOpType> = new Set([
@@ -124,7 +125,9 @@ async function readSetup(db: Db, ownerId: string, setup: LedgerCommand[]) {
       displayName: u.display_name,
       role: u.role,
       initials: u.initials,
-      pinHash: u.pin_hash,
+      // PINs stay on the device where they were set: after starting over, each person sets theirs
+      // again on this till (the owner with their password).
+      pinHash: LOCKED_CREDENTIAL_HASH,
       passwordHash: u.password_hash,
       createdAt: u.created_at,
     });

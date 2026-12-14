@@ -53,8 +53,18 @@ async function firstRun(page: Page): Promise<void> {
 
 async function signIn(page: Page): Promise<void> {
   await page.getByTestId(`login-user-${OWNER.name}`).click();
-  await page.getByTestId('login-pin').fill(OWNER.pin);
-  await page.getByTestId('login-submit').click();
+  // PINs are kept on each till: on a till without one yet, the owner's password sets it here.
+  const here = page.getByTestId('login-here');
+  await expect(page.getByTestId('login-pin').or(here)).toBeVisible();
+  if (await here.isVisible()) {
+    await page.getByTestId('login-here-password').fill(OWNER.password);
+    await page.getByTestId('login-here-pin').fill(OWNER.pin);
+    await page.getByTestId('login-here-pin2').fill(OWNER.pin);
+    await page.getByTestId('login-here-submit').click();
+  } else {
+    await page.getByTestId('login-pin').fill(OWNER.pin);
+    await page.getByTestId('login-submit').click();
+  }
   await expect(page.getByTestId('session-user')).toHaveText(OWNER.name, { timeout: 30_000 });
 }
 

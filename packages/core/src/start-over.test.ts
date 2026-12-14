@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { LedgerCommand } from './command-bus.js';
 import { listAuditEntries } from './audit.js';
 import { buildUserCreatedPayload } from './auth.js';
+import { LOCKED_CREDENTIAL_HASH } from './credentials.js';
 import { buildStartOverSnapshot } from './start-over.js';
 import {
   addProduct,
@@ -246,7 +247,7 @@ async function seeded() {
 }
 
 describe('start over', () => {
-  it('keeps setup projections and the owner PIN, with no old transactions or audit', async () => {
+  it('keeps setup projections and the owner, with no old transactions or audit', async () => {
     const source = await seeded();
     const target = await ledger();
     const snapshot = await buildStartOverSnapshot(source.db, deviceId, owner, 'keep');
@@ -271,8 +272,11 @@ describe('start over', () => {
       'customers',
       'alert_rules',
     ] as const) {
-      const rows = await source.db.selectFrom(t).selectAll().execute();
+      let rows: unknown[] = await source.db.selectFrom(t).selectAll().execute();
       expect(rows.length, t).toBeGreaterThan(0);
+      // PINs stay on the device where they were set: each person sets theirs again here.
+      if (t === 'users')
+        rows = rows.map((r) => ({ ...(r as object), pin_hash: LOCKED_CREDENTIAL_HASH }));
       expect(await target.db.selectFrom(t).selectAll().execute(), t).toEqual(
         expect.arrayContaining(rows),
       );

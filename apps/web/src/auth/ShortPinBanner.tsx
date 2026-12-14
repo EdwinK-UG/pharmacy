@@ -1,15 +1,15 @@
 import { Banner } from '../ui/components.js';
 import { useAuth } from './context.js';
-import { shortPinText, useShortPin } from './short-pin.js';
+import { pinNoticeText, useShortPin } from './short-pin.js';
 
-/** Asks the owner or a pharmacist with a short PIN to change it to 6 digits. */
+/** Asks someone to change their PIN: too short for their role, or not yet set on this till. */
 export function ShortPinBanner() {
   const { user } = useAuth();
-  const digits = useShortPin(user?.id);
-  if (digits === null) return null;
+  const notice = useShortPin(user?.id);
+  if (notice === null) return null;
   return (
     <Banner tone="low" data-testid="short-pin-banner">
-      {shortPinText(digits)}
+      {pinNoticeText(notice)}
     </Banner>
   );
 }

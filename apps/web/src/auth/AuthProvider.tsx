@@ -1,6 +1,5 @@
 import {
   AuthService,
-  buildUserCreatedPayload,
   DEFAULT_APP_SETTINGS,
   loadSettings,
   resolveRolePermissions,
@@ -30,12 +29,13 @@ import { FirstRunSetup } from './FirstRunSetup.js';
 import { AwaitingPharmacyData } from './AwaitingPharmacyData.js';
 import { ownerSetupPhase } from '../sync/join-guard.js';
 import { isIdleTooLong } from './inactivity.js';
-import { LoginScreen } from './LoginScreen.js';
+import { LoginScreen, type SetPinHereInput } from './LoginScreen.js';
 import { RestoreCredentialsScreen } from '../backup/RestoreCredentialsScreen.js';
 import { getCurrentUser, sessionContext, setCurrentUser } from './session.js';
 import { clearOwnerConfirm, markOwnerConfirmed } from './owner-confirm.js';
 import { canPresentPermission } from './presentation-access.js';
 import { signInLimiter } from './sign-in-limiter.js';
+import { addUserHere } from './device-pins.js';
 import { hashCosts } from './storage.js';
 import { noteSignInPin } from './short-pin.js';
 
@@ -266,7 +266,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setEverSignedIn(true);
         // A PIN sign-in never opens the owner's screens by itself.
         clearOwnerConfirm();
-        noteSignInPin(res.user.id, res.user.role, pin);
+        noteSignInPin(res.user.id, res.user.role, pin, res.pinOnThisDevice !== false);
+        apply(res.user);
+      }
+      return res;
+    },
+    [service, apply],
+  );
+
+  const setPinHere = useCallback(
+    async (input: SetPinHereInput): Promise<VerifyResult> => {
+      if (!service) return { ok: false, reason: 'unknown' };
+      const { db } = await getAppLedger();
+      const res = await service.setPinHere(db, {
+        ...input,
+        setAt: new Date().toISOString(),
+        costs: hashCosts(),
+      });
+      if (res.ok) {
+        lastActivity.current = Date.now();
+        setLockedUser(null);
+        setEverSignedIn(true);
+        clearOwnerConfirm();
+        noteSignInPin(res.user.id, res.user.role, input.pin, true);
         apply(res.user);
       }
       return res;
@@ -319,9 +341,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const completeFirstRun = useCallback(
     async (input: { name: string; password: string; pin: string; initials: string }) => {
-      const { bus, deviceId } = await getAppLedger();
+      const { deviceId } = await getAppLedger();
       const userId = `usr-${crypto.randomUUID().slice(0, 8)}`;
-      const payload = await buildUserCreatedPayload(
+      await addUserHere(
         {
           userId,
           displayName: input.name,
@@ -331,10 +353,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           password: input.password,
           createdAt: new Date().toISOString(),
         },
-        hashCosts(),
-      );
-      await bus.dispatch(
-        { type: 'user.created', payload },
         { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: userId },
       );
       await load();
@@ -441,6 +459,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           service={value.service}
           lockedUser={lockedUser}
           onSignIn={signIn}
+          onSetPinHere={setPinHere}
           overlay={lockedUser !== null}
         />
       )}
