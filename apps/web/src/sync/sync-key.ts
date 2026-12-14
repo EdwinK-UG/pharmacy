@@ -351,8 +351,11 @@ export function setPendingJoin(j: JoinRequest | null): void {
   write(PENDING_KEY, j);
 }
 
-/** A device already holding another pharmacy's key does not take the new link. */
-function acceptJoinLink(join: JoinRequest): boolean {
+/**
+ * A device already holding another pharmacy's key does not take the new link. On the desktop the
+ * key is in the credential store, so this runs only after `loadDeviceSecrets`.
+ */
+export function acceptJoinLink(join: JoinRequest): boolean {
   const mine = loadSyncSecret();
   if (mine && mine.licenceId !== join.licenceId) return false;
   setPendingJoin(join);
@@ -368,17 +371,25 @@ export function consumePastedJoinLink(
 }
 
 /**
- * Start-up: if the page was opened from a join QR code, keep the key on this device and take it out
- * of the address bar and history at once. Returns the join, or the one already pending.
+ * Start-up, first thing: if the page was opened from a join QR code, take the link out of the
+ * address bar and history at once, and return it. Nothing is kept yet: `acceptJoinLink` does that,
+ * once this device's keys are loaded.
  */
-export function consumeJoinLink(
+export function takeJoinLink(
   loc: Pick<Location, 'search' | 'hash' | 'pathname'>,
   history: Pick<History, 'replaceState'>,
 ): JoinRequest | null {
   const j = parseJoin(loc.search, loc.hash);
-  if (j) {
-    history.replaceState(null, '', loc.pathname || '/');
-    if (acceptJoinLink(j)) return j;
-  }
+  if (j) history.replaceState(null, '', loc.pathname || '/');
+  return j;
+}
+
+/** `takeJoinLink` and `acceptJoinLink` together. Returns the join, or the one already pending. */
+export function consumeJoinLink(
+  loc: Pick<Location, 'search' | 'hash' | 'pathname'>,
+  history: Pick<History, 'replaceState'>,
+): JoinRequest | null {
+  const j = takeJoinLink(loc, history);
+  if (j && acceptJoinLink(j)) return j;
   return pendingJoin();
 }

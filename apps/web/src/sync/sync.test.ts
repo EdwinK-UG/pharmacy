@@ -1166,6 +1166,45 @@ describe('only a fresh device joins (ADR-025 §6, #88)', () => {
     }
   });
 
+  it('on the desktop, a join link is checked against the key kept in the credential store', async () => {
+    const done = withStorage();
+    const ds = await import('./device-secrets.js');
+    try {
+      const k = await import('./sync-key.js');
+      // This device's sync key is in the credential store only; local storage no longer holds it.
+      const kept = new Map<string, string>();
+      const invoke = (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'secrets_read_all') {
+          return Promise.resolve({ values: Object.fromEntries(kept), unread: [], problems: [] });
+        }
+        if (cmd === 'secrets_write') kept.set(String(args?.name), String(args?.value));
+        return Promise.resolve(null);
+      };
+      k.saveSyncSecret({ key: newSyncKey(), licenceId: 'lic_MINE' });
+      await ds.loadDeviceSecrets(invoke);
+      await ds.flushDeviceSecrets();
+      ds.resetDeviceSecretsForTest();
+      expect(kept.has('dawa.sync.v1')).toBe(true);
+      const url = new URL(joinUrl('https://app.dawatill.app/', join()));
+      // Taken out of the address bar at once, but not kept yet.
+      let replaced = false;
+      const got = k.takeJoinLink(
+        { search: url.search, hash: url.hash, pathname: '/' },
+        { replaceState: () => void (replaced = true) },
+      );
+      expect(replaced).toBe(true);
+      if (!got) throw new Error('the join link was not read');
+      expect(k.pendingJoin()).toBeNull();
+      // Once the keys are loaded, a link for another pharmacy is refused.
+      await ds.loadDeviceSecrets(invoke);
+      expect(k.acceptJoinLink(got)).toBe(false);
+      expect(k.pendingJoin()).toBeNull();
+    } finally {
+      ds.resetDeviceSecretsForTest();
+      done();
+    }
+  });
+
   it('a device holding another pharmacy key does not take a join link', async () => {
     const done = withStorage();
     try {

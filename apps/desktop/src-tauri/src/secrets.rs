@@ -121,9 +121,11 @@ pub fn delete(backend: &dyn Backend, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Every kept value, by name. A value that cannot be read is left out, with why in `problems`.
-pub fn read_all(backend: &dyn Backend) -> (HashMap<String, String>, Vec<String>) {
+/// Every kept value, by name. A value that cannot be read is left out: its name is in `unread`,
+/// and why in `problems`.
+pub fn read_all(backend: &dyn Backend) -> (HashMap<String, String>, Vec<String>, Vec<String>) {
     let mut values = HashMap::new();
+    let mut unread = Vec::new();
     let mut problems = Vec::new();
     for name in NAMES {
         match read(backend, name) {
@@ -131,10 +133,13 @@ pub fn read_all(backend: &dyn Backend) -> (HashMap<String, String>, Vec<String>)
                 values.insert(name.to_string(), v);
             }
             Ok(None) => {}
-            Err(e) => problems.push(e),
+            Err(e) => {
+                unread.push(name.to_string());
+                problems.push(format!("{name}: {e}"));
+            }
         }
     }
-    (values, problems)
+    (values, unread, problems)
 }
 
 /// The computer's credential store.
@@ -201,6 +206,8 @@ static LOCK: Mutex<()> = Mutex::new(());
 #[derive(serde::Serialize)]
 pub struct SecretsRead {
     values: HashMap<String, String>,
+    /// Names whose value is kept but could not be read now.
+    unread: Vec<String>,
     problems: Vec<String>,
 }
 
@@ -208,8 +215,12 @@ pub struct SecretsRead {
 pub fn secrets_read_all() -> Result<SecretsRead, String> {
     let store = backend()?;
     let _guard = LOCK.lock().map_err(|e| e.to_string())?;
-    let (values, problems) = read_all(&store);
-    Ok(SecretsRead { values, problems })
+    let (values, unread, problems) = read_all(&store);
+    Ok(SecretsRead {
+        values,
+        unread,
+        problems,
+    })
 }
 
 #[tauri::command(async)]
@@ -327,9 +338,10 @@ mod tests {
         m.items
             .borrow_mut()
             .insert("dawa.backup.keyset.v1".to_string(), b"not a head".to_vec());
-        let (values, problems) = read_all(&m);
+        let (values, unread, problems) = read_all(&m);
         assert_eq!(values.len(), 2);
         assert_eq!(values["dawa.device.key.v1"], "dk");
+        assert_eq!(unread, vec!["dawa.backup.keyset.v1".to_string()]);
         assert_eq!(problems.len(), 1);
     }
 }

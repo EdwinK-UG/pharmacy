@@ -31,7 +31,9 @@ function memoryStorage() {
 }
 
 /** A desktop shell with a credential store; `fail` makes a command refuse. */
-function shell(fail: { read?: string; write?: boolean; delete?: boolean } = {}) {
+function shell(
+  fail: { read?: string; write?: boolean; delete?: boolean; unreadable?: string[] } = {},
+) {
   const kept = new Map<string, string>();
   const calls: string[] = [];
   const invoke: NativeInvoke = (cmd, args) => {
@@ -39,7 +41,12 @@ function shell(fail: { read?: string; write?: boolean; delete?: boolean } = {}) 
     const name = String(args?.name ?? '');
     if (cmd === 'secrets_read_all') {
       if (fail.read) return Promise.reject(new Error(fail.read));
-      return Promise.resolve({ values: Object.fromEntries(kept), problems: [] });
+      const unread = (fail.unreadable ?? []).filter((n) => kept.has(n));
+      return Promise.resolve({
+        values: Object.fromEntries([...kept].filter(([n]) => !unread.includes(n))),
+        unread,
+        problems: unread.map((n) => `${n}: could not be read`),
+      });
     }
     if (cmd === 'secrets_write') {
       if (fail.write) return Promise.reject(new Error('refused'));
@@ -167,6 +174,28 @@ describe('device keys kept in the credential store (desktop)', () => {
     // Nothing was changed, and no new key may be made in local storage meanwhile.
     expect(s.kept.get(DEVICE)).toBe('dk');
     expect(ls.m.has(DEVICE)).toBe(false);
+  });
+
+  it('does not start when one kept key cannot be read, so no new key is made in its place', async () => {
+    const s = shell();
+    ls.m.set(DEVICE, 'dk');
+    ls.m.set(SYNC, 'sk');
+    await loadDeviceSecrets(s.invoke);
+    expect(ls.m.has(DEVICE)).toBe(false);
+    s.fail.unreadable = [DEVICE];
+    resetDeviceSecretsForTest();
+    expect(await loadDeviceSecrets(s.invoke)).toBe('unreadable');
+    expect(getSecret(DEVICE)).toBeNull();
+    expect(s.kept.get(DEVICE)).toBe('dk');
+    expect(s.calls.filter((c) => c !== 'secrets_read_all')).toEqual([
+      'secrets_write',
+      'secrets_write',
+    ]);
+    // A newer copy still in local storage is used, and moved over, as before.
+    ls.m.set(DEVICE, 'dk2');
+    resetDeviceSecretsForTest();
+    expect(await loadDeviceSecrets(s.invoke)).toBe('ok');
+    expect(getSecret(DEVICE)).toBe('dk2');
   });
 
   it('a computer with no credential store for them keeps them in local storage', async () => {

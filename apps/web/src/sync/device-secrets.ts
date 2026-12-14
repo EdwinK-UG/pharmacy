@@ -55,6 +55,8 @@ function errorText(err: unknown): string {
 
 interface ReadAll {
   values: Record<string, string>;
+  /** Names whose value is kept in the credential store but could not be read now. */
+  unread: string[];
   problems: string[];
 }
 
@@ -62,6 +64,7 @@ function asReadAll(out: unknown): ReadAll {
   const o = (out ?? {}) as Partial<ReadAll>;
   return {
     values: typeof o.values === 'object' && o.values !== null ? o.values : {},
+    unread: Array.isArray(o.unread) ? o.unread.map(String) : [],
     problems: Array.isArray(o.problems) ? o.problems.map(String) : [],
   };
 }
@@ -78,8 +81,9 @@ export const IN_STORE_MARK = 'dawa.secrets.inStore';
  * over any still in local storage. In a browser, or when the shell has no credential store, nothing
  * changes and the values stay in local storage.
  *
- * Returns 'unreadable' when this device's values are in the credential store but it cannot be read
- * now: the caller must then not start (nothing has changed; the next start tries again).
+ * Returns 'unreadable' when this device's values are in the credential store but it, or one of
+ * them, cannot be read now: the caller must then not start (nothing has changed; the next start
+ * tries again).
  */
 export async function loadDeviceSecrets(
   invoke: NativeInvoke | null,
@@ -110,6 +114,14 @@ export async function loadDeviceSecrets(
     return 'ok';
   }
   for (const p of stored.problems) console.warn('[dawa] credential store:', p);
+  // A value the credential store holds but could not read now is not missing: going on without it
+  // would make a new one in its place (a new device key, say) and the kept one would be lost. Unless
+  // a newer copy is still in local storage, do not start.
+  for (const name of stored.unread) {
+    if ((SECRET_NAMES as readonly string[]).includes(name) && ls.getItem(name) === null) {
+      return 'unreadable';
+    }
+  }
 
   const values = new Map<SecretName, string>();
   for (const name of SECRET_NAMES) {
