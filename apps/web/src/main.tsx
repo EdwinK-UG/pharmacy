@@ -14,9 +14,11 @@ import { isPhoneLinkMode, swapToLinkManifest } from './phone-link/mode.js';
 import {
   awaitingJoin,
   freshStartPending,
+  nativeInvoke,
   runPendingFreshStart,
   setAwaitingJoin,
 } from './sync/fresh-start.js';
+import { loadDeviceSecrets } from './sync/device-secrets.js';
 import {
   consumeJoinLink,
   joinLinkIncomplete,
@@ -105,6 +107,13 @@ if (blocked) {
   // Opened from the hub PC's QR code (ADR-027): keep where the hub is, out of the address bar.
   consumeLanLink(window.location, window.history);
   const start = async () => {
+    // This device's keys, from the computer's credential store on the desktop, before anything
+    // uses them (sync/device-secrets.ts).
+    if ((await loadDeviceSecrets(nativeInvoke())) === 'unreadable') {
+      const { KeysUnreadable } = await import('./sync/FreshStartScreens.js');
+      createRoot(rootEl).render(<KeysUnreadable />);
+      return;
+    }
     if (startOverPending()) {
       const { runPendingStartOver, ResetDeclined } = await import('./start-over/start-over.js');
       try {

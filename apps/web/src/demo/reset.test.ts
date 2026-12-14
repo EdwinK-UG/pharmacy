@@ -87,4 +87,32 @@ describe('demo reset', () => {
     expect(ls.get('a')).toBe('1');
     expect(ls.get('dawa-demo-reset')).toBe('1');
   });
+
+  it("removes the keys in the computer's credential store first, keeping those asked for", async () => {
+    const { env, ls, idb } = fakeEnv();
+    const asked: (readonly string[])[] = [];
+    env.clearSecrets = (keep) => {
+      asked.push(keep);
+      return Promise.resolve([]);
+    };
+    await expect(
+      wipeBrowserData(env, {
+        keepFile: 'none',
+        clearLocalStorage: () => ls.clear(),
+        keepSecrets: ['dawa.device.key.v1'],
+      }),
+    ).resolves.toEqual([]);
+    expect(asked).toEqual([['dawa.device.key.v1']]);
+    expect(idb.size).toBe(0);
+    expect(ls.size).toBe(0);
+  });
+
+  it('a key that could not be removed leaves IndexedDB and local storage untouched', async () => {
+    const { env, ls, idb } = fakeEnv();
+    env.clearSecrets = () => Promise.resolve(['dawa.sync.v1']);
+    await runPendingDemoReset(env);
+    expect(idb.size).toBe(2);
+    expect(ls.get('a')).toBe('1');
+    expect(ls.get('dawa-demo-reset')).toBe('1');
+  });
 });

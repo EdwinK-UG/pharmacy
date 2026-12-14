@@ -9,6 +9,7 @@ import { TEST_LICENCE_ID } from '@dawa/licensing';
 import { checkStartOverInMemory, getAppLedger, getTauriInvoke } from '../db/client.js';
 import { wipeBrowserForStartOver } from '../demo/reset.js';
 import { confirmWipeNatively, forgetNativeWipeConfirm, wipeDeclined } from '../sync/fresh-start.js';
+import { getSecret, IN_STORE_MARK, type SecretName } from '../sync/device-secrets.js';
 import { loadSyncSecret, pendingJoin } from '../sync/sync-key.js';
 import {
   prepareSharedStartOver,
@@ -28,11 +29,13 @@ import {
   type StartOverNote,
 } from './journal.js';
 
-const IDENTITY_KEYS = new Set([
+/** This device's own keys that a start over keeps (in the credential store on the desktop). */
+const IDENTITY_SECRETS: readonly SecretName[] = ['dawa.device.key.v1', 'dawa.backup.keyset.v1'];
+const IDENTITY_KEYS = new Set<string>([
   START_OVER_NOTE,
-  'dawa.device.key.v1',
   'dawa.deviceId',
-  'dawa.backup.keyset.v1',
+  IN_STORE_MARK,
+  ...IDENTITY_SECRETS,
 ]);
 const SETUP_KEYS = new Set([
   'dawa.print.settings.v1',
@@ -52,7 +55,8 @@ export function startOverShared(
       'dawa.sync.eraseAndJoin',
       'dawa.lan.pending',
       'dawa.lan.hubOn',
-    ].some((k) => ls.getItem(k) !== null)
+    ].some((k) => ls.getItem(k) !== null) ||
+    getSecret('dawa.sync.v1') !== null
   )
     return true;
   for (let i = 0; i < ls.length; i++) {
@@ -156,7 +160,11 @@ function driver(): StartOverDriver {
         if (left.length)
           throw new Error('Close other DawaTill windows to finish erasing this device.');
       }
-      const left = await wipeBrowserForStartOver(START_OVER_FILE, () => clearResetStorage(mode));
+      const left = await wipeBrowserForStartOver(
+        START_OVER_FILE,
+        () => clearResetStorage(mode),
+        IDENTITY_SECRETS,
+      );
       if (left.length)
         throw new Error('Close other DawaTill windows to finish erasing this device.');
     },

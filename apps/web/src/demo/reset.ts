@@ -9,6 +9,8 @@
  * files are left alone, so the demo still opens offline.
  */
 
+import { clearDeviceSecrets, type SecretName } from '../sync/device-secrets.js';
+
 const FLAG = 'dawa-demo-reset';
 
 export interface ResetEnv {
@@ -23,6 +25,11 @@ export interface ResetEnv {
   idbNames: () => Promise<string[]>;
   idbDelete: (name: string) => Promise<void>;
   sleep: (ms: number) => Promise<void>;
+  /**
+   * Removes this device's keys from the computer's credential store, all but `keep` (desktop app;
+   * sync/device-secrets.ts). Returns what it could not remove.
+   */
+  clearSecrets?: (keep: readonly SecretName[]) => Promise<string[]>;
 }
 
 function browserEnv(strict = false): ResetEnv {
@@ -57,7 +64,17 @@ function browserEnv(strict = false): ResetEnv {
         };
       }),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    clearSecrets: (keep) => clearDeviceSecrets(tauriInvoke(), keep),
   };
+}
+
+function tauriInvoke() {
+  const w = window as unknown as {
+    __TAURI_INTERNALS__?: {
+      invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    };
+  };
+  return typeof w.__TAURI_INTERNALS__?.invoke === 'function' ? w.__TAURI_INTERNALS__.invoke : null;
 }
 
 /** Called by the button: note the wish and reload. */
@@ -77,7 +94,11 @@ export function resetIsPending(env: Pick<ResetEnv, 'localStorage'> = browserEnv(
  */
 export async function wipeBrowserData(
   env: ResetEnv = browserEnv(),
-  options?: { keepFile: string; clearLocalStorage: () => void },
+  options?: {
+    keepFile: string;
+    clearLocalStorage: () => void;
+    keepSecrets?: readonly SecretName[];
+  },
 ): Promise<string[]> {
   const stuck: string[] = [];
   const root = await env.opfsRoot();
@@ -102,6 +123,10 @@ export async function wipeBrowserData(
   // leave local storage and IndexedDB alone too. Clearing them under a running tab would half-reset
   // the demo; the note stays, so the next clean start finishes the job.
   if (stuck.length > 0) return stuck;
+  // The keys in the computer's credential store go before local storage: if one cannot go, local
+  // storage (and the note that asked for this) stays, and the next start tries again.
+  const secretsLeft = env.clearSecrets ? await env.clearSecrets(options?.keepSecrets ?? []) : [];
+  if (secretsLeft.length > 0) return secretsLeft;
   for (const name of await env.idbNames()) {
     // Workbox keeps app-asset cache timestamps open in the active service worker. This database
     // holds no pharmacy data and is needed by the cached app that the reset leaves in place.
@@ -113,8 +138,12 @@ export async function wipeBrowserData(
   return stuck;
 }
 
-export function wipeBrowserForStartOver(keepFile: string, clearLocalStorage: () => void) {
-  return wipeBrowserData(browserEnv(true), { keepFile, clearLocalStorage });
+export function wipeBrowserForStartOver(
+  keepFile: string,
+  clearLocalStorage: () => void,
+  keepSecrets: readonly SecretName[],
+) {
+  return wipeBrowserData(browserEnv(true), { keepFile, clearLocalStorage, keepSecrets });
 }
 
 /** First thing at start-up (before the database opens): carry out a reset that was asked for. */

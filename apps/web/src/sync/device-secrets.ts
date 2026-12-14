@@ -1,0 +1,257 @@
+/**
+ * Where this device keeps its own keys: the device key (licence/device.ts), the pharmacy's sync key
+ * (sync/sync-key.ts), the backup keyset and the Google Drive link (backup/keystore.ts).
+ *
+ * In the desktop app they are kept in the computer's credential store (Windows Credential Manager)
+ * through the shell, not in the app's profile folder, so a copy of that folder does not carry them.
+ * They are read once at start-up (`loadDeviceSecrets`, before anything else uses them) and kept in
+ * memory; a change is sent to the credential store at once.
+ *
+ * In a browser, and in a desktop shell that has no credential store for them, they stay in local
+ * storage as before. A value still in local storage when the desktop app starts (an older version,
+ * or a change the credential store refused) is copied over, read back, and only then removed.
+ */
+import type { NativeInvoke } from './fresh-start.js';
+
+export const SECRET_NAMES = [
+  'dawa.device.key.v1',
+  'dawa.sync.v1',
+  'dawa.backup.keyset.v1',
+  'dawa.backup.drive.link.v1',
+] as const;
+export type SecretName = (typeof SECRET_NAMES)[number];
+
+/** What the shell answers when this computer has no credential store for these values. */
+const UNAVAILABLE = 'SECRET_STORE_UNAVAILABLE';
+/**
+ * Left in local storage when the credential store could not remove a value: the next start removes
+ * it there, so the old value does not come back. Never handed out as a value.
+ */
+export const REMOVED_MARK = 'dawa-secret-removed';
+
+type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+interface State {
+  /** The shell, once the values were read from its credential store; null: local storage. */
+  native: NativeInvoke | null;
+  values: Map<SecretName, string>;
+  /** Changes on their way to the credential store, one after another. */
+  queue: Promise<void>;
+}
+
+const state: State = { native: null, values: new Map(), queue: Promise.resolve() };
+
+function storage(): Store | null {
+  try {
+    return typeof window === 'undefined' ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+interface ReadAll {
+  values: Record<string, string>;
+  problems: string[];
+}
+
+function asReadAll(out: unknown): ReadAll {
+  const o = (out ?? {}) as Partial<ReadAll>;
+  return {
+    values: typeof o.values === 'object' && o.values !== null ? o.values : {},
+    problems: Array.isArray(o.problems) ? o.problems.map(String) : [],
+  };
+}
+
+/**
+ * Set once this device's values are in the credential store. Not a secret: it only says that a
+ * start which cannot read the credential store must not go on without them (it would make a new
+ * device key, and the old one would be lost).
+ */
+export const IN_STORE_MARK = 'dawa.secrets.inStore';
+
+/**
+ * First thing at start-up in the desktop app: reads the values from the credential store, and moves
+ * over any still in local storage. In a browser, or when the shell has no credential store, nothing
+ * changes and the values stay in local storage.
+ *
+ * Returns 'unreadable' when this device's values are in the credential store but it cannot be read
+ * now: the caller must then not start (nothing has changed; the next start tries again).
+ */
+export async function loadDeviceSecrets(
+  invoke: NativeInvoke | null,
+  ls: Store | null = storage(),
+): Promise<'ok' | 'unreadable'> {
+  state.native = null;
+  state.values = new Map();
+  if (!invoke || !ls) return 'ok';
+  let stored: ReadAll | null = null;
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 3 && !stored; attempt += 1) {
+    try {
+      stored = asReadAll(await invoke('secrets_read_all'));
+    } catch (err) {
+      lastError = err;
+      if (errorText(err).includes(UNAVAILABLE)) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+  if (!stored) {
+    if (ls.getItem(IN_STORE_MARK) === '1') {
+      console.warn('[dawa] credential store not read:', lastError);
+      return 'unreadable';
+    }
+    if (!errorText(lastError).includes(UNAVAILABLE)) {
+      console.warn('[dawa] credential store not read, keys stay in local storage:', lastError);
+    }
+    return 'ok';
+  }
+  for (const p of stored.problems) console.warn('[dawa] credential store:', p);
+
+  const values = new Map<SecretName, string>();
+  for (const name of SECRET_NAMES) {
+    const v = stored.values[name];
+    if (typeof v === 'string') values.set(name, v);
+  }
+  // Values still in local storage are newer than the credential store's: a later change that the
+  // credential store did not take, or an older version of the app. They are used, and moved over.
+  const moved: SecretName[] = [];
+  for (const name of SECRET_NAMES) {
+    const local = ls.getItem(name);
+    if (local === REMOVED_MARK) {
+      values.delete(name);
+      try {
+        await invoke('secrets_delete', { name });
+        ls.removeItem(name);
+      } catch (err) {
+        console.warn('[dawa] credential store: could not remove', name, err);
+      }
+    } else if (local !== null) {
+      values.set(name, local);
+      try {
+        await invoke('secrets_write', { name, value: local });
+        moved.push(name);
+      } catch (err) {
+        console.warn('[dawa] credential store: could not keep', name, err);
+      }
+    }
+  }
+  if (moved.length > 0) {
+    try {
+      const back = asReadAll(await invoke('secrets_read_all'));
+      // Only a value read back unchanged leaves local storage.
+      for (const name of moved) {
+        if (back.values[name] === ls.getItem(name)) ls.removeItem(name);
+        else console.warn('[dawa] credential store: read back differs for', name);
+      }
+    } catch (err) {
+      console.warn('[dawa] credential store not read back, local copies kept:', err);
+    }
+  }
+  ls.setItem(IN_STORE_MARK, '1');
+  state.values = values;
+  state.native = invoke;
+  return 'ok';
+}
+
+/** Whether the values are kept in the credential store on this device (after `loadDeviceSecrets`). */
+export function secretsInCredentialStore(): boolean {
+  return state.native !== null;
+}
+
+export function getSecret(name: SecretName): string | null {
+  if (state.native) return state.values.get(name) ?? null;
+  const v = storage()?.getItem(name) ?? null;
+  return v === REMOVED_MARK ? null : v;
+}
+
+function enqueue(work: (invoke: NativeInvoke) => Promise<void>): void {
+  const invoke = state.native;
+  if (!invoke) return;
+  state.queue = state.queue.then(() => work(invoke)).catch(() => undefined);
+}
+
+/**
+ * Keeps `value`. On the desktop it goes to the credential store at once; if the store refuses it,
+ * it is kept in local storage instead and moved over at the next start. Throws when local storage
+ * is unavailable in a browser (as `localStorage.setItem` does).
+ */
+export function setSecret(name: SecretName, value: string): void {
+  if (!state.native) {
+    const ls = storage();
+    if (!ls) throw new Error('Storage is not available');
+    ls.setItem(name, value);
+    return;
+  }
+  state.values.set(name, value);
+  enqueue(async (invoke) => {
+    try {
+      await invoke('secrets_write', { name, value });
+    } catch (err) {
+      console.warn('[dawa] credential store: kept in local storage instead:', name, err);
+      if (state.values.get(name) === value) storage()?.setItem(name, value);
+    }
+  });
+}
+
+export function removeSecret(name: SecretName): void {
+  if (!state.native) {
+    storage()?.removeItem(name);
+    return;
+  }
+  state.values.delete(name);
+  storage()?.removeItem(name);
+  enqueue(async (invoke) => {
+    try {
+      await invoke('secrets_delete', { name });
+    } catch (err) {
+      console.warn('[dawa] credential store: could not remove', name, err);
+      if (!state.values.has(name)) storage()?.setItem(name, REMOVED_MARK);
+    }
+  });
+}
+
+/** Waits until every change sent to the credential store has been handled. */
+export async function flushDeviceSecrets(): Promise<void> {
+  let seen: Promise<void> | null = null;
+  while (seen !== state.queue) {
+    seen = state.queue;
+    await seen;
+  }
+}
+
+/**
+ * Removes the values from the credential store (all but `keep`), for an erase. Returns what it
+ * could not remove; the caller then leaves local storage alone, so the erase is tried again at the
+ * next start. A shell with no credential store has nothing to remove.
+ */
+export async function clearDeviceSecrets(
+  invoke: NativeInvoke | null,
+  keep: readonly SecretName[] = [],
+): Promise<string[]> {
+  await flushDeviceSecrets();
+  if (!invoke) return [];
+  const left: string[] = [];
+  for (const name of SECRET_NAMES) {
+    if (keep.includes(name)) continue;
+    state.values.delete(name);
+    try {
+      await invoke('secrets_delete', { name });
+    } catch (err) {
+      const text = errorText(err);
+      if (text.includes(UNAVAILABLE)) return [];
+      left.push(`${name}: ${text}`);
+    }
+  }
+  return left;
+}
+
+/** Test-only: back to a fresh start. */
+export function resetDeviceSecretsForTest(): void {
+  state.native = null;
+  state.values = new Map();
+  state.queue = Promise.resolve();
+}

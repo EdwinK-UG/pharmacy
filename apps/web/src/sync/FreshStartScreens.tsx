@@ -49,3 +49,23 @@ export function FreshStartStuck() {
     </div>
   );
 }
+
+/**
+ * This computer's keys are kept in its credential store (sync/device-secrets.ts) and it could not
+ * be read just now. Nothing opens, so no new key replaces the kept one; the next start tries again.
+ */
+export function KeysUnreadable() {
+  return (
+    <div className="ds-fullscreen">
+      <div className="ds-card mx-auto max-w-md space-y-3 p-6 text-sm text-fg-2">
+        <h2 className="text-lg font-semibold text-fg-1">DawaTill could not open its keys</h2>
+        <p data-testid="keys-unreadable">
+          This computer keeps DawaTill&rsquo;s keys in Windows Credential Manager, and it did not
+          answer. Restart the computer and open DawaTill again. If this keeps happening, call
+          support. Nothing has been changed.
+        </p>
+        <Button onClick={() => window.location.reload()}>Try again</Button>
+      </div>
+    </div>
+  );
+}

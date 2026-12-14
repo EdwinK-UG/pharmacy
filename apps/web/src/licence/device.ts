@@ -5,22 +5,23 @@ import {
   publicKeyFromSecret,
   type DeviceKeyPair,
 } from '@dawa/licensing';
+import { getSecret, setSecret, type SecretName } from '../sync/device-secrets.js';
 
 /**
  * This installation's device key pair (PLAN §14.3 layer 2). It proves, in the activation request,
  * that the device holds the private key the vendor signs into the licence.
  *
- * Phase 1 keeps the key in browser/app storage on this device (never in the ledger, never in a
- * backup, never synced). Holding it in the OS keystore or TPM (Windows Credential Manager from
- * the Tauri shell) is the Phase 3 hardening step with the online activation service; ADR-010.
+ * The key stays on this device (never in the ledger, never in a backup, never synced): in the
+ * desktop app in the computer's credential store, in a browser in its storage
+ * (sync/device-secrets.ts). ADR-010.
  */
-const KEY_STORAGE = 'dawa.device.key.v1';
+const KEY_STORAGE = 'dawa.device.key.v1' satisfies SecretName;
 let memoryKey: DeviceKeyPair | null = null;
 
 export function getDeviceKeys(): DeviceKeyPair {
   if (memoryKey) return memoryKey;
   try {
-    const stored = window.localStorage.getItem(KEY_STORAGE);
+    const stored = getSecret(KEY_STORAGE);
     if (stored) {
       const parsed = JSON.parse(stored) as DeviceKeyPair;
       if (parsed.secretKeyHex && parsed.publicKeyHex === publicKeyFromSecret(parsed.secretKeyHex)) {
@@ -34,7 +35,7 @@ export function getDeviceKeys(): DeviceKeyPair {
   const fresh = generateDeviceKeyPair();
   memoryKey = fresh;
   try {
-    window.localStorage.setItem(KEY_STORAGE, JSON.stringify(fresh));
+    setSecret(KEY_STORAGE, JSON.stringify(fresh));
   } catch {
     // Storage unavailable (private window): the key lives for this session only.
   }
