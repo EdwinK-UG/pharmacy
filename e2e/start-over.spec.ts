@@ -1,5 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, openShiftOnPos, OWNER, signInOwner } from './auth-helpers.js';
+import {
+  openApp,
+  openShiftOnPos,
+  OWNER,
+  setPinHereAndSignIn,
+  signInOwner,
+} from './auth-helpers.js';
 import { goTo } from './nav-helpers.js';
 import { START_OVER_FILE } from '../apps/web/src/start-over/journal.js';
 
@@ -95,7 +101,8 @@ test('start over keeps products, PINs and the licence and clears stock and sales
   await erase.click();
   await expect(dialog).toBeHidden({ timeout: 20_000 });
 
-  await signInOwner(page);
+  // PINs are kept on each till and starting over erases them: the owner sets theirs again.
+  await setPinHereAndSignIn(page, OWNER.name, OWNER.pin);
   await goTo(page, 'nav-products');
   const item = page.getByTestId('catalogue-item').filter({ hasText: PRODUCT });
   await expect(item).toContainText('Out of stock');

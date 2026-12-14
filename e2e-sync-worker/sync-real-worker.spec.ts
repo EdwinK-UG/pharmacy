@@ -53,18 +53,20 @@ async function firstRun(page: Page): Promise<void> {
 
 async function signIn(page: Page): Promise<void> {
   await page.getByTestId(`login-user-${OWNER.name}`).click();
-  // PINs are kept on each till: on a till without one yet, the owner's password sets it here.
-  const here = page.getByTestId('login-here');
-  await expect(page.getByTestId('login-pin').or(here)).toBeVisible();
-  if (await here.isVisible()) {
-    await page.getByTestId('login-here-password').fill(OWNER.password);
-    await page.getByTestId('login-here-pin').fill(OWNER.pin);
-    await page.getByTestId('login-here-pin2').fill(OWNER.pin);
-    await page.getByTestId('login-here-submit').click();
-  } else {
-    await page.getByTestId('login-pin').fill(OWNER.pin);
-    await page.getByTestId('login-submit').click();
-  }
+  await page.getByTestId('login-pin').fill(OWNER.pin);
+  await page.getByTestId('login-submit').click();
+  await expect(page.getByTestId('session-user')).toHaveText(OWNER.name, { timeout: 30_000 });
+}
+
+/** PINs are kept on each till: on a till that joined, the owner's password sets the PIN here. */
+async function setPinHereAndSignIn(page: Page): Promise<void> {
+  await page.getByTestId(`login-user-${OWNER.name}`).click();
+  await expect(page.getByTestId('login-here')).toBeVisible();
+  await expect(page.getByTestId('login-pin')).toHaveCount(0);
+  await page.getByTestId('login-here-password').fill(OWNER.password);
+  await page.getByTestId('login-here-pin').fill(OWNER.pin);
+  await page.getByTestId('login-here-pin2').fill(OWNER.pin);
+  await page.getByTestId('login-here-submit').click();
   await expect(page.getByTestId('session-user')).toHaveText(OWNER.name, { timeout: 30_000 });
 }
 
@@ -102,7 +104,7 @@ async function joinByLink(pc: Page, phone: Page, link: string): Promise<void> {
   await phone.getByTestId('eula-accept').click();
   // It downloads the pharmacy and offers sign-in with the PC's owner (no first-run setup).
   await expect(phone.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 120_000 });
-  await signIn(phone);
+  await setPinHereAndSignIn(phone);
 }
 
 /** Presses Sync now until the status says Synced (the other side may still be uploading). */

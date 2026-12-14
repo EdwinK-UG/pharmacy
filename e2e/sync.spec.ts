@@ -16,8 +16,8 @@ import {
   openApp,
   openShiftOnPos,
   seedUsers,
+  setPinHereAndSignIn,
   signInOwner,
-  switchTo,
 } from './auth-helpers.js';
 import { addDeviceToLicence } from './licence-helpers.js';
 import { attachLanShell, lanBridgeBuilt } from './lan-hub-helpers.js';
@@ -274,7 +274,7 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   // It downloads the pharmacy, then offers sign-in with the PC's users (no first-run setup).
   await expect(phone.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 60_000 });
   await shot(phone, '3-phone-sign-in-after-download');
-  await signInOwner(phone);
+  await setPinHereAndSignIn(phone, OWNER.name, OWNER.pin);
   await phone.getByTestId('nav-products').click();
   await expect(phone.getByTestId('catalogue-list')).toContainText('Panadol');
 
@@ -313,7 +313,8 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   await shot(pc, '4-pc-devices-synced');
 
   // An already signed-in member of staff gains access as soon as the new permissions sync.
-  await switchTo(phone, CASHIER.name, CASHIER.pin);
+  await phone.getByTestId('session-switch').click();
+  await setPinHereAndSignIn(phone, CASHIER.name, CASHIER.pin);
   expect(await hasNavItem(phone, 'nav-dashboard')).toBe(false);
   await goTo(pc, 'nav-users');
   await pc.getByTestId('users-password').fill(OWNER.password);
@@ -480,7 +481,7 @@ async function joinedPair(browser: Browser) {
   await phone.getByTestId('eula-name').fill(OWNER.name);
   await phone.getByTestId('eula-accept').click();
   await expect(phone.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 60_000 });
-  await signInOwner(phone);
+  await setPinHereAndSignIn(phone, OWNER.name, OWNER.pin);
   return {
     server,
     pc,

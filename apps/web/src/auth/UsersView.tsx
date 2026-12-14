@@ -184,7 +184,7 @@ function Admin() {
   ) => run('Saved.', () => dispatch({ type: 'user.updated', payload: { userId: id, fields } }));
 
   const applyReset = () =>
-    run(reset?.kind === 'pin' ? 'PIN set.' : 'Password set.', async () => {
+    run(reset?.kind === 'pin' ? 'PIN set on this till.' : 'Password set.', async () => {
       if (!reset) return;
       const role = users.find((u) => u.id === reset.id)?.role ?? 'cashier';
       const problem =
@@ -300,7 +300,9 @@ function Admin() {
               data-testid="user-reset-value"
               type="password"
               inputMode={reset.kind === 'pin' ? 'numeric' : 'text'}
-              placeholder={reset.kind === 'pin' ? 'New PIN (4-6 digits)' : 'New password (8+)'}
+              placeholder={
+                reset.kind === 'pin' ? 'New PIN for this till (4-6 digits)' : 'New password (8+)'
+              }
               value={reset.value}
               onChange={(e) =>
                 setReset({
