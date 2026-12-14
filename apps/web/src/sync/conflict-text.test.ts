@@ -112,5 +112,14 @@ describe('a change from another device that was not applied', () => {
     expect(notAppliedChangeText('role.permissions_set', 'Sam', 'D')).toContain(
       'may not change what a role may do',
     );
+    expect(notAppliedChangeText('product.upserted', 'Sam', 'D')).toContain(
+      'may not change a product',
+    );
+    expect(notAppliedChangeText('product_unit.upserted', 'Sam', 'D')).toContain(
+      'may not change a pack or its price',
+    );
+    expect(notAppliedChangeText('product_barcode.upserted', 'Sam', 'D')).toContain(
+      'may not change a barcode',
+    );
   });
 });

@@ -66,7 +66,7 @@ async function demoLedger(
 }
 
 describe('the cost of a full rebuild (R1-T3, R1-P2)', () => {
-  it('rebuilds 2,553 ops in 9,984 statements, reading the ledger a page at a time', async () => {
+  it('rebuilds 2,553 ops in 9,985 statements, reading the ledger a page at a time', async () => {
     // 400 products, 60 days at about 10 sales a day: more than one page of ops.
     const { ledger, ex, ops } = await demoLedger({
       productCount: 400,
@@ -82,7 +82,9 @@ describe('the cost of a full rebuild (R1-T3, R1-P2)', () => {
 
     expect(replayedOps).toBe(ops);
     // About 3.9 statements an op, BEGIN and COMMIT included (R1-P2 measured 9.1 before the fix).
-    expect(ex.statements).toBe(9_984);
+    // One more since catalogue changes are checked again in ledger order (ADR-033): the users and
+    // roles are read once for the whole rebuild, not once an op.
+    expect(ex.statements).toBe(9_985);
     // Two pages of at most REPLAY_PAGE_OPS ops, and no statement returned more rows than a page:
     // memory stays one page, not the whole ledger.
     expect(ex.opsPageReads).toBe(Math.ceil(ops / REPLAY_PAGE_OPS));
