@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { wipeBrowserData, type ResetEnv } from '../demo/reset.js';
 import {
   FRESH_START_KEY,
+  WIPE_DECLINED,
+  confirmWipeNatively,
   confirmsFreshStart,
   freshStartPending,
   requestFreshStart,
@@ -129,6 +131,28 @@ describe('set up as a new device', () => {
     expect(await runPendingFreshStart(envOf(b))).toEqual({ result: 'done', stuck: [] });
     expect(b.ls.size).toBe(0);
     expect(b.files.size).toBe(0);
+  });
+
+  it('desktop: a no in the computer’s own window erases nothing and drops the request', async () => {
+    const b = fakeBrowser();
+    requestFreshStart(b.resetEnv);
+    const invoke = vi.fn<NativeInvoke>(() => Promise.reject(new Error(WIPE_DECLINED)));
+    expect(await runPendingFreshStart(envOf(b, invoke))).toEqual({ result: 'none', stuck: [] });
+    expect(freshStartPending(b.resetEnv)).toBe(false);
+    for (const k of DEVICE_KEYS) expect(b.ls.has(k), k).toBe(true);
+    expect(b.files.size).toBe(2);
+    expect(b.idb.size).toBe(2);
+  });
+
+  it('asks the computer’s own window on the desktop, and only the page in a browser', async () => {
+    expect(await confirmWipeNatively(null, 'fresh_start')).toBe(true);
+    const yes = vi.fn<NativeInvoke>(() => Promise.resolve(true));
+    expect(await confirmWipeNatively(yes, 'start_over')).toBe(true);
+    expect(yes).toHaveBeenCalledWith('confirm_device_wipe', { reason: 'start_over' });
+    const no = vi.fn<NativeInvoke>(() => Promise.resolve(false));
+    expect(await confirmWipeNatively(no, 'fresh_start')).toBe(false);
+    const odd = vi.fn<NativeInvoke>(() => Promise.resolve('yes'));
+    expect(await confirmWipeNatively(odd, 'fresh_start')).toBe(false);
   });
 
   it('desktop: wipes the native files first, then the browser side', async () => {

@@ -135,10 +135,13 @@ pub fn run() {
             show_existing_window(app)
         }))
         .plugin(tauri_plugin_opener::init())
+        // Only the shell itself shows these windows (wipe.rs): the page is given no dialog commands.
+        .plugin(tauri_plugin_dialog::init())
         .manage(db::DbState(Mutex::new(None)))
         .manage(db::LedgerLock(Mutex::new(None)))
         .manage(update::UpdateState::default())
         .manage(lan::LanState::default())
+        .manage(wipe::WipeConfirm::default())
         .setup(|app| {
             WINDOW_OPENED.store(true, Ordering::SeqCst);
             update::register(app)
@@ -178,6 +181,7 @@ pub fn run() {
             lan::lan_store_get,
             lan::lan_store_list,
             lan::lan_store_commit,
+            wipe::confirm_device_wipe,
             wipe::device_wipe,
             wipe::start_over_snapshot
         ]);
