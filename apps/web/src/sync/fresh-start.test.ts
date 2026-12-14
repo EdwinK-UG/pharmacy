@@ -5,6 +5,7 @@ import {
   WIPE_DECLINED,
   confirmWipeNatively,
   confirmsFreshStart,
+  forgetNativeWipeConfirm,
   freshStartPending,
   requestFreshStart,
   runPendingFreshStart,
@@ -153,6 +154,16 @@ describe('set up as a new device', () => {
     expect(await confirmWipeNatively(no, 'fresh_start')).toBe(false);
     const odd = vi.fn<NativeInvoke>(() => Promise.resolve('yes'));
     expect(await confirmWipeNatively(odd, 'fresh_start')).toBe(false);
+  });
+
+  it('desktop: drops the yes when the step after it did not go through', async () => {
+    await expect(forgetNativeWipeConfirm(null)).resolves.toBeUndefined();
+    const shell = vi.fn<NativeInvoke>(() => Promise.resolve(null));
+    await forgetNativeWipeConfirm(shell);
+    expect(shell).toHaveBeenCalledWith('forget_device_wipe_confirm');
+    // An older shell without the command: nothing is shown, the yes runs out by itself.
+    const old = vi.fn<NativeInvoke>(() => Promise.reject(new Error('unknown command')));
+    await expect(forgetNativeWipeConfirm(old)).resolves.toBeUndefined();
   });
 
   it('desktop: wipes the native files first, then the browser side', async () => {

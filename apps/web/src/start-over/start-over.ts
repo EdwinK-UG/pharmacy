@@ -8,7 +8,7 @@ import {
 import { TEST_LICENCE_ID } from '@dawa/licensing';
 import { checkStartOverInMemory, getAppLedger, getTauriInvoke } from '../db/client.js';
 import { wipeBrowserForStartOver } from '../demo/reset.js';
-import { confirmWipeNatively, wipeDeclined } from '../sync/fresh-start.js';
+import { confirmWipeNatively, forgetNativeWipeConfirm, wipeDeclined } from '../sync/fresh-start.js';
 import { loadSyncSecret, pendingJoin } from '../sync/sync-key.js';
 import {
   prepareSharedStartOver,
@@ -203,12 +203,18 @@ export async function requestStartOver(
     // On the desktop the computer's own window asks too, before anything is changed.
     if (!(await confirmWipeNatively(getTauriInvoke(), 'start_over')))
       throw new Error('Start over was cancelled. Nothing was erased.');
-    await stageStartOver(driver(), mode, snapshot, {
-      id: plan?.reset.id ?? generateUlid(now),
-      at: new Date(now).toISOString(),
-      backupChecksum,
-      ...(plan ? { shared: plan } : {}),
-    });
+    try {
+      await stageStartOver(driver(), mode, snapshot, {
+        id: plan?.reset.id ?? generateUlid(now),
+        at: new Date(now).toISOString(),
+        backupChecksum,
+        ...(plan ? { shared: plan } : {}),
+      });
+    } catch (err) {
+      // The yes was for this start over: one that did not get ready may not erase later.
+      await forgetNativeWipeConfirm(getTauriInvoke());
+      throw err;
+    }
   });
   window.location.reload();
 }

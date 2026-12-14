@@ -150,6 +150,20 @@ pub fn confirm_device_wipe(
     Ok(yes)
 }
 
+/// Drops a yes given in the computer's own window.
+fn forget_confirm(confirm: &Mutex<Option<Instant>>) {
+    if let Ok(mut given) = confirm.lock() {
+        *given = None;
+    }
+}
+
+/// Called when the step after the yes did not go through (leaving the pharmacy, preparing a start
+/// over): the yes is dropped, so no later erase can use it without asking again.
+#[tauri::command]
+pub fn forget_device_wipe_confirm(confirm: State<'_, WipeConfirm>) {
+    forget_confirm(&confirm.0);
+}
+
 /// Whether `name` is a file this wipe removes.
 fn is_wiped(name: &str) -> bool {
     if name == IDENTITY {
@@ -390,6 +404,18 @@ mod tests {
             confirm.lock().unwrap().is_none(),
             "an old yes is dropped too"
         );
+    }
+
+    #[test]
+    fn a_dropped_yes_cannot_be_used() {
+        let confirm = Mutex::new(None);
+        let start = Instant::now();
+        *confirm.lock().unwrap() = Some(start);
+        forget_confirm(&confirm);
+        assert!(!take_confirm(&confirm, start + Duration::from_secs(1)));
+        // Dropping when there is none is harmless.
+        forget_confirm(&confirm);
+        assert!(confirm.lock().unwrap().is_none());
     }
 
     #[test]
