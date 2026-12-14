@@ -136,12 +136,11 @@ export function redactCredentials(
   let redacted = false;
   const walk = (v: unknown): unknown => {
     if (typeof v === 'string') {
-      // An already-locked placeholder is not a secret: leave it, and do not count it as redacted.
-      if (HASH_FORMAT.test(v) && v !== LOCKED_CREDENTIAL_HASH) {
-        redacted = true;
-        return replacement;
-      }
-      return v;
+      if (!HASH_FORMAT.test(v)) return v;
+      // The placeholder is not a secret, so it does not count as redacted; it still gets the same
+      // marker, so nothing shaped like a stored hash leaves in an export.
+      if (v !== LOCKED_CREDENTIAL_HASH) redacted = true;
+      return replacement;
     }
     if (Array.isArray(v)) return v.map(walk);
     if (v !== null && typeof v === 'object') {

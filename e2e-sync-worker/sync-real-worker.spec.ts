@@ -58,6 +58,18 @@ async function signIn(page: Page): Promise<void> {
   await expect(page.getByTestId('session-user')).toHaveText(OWNER.name, { timeout: 30_000 });
 }
 
+/** PINs are kept on each till: on a till that joined, the owner's password sets the PIN here. */
+async function setPinHereAndSignIn(page: Page): Promise<void> {
+  await page.getByTestId(`login-user-${OWNER.name}`).click();
+  await expect(page.getByTestId('login-here')).toBeVisible();
+  await expect(page.getByTestId('login-pin')).toHaveCount(0);
+  await page.getByTestId('login-here-password').fill(OWNER.password);
+  await page.getByTestId('login-here-pin').fill(OWNER.pin);
+  await page.getByTestId('login-here-pin2').fill(OWNER.pin);
+  await page.getByTestId('login-here-submit').click();
+  await expect(page.getByTestId('session-user')).toHaveText(OWNER.name, { timeout: 30_000 });
+}
+
 /** Shows a new "add a device" code on the PC and returns its link (the old one was used). */
 async function addDeviceLink(pc: Page): Promise<string> {
   await goTo(pc, 'nav-devices');
@@ -92,7 +104,7 @@ async function joinByLink(pc: Page, phone: Page, link: string): Promise<void> {
   await phone.getByTestId('eula-accept').click();
   // It downloads the pharmacy and offers sign-in with the PC's owner (no first-run setup).
   await expect(phone.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 120_000 });
-  await signIn(phone);
+  await setPinHereAndSignIn(phone);
 }
 
 /** Presses Sync now until the status says Synced (the other side may still be uploading). */
@@ -435,7 +447,8 @@ test('start over keeps the catalogue and lets a removed phone join the new ledge
   await dialog.getByLabel('Owner PIN').fill(OWNER.pin);
   await dialog.getByRole('button', { name: 'Erase and start over' }).click();
   await expect(pc.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 60_000 });
-  await signIn(pc);
+  // Starting over erases the PINs kept on this till: the owner sets theirs again.
+  await setPinHereAndSignIn(pc);
   await expect(phone.getByTestId('device-removed-screen')).toContainText(
     'The owner started this pharmacy over',
     { timeout: 45_000 },

@@ -45,10 +45,18 @@ changes) are kept; no *compliance* logging exists unless the owner asks; the pha
    PIN or password. The audit summary never prints it.
 6. **A PIN has at most ~1.1M values, so the hash cannot make it strong.** The real defences are the
    attempt limiter (5 free wrong tries per user, then a 30 s lock that doubles to 15 min; device
-   local, persisted in browser storage, never in the ledger) and the inactivity lock.
+   local, kept in the device-only table `local_sign_in_attempts`, never in the ledger) and the
+   inactivity lock.
    The owner and pharmacists use a 6-digit PIN (Dec 2026): a new PIN for them must have 6 digits,
    and one who still signs in with a shorter PIN is asked to change it. Other roles keep 4 to 6.
-   A clock turned back to before the last wrong try starts that lockout again from the new time.
+   A lock counts down by the time the app is running, not by the computer's date and time.
+   PINs are kept on each till (Dec 2026, device-only table `local_pins`): a new or changed PIN is
+   saved on the till where it is typed, and its op records only that it changed (the PIN field
+   holds the locked placeholder). On another till a person sets their PIN once, with their own
+   password or the password of someone who may manage users (an owner's needs an owner). A PIN set
+   before this change keeps working on a till until the person sets one there, and they are asked
+   to choose a new one. Backups never hold device-only tables and starting over erases them, so
+   after starting over each person sets their PIN again on that till.
 7. **Sessions.** Who is signed in lives in the app (`AuthProvider`), not the ledger: a normal PIN
    switch writes no op (the actor is on every op already). The app stays mounted behind the lock
    screen so a cart in progress survives a switch; while locked there is *no* current user, so a

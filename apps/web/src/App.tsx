@@ -1,7 +1,6 @@
 import { PoweredBy } from './components/PoweredBy.js';
 import {
   addMonthsIso,
-  buildUserCreatedPayload,
   generateDemoCatalogueAndSales,
   mayChangeSetClass,
   NO_EXPIRY_DATE,
@@ -32,7 +31,7 @@ import { useAuth } from './auth/context.js';
 import { DutyControl } from './auth/DutyControl.js';
 import { OwnerConfirm } from './auth/OwnerConfirm.js';
 import { actorId, actorIdOr } from './auth/session.js';
-import { hashCosts } from './auth/storage.js';
+import { addUserHere } from './auth/device-pins.js';
 import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
 import { remoteCatalogueEffect } from './pos/remote-change.js';
@@ -728,7 +727,7 @@ function AppShell() {
     // E2E only: a cashier, pharmacist, stock clerk and dispenser with known PINs (4321, 246813, 1357, 8642),
     // created by the signed-in owner with the cheap test hash cost.
     win.__DAWA_TEST_SEED_USERS__ = async () => {
-      const { bus, deviceId } = await getAppLedger();
+      const { deviceId } = await getAppLedger();
       const people = [
         { name: 'Cara Cashier', role: 'cashier', pin: '4321', password: null, initials: 'CC' },
         {
@@ -742,7 +741,7 @@ function AppShell() {
         { name: 'Dina Dispenser', role: 'dispenser', pin: '8642', password: null, initials: 'DD' },
       ] as const;
       for (const [i, p] of people.entries()) {
-        const payload = await buildUserCreatedPayload(
+        await addUserHere(
           {
             userId: `usr-e2e-${String(i)}`,
             displayName: p.name,
@@ -752,10 +751,6 @@ function AppShell() {
             password: p.password,
             createdAt: new Date().toISOString(),
           },
-          hashCosts(),
-        );
-        await bus.dispatch(
-          { type: 'user.created', payload },
           { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
         );
       }

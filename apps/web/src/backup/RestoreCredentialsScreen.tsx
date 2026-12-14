@@ -7,6 +7,7 @@ import {
 } from '@dawa/core';
 import { parseRecoveryKey, unlockKeyring, type BackupKeyring } from '@dawa/backup';
 import { useState } from 'react';
+import { changePinHere } from '../auth/device-pins.js';
 import { hashCosts } from '../auth/storage.js';
 import { getAppLedger } from '../db/client.js';
 import { BrandMark } from '../brand/BrandMark.js';
@@ -88,18 +89,15 @@ export function RestoreCredentialsScreen({
     try {
       const { bus, deviceId } = await getAppLedger();
       const at = new Date().toISOString();
-      for (const [kind, secret] of [
-        ['pin', pin],
-        ['password', password],
-      ] as const) {
-        await bus.dispatch(
-          {
-            type: 'user.credential_set',
-            payload: await buildCredentialPayload(ownerId, kind, secret, at, hashCosts()),
-          },
-          { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: ownerId },
-        );
-      }
+      const ctx = { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: ownerId };
+      await bus.dispatch(
+        {
+          type: 'user.credential_set',
+          payload: await buildCredentialPayload(ownerId, 'password', password, at, hashCosts()),
+        },
+        ctx,
+      );
+      await changePinHere(ownerId, pin, ctx);
       await onDone(ownerId, pin);
     } catch (err) {
       setError(describeBackupError(err));

@@ -1,6 +1,5 @@
 import {
   buildCredentialPayload,
-  buildUserCreatedPayload,
   PASSWORD_ROLES,
   PERMISSION_LABELS,
   PERMISSIONS,
@@ -20,6 +19,7 @@ import { useAuth } from './context.js';
 import { hashCosts } from './storage.js';
 import { markOwnerConfirmed } from './owner-confirm.js';
 import { clearShortPin } from './short-pin.js';
+import { addUserHere, changePinHere } from './device-pins.js';
 
 type Mode = 'allow' | 'request' | 'deny';
 
@@ -42,20 +42,7 @@ function MyAccount() {
     const check = await service.verifyPin(user.id, current);
     if (!check.ok) return setNote('Your current PIN is wrong.');
     try {
-      const { bus } = await getAppLedger();
-      await bus.dispatch(
-        {
-          type: 'user.credential_set',
-          payload: await buildCredentialPayload(
-            user.id,
-            'pin',
-            pin,
-            new Date().toISOString(),
-            hashCosts(),
-          ),
-        },
-        await context(),
-      );
+      await changePinHere(user.id, pin, await context());
       setCurrent('');
       setPin('');
       setPin2('');
@@ -176,7 +163,7 @@ function Admin() {
         pinProblemFor(nu.pin, nu.role) ??
         (PASSWORD_ROLES.includes(nu.role) ? passwordProblem(nu.pw) : null);
       if (problem) throw new Error(problem);
-      const payload = await buildUserCreatedPayload(
+      await addUserHere(
         {
           userId: `usr-${crypto.randomUUID().slice(0, 8)}`,
           displayName: nu.name.trim(),
@@ -186,9 +173,8 @@ function Admin() {
           password: PASSWORD_ROLES.includes(nu.role) ? nu.pw : null,
           createdAt: new Date().toISOString(),
         },
-        hashCosts(),
+        await context(),
       );
-      await dispatch({ type: 'user.created', payload });
       setNu({ name: '', role: 'cashier', initials: '', pin: '', pw: '' });
     });
 
@@ -198,22 +184,26 @@ function Admin() {
   ) => run('Saved.', () => dispatch({ type: 'user.updated', payload: { userId: id, fields } }));
 
   const applyReset = () =>
-    run(reset?.kind === 'pin' ? 'PIN set.' : 'Password set.', async () => {
+    run(reset?.kind === 'pin' ? 'PIN set on this till.' : 'Password set.', async () => {
       if (!reset) return;
       const role = users.find((u) => u.id === reset.id)?.role ?? 'cashier';
       const problem =
         reset.kind === 'pin' ? pinProblemFor(reset.value, role) : passwordProblem(reset.value);
       if (problem) throw new Error(problem);
-      await dispatch({
-        type: 'user.credential_set',
-        payload: await buildCredentialPayload(
-          reset.id,
-          reset.kind,
-          reset.value,
-          new Date().toISOString(),
-          hashCosts(),
-        ),
-      });
+      if (reset.kind === 'pin') {
+        await changePinHere(reset.id, reset.value, await context());
+      } else {
+        await dispatch({
+          type: 'user.credential_set',
+          payload: await buildCredentialPayload(
+            reset.id,
+            'password',
+            reset.value,
+            new Date().toISOString(),
+            hashCosts(),
+          ),
+        });
+      }
       setReset(null);
     });
 
@@ -310,7 +300,9 @@ function Admin() {
               data-testid="user-reset-value"
               type="password"
               inputMode={reset.kind === 'pin' ? 'numeric' : 'text'}
-              placeholder={reset.kind === 'pin' ? 'New PIN (4-6 digits)' : 'New password (8+)'}
+              placeholder={
+                reset.kind === 'pin' ? 'New PIN for this till (4-6 digits)' : 'New password (8+)'
+              }
               value={reset.value}
               onChange={(e) =>
                 setReset({

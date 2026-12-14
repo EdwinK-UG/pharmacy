@@ -860,8 +860,19 @@ export interface LocalSignInAttemptsTable {
   updated_at: string;
 }
 
+/**
+ * Each person's PIN on this device: kept here only, never in ops, sync or backups. A person sets
+ * their PIN on each till they use. Until they do, sign-in falls back to `users.pin_hash`.
+ */
+export interface LocalPinsTable {
+  user_id: string;
+  pin_hash: string;
+  set_at: string;
+}
+
 export interface LedgerDatabase {
   local_sign_in_attempts: LocalSignInAttemptsTable;
+  local_pins: LocalPinsTable;
   sync_conflicts: SyncConflictsTable;
   sync_state: SyncStateTable;
   sync_local: SyncLocalTable;
@@ -2099,6 +2110,20 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
           failures INTEGER NOT NULL,
           lock_remaining_ms INTEGER NOT NULL,
           updated_at TEXT NOT NULL
+        )
+      `.execute(trx);
+    },
+  },
+  {
+    id: 16,
+    name: 'local_pins: PINs kept on this device',
+    // Device-local, not a projection: a rebuild leaves it alone and backups skip it. No data changes.
+    up: async (trx) => {
+      await sql`
+        CREATE TABLE IF NOT EXISTS local_pins (
+          user_id TEXT PRIMARY KEY NOT NULL,
+          pin_hash TEXT NOT NULL,
+          set_at TEXT NOT NULL
         )
       `.execute(trx);
     },

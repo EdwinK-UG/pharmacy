@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AttemptLimiter, MemoryAttemptStore, type AttemptPolicy } from './attempt-limiter.js';
 import { DbAttemptStore } from './attempt-store-db.js';
-import { AuthService, buildCredentialPayload, buildUserCreatedPayload } from './auth.js';
+import {
+  AuthService,
+  buildCredentialPayload,
+  buildUserCreatedPayload,
+  buildUserCreatedWithDevicePin,
+  pinChangedPayload,
+  saveDevicePin,
+  saveDevicePinHash,
+} from './auth.js';
 import { listAuditEntries } from './audit.js';
 import {
   currentDutySessions,
@@ -12,6 +20,7 @@ import {
 import type { CommandContext } from './command-bus.js';
 import {
   hashSecret,
+  isLockedCredentialHash,
   isValidPin,
   needsRehash,
   parseCredentialHash,
@@ -1329,6 +1338,145 @@ describe('M10 audit viewer is generated from ops', () => {
       await rebuildProjections(h.db);
       expect(await h.db.selectFrom('users').selectAll().orderBy('id').execute()).toEqual(before);
       expect((await verifyLedgerIntegrity(h.db)).valid).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('PINs kept on each device', () => {
+  const auth = (h: TestHarness) =>
+    new AuthService(h.db, new AttemptLimiter(new MemoryAttemptStore()));
+  const at = new Date(TEST_NOW).toISOString();
+
+  async function addHere(h: TestHarness, id: string, role: Role, pin: string) {
+    const { payload, pinHash } = await buildUserCreatedWithDevicePin(
+      {
+        userId: id,
+        displayName: id,
+        role,
+        pin,
+        password: role === 'owner' || role === 'pharmacist' ? 'password-123' : null,
+        createdAt: at,
+      },
+      COSTS,
+    );
+    await h.bus.dispatch({ type: 'user.created', payload }, h.ctx({ actorUserId: OWNER }));
+    await saveDevicePinHash(h.db, id, pinHash, at);
+    return payload;
+  }
+
+  it('a new person: the op holds no PIN, the PIN works on this device only', async () => {
+    const h = await setupStaffed();
+    try {
+      const payload = await addHere(h, 'usr-new', 'cashier', '5555');
+      expect(isLockedCredentialHash(payload.pinHash)).toBe(true);
+      const op = await h.db
+        .selectFrom('ops')
+        .select('payload')
+        .where('type', '=', 'user.created')
+        .orderBy('seq', 'desc')
+        .executeTakeFirstOrThrow();
+      expect(op.payload).toContain(payload.pinHash);
+      const a = auth(h);
+      expect(await a.verifyPin('usr-new', '5555')).toMatchObject({
+        ok: true,
+        pinOnThisDevice: true,
+      });
+      // Another till has the same ops but not this device's table.
+      await h.db.deleteFrom('local_pins').execute();
+      expect((await a.getUser('usr-new'))?.hasPin).toBe(false);
+      expect(await a.verifyPin('usr-new', '5555')).toMatchObject({
+        ok: false,
+        reason: 'no_credential',
+      });
+    } finally {
+      h.close();
+    }
+  });
+
+  it('an older shared PIN works until a PIN is set here, then only the new one does', async () => {
+    const h = await setupStaffed();
+    try {
+      const a = auth(h);
+      expect(await a.verifyPin(CASH, '3333')).toMatchObject({ ok: true, pinOnThisDevice: false });
+      await saveDevicePin(h.db, CASH, '6789', at, COSTS);
+      expect((await a.verifyPin(CASH, '3333')).ok).toBe(false);
+      expect(await a.verifyPin(CASH, '6789')).toMatchObject({ ok: true, pinOnThisDevice: true });
+    } finally {
+      h.close();
+    }
+  });
+
+  it('a recorded PIN change ends the shared PIN everywhere and keeps the one here', async () => {
+    const h = await setupStaffed();
+    try {
+      await saveDevicePin(h.db, CASH, '6789', at, COSTS);
+      await h.bus.dispatch(
+        { type: 'user.credential_set', payload: pinChangedPayload(CASH, at) },
+        h.ctx({ actorUserId: CASH }),
+      );
+      const row = await h.db
+        .selectFrom('users')
+        .select('pin_hash')
+        .where('id', '=', CASH)
+        .executeTakeFirstOrThrow();
+      expect(isLockedCredentialHash(row.pin_hash)).toBe(true);
+      expect((await auth(h).verifyPin(CASH, '6789')).ok).toBe(true);
+      // The audit trail still shows the change.
+      const audit = await listAuditEntries(h.db, { categories: ['users'], limit: 50 });
+      expect(audit.entries.some((e) => e.summary.startsWith('PIN changed'))).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('sets a PIN here with the person’s own password, or a user manager’s', async () => {
+    const h = await setupStaffed();
+    try {
+      await addHere(h, 'usr-p2', 'pharmacist', '135790');
+      await addHere(h, 'usr-c2', 'cashier', '2468');
+      await h.db.deleteFrom('local_pins').execute();
+      const a = auth(h);
+      const base = { password: 'password-123', setAt: at, costs: COSTS };
+      // Their own password; a short PIN for a pharmacist is refused first.
+      expect(
+        await a.setPinHere(h.db, { ...base, userId: 'usr-p2', helperId: 'usr-p2', pin: '1234' }),
+      ).toMatchObject({ ok: false, reason: 'bad_pin' });
+      expect(
+        await a.setPinHere(h.db, { ...base, userId: 'usr-p2', helperId: 'usr-p2', pin: '975310' }),
+      ).toMatchObject({ ok: true, pinOnThisDevice: true });
+      expect((await a.verifyPin('usr-p2', '975310')).ok).toBe(true);
+      // Someone without a password needs a user manager; a cashier cannot help.
+      expect(
+        await a.setPinHere(h.db, { ...base, userId: 'usr-c2', helperId: CASH, pin: '8080' }),
+      ).toMatchObject({ ok: false, reason: 'cannot_approve' });
+      expect(
+        await a.setPinHere(h.db, {
+          ...base,
+          userId: 'usr-c2',
+          helperId: OWNER,
+          password: 'wrong-pass',
+          pin: '8080',
+        }),
+      ).toMatchObject({ ok: false, reason: 'wrong' });
+      expect(
+        await a.setPinHere(h.db, { ...base, userId: 'usr-c2', helperId: OWNER, pin: '8080' }),
+      ).toMatchObject({ ok: true });
+      expect((await a.verifyPin('usr-c2', '8080')).ok).toBe(true);
+      // Once there is a PIN here, this is not the way to change it.
+      expect(
+        await a.setPinHere(h.db, { ...base, userId: 'usr-c2', helperId: OWNER, pin: '9090' }),
+      ).toMatchObject({ ok: false, reason: 'has_pin' });
+      // An owner's PIN needs an owner: a pharmacist cannot set it.
+      await h.db.deleteFrom('local_pins').execute();
+      await h.bus.dispatch(
+        { type: 'user.credential_set', payload: pinChangedPayload(OWNER, at) },
+        h.ctx({ actorUserId: OWNER }),
+      );
+      expect(
+        await a.setPinHere(h.db, { ...base, userId: OWNER, helperId: PHARM, pin: '112233' }),
+      ).toMatchObject({ ok: false, reason: 'cannot_approve' });
     } finally {
       h.close();
     }
