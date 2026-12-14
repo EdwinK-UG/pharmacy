@@ -184,7 +184,7 @@ export class AuthService {
     kind: 'pin' | 'password',
   ): Promise<VerifyResult> {
     const key = kind === 'pin' ? userId : `pw:${userId}`;
-    const gate = this.limiter.check(key);
+    const gate = await this.limiter.check(key);
     if (!gate.allowed) return { ok: false, reason: 'locked', retryAfterMs: gate.retryAfterMs };
 
     const row = await this.db
@@ -199,10 +199,10 @@ export class AuthService {
     if (!hasUsableCredentialHash(hash)) return { ok: false, reason: 'no_credential' };
 
     if (await verifySecret(secret, hash)) {
-      this.limiter.recordSuccess(key);
+      await this.limiter.recordSuccess(key);
       return { ok: true, user };
     }
-    const after = this.limiter.recordFailure(key);
+    const after = await this.limiter.recordFailure(key);
     return after.allowed
       ? { ok: false, reason: 'wrong', attemptsLeft: after.attemptsLeft }
       : { ok: false, reason: 'locked', retryAfterMs: after.retryAfterMs };

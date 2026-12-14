@@ -85,6 +85,8 @@ export async function listTables(db: Runner): Promise<TableDef[]> {
     WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_'
       -- Projection checkpoints (ADR-025 §7) are a local cache of the projections: never backed up.
       AND substr(name, 1, 5) <> 'ckpt_'
+      -- Device-local tables (wrong sign-in tries and the like) stay on the device they belong to.
+      AND substr(name, 1, 6) <> 'local_'
     ORDER BY name
   `.execute(db);
   const out: TableDef[] = [];

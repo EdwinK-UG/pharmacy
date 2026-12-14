@@ -848,7 +848,20 @@ export interface SyncConflictsTable {
   at_hlc: string;
 }
 
+/**
+ * Wrong sign-in tries, kept on this device only (never in ops, sync or backups: every `local_`
+ * table is left out of them). One row per person being signed in as. The lock counts down by time
+ * the app was running, not by the wall clock, so changing the computer's clock does not end it.
+ */
+export interface LocalSignInAttemptsTable {
+  key: string;
+  failures: number;
+  lock_remaining_ms: number;
+  updated_at: string;
+}
+
 export interface LedgerDatabase {
+  local_sign_in_attempts: LocalSignInAttemptsTable;
   sync_conflicts: SyncConflictsTable;
   sync_state: SyncStateTable;
   sync_local: SyncLocalTable;
@@ -2074,6 +2087,21 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     // Only ops that carry a shelf count are in it (a partial index), so it stays small and a sale
     // writes nothing to it. Stock Review finds a batch's counts by a seek on it. No data changes.
     up: (trx) => addStockCountIndex(trx),
+  },
+  {
+    id: 15,
+    name: 'local_sign_in_attempts: wrong sign-in tries kept on this device',
+    // Device-local, not a projection: a rebuild leaves it alone and backups skip it. No data changes.
+    up: async (trx) => {
+      await sql`
+        CREATE TABLE IF NOT EXISTS local_sign_in_attempts (
+          key TEXT PRIMARY KEY NOT NULL,
+          failures INTEGER NOT NULL,
+          lock_remaining_ms INTEGER NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `.execute(trx);
+    },
   },
 ];
 

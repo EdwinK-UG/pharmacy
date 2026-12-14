@@ -474,11 +474,13 @@ export {
   AttemptLimiter,
   DEFAULT_ATTEMPT_POLICY,
   MemoryAttemptStore,
+  monotonicNow,
   type AttemptCheck,
   type AttemptPolicy,
   type AttemptState,
   type AttemptStore,
 } from './attempt-limiter.js';
+export { DbAttemptStore } from './attempt-store-db.js';
 export {
   currentDutySessions,
   DUTY_HOURS_LIMIT,

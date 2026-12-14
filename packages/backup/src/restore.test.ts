@@ -210,6 +210,27 @@ describe('restore on a fresh install', () => {
     expect(await checkpointPosition(target.db)).toBeNull();
   });
 
+  it('device-only tables stay on their device: not backed up, not cleared by a restore', async () => {
+    const { l, keys } = await source();
+    const row = {
+      key: 'u-1',
+      failures: 2,
+      lock_remaining_ms: 0,
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+    await l.db.insertInto('local_sign_in_attempts').values(row).execute();
+    expect((await listTables(l.db)).some((t) => t.name.startsWith('local_'))).toBe(false);
+    const taken = await backupOf(l, keys);
+    expect(Object.keys(taken.meta.tables)).not.toContain('local_sign_in_attempts');
+    const target = await freshInstall();
+    const own = { ...row, key: 'u-2', failures: 4 };
+    await target.db.insertInto('local_sign_in_attempts').values(own).execute();
+    await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect(await target.db.selectFrom('local_sign_in_attempts').selectAll().execute()).toEqual([
+      own,
+    ]);
+  });
+
   it("a restore never copies the replaced ledger's rows into the checkpoint journal (privacy)", async () => {
     const { l, keys } = await source();
     const taken = await backupOf(l, keys);

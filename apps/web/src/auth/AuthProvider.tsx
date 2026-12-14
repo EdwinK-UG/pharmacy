@@ -1,5 +1,4 @@
 import {
-  AttemptLimiter,
   AuthService,
   buildUserCreatedPayload,
   DEFAULT_APP_SETTINGS,
@@ -36,7 +35,8 @@ import { RestoreCredentialsScreen } from '../backup/RestoreCredentialsScreen.js'
 import { getCurrentUser, sessionContext, setCurrentUser } from './session.js';
 import { clearOwnerConfirm, markOwnerConfirmed } from './owner-confirm.js';
 import { canPresentPermission } from './presentation-access.js';
-import { hashCosts, LocalStorageAttemptStore } from './storage.js';
+import { signInLimiter } from './sign-in-limiter.js';
+import { hashCosts } from './storage.js';
 import { noteSignInPin } from './short-pin.js';
 
 type Phase = 'loading' | 'first_run' | 'awaiting_data' | 'restore_credentials' | 'ready' | 'error';
@@ -116,7 +116,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const load = useCallback(async () => {
     try {
       const { db, bus, deviceId } = await getAppLedger();
-      const svc = new AuthService(db, new AttemptLimiter(new LocalStorageAttemptStore()));
+      const svc = new AuthService(db, signInLimiter());
       setService(svc);
       const version = bus.getAccessVersion();
       // Four independent reads, sent together instead of one after another (review R3-P10).
