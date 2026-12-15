@@ -4,6 +4,7 @@ import {
   flushDeviceSecrets,
   getSecret,
   IN_STORE_MARK,
+  LEFTOVER_KEY,
   loadDeviceSecrets,
   REMOVED_MARK,
   removeSecret,
@@ -196,6 +197,68 @@ describe('device keys kept in the credential store (desktop)', () => {
     resetDeviceSecretsForTest();
     expect(await loadDeviceSecrets(s.invoke)).toBe('ok');
     expect(getSecret(DEVICE)).toBe('dk2');
+  });
+
+  it('a fresh profile does not take over keys an earlier install left in the credential store', async () => {
+    const s = shell({ unreadable: [SYNC] });
+    // The app folder was deleted: the credential store still holds the old install's values.
+    for (const [k, v] of [
+      [DEVICE, 'old-dk'],
+      [SYNC, 'old-sk'],
+      [KEYSET, 'old-ks'],
+      [DRIVE, 'old-dl'],
+    ] as const)
+      s.kept.set(k, v);
+    expect(await loadDeviceSecrets(s.invoke)).toBe('ok');
+    for (const name of [DEVICE, SYNC, KEYSET, DRIVE] as const) expect(getSecret(name)).toBeNull();
+    expect(ls.m.get(IN_STORE_MARK)).toBe('1');
+    // Not removed: a new value overwrites each one when this profile first keeps it.
+    expect(s.calls).not.toContain('secrets_delete');
+    setSecret(DEVICE, 'new-dk');
+    setSecret(KEYSET, 'new-ks');
+    await flushDeviceSecrets();
+    expect(s.kept.get(DEVICE)).toBe('new-dk');
+
+    // Later starts use what this profile kept, and still ignore the rest.
+    resetDeviceSecretsForTest();
+    expect(await loadDeviceSecrets(s.invoke)).toBe('ok');
+    expect(getSecret(DEVICE)).toBe('new-dk');
+    expect(getSecret(KEYSET)).toBe('new-ks');
+    expect(getSecret(SYNC)).toBeNull();
+    expect(getSecret(DRIVE)).toBeNull();
+    expect(JSON.parse(ls.m.get(LEFTOVER_KEY) ?? '[]')).toEqual([SYNC, DRIVE].sort());
+    setSecret(DRIVE, 'new-dl');
+    removeSecret(SYNC);
+    await flushDeviceSecrets();
+    expect(ls.m.has(LEFTOVER_KEY)).toBe(false);
+    resetDeviceSecretsForTest();
+    await loadDeviceSecrets(s.invoke);
+    expect(getSecret(DRIVE)).toBe('new-dl');
+  });
+
+  it('marks the keys as moved before taking them out of local storage', async () => {
+    const s = shell();
+    ls.m.set(DEVICE, 'dk');
+    // The app stops while it takes the moved copies out of local storage.
+    const stopping = {
+      ...ls.store,
+      removeItem: (k: string) => {
+        if (k === DEVICE) throw new Error('stopped');
+        ls.store.removeItem(k);
+      },
+    };
+    await expect(loadDeviceSecrets(s.invoke, stopping)).rejects.toThrow('stopped');
+    expect(ls.m.get(IN_STORE_MARK)).toBe('1');
+    expect(s.kept.get(DEVICE)).toBe('dk');
+
+    // The next start keeps the same device key, from either copy.
+    resetDeviceSecretsForTest();
+    expect(await loadDeviceSecrets(s.invoke)).toBe('ok');
+    expect(getSecret(DEVICE)).toBe('dk');
+    ls.m.delete(DEVICE);
+    resetDeviceSecretsForTest();
+    expect(await loadDeviceSecrets(s.invoke)).toBe('ok');
+    expect(getSecret(DEVICE)).toBe('dk');
   });
 
   it('a computer with no credential store for them keeps them in local storage', async () => {

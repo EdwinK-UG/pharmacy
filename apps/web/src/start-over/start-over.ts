@@ -9,7 +9,7 @@ import { TEST_LICENCE_ID } from '@dawa/licensing';
 import { checkStartOverInMemory, getAppLedger, getTauriInvoke } from '../db/client.js';
 import { wipeBrowserForStartOver } from '../demo/reset.js';
 import { confirmWipeNatively, forgetNativeWipeConfirm, wipeDeclined } from '../sync/fresh-start.js';
-import { getSecret, IN_STORE_MARK, type SecretName } from '../sync/device-secrets.js';
+import { getSecret, IN_STORE_MARK, LEFTOVER_KEY, type SecretName } from '../sync/device-secrets.js';
 import { loadSyncSecret, pendingJoin } from '../sync/sync-key.js';
 import {
   prepareSharedStartOver,
@@ -35,6 +35,7 @@ const IDENTITY_KEYS = new Set<string>([
   START_OVER_NOTE,
   'dawa.deviceId',
   IN_STORE_MARK,
+  LEFTOVER_KEY,
   ...IDENTITY_SECRETS,
 ]);
 const SETUP_KEYS = new Set([

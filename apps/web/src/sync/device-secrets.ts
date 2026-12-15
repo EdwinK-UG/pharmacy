@@ -35,11 +35,18 @@ interface State {
   /** The shell, once the values were read from its credential store; null: local storage. */
   native: NativeInvoke | null;
   values: Map<SecretName, string>;
+  /** Values in the credential store that this profile did not put there (see `LEFTOVER_KEY`). */
+  leftover: Set<SecretName>;
   /** Changes on their way to the credential store, one after another. */
   queue: Promise<void>;
 }
 
-const state: State = { native: null, values: new Map(), queue: Promise.resolve() };
+const state: State = {
+  native: null,
+  values: new Map(),
+  leftover: new Set(),
+  queue: Promise.resolve(),
+};
 
 function storage(): Store | null {
   try {
@@ -77,6 +84,40 @@ function asReadAll(out: unknown): ReadAll {
 export const IN_STORE_MARK = 'dawa.secrets.inStore';
 
 /**
+ * The names whose value in the credential store was already there when this profile first moved
+ * its values over: left by an earlier install whose app folder was deleted, or by an erase the store
+ * did not fully take. They are never used (a fresh start must not take over the old device key, sync
+ * key, backup keys or Drive link), and they are not removed either: a new value overwrites one when
+ * this profile first keeps that value. Kept with the mark, so a later start ignores them too.
+ */
+export const LEFTOVER_KEY = 'dawa.secrets.leftover';
+
+function readLeftover(ls: Store): Set<SecretName> {
+  try {
+    const raw: unknown = JSON.parse(ls.getItem(LEFTOVER_KEY) ?? '[]');
+    return new Set(
+      Array.isArray(raw)
+        ? raw.filter((n): n is SecretName => (SECRET_NAMES as readonly unknown[]).includes(n))
+        : [],
+    );
+  } catch {
+    // A damaged list: ignore every value it could have named rather than take one over.
+    return new Set(SECRET_NAMES);
+  }
+}
+
+function writeLeftover(ls: Store | null, leftover: ReadonlySet<SecretName>): void {
+  if (!ls) return;
+  if (leftover.size === 0) ls.removeItem(LEFTOVER_KEY);
+  else ls.setItem(LEFTOVER_KEY, JSON.stringify([...leftover]));
+}
+
+/** This profile now keeps its own value under `name` (or none): it is no longer a leftover. */
+function ownNow(name: SecretName): void {
+  if (state.leftover.delete(name)) writeLeftover(storage(), state.leftover);
+}
+
+/**
  * First thing at start-up in the desktop app: reads the values from the credential store, and moves
  * over any still in local storage. In a browser, or when the shell has no credential store, nothing
  * changes and the values stay in local storage.
@@ -91,6 +132,7 @@ export async function loadDeviceSecrets(
 ): Promise<'ok' | 'unreadable'> {
   state.native = null;
   state.values = new Map();
+  state.leftover = new Set();
   if (!invoke || !ls) return 'ok';
   let stored: ReadAll | null = null;
   let lastError: unknown = null;
@@ -104,7 +146,7 @@ export async function loadDeviceSecrets(
     }
   }
   if (!stored) {
-    if (ls.getItem(IN_STORE_MARK) === '1') {
+    if (marked(ls)) {
       console.warn('[dawa] credential store not read:', lastError);
       return 'unreadable';
     }
@@ -114,11 +156,17 @@ export async function loadDeviceSecrets(
     return 'ok';
   }
   for (const p of stored.problems) console.warn('[dawa] credential store:', p);
+  const isName = (n: string): n is SecretName => (SECRET_NAMES as readonly string[]).includes(n);
+  // Without the mark, this profile has never moved its values over: whatever the credential store
+  // holds was left there by someone else (an earlier install whose app folder was deleted).
+  const leftover = marked(ls)
+    ? readLeftover(ls)
+    : new Set([...Object.keys(stored.values), ...stored.unread].filter(isName));
   // A value the credential store holds but could not read now is not missing: going on without it
   // would make a new one in its place (a new device key, say) and the kept one would be lost. Unless
-  // a newer copy is still in local storage, do not start.
+  // a newer copy is still in local storage, do not start. A leftover is not this profile's.
   for (const name of stored.unread) {
-    if ((SECRET_NAMES as readonly string[]).includes(name) && ls.getItem(name) === null) {
+    if (isName(name) && !leftover.has(name) && ls.getItem(name) === null) {
       return 'unreadable';
     }
   }
@@ -126,7 +174,7 @@ export async function loadDeviceSecrets(
   const values = new Map<SecretName, string>();
   for (const name of SECRET_NAMES) {
     const v = stored.values[name];
-    if (typeof v === 'string') values.set(name, v);
+    if (typeof v === 'string' && !leftover.has(name)) values.set(name, v);
   }
   // Values still in local storage are newer than the credential store's: a later change that the
   // credential store did not take, or an older version of the app. They are used, and moved over.
@@ -138,6 +186,7 @@ export async function loadDeviceSecrets(
       try {
         await invoke('secrets_delete', { name });
         ls.removeItem(name);
+        leftover.delete(name);
       } catch (err) {
         console.warn('[dawa] credential store: could not remove', name, err);
       }
@@ -151,22 +200,35 @@ export async function loadDeviceSecrets(
       }
     }
   }
+  let readBack: ReadAll | null = null;
   if (moved.length > 0) {
     try {
-      const back = asReadAll(await invoke('secrets_read_all'));
-      // Only a value read back unchanged leaves local storage.
-      for (const name of moved) {
-        if (back.values[name] === ls.getItem(name)) ls.removeItem(name);
-        else console.warn('[dawa] credential store: read back differs for', name);
-      }
+      readBack = asReadAll(await invoke('secrets_read_all'));
     } catch (err) {
       console.warn('[dawa] credential store not read back, local copies kept:', err);
     }
   }
+  // Only a value read back unchanged is this profile's in the credential store.
+  const confirmed = moved.filter((name) => readBack?.values[name] === ls.getItem(name));
+  for (const name of moved) {
+    if (!confirmed.includes(name))
+      console.warn('[dawa] credential store: read back differs for', name);
+  }
+  for (const name of confirmed) leftover.delete(name);
+  // The mark (and what is not ours) before any local copy goes: a stop between the two then leaves a
+  // copy that is used again, never a value in the credential store that a later start takes for a
+  // leftover.
+  writeLeftover(ls, leftover);
   ls.setItem(IN_STORE_MARK, '1');
+  for (const name of confirmed) ls.removeItem(name);
   state.values = values;
+  state.leftover = leftover;
   state.native = invoke;
   return 'ok';
+}
+
+function marked(ls: Store): boolean {
+  return ls.getItem(IN_STORE_MARK) === '1';
 }
 
 /** Whether the values are kept in the credential store on this device (after `loadDeviceSecrets`). */
@@ -202,9 +264,13 @@ export function setSecret(name: SecretName, value: string): void {
   enqueue(async (invoke) => {
     try {
       await invoke('secrets_write', { name, value });
+      ownNow(name);
     } catch (err) {
       console.warn('[dawa] credential store: kept in local storage instead:', name, err);
-      if (state.values.get(name) === value) storage()?.setItem(name, value);
+      if (state.values.get(name) === value) {
+        storage()?.setItem(name, value);
+        ownNow(name);
+      }
     }
   });
 }
@@ -219,6 +285,7 @@ export function removeSecret(name: SecretName): void {
   enqueue(async (invoke) => {
     try {
       await invoke('secrets_delete', { name });
+      ownNow(name);
     } catch (err) {
       console.warn('[dawa] credential store: could not remove', name, err);
       if (!state.values.has(name)) storage()?.setItem(name, REMOVED_MARK);
@@ -252,6 +319,7 @@ export async function clearDeviceSecrets(
     state.values.delete(name);
     try {
       await invoke('secrets_delete', { name });
+      ownNow(name);
     } catch (err) {
       const text = errorText(err);
       if (text.includes(UNAVAILABLE)) return [];
@@ -265,5 +333,6 @@ export async function clearDeviceSecrets(
 export function resetDeviceSecretsForTest(): void {
   state.native = null;
   state.values = new Map();
+  state.leftover = new Set();
   state.queue = Promise.resolve();
 }
