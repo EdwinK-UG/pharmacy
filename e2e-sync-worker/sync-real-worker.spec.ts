@@ -495,10 +495,16 @@ test('the later device can leave only with owner approval and syncs its retireme
   await joinByLink(pc, phone, await addDeviceLink(pc));
   await pc.getByTestId('add-device-close').click();
 
-  await phone.evaluate(async () => {
+  // The owner signed in on the phone with a PIN: adding people asks for their password once, to sign
+  // those changes.
+  const seeding = phone.evaluate(async () => {
     const hooks = window as unknown as { __DAWA_TEST_SEED_USERS__: () => Promise<void> };
     await hooks.__DAWA_TEST_SEED_USERS__();
   });
+  await phone.getByTestId('sign-password').fill(OWNER.password);
+  await phone.getByTestId('sign-submit').click();
+  await seeding;
+  await expect(phone.getByTestId('sign-dialog')).toHaveCount(0);
   await phone.getByRole('button', { name: 'Switch user', exact: true }).click();
   await phone.getByTestId('login-user-Cara Cashier').click();
   await phone.getByTestId('login-pin').fill('4321');
