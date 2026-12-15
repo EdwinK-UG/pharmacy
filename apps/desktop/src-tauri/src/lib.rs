@@ -5,6 +5,7 @@ mod licence;
 mod print_commands;
 mod printing;
 mod savefile;
+mod secrets;
 mod smtp;
 mod smtp_core;
 mod update;
@@ -181,6 +182,9 @@ pub fn run() {
             lan::lan_store_get,
             lan::lan_store_list,
             lan::lan_store_commit,
+            secrets::secrets_read_all,
+            secrets::secrets_write,
+            secrets::secrets_delete,
             wipe::confirm_device_wipe,
             wipe::forget_device_wipe_confirm,
             wipe::device_wipe,

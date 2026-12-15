@@ -64,7 +64,9 @@ a backup. Backups hold every customer, sale and price, so they are always encryp
   checksum, so a mistyped word is caught and named) and as a **QR code** of the same text. It is
   displayed ONCE, on a printable sheet; only its public id is kept. Set-up is not finished until
   the owner ticks that they have stored it.
-- **The data key and wraps live on this PC** (`localStorage`, like the licence device key), so the
+- **The data key and wraps live on this PC** (with the licence device key: in the computer's
+  credential store in the desktop app, Windows Credential Manager or the macOS keychain, and in
+  `localStorage` in a browser or where there is no such store; see `sync/device-secrets.ts`), so the
   scheduler can back up without asking for the passphrase. They never enter the ledger, a backup
   or Drive. Whoever can read the profile can already read the database, so this adds no exposure;
   BitLocker is recommended in the runbook. A restored PC takes the keyset from the backup header,

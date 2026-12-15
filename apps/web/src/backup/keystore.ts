@@ -1,5 +1,6 @@
 import type { BackupKeyset, DriveState } from '@dawa/backup';
 import { EMPTY_DRIVE_STATE } from '@dawa/backup';
+import { getSecret, removeSecret, setSecret, type SecretName } from '../sync/device-secrets.js';
 
 /**
  * Device-local backup secrets (ADR-011 §2). They are kept in this browser or app profile only,
@@ -10,12 +11,14 @@ import { EMPTY_DRIVE_STATE } from '@dawa/backup';
  *  - the Google link (OAuth client and refresh token): lets scheduled uploads run unattended;
  *  - the Drive upload state (what is already in Drive).
  *
- * Whoever can read this profile can already read the database itself, so nothing here widens
- * exposure; Windows disk encryption (BitLocker) is recommended in the runbook. If storage is
- * blocked the values live in memory for this session only.
+ * In the desktop app the keyset and the Google link are kept in the computer's credential store, not
+ * in the profile folder (sync/device-secrets.ts); the upload state stays in local storage. Windows
+ * disk encryption (BitLocker) is recommended in the runbook. If storage is blocked the values live
+ * in memory for this session only.
  */
-const KEYSET = 'dawa.backup.keyset.v1';
-const DRIVE_LINK = 'dawa.backup.drive.link.v1';
+const KEYSET: SecretName = 'dawa.backup.keyset.v1';
+const DRIVE_LINK: SecretName = 'dawa.backup.drive.link.v1';
+const SECRETS: readonly string[] = [KEYSET, DRIVE_LINK];
 const DRIVE_STATE = 'dawa.backup.drive.state.v1';
 
 const memory = new Map<string, string>();
@@ -24,7 +27,7 @@ function read(key: string): string | null {
   const mem = memory.get(key);
   if (mem !== undefined) return mem;
   try {
-    return window.localStorage.getItem(key);
+    return SECRETS.includes(key) ? getSecret(key as SecretName) : window.localStorage.getItem(key);
   } catch {
     return null;
   }
@@ -34,7 +37,10 @@ function write(key: string, value: string | null): void {
   if (value === null) memory.delete(key);
   else memory.set(key, value);
   try {
-    if (value === null) window.localStorage.removeItem(key);
+    if (SECRETS.includes(key)) {
+      if (value === null) removeSecret(key as SecretName);
+      else setSecret(key as SecretName, value);
+    } else if (value === null) window.localStorage.removeItem(key);
     else window.localStorage.setItem(key, value);
   } catch {
     // blocked storage: the in-memory copy still applies
