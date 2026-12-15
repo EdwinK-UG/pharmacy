@@ -23,6 +23,7 @@ import {
   getFingerprintHash,
   joinProofFor,
   makeActivationRequestCode,
+  sameComputerAsLicence,
 } from './device.js';
 import { keepLicenceStatus } from './same-status.js';
 import { getLicenceStatus, setLicenceStatus } from './store.js';
@@ -139,6 +140,7 @@ export function LicenceProvider({ children }: { children: ReactNode }) {
   const [hasUsers, setHasUsers] = useState(false);
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const [clockBehindMs, setClockBehindMs] = useState(0);
+  const [otherComputer, setOtherComputer] = useState(false);
   const [licenceIdForRequest, setLicenceIdForRequest] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [requestSeq, setRequestSeq] = useState(0);
@@ -191,6 +193,14 @@ export function LicenceProvider({ children }: { children: ReactNode }) {
       setHasUsers(users !== undefined);
       setDeviceId(handle.deviceId);
       setClockBehindMs(handle.bus.clockBehindMs(now));
+      // Checked at every refresh (start-up, each minute, back to the window): a warning only, the
+      // device key is what the licence binds.
+      const listed = readout.licence?.devices.find((d) => d.deviceId === handle.deviceId);
+      setOtherComputer(
+        next.canSell &&
+          listed !== undefined &&
+          sameComputerAsLicence(listed.fingerprintHash) === false,
+      );
       setLicenceIdForRequest(readout.licence?.licenceId ?? null);
       setLoadError(null);
     } catch (err) {
@@ -310,6 +320,7 @@ export function LicenceProvider({ children }: { children: ReactNode }) {
       hasUsers,
       deviceId,
       clockBehindMs,
+      otherComputer,
       requestCode,
       loadError,
       refresh,
@@ -322,6 +333,7 @@ export function LicenceProvider({ children }: { children: ReactNode }) {
       hasUsers,
       deviceId,
       clockBehindMs,
+      otherComputer,
       requestCode,
       loadError,
       refresh,

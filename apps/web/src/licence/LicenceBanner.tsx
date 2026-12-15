@@ -6,7 +6,7 @@ const DAY_MS = 86_400_000;
 
 /** One line under the header whenever the licence needs attention. Selling itself is enforced in the core. */
 export function LicenceBanner({ onOpenLicence }: { onOpenLicence: () => void }) {
-  const { status, eulaAccepted, clockBehindMs } = useLicence();
+  const { status, eulaAccepted, clockBehindMs, otherComputer } = useLicence();
   if (!status) return null;
   const notes: { key: string; tone: 'red' | 'amber' | 'slate'; text: string }[] = [];
   if (status.state === 'invalid' || status.state === 'read_only') {
@@ -28,6 +28,13 @@ export function LicenceBanner({ onOpenLicence }: { onOpenLicence: () => void }) 
       key: 'clock',
       tone: 'amber',
       text: `This computer's clock is ${String(Math.floor(clockBehindMs / DAY_MS))} day(s) behind the last recorded activity. Check the date and time.`,
+    });
+  }
+  if (otherComputer) {
+    notes.push({
+      key: 'other-computer',
+      tone: 'amber',
+      text: 'This computer is not the one the licence was set up on. If DawaTill moved to this computer, send your supplier the activation request code again.',
     });
   }
   if (notes.length === 0) return null;
