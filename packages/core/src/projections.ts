@@ -15,6 +15,12 @@ import {
   recordNotPermittedOp,
   withCheckFactsKept,
 } from './op-permission-check.js';
+import {
+  KEY_AFTER_RESTORE_CONFLICT,
+  NOT_SIGNED_CONFLICT,
+  opSignatureState,
+  recordSignatureState,
+} from './op-signature-check.js';
 import { parseHlc } from './hlc.js';
 import { formatUgx, ugx } from './money.js';
 import { canonicalJson } from './canonical.js';
@@ -947,6 +953,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
   if (!(await opPermittedHere(trx, op))) {
     await recordNotPermittedOp(trx, op);
     return;
+  }
+  // Once a person has a signing key, these changes count only with their signature (ADR-035).
+  const signature = await opSignatureState(trx, op);
+  if (signature !== 'ok') {
+    await recordSignatureState(trx, op, signature);
+    if (signature === 'not_signed') return;
   }
   switch (op.type) {
     case 'generic.upserted': {
@@ -3075,9 +3087,13 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
           pin_hash: p.pinHash,
           password_hash: p.passwordHash ?? null,
           created_at: p.createdAt,
+          signing_public_key: p.signingKey?.publicKey ?? null,
+          signing_key_wrapped: p.signingKey?.wrapped ?? null,
         })
         .onConflict((oc) => oc.column('id').doNothing())
         .execute();
+      // Records when the key was set, for a later key change on another device (LWW).
+      if (p.signingKey) await shouldApplyField(trx, 'user', p.userId, 'signingKey', op.hlc, op.id);
       return;
     }
 
@@ -3122,6 +3138,21 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
         await trx
           .updateTable('users')
           .set(p.kind === 'pin' ? { pin_hash: p.hash } : { password_hash: p.hash })
+          .where('id', '=', p.userId)
+          .execute();
+      }
+      // A signing key comes with a password only (ADR-035).
+      if (
+        p.signingKey &&
+        p.kind === 'password' &&
+        (await shouldApplyField(trx, 'user', p.userId, 'signingKey', op.hlc, op.id))
+      ) {
+        await trx
+          .updateTable('users')
+          .set({
+            signing_public_key: p.signingKey.publicKey,
+            signing_key_wrapped: p.signingKey.wrapped,
+          })
           .where('id', '=', p.userId)
           .execute();
       }
@@ -4203,7 +4234,9 @@ export async function listSyncConflicts(db: DbOrTrx): Promise<LedgerDatabase['sy
       r.kind === 'sale_reversal' ||
       r.kind === 'wholesale_return' ||
       r.kind === NOT_PERMITTED_CONFLICT ||
-      r.kind === SALE_NUMBER_CONFLICT
+      r.kind === SALE_NUMBER_CONFLICT ||
+      r.kind === NOT_SIGNED_CONFLICT ||
+      r.kind === KEY_AFTER_RESTORE_CONFLICT
     ) {
       // Nothing in the ledger settles these: the owner checks the cash that desk paid out (or,
       // for a number given to two sales, the paper receipts with that number).

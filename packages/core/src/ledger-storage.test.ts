@@ -85,6 +85,7 @@ describe('ledger storage: one index on ops (device_id, seq) (R1-P7)', () => {
       expect.stringMatching(/^15: /),
       expect.stringMatching(/^16: /),
       expect.stringMatching(/^17: /),
+      expect.stringMatching(/^18: /),
     ]);
     expect(await readSchemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
     expect(await opsIndexes(db)).not.toContain('idx_ops_device_seq: device_id,seq');
@@ -96,7 +97,7 @@ describe('ledger storage: one index on ops (device_id, seq) (R1-P7)', () => {
 
     // Repeating the step (a power cut before the version was written) is harmless.
     await sql`PRAGMA user_version = 12`.execute(db);
-    expect((await runLedgerMigrations(db)).applied).toHaveLength(5);
+    expect((await runLedgerMigrations(db)).applied).toHaveLength(6);
     expect(onDeviceAndSeq(await opsIndexes(db))).toHaveLength(1);
   });
 

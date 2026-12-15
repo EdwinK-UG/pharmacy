@@ -114,6 +114,7 @@ import { useTenantIdentity } from './tenant.js';
 import { RemovedGate } from './sync/RemovedGate.js';
 import { CloudWipeBanner } from './sync/CloudWipeBanner.js';
 import { ShortPinBanner } from './auth/ShortPinBanner.js';
+import { KeyRestoredBanner } from './sync/KeyRestoredBanner.js';
 import { RemovalRequestBanner } from './sync/RemovalRequestBanner.js';
 import { SyncProvider } from './sync/SyncProvider.js';
 import { SyncChip } from './sync/SyncChip.js';
@@ -1519,6 +1520,7 @@ function AppShell() {
           <LicenceBanner onOpenLicence={() => setDesk('licence')} />
           <RemovalRequestBanner />
           <CloudWipeBanner />
+          <KeyRestoredBanner />
           <ShortPinBanner />
           <ExpiryBanner
             expiry={expiry}

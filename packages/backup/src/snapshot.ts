@@ -1,6 +1,7 @@
 import {
   exportMetadata,
   LOCKED_CREDENTIAL_HASH,
+  LOCKED_SIGNING_KEY_WRAP,
   OP_PAYLOAD_SCHEMAS,
   unfinishedRestoreIds,
   type ExportMetadata,
@@ -166,6 +167,8 @@ export async function dumpDatabase(
     const idx = (col: string) => def.columns.indexOf(col);
     const iPin = def.name === 'users' ? idx('pin_hash') : -1;
     const iPw = def.name === 'users' ? idx('password_hash') : -1;
+    // A signing key's secret half, wrapped under a password (ADR-035), stays behind too.
+    const iKey = def.name === 'users' ? idx('signing_key_wrapped') : -1;
     const iPayload = def.name === 'ops' ? idx('payload') : -1;
     const iOpId = def.name === 'ops' ? idx('id') : -1;
     let last = Number.MIN_SAFE_INTEGER;
@@ -184,6 +187,9 @@ export async function dumpDatabase(
           if (i >= 0 && typeof values[i] === 'string' && values[i] !== '') {
             values[i] = LOCKED_CREDENTIAL_HASH;
           }
+        }
+        if (iKey >= 0 && typeof values[iKey] === 'string' && values[iKey] !== '') {
+          values[iKey] = LOCKED_SIGNING_KEY_WRAP;
         }
         if (iPayload >= 0 && typeof values[iPayload] === 'string') {
           const r = await redactOpForBackup({

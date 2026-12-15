@@ -256,7 +256,28 @@ export async function writeRestoreRows(
       .values({ op_id: opId, restore_id: r.restoreId, payload_digest: digest })
       .onConflict((oc) => oc.column('op_id').doNothing())
       .execute();
+    await keepRestoredOpHere(trx, opId, r.restoreId, digest);
   }
+}
+
+/**
+ * Notes on this device alone that it holds `opId` with a placeholder payload of `digest` (ADR-035).
+ * Its signature check accepts that op on that ground, and nowhere else: the note is not an op, so
+ * no other device's restore record can add to it, and a rebuild does not empty it.
+ */
+export async function keepRestoredOpHere(
+  trx: Transaction<LedgerDatabase>,
+  opId: string,
+  restoreId: string,
+  digest: string,
+): Promise<void> {
+  await trx
+    .insertInto('local_restored_ops')
+    .values({ op_id: opId, restore_id: restoreId, payload_digest: digest })
+    .onConflict((oc) =>
+      oc.column('op_id').doUpdateSet({ restore_id: restoreId, payload_digest: digest }),
+    )
+    .execute();
 }
 
 export interface RestoreRecordInput {

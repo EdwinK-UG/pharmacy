@@ -98,6 +98,8 @@ import {
 import { generateUlid } from './ulid.js';
 import { baseQty } from './units.js';
 import { AUTO_DOCUMENT_NUMBER, nextDocumentNumber } from './pos-rules.js';
+import { opSigningMessage, SIGNED_OPS, type SignedOpParts } from './op-signing.js';
+import { opSignatureState } from './op-signature-check.js';
 import {
   guardRetailSale,
   guardReversalLines,
@@ -123,6 +125,19 @@ export interface CommandContext {
   asOfDateIso?: string;
   /** Optional wall-clock override for deterministic tests. */
   nowMs?: number;
+  /**
+   * Signs an op with the writer's own signing key, unlocked by their password (ADR-035). Needed
+   * for the op types in `SIGNED_OPS` once the writer has a key.
+   */
+  signOp?: (message: Uint8Array) => string | Promise<string>;
+}
+
+/** The writer has a signing key and this change was not signed with it (ADR-035). */
+export class SignatureNeededError extends Error {
+  constructor() {
+    super('Type your password to make this change.');
+    this.name = 'SignatureNeededError';
+  }
 }
 
 export interface LedgerCommand<T extends LedgerOpType = LedgerOpType> {
@@ -858,6 +873,32 @@ export class CommandBus {
         if (Object.keys(stockSeen).length > 0 && !(await isReplayDue(trx))) {
           validatedPayload = { ...validatedPayload, stockSeen };
         }
+      }
+      // A person with a signing key signs these changes, and the op is checked as every other
+      // device will check it, before it is written (ADR-035).
+      if (SIGNED_OPS.has(cmd.type)) {
+        const parts = {
+          id,
+          hlc,
+          deviceId: this.deviceId,
+          type: cmd.type,
+          actorUserId: ctx.actorUserId,
+          approverUserId: ctx.approverUserId ?? null,
+        };
+        if (ctx.signOp) {
+          const { signature: _old, ...unsigned } = validatedPayload as Record<string, unknown>;
+          void _old;
+          const signature = await ctx.signOp(
+            opSigningMessage({ ...parts, payload: unsigned } as unknown as SignedOpParts),
+          );
+          validatedPayload = { ...unsigned, signature } as typeof validatedPayload;
+        }
+        const state = await opSignatureState(trx, {
+          ...parts,
+          seq,
+          payload: validatedPayload,
+        } as unknown as Op);
+        if (state === 'not_signed') throw new SignatureNeededError();
       }
       const schemaVersion = OP_SCHEMA_VERSION;
 

@@ -36,6 +36,8 @@ import { clearOwnerConfirm, markOwnerConfirmed } from './owner-confirm.js';
 import { canPresentPermission } from './presentation-access.js';
 import { signInLimiter } from './sign-in-limiter.js';
 import { addUserHere } from './device-pins.js';
+import { setSignPrompt } from './signing.js';
+import { SignPrompt } from './SignPrompt.js';
 import { hashCosts } from './storage.js';
 import { noteSignInPin } from './short-pin.js';
 
@@ -95,6 +97,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setGuidedSaleState((prev) => (sameGuidedSaleSettings(prev, next) ? prev : next));
   }, []);
   const [pending, setPending] = useState<PendingApproval | null>(null);
+  // A change that needs the signed-in person's password (auth/signing.ts).
+  const [signAsk, setSignAsk] = useState<{
+    userId: string;
+    resolve: (secret: string | null) => void;
+  } | null>(null);
+  useEffect(() => {
+    setSignPrompt(
+      (userId) =>
+        new Promise((resolve) => {
+          // Only the person signed in here can sign their own changes.
+          if (getCurrentUser()?.id !== userId) {
+            resolve(null);
+            return;
+          }
+          setSignAsk((prev) => {
+            prev?.resolve(null);
+            return { userId, resolve };
+          });
+        }),
+    );
+    return () => setSignPrompt(null);
+  }, []);
   const [restoreInfo, setRestoreInfo] = useState<{
     owners: SignInUser[];
     keyCheck: string | null;
@@ -343,7 +367,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (input: { name: string; password: string; pin: string; initials: string }) => {
       const { deviceId } = await getAppLedger();
       const userId = `usr-${crypto.randomUUID().slice(0, 8)}`;
-      await addUserHere(
+      const signingSecret = await addUserHere(
         {
           userId,
           displayName: input.name,
@@ -361,7 +385,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setEverSignedIn(true);
         apply(res.user);
         // The owner has just typed their password to set up.
-        markOwnerConfirmed(res.user.id);
+        markOwnerConfirmed(res.user.id, Date.now(), signingSecret);
       }
     },
     [load, service, apply],
@@ -425,7 +449,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         keyCheck={restoreInfo.keyCheck}
         keyring={restoreInfo.keyring}
         service={service}
-        onDone={async (userId, pin) => {
+        onDone={async (userId, pin, signingSecret) => {
           await load();
           const res = await service.verifyPin(userId, pin);
           if (res.ok) {
@@ -433,7 +457,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             setEverSignedIn(true);
             apply(res.user);
             // The owner has just set and typed their new password on this screen.
-            markOwnerConfirmed(res.user.id);
+            markOwnerConfirmed(res.user.id, Date.now(), signingSecret);
           }
         }}
       />
@@ -461,6 +485,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           onSignIn={signIn}
           onSetPinHere={setPinHere}
           overlay={lockedUser !== null}
+        />
+      )}
+      {signAsk && user?.id === signAsk.userId && (
+        <SignPrompt
+          userId={signAsk.userId}
+          service={value.service}
+          onDone={(secret) => {
+            signAsk.resolve(secret);
+            setSignAsk(null);
+          }}
         />
       )}
       {pending && (

@@ -24,7 +24,9 @@ import { LocalNetworkCard } from './lan/LocalNetworkCard.js';
 import { isHistoryProgress } from './history-status.js';
 import { licenceIncludesSync } from './relay.js';
 import {
+  keyAfterRestoreText,
   notAppliedChangeText,
+  notSignedChangeText,
   saleNumberConflictText,
   wholesaleReturnConflictText,
 } from './conflict-text.js';
@@ -125,8 +127,13 @@ async function describeConflicts(): Promise<string[]> {
             .executeTakeFirst()
         )?.number ?? c.code;
       out.push(saleNumberConflictText(c.code, later, c.device_id));
-    } else if (c.kind === 'not_permitted') {
-      // A change from another device that this device did not apply (ADR-033).
+    } else if (
+      c.kind === 'not_permitted' ||
+      c.kind === 'not_signed' ||
+      c.kind === 'signing_key_restored'
+    ) {
+      // A change from another device that this device did not apply (ADR-033, ADR-035), or a
+      // signing key set after a restore (ADR-035).
       const who = c.winner_id
         ? ((
             await db
@@ -136,7 +143,13 @@ async function describeConflicts(): Promise<string[]> {
               .executeTakeFirst()
           )?.display_name ?? 'a user')
         : 'a user';
-      out.push(notAppliedChangeText(c.code, who, c.device_id));
+      out.push(
+        c.kind === 'not_permitted'
+          ? notAppliedChangeText(c.code, who, c.device_id)
+          : c.kind === 'not_signed'
+            ? notSignedChangeText(c.code, who, c.device_id)
+            : keyAfterRestoreText(who, c.device_id),
+      );
     } else {
       out.push(
         `Two shelves were named ${c.code}. One kept it; the other is now called "${c.loser_id}": rename it.`,

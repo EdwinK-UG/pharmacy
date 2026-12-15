@@ -1,4 +1,5 @@
 import { GuidedSaleRecordedPayloadSchema } from './guided-sale/record.js';
+import { PUBLIC_KEY_FORMAT, SIGNATURE_FORMAT, WRAPPED_KEY_FORMAT } from './op-signing.js';
 import { z } from 'zod';
 import { HASH_FORMAT } from './credentials.js';
 import { isValidE164Uganda } from './phone.js';
@@ -392,9 +393,22 @@ export const CustomerTypeSchema = z.enum([
 
 export const PriceListKindSchema = z.enum(['retail', 'wholesale', 'contract']);
 
+/** A person's signature on an op they wrote (ADR-035); optional in version 1 payloads. */
+export const OpSignatureSchema = z.string().regex(SIGNATURE_FORMAT).optional();
+
+/** A person's signing key: the public half, and the secret half wrapped under their password. */
+export const SigningKeySchema = z
+  .object({
+    publicKey: z.string().regex(PUBLIC_KEY_FORMAT),
+    wrapped: z.string().regex(WRAPPED_KEY_FORMAT),
+  })
+  .optional();
+
 /** A settings change. The value is validated against the key's own schema (settings.ts). */
 export const SettingChangedPayloadSchema = z
   .object({
+    /** The writer's own signature, once they have a signing key (ADR-035). */
+    signature: OpSignatureSchema,
     key: z.string().min(1),
     value: z.union([z.string(), safeInt, z.boolean()]),
   })
@@ -804,6 +818,10 @@ export const PermissionSchema = z.enum(PERMISSIONS);
 export const CredentialHashSchema = z.string().regex(HASH_FORMAT);
 
 export const UserCreatedPayloadSchema = z.object({
+  /** The writer's own signature, once they have a signing key (ADR-035). */
+  signature: OpSignatureSchema,
+  /** A new signing key, with a password only (ADR-035). */
+  signingKey: SigningKeySchema,
   userId: z.string().min(1),
   displayName: z.string().trim().min(1).max(60),
   role: RoleSchema,
@@ -816,6 +834,8 @@ export const UserCreatedPayloadSchema = z.object({
 });
 
 export const UserUpdatedPayloadSchema = z.object({
+  /** The writer's own signature, once they have a signing key (ADR-035). */
+  signature: OpSignatureSchema,
   userId: z.string().min(1),
   fields: z.object({
     displayName: z.string().trim().min(1).max(60).optional(),
@@ -826,6 +846,10 @@ export const UserUpdatedPayloadSchema = z.object({
 });
 
 export const UserCredentialSetPayloadSchema = z.object({
+  /** The writer's own signature, once they have a signing key (ADR-035). */
+  signature: OpSignatureSchema,
+  /** A new signing key, with a password only (ADR-035). */
+  signingKey: SigningKeySchema,
   userId: z.string().min(1),
   kind: z.enum(['pin', 'password']),
   hash: CredentialHashSchema,
@@ -835,6 +859,8 @@ export const UserCredentialSetPayloadSchema = z.object({
 /** Replaces what one role may do. The owner role is fixed and cannot be changed. */
 export const RolePermissionsSetPayloadSchema = z
   .object({
+    /** The writer's own signature, once they have a signing key (ADR-035). */
+    signature: OpSignatureSchema,
     role: RoleSchema.exclude(['owner']),
     allow: z.array(PermissionSchema),
     request: z.array(PermissionSchema),
