@@ -5,7 +5,10 @@
  */
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely, type Transaction } from 'kysely';
+import { canonicalJson } from './canonical.js';
+import { REDACTABLE_OP_TYPES, sha256HexSync } from './hash-chain.js';
 import { opSignatureValid, SIGNED_OPS } from './op-signing.js';
+import { SYSTEM_PRINCIPAL_ID } from './permissions.js';
 import type { LedgerOpPayloadMap, Op } from './ops.js';
 
 type DbOrTrx = Kysely<LedgerDatabase> | Transaction<LedgerDatabase>;
@@ -42,17 +45,27 @@ export async function opSignatureState(trx: DbOrTrx, op: Op): Promise<SignatureS
   if (!SIGNED_OPS.has(op.type)) return 'ok';
   const newKey = newKeyOf(op);
   const target = newKey?.userId ?? op.actorUserId;
-  // One statement: the writer's key, the key the op replaces, and whether a restore vouches for
-  // this op's payload (its credentials were left out of the backup, so it was re-written).
-  const r = await sql<{ actor_key: string | null; target_key: string | null; redacted: number }>`
+  // One statement: the writer's key, the key the op replaces, and, for a credential op this device
+  // restored from a backup (its credentials were left out, so its signature no longer fits), the
+  // placeholder digest the restore noted here and the payload as stored.
+  const r = await sql<{
+    actor_key: string | null;
+    target_key: string | null;
+    restored_digest: string | null;
+    stored_payload: string | null;
+  }>`
     SELECT (SELECT signing_public_key FROM users WHERE id = ${op.actorUserId}) AS actor_key,
            (SELECT signing_public_key FROM users WHERE id = ${target}) AS target_key,
-           EXISTS (SELECT 1 FROM redacted_ops WHERE op_id = ${op.id}) AS redacted
+           l.payload_digest AS restored_digest,
+           CASE WHEN l.op_id IS NULL THEN NULL
+                ELSE (SELECT payload FROM ops WHERE id = ${op.id}) END AS stored_payload
+    FROM (SELECT 1) AS one
+    LEFT JOIN local_restored_ops l ON l.op_id = ${op.id}
   `.execute(trx);
   const row = r.rows[0];
   const actorKey = row?.actor_key ?? null;
   const targetKey = row?.target_key ?? null;
-  if (Number(row?.redacted ?? 0) === 1) return 'ok';
+  if (restoredHere(op, row?.restored_digest ?? null, row?.stored_payload ?? null)) return 'ok';
 
   const signedByActor = actorKey !== null && opSignatureValid(op, actorKey);
   // A person with a key signs everything of these types made in their name.
@@ -70,23 +83,41 @@ export async function opSignatureState(trx: DbOrTrx, op: Op): Promise<SignatureS
 }
 
 /**
- * A person's new key with no signature by the old one counts only when the device that wrote it
- * restored a backup earlier in its own chain, has not set a key after that restore yet, and the
- * op is signed by the new key itself. Backups never carry the old key's secret half.
+ * A credential op whose payload this device replaced with a placeholder when it restored a backup
+ * (ADR-011 §4): only on this device (the note is device-local), only a type a backup redacts, and
+ * only the very placeholder the backup listed. Another device holds the original, which verifies.
+ */
+function restoredHere(op: Op, digest: string | null, stored: string | null): boolean {
+  if (digest === null || stored === null || !REDACTABLE_OP_TYPES.has(op.type)) return false;
+  try {
+    return sha256HexSync(canonicalJson(JSON.parse(stored))) === digest;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A person's new key with no signature by the old one counts only straight after a restore: the
+ * device that wrote it restored a backup earlier in its own chain, nobody has written anything on
+ * that device since (only its own upkeep), no key was set after that restore yet, and the op is
+ * signed by the new key itself. Backups never carry the old key's secret half.
  */
 async function keyAfterRestore(trx: DbOrTrx, op: Op, newPublicKey: string): Promise<boolean> {
   if (!opSignatureValid(op, newPublicKey)) return false;
-  const r = await sql<{ restore_op: string | null; used: number }>`
+  const r = await sql<{ restore_op: string | null; used: number; since: number }>`
     SELECT x.id AS restore_op,
            EXISTS (SELECT 1 FROM sync_conflicts c
                    WHERE c.kind = ${KEY_AFTER_RESTORE_CONFLICT} AND c.code = x.id
-                     AND c.winner_id = ${op.actorUserId}) AS used
-    FROM (SELECT id FROM ops
+                     AND c.winner_id = ${op.actorUserId}) AS used,
+           EXISTS (SELECT 1 FROM ops o
+                   WHERE o.device_id = ${op.deviceId} AND o.seq > x.seq AND o.seq < ${op.seq}
+                     AND o.actor_user_id <> ${SYSTEM_PRINCIPAL_ID}) AS since
+    FROM (SELECT id, seq FROM ops
           WHERE device_id = ${op.deviceId} AND seq < ${op.seq} AND type = 'ledger.restored'
           ORDER BY seq DESC LIMIT 1) AS x
   `.execute(trx);
   const row = r.rows[0];
-  return row?.restore_op != null && Number(row.used) === 0;
+  return row?.restore_op != null && Number(row.used) === 0 && Number(row.since) === 0;
 }
 
 /** Lists an op that was not applied for want of a signature, or a key set after a restore. */

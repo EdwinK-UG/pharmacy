@@ -887,9 +887,22 @@ export interface LocalPinsTable {
   set_at: string;
 }
 
+/**
+ * Credential ops this device holds with a placeholder payload because it restored them from a
+ * backup (ADR-011 §4), with the placeholder's digest. Written only by a restore on this device,
+ * never by an op, so another device's restore record cannot add to it; a rebuild leaves it alone
+ * and backups skip it (ADR-035).
+ */
+export interface LocalRestoredOpsTable {
+  op_id: string;
+  restore_id: string;
+  payload_digest: string;
+}
+
 export interface LedgerDatabase {
   local_sign_in_attempts: LocalSignInAttemptsTable;
   local_pins: LocalPinsTable;
+  local_restored_ops: LocalRestoredOpsTable;
   sync_conflicts: SyncConflictsTable;
   sync_state: SyncStateTable;
   sync_local: SyncLocalTable;
@@ -2214,6 +2227,14 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
       if (!has('signing_key_wrapped')) {
         await sql`ALTER TABLE users ADD COLUMN signing_key_wrapped TEXT`.execute(trx);
       }
+      // Device-local, like local_pins: what this device restored with a placeholder payload.
+      await sql`
+        CREATE TABLE IF NOT EXISTS local_restored_ops (
+          op_id TEXT PRIMARY KEY NOT NULL,
+          restore_id TEXT NOT NULL,
+          payload_digest TEXT NOT NULL
+        )
+      `.execute(trx);
     },
   },
 ];

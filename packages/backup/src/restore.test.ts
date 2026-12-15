@@ -1268,6 +1268,14 @@ describe('signing keys in a backup (ADR-035)', () => {
       { type: 'setting.changed', payload: { key: 'security.autoLockMinutes', value: 9 } },
       l.ctx(sign(first.secretKey)),
     );
+    // A signed PIN change: the backup carries it with a stand-in payload.
+    await l.bus.dispatch(
+      {
+        type: 'user.credential_set',
+        payload: await buildCredentialPayload('usr-owner', 'pin', '4321', 'z', { pin: cheap }),
+      },
+      l.ctx(sign(first.secretKey)),
+    );
 
     const snap = await createSnapshot(l.db, {
       deviceId: 'dev-old',
@@ -1294,8 +1302,9 @@ describe('signing keys in a backup (ADR-035)', () => {
       signing_public_key: first.record.publicKey,
       signing_key_wrapped: LOCKED_SIGNING_KEY_WRAP,
     });
-    // The old key's signed change still counts after a rebuild.
+    // The old key's signed changes still count after a rebuild, the PIN change's stand-in too.
     await rebuildProjections(target.db);
+    expect(await listSyncConflicts(target.db)).toEqual([]);
     const lockAfter = async () =>
       (
         await target.db

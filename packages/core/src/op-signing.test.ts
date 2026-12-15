@@ -6,9 +6,11 @@
 import { describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
 import { buildCredentialPayload, buildUserCreatedPayload } from './auth.js';
+import { canonicalJson } from './canonical.js';
 import { SignatureNeededError } from './command-bus.js';
 import { redactCredentials } from './data-export.js';
 import { LOCKED_CREDENTIAL_HASH } from './credentials.js';
+import { computeOpHashSync, sha256HexSync } from './hash-chain.js';
 import { KEY_AFTER_RESTORE_CONFLICT, NOT_SIGNED_CONFLICT } from './op-signature-check.js';
 import {
   LOCKED_SIGNING_KEY_WRAP,
@@ -273,6 +275,178 @@ describe('signing keys (ADR-035)', () => {
           third.secretKey,
         ),
       ).rejects.toBeInstanceOf(SignatureNeededError);
+    } finally {
+      await Promise.all([a, b].map((d) => d.db.destroy()));
+    }
+  });
+
+  it('a new key after a restore counts only before anyone has written anything on that till', async () => {
+    const { a, b } = await twoDevices();
+    try {
+      await sql`
+        INSERT INTO ops (id, tenant_id, branch_id, device_id, seq, hlc, actor_user_id,
+                         approver_user_id, type, payload, schema_version, prev_hash, hash)
+        SELECT 'op-restore-b', tenant_id, branch_id, 'dev-b', 1, '0000000000000:0001:dev-b',
+               'system:upkeep', NULL, 'ledger.restored', '{}', 1, '', ''
+        FROM ops LIMIT 1
+      `.execute(b.db);
+      // Someone works on the till after the restore (here a cashier sets their PIN).
+      b.actorUserId = 'usr-cash';
+      const pin = await buildCredentialPayload('usr-cash', 'pin', '3333', 'x', { pin: fast });
+      await signed(b, { type: 'user.credential_set', payload: pin }, null);
+      b.actorUserId = 'usr-owner';
+      const next = await makeSigningKey('password-456', fast);
+      await expect(
+        signed(
+          b,
+          {
+            type: 'user.credential_set',
+            payload: {
+              ...(await buildCredentialPayload('usr-owner', 'password', 'password-456', 'x', {
+                password: fast,
+              })),
+              signingKey: next.record,
+            },
+          },
+          next.secretKey,
+        ),
+      ).rejects.toBeInstanceOf(SignatureNeededError);
+      expect(await keyOf(b, 'usr-owner')).not.toBe(next.record.publicKey);
+      expect(await listSyncConflicts(b.db)).toEqual([]);
+    } finally {
+      await Promise.all([a, b].map((d) => d.db.destroy()));
+    }
+  });
+
+  it('a restore record from another till vouches for nothing, there or here', async () => {
+    const { a, b } = await twoDevices();
+    try {
+      // A till writes a restore record (no backup behind it) naming a change it has not written
+      // yet, then that change under that name, unsigned, in the owner's name.
+      const payload = { key: 'security.autoLockMinutes', value: 240 };
+      await signed(
+        b,
+        {
+          type: 'ledger.restored',
+          payload: {
+            restoreId: 'rs-fake',
+            restoredAt: '2026-12-01T09:00:00.000Z',
+            source: {
+              backupId: 'bk-fake',
+              destination: 'file',
+              createdAt: '2026-12-01T08:59:00.000Z',
+              deviceId: 'dev-b',
+            },
+            contentDigest: `sha256:${'0'.repeat(64)}`,
+            opCount: 1,
+            keyCheck: '0'.repeat(64),
+            keyring: {
+              kdf: { alg: 'argon2id', m: 8, t: 1, p: 1, salt: 's' },
+              wraps: { passphrase: { nonce: 'n', ct: 'c' }, recovery: { nonce: 'n', ct: 'c' } },
+              rkid: 'r',
+            },
+            redactedOps: { 'op-made-up': sha256HexSync(canonicalJson(payload)) },
+          },
+        },
+        null,
+      );
+      const head = (await allOps(b.db)).filter((o) => o.deviceId === 'dev-b').at(-1);
+      if (!head) throw new Error('no head');
+      const made = {
+        id: 'op-made-up',
+        tenantId: head.tenantId,
+        branchId: head.branchId,
+        deviceId: 'dev-b',
+        seq: head.seq + 1,
+        hlc: `${String(Number(head.hlc.slice(0, 13)) + 1).padStart(13, '0')}-0000-dev-b`,
+        actorUserId: 'usr-owner',
+        approverUserId: null,
+        type: 'setting.changed',
+        payload,
+        schemaVersion: head.schemaVersion,
+        prevHash: head.hash,
+      };
+      await b.db
+        .insertInto('ops')
+        .values({
+          id: made.id,
+          tenant_id: made.tenantId,
+          branch_id: made.branchId,
+          device_id: made.deviceId,
+          seq: made.seq,
+          hlc: made.hlc,
+          actor_user_id: made.actorUserId,
+          approver_user_id: null,
+          type: made.type,
+          payload: JSON.stringify(payload),
+          schema_version: made.schemaVersion,
+          prev_hash: made.prevHash,
+          hash: computeOpHashSync(made),
+        })
+        .execute();
+      await exchange(a, b);
+      expect(await lockAfter(a)).not.toBe('240');
+      for (const d of [a, b]) {
+        await rebuildProjections(d.db);
+        expect(await lockAfter(d)).not.toBe('240');
+      }
+      expect((await listSyncConflicts(a.db)).map((c) => [c.kind, c.loser_id])).toEqual([
+        [NOT_SIGNED_CONFLICT, 'op-made-up'],
+      ]);
+    } finally {
+      await Promise.all([a, b].map((d) => d.db.destroy()));
+    }
+  });
+
+  it('a credential change this till restored with a stand-in counts here, and only that kind', async () => {
+    const { a, b, secret } = await twoDevices();
+    try {
+      const pinOp = await signed(
+        a,
+        {
+          type: 'user.credential_set',
+          payload: await buildCredentialPayload('usr-owner', 'pin', '4444', 'x', { pin: fast }),
+        },
+        secret,
+      );
+      const settingOp = await signed(a, setting(33), secret);
+      await exchange(a, b);
+      // What a restore leaves on this till: the stand-in payload, and its note of it.
+      const standIn = async (id: string, payload: unknown) => {
+        await a.db
+          .updateTable('ops')
+          .set({ payload: JSON.stringify(payload) })
+          .where('id', '=', id)
+          .execute();
+        await a.db
+          .insertInto('local_restored_ops')
+          .values({
+            op_id: id,
+            restore_id: 'rs-1',
+            payload_digest: sha256HexSync(canonicalJson(payload)),
+          })
+          .execute();
+      };
+      await standIn(pinOp.id, redactCredentials(pinOp.payload, LOCKED_CREDENTIAL_HASH).value);
+      await standIn(settingOp.id, { ...settingOp.payload, value: 34 });
+      await rebuildProjections(a.db);
+      // The credential change counts again after the rebuild; a setting is never a stand-in.
+      expect((await listSyncConflicts(a.db)).map((c) => [c.kind, c.loser_id])).toEqual([
+        [NOT_SIGNED_CONFLICT, settingOp.id],
+      ]);
+      // A note whose digest does not match the payload counts for nothing.
+      await a.db
+        .updateTable('local_restored_ops')
+        .set({ payload_digest: 'f'.repeat(64) })
+        .where('op_id', '=', pinOp.id)
+        .execute();
+      await rebuildProjections(a.db);
+      expect((await listSyncConflicts(a.db)).map((c) => c.loser_id).sort()).toEqual(
+        [pinOp.id, settingOp.id].sort(),
+      );
+      // The other till holds the originals, signed as they were.
+      await rebuildProjections(b.db);
+      expect(await listSyncConflicts(b.db)).toEqual([]);
     } finally {
       await Promise.all([a, b].map((d) => d.db.destroy()));
     }

@@ -1,9 +1,11 @@
 import {
+  buildCredentialPayload,
   buildUserCreatedPayload,
   CommandBus,
   opSignatureValid,
   pinChangedPayload,
   SignatureNeededError,
+  signOpMessage as signOpWith,
   unlockSigningKey,
   type CommandContext,
 } from '@dawa/core';
@@ -14,6 +16,7 @@ import { clearOwnerConfirm, markOwnerConfirmed } from './owner-confirm.js';
 import {
   installSigning,
   keyForNewPassword,
+  moveKeyToPassword,
   readSigningKey,
   setSignPrompt,
   unlockOrMakeKey,
@@ -152,6 +155,38 @@ describe('people sign their changes to users, roles and settings (ADR-035)', () 
       expect(await unlockSigningKey(rewrapped, 'password-456')).toBe(secret);
       const theirs = await keyForNewPassword('usr-cash', 'password-789', 'usr-owner');
       expect(theirs.publicKey).not.toBe(mine?.publicKey);
+    } finally {
+      await s.db.destroy();
+    }
+  });
+
+  it('a key still under the password from before is opened once with it and moved', async () => {
+    const s = await shop();
+    try {
+      const secret = await unlockOrMakeKey(s.ledger, 'usr-owner', PASSWORD);
+      const before = await readSigningKey(s.db, 'usr-owner');
+      if (!secret || !before) throw new Error('no key');
+      // What a till that did not keep keys leaves: a new password, the key still under the old one.
+      await s.bus.dispatch(
+        {
+          type: 'user.credential_set',
+          payload: {
+            ...(await buildCredentialPayload('usr-owner', 'password', 'password-456', 'x', {
+              password: fast,
+            })),
+            signingKey: before,
+          },
+        },
+        { ...s.ctx('usr-owner'), signOp: (m: Uint8Array) => signOpWith(secret, m) },
+      );
+      expect(await unlockOrMakeKey(s.ledger, 'usr-owner', 'password-456')).toBeNull();
+      expect(
+        await moveKeyToPassword(s.ledger, 'usr-owner', 'not-the-old-one', 'password-456'),
+      ).toBeNull();
+      expect(await moveKeyToPassword(s.ledger, 'usr-owner', PASSWORD, 'password-456')).toBe(secret);
+      const after = await readSigningKey(s.db, 'usr-owner');
+      expect(after?.publicKey).toBe(before.publicKey);
+      expect(await unlockOrMakeKey(s.ledger, 'usr-owner', 'password-456')).toBe(secret);
     } finally {
       await s.db.destroy();
     }

@@ -110,6 +110,49 @@ export async function confirmPassword(
   return res;
 }
 
+/**
+ * `userId`'s key, when their password was changed on a till that did not keep keys: the key is
+ * still wrapped with the password they had before. `oldPassword` opens it; it is then kept under
+ * `password` (their current one, already checked), signed by the key itself. Null when the old
+ * password does not open it.
+ */
+export async function moveKeyToPassword(
+  ledger: SigningLedger,
+  userId: string,
+  oldPassword: string,
+  password: string,
+  nowMs = Date.now(),
+): Promise<string | null> {
+  const record = await readSigningKey(ledger.db, userId);
+  const secret = record ? await unlockSigningKey(record, oldPassword) : null;
+  if (!secret) return null;
+  const costs = hashCosts();
+  await ledger.bus.dispatch(
+    {
+      type: 'user.credential_set',
+      payload: {
+        ...(await buildCredentialPayload(
+          userId,
+          'password',
+          password,
+          new Date(nowMs).toISOString(),
+          costs,
+        )),
+        signingKey: await wrapSigningKey(secret, password, costs?.password),
+      },
+    },
+    {
+      tenantId: 'ten-local',
+      branchId: 'br-main',
+      deviceId: ledger.deviceId,
+      actorUserId: userId,
+      signOp: signerFor(secret),
+    },
+  );
+  markOwnerConfirmed(userId, nowMs, secret);
+  return secret;
+}
+
 /** The new key a password change carries: the same key for oneself, a new one for anyone else. */
 export async function keyForNewPassword(
   userId: string,

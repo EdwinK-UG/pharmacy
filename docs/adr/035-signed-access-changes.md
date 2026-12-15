@@ -22,7 +22,7 @@ own copy of the ledger.
    the `users` row (`signing_public_key`, `signing_key_wrapped`; schema step 18, two empty
    columns, no rebuild). The first owner gets one at set-up. Anyone else with a password gets one
    the first time they type it on an updated device (the password is set again, unchanged, with
-   the key).
+   the key). Schema step 18 also adds the device-local `local_restored_ops` table (item 5).
 2. **Signed changes.** Once the person named on the op has a key, `user.created`, `user.updated`,
    `user.credential_set`, `role.permissions_set` and `setting.changed` (`SIGNED_OPS`) carry a
    `signature` over the op's id, HLC, device, type, people and payload. The device checks it
@@ -35,13 +35,20 @@ own copy of the ledger.
 4. **After a restore.** A backup carries neither passwords nor the wrapped keys (ADR-011): both
    are replaced by placeholders, in the ops and in the `users` table. Right after a restore, the
    owner who sets their password on the restoring device gets a new key, signed by that new key.
-   This is accepted once per restore and person, on the device that restored, and every device
-   lists it in Devices & sync (`sync_conflicts` kind `signing_key_restored`).
-5. **Old ops.** Ops written before a person had a key are not checked. Ops whose payload a backup
-   replaced (`redacted_ops`) are not checked either; the chain check already covers them.
+   This is accepted once per restore and person, only while nobody but the device's own upkeep
+   has written anything on that device since the restore, and every device lists it in Devices &
+   sync (`sync_conflicts` kind `signing_key_restored`) and shows it to owners on every screen
+   until they mark it seen on that device.
+5. **Old ops.** Ops written before a person had a key are not checked. A credential op whose
+   payload a backup replaced is accepted only on the device that restored it: the restore notes
+   it, with the placeholder's digest, in `local_restored_ops` (device-local like `local_pins`:
+   never in an op, a backup or a rebuild's reach). Only `user.created` and `user.credential_set`,
+   and only the very placeholder the backup listed. A `ledger.restored` op vouches for nothing.
 6. **On the device.** Typing the password for the owner's screens unlocks the key, kept in memory
    with that confirmation (15 minutes, cleared on sign-in, lock or switch of user). A change that
-   needs it while it is locked asks for the password once.
+   needs it while it is locked asks for the password once. When the password was changed on a
+   device that did not keep keys, the key still opens with the password from before: the prompt
+   asks for it once and keeps the key under the current password, signed by the key itself.
 
 ## Consequences
 

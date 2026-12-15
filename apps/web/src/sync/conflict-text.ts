@@ -97,9 +97,9 @@ export function notSignedChangeText(opType: string, who: string, deviceId: strin
 }
 
 /**
- * The owner set a new signing key straight after a restore (ADR-035): accepted, and listed on
- * every device, because a backup carries no keys.
+ * Someone set a new password, with a new signing key, straight after a restore (ADR-035):
+ * accepted, and shown on every device, because a backup carries no keys.
  */
 export function keyAfterRestoreText(who: string, deviceId: string): string {
-  return `The owner's signing key (${who}) was replaced after a restore on device ${deviceId}. If nobody restored a backup there, remove that device and change ${who}'s password.`;
+  return `${who} set a new password on device ${deviceId} straight after a backup was restored there. If nobody restored a backup on that device, remove it in Devices & sync now, then ask another owner to set a new password for ${who} in Users. With no other owner, restore your latest backup on one till and set a new password there.`;
 }
