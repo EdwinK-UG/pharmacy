@@ -200,31 +200,31 @@ export async function dumpDatabase(
         if (iKey >= 0 && typeof values[iKey] === 'string' && values[iKey] !== '') {
           values[iKey] = LOCKED_SIGNING_KEY_WRAP;
         }
-        // Only the op types that can hold a credential are read and checked: every other op is
-        // copied as it is (what `redactOpForBackup` returns for them), without parsing its payload.
-        if (
-          iPayload >= 0 &&
-          typeof values[iPayload] === 'string' &&
-          REDACTABLE_OP_TYPES.has(String(row['type']))
-        ) {
-          const r = await redactOpForBackup({
-            id: String(row['id']),
-            tenantId: String(row['tenant_id']),
-            branchId: String(row['branch_id']),
-            deviceId: String(row['device_id']),
-            seq: Number(row['seq']),
-            hlc: String(row['hlc']),
-            actorUserId: String(row['actor_user_id']),
-            approverUserId: (row['approver_user_id'] as string | null) ?? null,
-            type: String(row['type']),
-            payload: JSON.parse(values[iPayload]) as unknown,
-            schemaVersion: Number(row['schema_version']),
-            prevHash: String(row['prev_hash']),
-            hash: String(row['hash']),
-          });
-          if (r.digest !== null) {
-            values[iPayload] = JSON.stringify(r.payload);
-            redactedOps[String(values[iOpId])] = r.digest;
+        if (iPayload >= 0 && typeof values[iPayload] === 'string') {
+          // Every payload is still parsed, so a record that is not valid JSON stops the backup.
+          // Only the op types that can hold a credential go on to be checked and redacted: every
+          // other op is copied as it is (what `redactOpForBackup` returns for them).
+          const payload = JSON.parse(values[iPayload]) as unknown;
+          if (REDACTABLE_OP_TYPES.has(String(row['type']))) {
+            const r = await redactOpForBackup({
+              id: String(row['id']),
+              tenantId: String(row['tenant_id']),
+              branchId: String(row['branch_id']),
+              deviceId: String(row['device_id']),
+              seq: Number(row['seq']),
+              hlc: String(row['hlc']),
+              actorUserId: String(row['actor_user_id']),
+              approverUserId: (row['approver_user_id'] as string | null) ?? null,
+              type: String(row['type']),
+              payload,
+              schemaVersion: Number(row['schema_version']),
+              prevHash: String(row['prev_hash']),
+              hash: String(row['hash']),
+            });
+            if (r.digest !== null) {
+              values[iPayload] = JSON.stringify(r.payload);
+              redactedOps[String(values[iOpId])] = r.digest;
+            }
           }
         }
         emit(JSON.stringify(values));
