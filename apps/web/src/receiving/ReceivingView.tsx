@@ -102,6 +102,7 @@ import {
   type ScanTickScan,
 } from './scan-to-tick.js';
 import { InfoTip } from '../ui/InfoTip.js';
+import { isStaleModuleError, markUnsavedWork } from '../stale-version.js';
 
 interface SupplierOption {
   id: string;
@@ -146,6 +147,18 @@ const PHOTO_COLUMN_LABELS: Record<PhotoColumnKey, string> = {
   tax: 'Tax',
   ignore: 'Ignore',
 };
+
+/**
+ * The banner text for a failed step. A screen part that could not load means the till is on an
+ * older version than the site: say that plainly (the app moves onto the new version, or its notice
+ * says what to do) instead of the browser's message about a module.
+ */
+function errorText(err: unknown): string {
+  if (isStaleModuleError(err)) {
+    return 'Part of this screen could not load because DawaTill was updated. The till moves onto the new version by itself; if it does not, follow the notice at the top of the screen.';
+  }
+  return err instanceof Error ? err.message : String(err);
+}
 
 function emptyDraft(): DraftInvoice {
   return {
@@ -334,6 +347,13 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  // Invoice lines being entered are lost by a reload: the till must not reload to update while they
+  // are open. A chosen photo alone is not (it is picked again in a moment).
+  const unsavedDraft = draft.lines.length > 0 || draft.invoiceNo.trim() !== '';
+  useEffect(() => {
+    markUnsavedWork('receiving', unsavedDraft);
+  }, [unsavedDraft]);
+  useEffect(() => () => markUnsavedWork('receiving', false), []);
   /** A GRN post is under way: the button waits, and a second click does nothing. */
   const [posting, setPosting] = useState(false);
   const postingRef = useRef(false);
@@ -676,7 +696,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setWizardSourceTier(isXlsx ? 'T0_XLSX' : 'T0_CSV');
       setWizardRows(rows);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     }
   }
 
@@ -747,7 +767,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setConfidences(extracted.confidences);
       setStatusBanner(`Extracted ${String(matched.lines.length)} line(s) from digital PDF (T0).`);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     } finally {
       setBusyMessage(null);
     }
@@ -788,7 +808,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         setStatusBanner((prev) => (prev ? `${note} ${prev}` : note));
       }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     } finally {
       setBusyMessage(null);
     }
@@ -970,7 +990,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         );
       }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     } finally {
       setBusyMessage(null);
     }
@@ -1028,7 +1048,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       await loadReferenceData();
       setStatusBanner(`Photo columns remembered for ${supplierObj?.name ?? 'this supplier'}.`);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     }
   }
 
@@ -1468,7 +1488,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setPhotoOverride(null);
       await loadReferenceData();
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     }
   }
 
@@ -1501,7 +1521,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         `Exported consented Data Capture Kit bundle ${describeSaved(saved)} (save into git-ignored data/fixtures-private/).`,
       );
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     }
   }
 

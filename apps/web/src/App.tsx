@@ -114,6 +114,8 @@ import { useTenantIdentity } from './tenant.js';
 import { RemovedGate } from './sync/RemovedGate.js';
 import { CloudWipeBanner } from './sync/CloudWipeBanner.js';
 import { ShortPinBanner } from './auth/ShortPinBanner.js';
+import { StaleVersionBanner } from './StaleVersionBanner.js';
+import { markUnsavedWork } from './stale-version.js';
 import { KeyRestoredBanner } from './sync/KeyRestoredBanner.js';
 import { RemovalRequestBanner } from './sync/RemovalRequestBanner.js';
 import { SyncProvider } from './sync/SyncProvider.js';
@@ -1258,6 +1260,12 @@ function AppShell() {
 
   // Service worker updates apply ONLY when idle (no open modal, no active cart/sale) per PLAN §13.
   const isIdle = !quickAddOpen && !posActive && !auth.approvalOpen && auth.user !== null;
+  // A sale, Quick Add or an approval in progress: if a screen's code fails to load because a newer
+  // version is on the site, the till shows a notice instead of reloading (stale-version.ts).
+  const busyWithWork = quickAddOpen || posActive || auth.approvalOpen;
+  useEffect(() => {
+    markUnsavedWork('till', busyWithWork);
+  }, [busyWithWork]);
   const { offlineReady, updateAvailable, applyUpdateIfIdle } = useServiceWorker(isIdle);
 
   const online = useOnline();
@@ -1519,6 +1527,7 @@ function AppShell() {
           </GlassPanel>
           <LicenceBanner onOpenLicence={() => setDesk('licence')} />
           <RemovalRequestBanner />
+          <StaleVersionBanner />
           <CloudWipeBanner />
           <KeyRestoredBanner />
           <ShortPinBanner />
