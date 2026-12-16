@@ -14,6 +14,15 @@ workers_dev = true
 # redeploys. Variables declared under [vars] below are reset to these values on every deploy.
 keep_vars = true
 
+# Workers Logs: keep every request's log line (head_sampling_rate 1 = all of them), so a read that
+# fell back to the offline reader can be explained in the dashboard (Workers > this Worker > Logs).
+# The Worker logs counts, timings and short failure codes only, never an image, an answer, a
+# licence or a pharmacy. Declared here because a deploy replaces the dashboard setting with this
+# file; the staging environment inherits `observability`, so the staging Worker keeps its logs too.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
 [vars]
 # Models (ADR-022): the latest Haiku for pack photos, Sonnet 5.5 for invoices. Never an older model.
 PACK_MODEL = "claude-haiku-5-5"

@@ -100,6 +100,16 @@ if (/pattern\s*=\s*"reader\.dawatill\.app"/.test(stagingPart)) {
   console.error('[cloud-reader] FAILED: staging claims the production address');
   process.exit(1);
 }
+// Workers Logs must stay on: a deploy replaces the dashboard setting with this file, so without
+// it every deploy would switch the logs off again. Staging inherits it and must not undo it.
+if (!/^\[observability\]\s*\nenabled\s*=\s*true\s*$/m.test(prodPart)) {
+  console.error('[cloud-reader] FAILED: wrangler.toml must set [observability] enabled = true');
+  process.exit(1);
+}
+if (/^\[env\.staging\.observability/m.test(stagingPart) || /observability\s*=/.test(stagingPart)) {
+  console.error('[cloud-reader] FAILED: staging must inherit [observability], not override it');
+  process.exit(1);
+}
 if (/sk-ant-[A-Za-z0-9_-]{10,}/.test(code)) {
   console.error('[cloud-reader] FAILED: the bundle contains something that looks like an API key');
   process.exit(1);

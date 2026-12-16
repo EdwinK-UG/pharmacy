@@ -20,9 +20,25 @@ export type VisionResult =
       ok: false;
       /** `refusal`: the model declined. `timeout`: no answer in time. `error`: anything else. */
       kind: 'refusal' | 'timeout' | 'error';
+      /** Why, as a short code for the Worker log (never the provider's own error text). */
+      reason?: FailureReason;
+      /** The model service's HTTP status, when `reason` is `api_status`. */
+      status?: number;
       message: string;
       latencyMs: number;
     };
+
+/**
+ * Why a read failed, for the log: declined, no answer in time, answer cut off at max_tokens, an
+ * answer with no text, an HTTP error from the model service, or the service not reached at all.
+ */
+export type FailureReason =
+  | 'refusal'
+  | 'timeout'
+  | 'max_tokens'
+  | 'no_text'
+  | 'api_status'
+  | 'unreachable';
 
 export interface VisionProvider {
   read(request: VisionRequest): Promise<VisionResult>;
@@ -90,6 +106,7 @@ export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch
           return {
             ok: false,
             kind: 'refusal',
+            reason: 'refusal',
             message: 'The model declined to read this image',
             latencyMs: elapsed(),
           };
@@ -98,6 +115,7 @@ export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch
           return {
             ok: false,
             kind: 'error',
+            reason: 'max_tokens',
             message: 'The answer was cut off',
             latencyMs: elapsed(),
           };
@@ -110,6 +128,7 @@ export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch
           return {
             ok: false,
             kind: 'error',
+            reason: 'no_text',
             message: 'The model returned no text',
             latencyMs: elapsed(),
           };
@@ -120,6 +139,7 @@ export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch
           return {
             ok: false,
             kind: 'timeout',
+            reason: 'timeout',
             message: 'The model took too long',
             latencyMs: elapsed(),
           };
@@ -129,6 +149,9 @@ export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch
         return {
           ok: false,
           kind: 'error',
+          ...(status
+            ? { reason: 'api_status' as const, status }
+            : { reason: 'unreachable' as const }),
           message: status
             ? `The model service answered ${String(status)}`
             : 'The model service could not be reached',
