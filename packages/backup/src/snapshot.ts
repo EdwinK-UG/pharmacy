@@ -3,6 +3,7 @@ import {
   LOCKED_CREDENTIAL_HASH,
   LOCKED_SIGNING_KEY_WRAP,
   OP_PAYLOAD_SCHEMAS,
+  REDACTABLE_OP_TYPES,
   unfinishedRestoreIds,
   type ExportMetadata,
 } from '@dawa/core';
@@ -156,10 +157,18 @@ export async function dumpDatabase(
   const tables: DumpResult['tables'] = {};
   const redactedOps: Record<string, string> = {};
   const enc = new TextEncoder();
+  // Lines are digested a page at a time (each line followed by a newline, as one text): the same
+  // bytes, so the same digest, as one line at a time, with far fewer encode and hash calls.
+  let pending: string[] = [];
   const emit = (line: string) => {
-    hasher.update(enc.encode(line));
-    hasher.update(NEWLINE);
+    pending.push(line);
     if (keep) lines.push(line);
+  };
+  const flush = () => {
+    if (pending.length === 0) return;
+    pending.push('');
+    hasher.update(enc.encode(pending.join('\n')));
+    pending = [];
   };
 
   for (const def of defs) {
@@ -192,31 +201,39 @@ export async function dumpDatabase(
           values[iKey] = LOCKED_SIGNING_KEY_WRAP;
         }
         if (iPayload >= 0 && typeof values[iPayload] === 'string') {
-          const r = await redactOpForBackup({
-            id: String(row['id']),
-            tenantId: String(row['tenant_id']),
-            branchId: String(row['branch_id']),
-            deviceId: String(row['device_id']),
-            seq: Number(row['seq']),
-            hlc: String(row['hlc']),
-            actorUserId: String(row['actor_user_id']),
-            approverUserId: (row['approver_user_id'] as string | null) ?? null,
-            type: String(row['type']),
-            payload: JSON.parse(values[iPayload]) as unknown,
-            schemaVersion: Number(row['schema_version']),
-            prevHash: String(row['prev_hash']),
-            hash: String(row['hash']),
-          });
-          if (r.digest !== null) {
-            values[iPayload] = JSON.stringify(r.payload);
-            redactedOps[String(values[iOpId])] = r.digest;
+          // Every payload is still parsed, so a record that is not valid JSON stops the backup.
+          // Only the op types that can hold a credential go on to be checked and redacted: every
+          // other op is copied as it is (what `redactOpForBackup` returns for them).
+          const payload = JSON.parse(values[iPayload]) as unknown;
+          if (REDACTABLE_OP_TYPES.has(String(row['type']))) {
+            const r = await redactOpForBackup({
+              id: String(row['id']),
+              tenantId: String(row['tenant_id']),
+              branchId: String(row['branch_id']),
+              deviceId: String(row['device_id']),
+              seq: Number(row['seq']),
+              hlc: String(row['hlc']),
+              actorUserId: String(row['actor_user_id']),
+              approverUserId: (row['approver_user_id'] as string | null) ?? null,
+              type: String(row['type']),
+              payload,
+              schemaVersion: Number(row['schema_version']),
+              prevHash: String(row['prev_hash']),
+              hash: String(row['hash']),
+            });
+            if (r.digest !== null) {
+              values[iPayload] = JSON.stringify(r.payload);
+              redactedOps[String(values[iOpId])] = r.digest;
+            }
           }
         }
         emit(JSON.stringify(values));
         count += 1;
       }
+      flush();
       if (page.rows.length < PAGE_ROWS) break;
     }
+    flush();
     tables[def.name] = { columns: def.columns, rows: count };
   }
 
@@ -241,8 +258,6 @@ export async function dumpDatabase(
     })),
   };
 }
-
-const NEWLINE = new Uint8Array([10]);
 
 /**
  * The digest of what a backup of this database would hold (credentials excluded). Two databases
