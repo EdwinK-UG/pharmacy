@@ -14,6 +14,8 @@
  * instead, and the person reloads when they are ready. It reloads by itself at most once in
  * RELOAD_GUARD_MS, so a failure that a reload does not cure cannot loop. Offline, it does nothing
  * but show the notice: the till keeps working on the version it has.
+ * A file that cannot be fetched at all (the connection dropped, or something on the computer blocks
+ * it) is not a newer version: the screen shows its own message and the notice, with no reload.
  */
 
 /** Messages browsers give when a module (or its CSS) could not be loaded. */
@@ -52,9 +54,16 @@ export function failedModuleUrl(err: unknown, origin: string): string | null {
 
 /**
  * What happened: `reloading` (the page is moving to the new version), or why it did not reload,
- * which the notice shows: `unsaved-work`, `offline` or `already-tried`.
+ * which the notice shows: `unsaved-work`, `offline`, `already-tried`, or `unreachable` (the file
+ * could not be fetched at all: a broken connection or a blocked file, not a newer version, so a
+ * reload would only sign the person out).
  */
-export type StaleVersionState = 'reloading' | 'unsaved-work' | 'offline' | 'already-tried';
+export type StaleVersionState =
+  | 'reloading'
+  | 'unsaved-work'
+  | 'offline'
+  | 'already-tried'
+  | 'unreachable';
 
 // --- Unsaved work -------------------------------------------------------------------------------
 
@@ -170,26 +179,35 @@ async function activateNewServiceWorker(sw: ServiceWorkerContainer): Promise<voi
 }
 
 /**
- * Moves the page onto the version on the site and reloads. `failedUrl` is the file that failed:
- * any copy of it the app or the browser kept is dropped first, so the reload fetches it again.
+ * Drops every copy of the failed file the app or the browser kept, then asks the site for it
+ * again. Returns false when the file could not be fetched at all (a network error: the connection
+ * dropped, or something on this computer blocks the file). Any answer from the site counts as
+ * reachable: a 404 means the till's version is older than the site's.
  */
-export async function reloadOntoNewVersion(
-  failedUrl: string | null,
-  env: StaleVersionEnv = browserEnv(),
-): Promise<void> {
-  try {
-    env.storage?.setItem(RELOAD_GUARD_KEY, String(env.now()));
-  } catch {
-    // Private mode without storage: the reload still happens, the guard is just not kept.
-  }
-  if (failedUrl && env.caches) {
+async function refetchFailedFile(failedUrl: string, env: StaleVersionEnv): Promise<boolean> {
+  if (env.caches) {
     try {
       for (const name of await env.caches.keys()) {
         await (await env.caches.open(name)).delete(failedUrl);
       }
     } catch {
-      // Cache Storage refused: the service worker update below still helps.
+      // Cache Storage refused: the fetch below still replaces the browser's own copy.
     }
+  }
+  try {
+    await env.fetch(failedUrl, { cache: 'reload' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Moves the page onto the version on the site (a waiting service worker takes over) and reloads. */
+export async function reloadOntoNewVersion(env: StaleVersionEnv = browserEnv()): Promise<void> {
+  try {
+    env.storage?.setItem(RELOAD_GUARD_KEY, String(env.now()));
+  } catch {
+    // Private mode without storage: the reload still happens, the guard is just not kept.
   }
   if (env.serviceWorker) {
     try {
@@ -197,11 +215,6 @@ export async function reloadOntoNewVersion(
     } catch {
       // Reload anyway: the page then loads whatever version controls it.
     }
-  }
-  if (failedUrl) {
-    // Replaces the browser's own stored copy of the file with the site's (a newer version may not
-    // have it at all; that answer is fine, nothing reads it).
-    await env.fetch(failedUrl, { cache: 'reload' }).catch(() => undefined);
   }
   setState('reloading');
   env.reload();
@@ -232,8 +245,12 @@ export async function recoverFromStaleVersion(
     const recently = Number.isFinite(last) && env.now() - last < RELOAD_GUARD_MS;
     state = recently ? 'already-tried' : 'reloading';
   }
+  const failedUrl = failedModuleUrl(err, origin);
+  if (state === 'reloading' && failedUrl && !(await refetchFailedFile(failedUrl, env))) {
+    state = 'unreachable';
+  }
   if (state === 'reloading') {
-    await reloadOntoNewVersion(failedModuleUrl(err, origin), env);
+    await reloadOntoNewVersion(env);
   } else {
     setState(state);
   }

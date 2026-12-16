@@ -17,6 +17,8 @@ function staleVersionText(state: StaleVersionState): string | null {
       return 'Part of this screen could not load: it belongs to a newer version of DawaTill. Selling still works. Connect to the internet, then press Reload.';
     case 'already-tried':
       return 'Part of this screen still could not load after DawaTill updated. Press Reload to try again; if it keeps happening, tell your DawaTill contact.';
+    case 'unreachable':
+      return 'Part of this screen could not be downloaded. Check the internet connection, then press Reload.';
     case 'reloading':
       return null;
   }
@@ -38,7 +40,7 @@ export function StaleVersionBanner() {
     ) {
       return;
     }
-    void reloadOntoNewVersion(null);
+    void reloadOntoNewVersion();
   };
   return (
     <Banner tone="low" role="status" data-testid="stale-version-banner">

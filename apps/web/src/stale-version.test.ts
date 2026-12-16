@@ -136,6 +136,27 @@ describe('moving onto the new version', () => {
     expect(e.reload).toHaveBeenCalledOnce();
   });
 
+  it('does not reload when the file cannot be fetched at all (connection or a blocked file)', async () => {
+    const { env: e } = env({
+      fetch: vi.fn(() =>
+        Promise.reject(new TypeError('Failed to fetch')),
+      ) as unknown as typeof fetch,
+    });
+    await expect(recoverFromStaleVersion(stale, e, ORIGIN)).resolves.toBe('unreachable');
+    expect(e.reload).not.toHaveBeenCalled();
+    expect(staleVersionState()).toBe('unreachable');
+  });
+
+  it('reloads when the site answers 404: the till is on an older version', async () => {
+    const { env: e } = env({
+      fetch: vi.fn(() =>
+        Promise.resolve(new Response('', { status: 404 })),
+      ) as unknown as typeof fetch,
+    });
+    await expect(recoverFromStaleVersion(stale, e, ORIGIN)).resolves.toBe('reloading');
+    expect(e.reload).toHaveBeenCalledOnce();
+  });
+
   it('does nothing but the notice while offline', async () => {
     const { env: e } = env({ online: () => false });
     await expect(recoverFromStaleVersion(stale, e, ORIGIN)).resolves.toBe('offline');
