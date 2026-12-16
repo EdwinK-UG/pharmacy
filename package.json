@@ -16,6 +16,7 @@
     "test": "turbo run test --concurrency=2",
     "test:e2e": "playwright test",
     "test:perf": "node scripts/run-core-perf.mjs",
+    "bench:till": "node scripts/bench-till.mjs",
     "test:desktop-smoke": "playwright test -c playwright.desktop.config.ts",
     "check:dist": "node scripts/check-dist-no-external-urls.mjs",
     "test:scripts": "node --test \"scripts/*.test.mjs\" \"apps/desktop/scripts/*.test.mjs\"",
