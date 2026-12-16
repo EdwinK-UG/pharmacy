@@ -149,6 +149,32 @@ export function findUnusedOrtRuntimes(paths) {
   return paths.filter((p) => ORT_RUNTIME_FILE.test(p) && !SHIPPED_ORT_RUNTIME.test(p));
 }
 
+/**
+ * The site's Content Security Policy (apps/web/public/_headers, and the desktop app's in
+ * tauri.conf.json) allows WebAssembly but not code built from strings ('unsafe-eval'). A script
+ * that calls `new Function(...)`, passes `Function` to a constructor helper, or calls `eval(...)`
+ * fails at run time with a CSP error, often far from where it was added (OpenCV.js did this until
+ * scripts/lib/opencv-no-eval-plugin.mjs rewrote its glue). So no shipped script may contain one.
+ */
+const STRING_EVALUATION = /\bnew Function\s*\(|[\w$]+\(\s*Function\s*,|(?<![\w$.])eval\s*\(/g;
+const SCRIPT_FILE = /\.(?:js|mjs)$/i;
+/**
+ * PaddleOCR's own worker bundle. The app runs PaddleOCR inside its own OCR worker and never turns
+ * on PaddleOCR's worker mode, so this file is emitted but never started.
+ */
+const NEVER_STARTED_SCRIPT = /(?:^|\/)worker-entry-[^/]*\.js$/;
+
+/** Shipped scripts (paths relative to dist, with their text) that would build code from strings. */
+export function findStringEvaluation(files) {
+  const found = [];
+  for (const { path, text } of files) {
+    if (!SCRIPT_FILE.test(path) || NEVER_STARTED_SCRIPT.test(path)) continue;
+    const hits = new Set(text.match(STRING_EVALUATION) ?? []);
+    if (hits.size > 0) found.push({ path, hits: [...hits] });
+  }
+  return found;
+}
+
 /** Cloudflare Pages limits (free plan): 20,000 files per site, 25 MiB per file. */
 export const PAGES_MAX_FILES = 20_000;
 export const PAGES_MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -289,6 +315,22 @@ function main() {
       'ERROR: apps/web/dist ships ONNX Runtime files the app never loads (only ort/ort-wasm-simd-threaded.{wasm,mjs} is used):',
     );
     for (const f of unusedOrt) console.error(`  - ${f}`);
+    process.exit(1);
+  }
+  const evaluating = findStringEvaluation(
+    files.map((file) => ({
+      path: file
+        .slice(distDir.length + 1)
+        .split('\\')
+        .join('/'),
+      text: readFileSync(file, 'utf8'),
+    })),
+  );
+  if (evaluating.length > 0) {
+    console.error(
+      "ERROR: apps/web/dist ships scripts that build code from strings, which the site's Content Security Policy blocks:",
+    );
+    for (const e of evaluating) console.error(`  - ${e.path}: ${e.hits.join(', ')}`);
     process.exit(1);
   }
   if (!deploy && leaks.length > 0) {

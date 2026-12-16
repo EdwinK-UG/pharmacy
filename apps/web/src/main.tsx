@@ -7,6 +7,7 @@ import { hostProblem } from './demo/host-guard.js';
 import { runPendingDemoReset } from './demo/reset.js';
 import { perfMark } from './perf-marks.js';
 import { isTauriRuntime } from './pwa.js';
+import { installStaleVersionRecovery } from './stale-version.js';
 import { startOverPending } from './start-over/journal.js';
 import { initAppearance } from './ui/appearance.js';
 import { isPhoneCountMode, swapToCountManifest } from './phone-count/mode.js';
@@ -41,6 +42,8 @@ const PhoneLinkApp = lazy(() =>
 );
 
 perfMark('main');
+// Before any lazily loaded code: a till still on an older version moves onto the new one (or says why not).
+installStaleVersionRecovery();
 applyBrandTokens(__DAWA_BRAND__);
 // Theme and "Reduce effects" are set on <html> before the first render, so there is no flash.
 initAppearance();

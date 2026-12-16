@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ALLOWED_HOSTS, findViolations } from './check-dist-no-external-urls.mjs';
+import {
+  ALLOWED_HOSTS,
+  findStringEvaluation,
+  findViolations,
+} from './check-dist-no-external-urls.mjs';
 
 test('allowed namespace, documentation and runtime hosts pass', () => {
   const ok = [
@@ -221,4 +225,19 @@ test('only the CPU onnxruntime build ships, once, in ort/: other runtimes and co
     'ort/ort-wasm-simd-threaded.asyncify.mjs',
   ];
   assert.deepEqual(findUnusedOrtRuntimes([...cpu, ...unused]), unused);
+});
+
+test('a shipped script that builds code from strings fails (the CSP blocks it)', () => {
+  const found = findStringEvaluation([
+    { path: 'assets/a.js', text: 'var f=new Function("a","return a")' },
+    { path: 'assets/b.js', text: 'invoker=Xe(Function,args).apply(null,x)' },
+    { path: 'assets/c.mjs', text: 'const v = eval(src);' },
+    { path: 'assets/ok.js', text: 'cv.eval(x); retrieval(y); new FunctionHandle(); evaluate(z)' },
+    { path: 'index.html', text: '<script>new Function("x")</script>' },
+    { path: 'assets/worker-entry-AbC123.js', text: 'new Function("never started")' },
+  ]);
+  assert.deepEqual(
+    found.map((f) => f.path),
+    ['assets/a.js', 'assets/b.js', 'assets/c.mjs'],
+  );
 });

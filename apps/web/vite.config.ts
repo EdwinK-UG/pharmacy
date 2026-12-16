@@ -7,6 +7,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin, type Rollup } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { isPagesBuild, resolveBuildEnv } from '../../scripts/build-env.mjs';
+import { opencvNoEvalPlugin } from '../../scripts/lib/opencv-no-eval-plugin.mjs';
 import { ortCpuOnlyPlugin } from '../../scripts/lib/ort-cpu-only-plugin.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -328,7 +329,7 @@ export default defineConfig({
     format: 'es',
     // The invoice photo reader runs in a worker (ocr.worker.ts): its bundle needs the same CPU-only
     // ONNX Runtime and the same OpenCV chunk name as the page's, so neither is precached.
-    plugins: () => [ortCpuOnlyPlugin(), rewriteExternalOcrUrlsPlugin()],
+    plugins: () => [opencvNoEvalPlugin(), ortCpuOnlyPlugin(), rewriteExternalOcrUrlsPlugin()],
     rollupOptions: {
       output: {
         chunkFileNames: ocrChunkFileNames,
@@ -339,6 +340,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     spikeHarnessGatePlugin(),
+    opencvNoEvalPlugin(),
     ortCpuOnlyPlugin(),
     buildInfoPlugin(),
     testPagesPlugin(),
@@ -394,6 +396,17 @@ export default defineConfig({
         ],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         navigateFallback: 'index.html',
+        // Only the app's own pages get the app shell. A file address (a script, a model, the
+        // worker itself) is never answered with index.html: a missing file stays a plain 404, so
+        // it reads as missing (and the app's recovery can act) instead of as a broken page.
+        navigateFallbackDenylist: [
+          /^\/assets\//,
+          /^\/ocr-models\//,
+          /^\/ort\//,
+          /^\/zxing\//,
+          /^\/sw\.js$/,
+          /^\/workbox-[^/]*\.js$/,
+        ],
         runtimeCaching: [
           {
             urlPattern: ({ url }) =>
@@ -414,6 +427,16 @@ export default defineConfig({
               cacheableResponse: {
                 statuses: [0, 200],
               },
+              plugins: [
+                {
+                  // Never keep a web page under a reader file's address: a script answered with
+                  // HTML can never run, and CacheFirst would serve that copy for a year.
+                  cacheWillUpdate: async ({ response }) =>
+                    (response.headers.get('content-type') ?? '').includes('text/html')
+                      ? null
+                      : response,
+                },
+              ],
             },
           },
         ],
