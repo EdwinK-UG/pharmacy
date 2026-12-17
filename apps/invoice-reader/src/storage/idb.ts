@@ -251,9 +251,14 @@ export function allProfiles(customProfiles: readonly ExportProfile[]): ExportPro
 }
 
 /** Clears all local browser data for this app (ADR-036 §9). */
-export async function clearAllLocalData(): Promise<void> {
+/**
+ * Clears this app's data. `readerOnly`: only the reader's own database. Inside DawaTill (the free
+ * reader before activation) the browser storage also holds DawaTill's own settings, which also
+ * start with "dawa.", so they must never be touched from here.
+ */
+export async function clearAllLocalData(options: { readerOnly?: boolean } = {}): Promise<void> {
   await kvClearAll();
-  if (typeof localStorage !== 'undefined') {
+  if (!options.readerOnly && typeof localStorage !== 'undefined') {
     for (const key of Object.keys(localStorage)) {
       if (key.startsWith('dawa.')) localStorage.removeItem(key);
     }

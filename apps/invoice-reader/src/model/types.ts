@@ -159,3 +159,14 @@ export interface ProductListColumnMapping {
   packBaseQtyCol: number | null;
   barcodeCol: number | null;
 }
+
+/**
+ * Saves an exported file another way than a browser download (DawaTill's desktop app writes it to
+ * its Downloads folder). `savedTo` is where it went on this computer, or null if not known; `note`
+ * is a line to show (for example why a fallback download was used).
+ */
+export type SaveExportFile = (
+  bytes: Uint8Array,
+  filename: string,
+  mime: string,
+) => Promise<{ savedTo: string | null; note?: string }>;

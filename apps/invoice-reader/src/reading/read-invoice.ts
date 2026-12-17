@@ -30,6 +30,11 @@ export interface ReadInvoicePhotosParams {
   aliases: readonly LearnedAlias[];
   prompts: ReadPrompts;
   onProgress?: (message: string) => void;
+  /**
+   * false: read only on this device, whatever the licence or setting (the free reader inside
+   * DawaTill before activation). The cloud reader is never called.
+   */
+  cloudAllowed?: boolean;
 }
 
 export type ReadInvoiceResult =
@@ -51,7 +56,9 @@ function appCloudReaderBaseUrl(): string {
 export async function readInvoicePhotosForApp(
   params: ReadInvoicePhotosParams,
 ): Promise<ReadInvoiceResult> {
-  const { files, identity, readingMode, products, aliases, prompts, onProgress } = params;
+  const { files, readingMode, products, aliases, prompts, onProgress } = params;
+  const cloudAllowed = params.cloudAllowed ?? true;
+  const identity = cloudAllowed ? params.identity : null;
   if (files.length === 0) {
     throw new Error('Add at least one invoice photo first.');
   }
@@ -69,7 +76,7 @@ export async function readInvoicePhotosForApp(
     chooseOfflineForDevice: () => setDeviceReadingOverride('offline'),
     prompts,
     cloud: async () => {
-      if (!identity) {
+      if (!cloudAllowed || !identity) {
         throw new Error('No active licence for cloud reading');
       }
       onProgress?.('Reading invoice photos in the cloud...');
