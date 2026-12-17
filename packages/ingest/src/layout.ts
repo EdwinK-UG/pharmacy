@@ -192,6 +192,8 @@ export interface PageStats {
   qtyCellNoDigits: number;
   /** Row slope the page was straightened by, in degrees, as a bucket: 'none', '<0.5', '0.5-1', '1-2', '2+'. */
   slope: string;
+  /** The rows were straightened band by band (a bent sheet whose row slope changes down the page). */
+  slopeVaries: boolean;
   /** Qty cell empty, the quantity taken from the end of the name ("... 5 Pkt"). */
   qtyFromName: number;
   /** Qty cell empty and the name ends in a bare number / the batch cell starts with a number. */
@@ -353,6 +355,35 @@ export function estimateHeaderSlope(
  * without its description). Everything is relative to the median text height.
  */
 export function estimateRowSlope(tokens: readonly PositionedTextToken[]): number | null {
+  const sampled = neighbourSlopes(tokens);
+  if (!sampled) return null;
+  const { pts, H, slopes } = sampled;
+  if (slopes.length < 20) return null;
+  const s = median(slopes.map((p) => p.s));
+  if (Math.abs(s) < MIN_SLOPE || Math.abs(s) > MAX_SLOPE) return null;
+  // Does it really sharpen the rows? (Guards against a page whose rows are not rows at all.)
+  const xc = pts.reduce((sum, p) => sum + p.x, 0) / pts.length;
+  return rowSharpness(pts, H, (p) => s * (p.x - xc)) > rowSharpness(pts, H, () => 0) * 1.05
+    ? s
+    : null;
+}
+
+interface SlopePoint {
+  x: number;
+  y: number;
+  h: number;
+}
+
+/**
+ * Token centres, and the slope between every two NEIGHBOURING tokens of one row (a little to the right
+ * of each other and less than one text height apart in y), with the height they were measured at.
+ */
+function neighbourSlopes(tokens: readonly PositionedTextToken[]): {
+  pts: SlopePoint[];
+  H: number;
+  W: number;
+  slopes: Array<{ y: number; s: number }>;
+} | null {
   const pts = tokens
     .filter((t) => (t.width ?? 0) >= (t.height ?? 0) && t.text.trim().length >= 2)
     .map((t) => ({ x: t.x + (t.width ?? 0) / 2, y: t.y + (t.height ?? 0) / 2, h: t.height ?? 14 }))
@@ -361,7 +392,7 @@ export function estimateRowSlope(tokens: readonly PositionedTextToken[]): number
   const H = median(pts.map((p) => p.h));
   const W = (pts[pts.length - 1]?.x ?? 0) - (pts[0]?.x ?? 0);
   if (W <= 0) return null;
-  const slopes: number[] = [];
+  const slopes: Array<{ y: number; s: number }> = [];
   for (let i = 0; i < pts.length; i++) {
     const a = pts[i];
     if (!a) continue;
@@ -371,26 +402,126 @@ export function estimateRowSlope(tokens: readonly PositionedTextToken[]): number
       const dx = b.x - a.x;
       if (dx > 0.25 * W) break;
       if (dx < 0.04 * W) continue;
-      if (Math.abs(b.y - a.y) < 0.9 * H) slopes.push((b.y - a.y) / dx);
+      if (Math.abs(b.y - a.y) < 0.9 * H) slopes.push({ y: (a.y + b.y) / 2, s: (b.y - a.y) / dx });
     }
   }
-  if (slopes.length < 20) return null;
-  const s = median(slopes);
-  if (Math.abs(s) < MIN_SLOPE || Math.abs(s) > MAX_SLOPE) return null;
-  // Does it really sharpen the rows? (Guards against a page whose rows are not rows at all.)
+  return { pts, H, W, slopes };
+}
+
+/** How sharply the points fall into rows once each is moved up by `shift`: higher is sharper. */
+function rowSharpness(
+  pts: readonly SlopePoint[],
+  H: number,
+  shift: (p: SlopePoint) => number,
+): number {
   const bin = Math.max(2, H / 3);
+  const hist = new Map<number, number>();
+  for (const p of pts) {
+    const k = Math.round((p.y - shift(p)) / bin);
+    hist.set(k, (hist.get(k) ?? 0) + 1);
+  }
+  let sum = 0;
+  for (const n of hist.values()) sum += n * n;
+  return sum;
+}
+
+/**
+ * The row slope at each height of the page, for a bent or curled sheet whose rows tilt more at one end
+ * of the table than the other (one straight-line slope then lines the top up and pulls the bottom a
+ * whole row out of step: the names on the left join the figures of the row above or below).
+ */
+export interface SlopeField {
+  /** Band centres (y, top to bottom) and the row slope measured in each band. */
+  bands: Array<{ y: number; slope: number }>;
+  /** x the slope turns around (the middle of the text). */
+  xc: number;
+}
+
+const FIELD_MIN_BANDS = 3;
+const FIELD_MAX_BANDS = 8;
+const FIELD_PER_BAND = 40; // slope samples per band, at least
+/** The rows' tilt must differ by this many text heights across the page before the field is used. */
+const FIELD_MIN_SPREAD = 0.5;
+
+/** Row slope at height `y`: straight-line between the band centres, flat beyond the first and last. */
+export function slopeAt(field: SlopeField, y: number): number {
+  const b = field.bands;
+  const first = b[0];
+  const last = b[b.length - 1];
+  if (!first || !last) return 0;
+  if (y <= first.y) return first.slope;
+  if (y >= last.y) return last.slope;
+  for (let i = 1; i < b.length; i++) {
+    const p = b[i - 1] as { y: number; slope: number };
+    const q = b[i] as { y: number; slope: number };
+    if (y <= q.y) return p.slope + ((q.slope - p.slope) * (y - p.y)) / Math.max(1e-9, q.y - p.y);
+  }
+  return last.slope;
+}
+
+/** How far (in y) a point at (x, y) sits from the straightened row through it. */
+function fieldShift(field: SlopeField, x: number, y: number): number {
+  // The row through (x, y) crosses the middle at y0 = y - slope(y0) * (x - xc); a few rounds settle it
+  // (the slope changes slowly with height).
+  let y0 = y;
+  for (let k = 0; k < 3; k++) y0 = y - slopeAt(field, y0) * (x - field.xc);
+  return y - y0;
+}
+
+/**
+ * The row slope per band of the page, from neighbouring tokens of one row (as `estimateRowSlope`), when
+ * the slope clearly changes down the page; null for a flat or evenly tilted page (one slope is enough
+ * there, and the rows are grouped exactly as before). `single` is the one slope the page would be
+ * straightened by otherwise (the header's or the rows'): the field is used only when it groups the rows
+ * more sharply than that slope does.
+ */
+export function estimateSlopeField(
+  tokens: readonly PositionedTextToken[],
+  single: number | null,
+): SlopeField | null {
+  const sampled = neighbourSlopes(tokens);
+  if (!sampled) return null;
+  const { pts, H, W, slopes } = sampled;
+  const nBands = Math.min(FIELD_MAX_BANDS, Math.floor(slopes.length / FIELD_PER_BAND));
+  if (nBands < FIELD_MIN_BANDS) return null;
+  const sorted = [...slopes].sort((a, b) => a.y - b.y);
+  const raw: Array<{ y: number; slope: number }> = [];
+  for (let k = 0; k < nBands; k++) {
+    const part = sorted.slice(
+      Math.floor((k * sorted.length) / nBands),
+      Math.floor(((k + 1) * sorted.length) / nBands),
+    );
+    raw.push({ y: median(part.map((p) => p.y)), slope: median(part.map((p) => p.s)) });
+  }
+  // A running median of three: one band read off (a picture, a stamp) does not bend the rows around it.
+  const bands = raw.map((b, k) => {
+    if (k === 0 || k === raw.length - 1) return b;
+    const three = [raw[k - 1], b, raw[k + 1]].map((q) => (q as { slope: number }).slope);
+    return { y: b.y, slope: median(three) };
+  });
+  if (bands.some((b) => Math.abs(b.slope) > MAX_SLOPE)) return null;
+  const lo = Math.min(...bands.map((b) => b.slope));
+  const hi = Math.max(...bands.map((b) => b.slope));
+  // How far apart the two ends of a row get between the flattest and the steepest band.
+  if ((hi - lo) * W < FIELD_MIN_SPREAD * H) return null;
   const xc = pts.reduce((sum, p) => sum + p.x, 0) / pts.length;
-  const score = (slope: number): number => {
-    const hist = new Map<number, number>();
-    for (const p of pts) {
-      const k = Math.round((p.y - slope * (p.x - xc)) / bin);
-      hist.set(k, (hist.get(k) ?? 0) + 1);
-    }
-    let sum = 0;
-    for (const n of hist.values()) sum += n * n;
-    return sum;
-  };
-  return score(s) > score(0) * 1.05 ? s : null;
+  const field: SlopeField = { bands, xc };
+  const one = single ?? 0;
+  const sharpOne = rowSharpness(pts, H, (p) => one * (p.x - xc));
+  const sharpField = rowSharpness(pts, H, (p) => fieldShift(field, p.x, p.y));
+  return sharpField > sharpOne * 1.05 ? field : null;
+}
+
+/** Straightens token positions for row grouping by the slope of each band: y moves, x does not. */
+function unskewTokensByField(
+  tokens: readonly PositionedTextToken[],
+  field: SlopeField,
+): PositionedTextToken[] {
+  return tokens.map((t) => {
+    const cx = t.x + (t.width ?? 0) / 2;
+    const cy = t.y + (t.height ?? 0) / 2;
+    return { ...t, y: t.y - fieldShift(field, cx, cy) };
+  });
 }
 
 /** Straightens token positions for row grouping: y is moved by the slope, x is not. */
@@ -1337,12 +1468,22 @@ function parsePage(
   const flags: ReconstructFlags = { ...NO_RECONSTRUCT_FLAGS, ...options.flags };
   let rowTokens = tokens;
   let slopeBucket = 'none';
+  let slopeVaries = false;
   if (sourceTier === 'T1_OCR') {
     // The header keywords (one row, spread across the page) give the slope when a header is there;
     // otherwise the neighbouring-token estimate.
-    const slope = estimateHeaderSlope(tokens, headerWordGroups(flags)) ?? estimateRowSlope(tokens);
-    if (slope !== null) {
+    const single = estimateHeaderSlope(tokens, headerWordGroups(flags)) ?? estimateRowSlope(tokens);
+    // A bent sheet: the rows tilt more at one end of the table than the other, and one slope would
+    // pull the names and the figures a row apart further down (part of the 2e cleanup).
+    const field = flags.cleanup ? estimateSlopeField(tokens, single) : null;
+    const slope = field ? median(field.bands.map((b) => b.slope)) : single;
+    if (field) {
+      rowTokens = unskewTokensByField(tokens, field);
+      slopeVaries = true;
+    } else if (slope !== null) {
       rowTokens = unskewTokens(tokens, slope);
+    }
+    if (slope !== null) {
       const deg = Math.abs((Math.atan(slope) * 180) / Math.PI);
       slopeBucket = deg < 0.5 ? '<0.5' : deg < 1 ? '0.5-1' : deg < 2 ? '1-2' : '2+';
     }
@@ -1487,6 +1628,7 @@ function parsePage(
     qtyCellEmpty: 0,
     qtyCellNoDigits: 0,
     slope: slopeBucket,
+    slopeVaries,
     header: headerInfo,
     pairedByOrder: rowsPairedByOrder,
     qtyFromName: 0,

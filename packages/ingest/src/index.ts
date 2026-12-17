@@ -4,6 +4,7 @@ export {
   clusterTokensIntoRows,
   estimateHeaderSlope,
   estimateRowSlope,
+  estimateSlopeField,
   NO_RECONSTRUCT_FLAGS,
   PHOTO_COLUMN_KEYS,
   parsePhotoLayout,
