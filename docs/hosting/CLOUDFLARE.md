@@ -889,7 +889,9 @@ Open the Worker → **Settings** → **Variables and Secrets** → **Add**:
 
 | Type | Name | Value |
 |---|---|---|
-| **Secret** | `ANTHROPIC_API_KEY` | your Anthropic API key. **Type Secret**, so it is encrypted and cannot be read back. |
+| **Secret** | `ANTHROPIC_API_KEY` | your Anthropic API key. **Type Secret**, so it is encrypted and cannot be read back. Used when `MODEL_PROVIDER` is `anthropic`. |
+| **Secret** | `AWS_BEARER_TOKEN_BEDROCK` | only when `MODEL_PROVIDER` is `bedrock`: an Amazon Bedrock API key (C3a). **Type Secret**. |
+| (in `wrangler.toml`) | `MODEL_PROVIDER`, `BEDROCK_REGION`, `BEDROCK_MODEL_PREFIX` | who runs the model: `anthropic` (Anthropic's API) or `bedrock` (Claude on Amazon Bedrock, C3a). Production is `anthropic`; staging is `bedrock` in `eu-west-1` with the `global.anthropic.` inference profiles. |
 | **Secret** (or Text) | `LICENCE_PUBLIC_KEYS` | the vendor **public** key (the same 64 characters as the GitHub variable `LICENCE_PUBLIC_KEYS`; several separated by commas). Never the secret signing key. It is not secret, but adding it as Secret guarantees a deploy never removes it. |
 | (in `wrangler.toml`) | `PACK_MODEL`, `INVOICE_MODEL`, `RX_MODEL` | leave unset: the defaults are `claude-haiku-5-5` for packs and `claude-sonnet-5-5` for invoices and prescriptions (ADR-024). Never use an older model. |
 | (in `wrangler.toml`) | `INVOICE_FORMAT`, `INVOICE_THINKING` | `compact` and `adaptive` (chosen after the A/B exam, ADR-022 "Invoice reply format"). `json` is the old reply and can be set back at any time. Leave `INVOICE_THINKING` at `adaptive`: `disabled` saved nothing and read expiry dates worse. Re-run `node scripts/reader-ab-eval.mjs` (header: usage) before changing either. |
@@ -903,6 +905,70 @@ there, not in the dashboard.
 The **`USAGE`** KV binding to `dawatill-reader-usage` comes from `wrangler.toml` (C1), so a deploy
 adds it; check it under **Settings** → **Bindings**. **Without it every read fails with "not set up"** (on purpose: an uncounted
 free trial would be unlimited). Do not set `ALLOW_TEST_LICENCE` on this Worker.
+
+### C3a. Claude on Amazon Bedrock instead of Anthropic's API (optional)
+
+The same models (Sonnet 5.5 for invoices and prescriptions, Haiku 5.5 for packs) can run on
+Amazon Bedrock, billed to your AWS account (AWS Activate credits can pay for it). The Worker calls
+Bedrock's Anthropic endpoint (`https://bedrock-runtime.<region>.amazonaws.com/anthropic`) with the
+same request as before, so reads, limits and the logs work the same. Set it up once:
+
+1. **AWS console → Amazon Bedrock**, region **Europe (Ireland) eu-west-1**. Open the playground and
+   run one short test prompt with **Claude Sonnet 5.5**, then one with **Claude Haiku 5.5**, signed
+   in as an administrator. The first use may ask you to fill in Anthropic's use-case form and
+   subscribes your account to the model in AWS Marketplace: accepting those terms is yours to do.
+2. **Bedrock → API keys → Long-term API keys → Generate**. Give it an expiry (for example 90 days)
+   and copy it straight into step 4, never into a chat or a file. AWS creates an IAM user for it
+   with the broad `AmazonBedrockLimitedAccess` policy.
+3. **Narrow that user**: open it in IAM (the key's page links to it) → **Permissions**: remove
+   `AmazonBedrockLimitedAccess` and add this inline policy, with your 12-digit account id in place
+   of `ACCOUNT_ID`:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       { "Sid": "UseApiKey", "Effect": "Allow", "Action": "bedrock:CallWithBearerToken", "Resource": "*" },
+       {
+         "Sid": "ReaderProfiles",
+         "Effect": "Allow",
+         "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+         "Resource": [
+           "arn:aws:bedrock:eu-west-1:ACCOUNT_ID:inference-profile/global.anthropic.claude-sonnet-5-5",
+           "arn:aws:bedrock:eu-west-1:ACCOUNT_ID:inference-profile/global.anthropic.claude-haiku-5-5"
+         ]
+       },
+       {
+         "Sid": "ModelsBehindTheProfiles",
+         "Effect": "Allow",
+         "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+         "Resource": [
+           "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-5-5",
+           "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-5-5",
+           "arn:aws:bedrock:::foundation-model/anthropic.claude-sonnet-5-5",
+           "arn:aws:bedrock:::foundation-model/anthropic.claude-haiku-5-5"
+         ],
+         "Condition": {
+           "StringLike": {
+             "bedrock:InferenceProfileArn": "arn:aws:bedrock:eu-west-1:ACCOUNT_ID:inference-profile/global.anthropic.*"
+           }
+         }
+       }
+     ]
+   }
+   ```
+
+4. **Cloudflare → the Worker → Settings → Variables and Secrets → Add → Secret** named
+   `AWS_BEARER_TOKEN_BEDROCK`, value: the key from step 2. (Not under the build settings.)
+5. `MODEL_PROVIDER = "bedrock"` in that Worker's `[vars]` section of `wrangler.toml` (staging
+   already has it), then deploy and read one invoice. If it fails, the Worker log line shows
+   `provider: "bedrock"` and the service's own error type (for example `AccessDeniedException`).
+6. Optional but wise: **AWS Billing → Budgets** with an email alert at a small monthly amount.
+
+Without the secret, or with a malformed `BEDROCK_REGION` or `BEDROCK_MODEL_PREFIX`, every read
+fails with "not set up"; the Worker never falls back to the Anthropic key. When the key expires,
+generate a new one and replace the secret. `BEDROCK_MODEL_PREFIX = "eu.anthropic."` keeps the work
+inside the EU (10% dearer; use an EU region and change the policy's profile names to match).
 
 ### C4. Give it its address
 
@@ -924,7 +990,10 @@ staging reads fail with "not set up"). Differences in C3:
 
 - `ALLOW_TEST_LICENCE` = `true` is already set by `[env.staging.vars]` (only there);
 - `LICENCE_PUBLIC_KEYS`: the same real key is fine (the test key is built into the code);
-- **use a separate Anthropic API key with a small spend limit.** The test licence's signing key is
+- staging runs on **Amazon Bedrock** (`MODEL_PROVIDER = "bedrock"` in `[env.staging.vars]`): set
+  the secret `AWS_BEARER_TOKEN_BEDROCK` as in C3a, and an AWS budget alert. To go back to
+  Anthropic's API there, set `MODEL_PROVIDER = "anthropic"` and use the key below;
+- **use a separate key with a small spend limit.** The test licence's signing key is
   public, so assume anyone could try this Worker. It accepts a test-key licence only if its id is
   the one fixed test licence id (`lic_TESTBUILD0001`), and that licence **never counts as paid**: it
   always takes the free allowance, shared by every test build, under the global daily cap. A licence

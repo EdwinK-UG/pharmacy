@@ -50,29 +50,44 @@ export interface ApiErrorDetail {
   message: string;
   /** The service's stable code for the cause (`error.details.error_code`), when it sends one. */
   code?: string;
-  /** The service's request id, so a failed call can be looked up with Anthropic. */
+  /** The service's request id, so a failed call can be looked up with Anthropic (or AWS). */
   requestId?: string;
 }
 
 /**
  * The error type and message from an API error, made safe to log: anything shaped like an API
- * key (`sk-ant-...`, or a long run of key characters) is replaced, and the message is cut to 300
- * characters. The request never contains a patient's details in a form that comes back here: the
- * service's messages name fields and limits, not the image or the prompt.
+ * key (`sk-ant-...`, a Bedrock `ABSK...` key, or a long run of key characters) is replaced, and
+ * the message is cut to 300 characters. The request never contains a patient's details in a form
+ * that comes back here: the service's messages name fields and limits, not the image or the prompt.
  */
 export function apiErrorDetail(err: InstanceType<typeof Anthropic.APIError>): ApiErrorDetail {
-  const rawType = typeof err.type === 'string' ? err.type : '';
-  const type = /^[a-z_]{1,60}$/.test(rawType) ? rawType : 'unknown';
-  const rawMessage = typeof err.apiMessage === 'string' ? err.apiMessage : '';
+  // Anthropic sends `{error: {type, message}}`. Bedrock may answer in AWS's own shape instead: a
+  // top-level `message` (or `Message`), the type in `x-amzn-errortype` and the id in
+  // `x-amzn-requestid`. Either way the same cleaning applies.
+  const body = (err.error ?? {}) as Record<string, unknown>;
+  const awsType = err.headers?.get('x-amzn-errortype')?.split(':')[0] ?? '';
+  const rawType = typeof err.type === 'string' ? err.type : awsType;
+  const type = /^[A-Za-z_]{1,60}$/.test(rawType) ? rawType : 'unknown';
+  const rawMessage =
+    typeof err.apiMessage === 'string'
+      ? err.apiMessage
+      : typeof body.message === 'string'
+        ? body.message
+        : typeof body.Message === 'string'
+          ? body.Message
+          : '';
   const message = rawMessage
     .replace(/sk-ant-[A-Za-z0-9_-]*/g, 'sk-ant-[removed]')
-    .replace(/[A-Za-z0-9_-]{32,}/g, '[removed]')
+    // Bedrock API keys start ABSK and are base64, so `+`, `/` and `=` count as key characters.
+    .replace(/ABSK[A-Za-z0-9+/=_-]*/g, 'ABSK[removed]')
+    .replace(/[A-Za-z0-9+/=_-]{32,}/g, '[removed]')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 300);
+  const rawRequestId = err.requestID ?? err.headers?.get('x-amzn-requestid');
   const requestId =
-    typeof err.requestID === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(err.requestID)
-      ? err.requestID
+    typeof rawRequestId === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(rawRequestId)
+      ? rawRequestId
       : undefined;
   const code =
     typeof err.errorCode === 'string' && /^[a-z0-9_.-]{1,60}$/.test(err.errorCode)
@@ -81,7 +96,12 @@ export function apiErrorDetail(err: InstanceType<typeof Anthropic.APIError>): Ap
   return { type, message, ...(code ? { code } : {}), ...(requestId ? { requestId } : {}) };
 }
 
+/** Which service runs the model: Anthropic's own API, or Claude on Amazon Bedrock. */
+export type ProviderName = 'anthropic' | 'bedrock';
+
 export interface VisionProvider {
+  /** Which service this provider calls, for the Worker log. Test fakes may leave it out. */
+  readonly name?: ProviderName;
   read(request: VisionRequest): Promise<VisionResult>;
 }
 
@@ -125,24 +145,27 @@ export function buildMessageParams(req: VisionRequest): Anthropic.MessageCreateP
 }
 
 /**
- * The Anthropic Messages API through the official SDK. `output_config.effort` is "low" (the
- * measured setting); no temperature is sent. Images and answers are never logged or stored.
- * `fetchImpl` lets tests prove the request shape without any network.
+ * One read through a Messages API client (Anthropic's or Bedrock's: the same SDK, the same body,
+ * the same errors), so both providers fail and log in exactly the same way. `modelId` turns the
+ * model's plain name into the id the service wants; the body is built from the plain name first,
+ * so the thinking setting (thinkingOffFor) is the same on both.
  */
-export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch): VisionProvider {
-  const client = new Anthropic({
-    apiKey,
-    maxRetries: 0,
-    ...(fetchImpl ? { fetch: fetchImpl } : {}),
-  });
+function messagesProvider(
+  name: ProviderName,
+  client: Anthropic,
+  modelId: (model: string) => string,
+): VisionProvider {
   return {
+    name,
     async read(req) {
       const started = Date.now();
       const elapsed = () => Date.now() - started;
       try {
-        const message = await client.messages.create(buildMessageParams(req), {
-          timeout: req.timeoutMs,
-        });
+        const params = buildMessageParams(req);
+        const message = await client.messages.create(
+          { ...params, model: modelId(req.model) },
+          { timeout: req.timeoutMs },
+        );
         if (message.stop_reason === 'refusal') {
           return {
             ok: false,
@@ -203,6 +226,75 @@ export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch
       }
     },
   };
+}
+
+/**
+ * The Anthropic Messages API through the official SDK. `output_config.effort` is "low" (the
+ * measured setting); no temperature is sent. Images and answers are never logged or stored.
+ * `fetchImpl` lets tests prove the request shape without any network.
+ */
+export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch): VisionProvider {
+  const client = new Anthropic({
+    apiKey,
+    maxRetries: 0,
+    ...(fetchImpl ? { fetch: fetchImpl } : {}),
+  });
+  return messagesProvider('anthropic', client, (model) => model);
+}
+
+/** An AWS region name such as `eu-west-1` or `us-gov-west-1`; nothing else reaches the URL. */
+const AWS_REGION = /^[a-z]{2}(-gov)?-[a-z]+-\d{1,2}$/;
+
+/**
+ * The prefix that turns a plain model name into a Bedrock id. `global.anthropic.` (the default)
+ * is the global cross-region inference profile: no price premium, and the only kind most regions
+ * offer for Sonnet 5.5 and Haiku 5.5. A geographic profile (`eu.anthropic.`, `us.anthropic.`...)
+ * keeps the work in one area at a 10% premium; `anthropic.` is the in-region model id.
+ */
+export const DEFAULT_BEDROCK_MODEL_PREFIX = 'global.anthropic.';
+const BEDROCK_MODEL_PREFIX = /^((global|us|us-gov|eu|apac|au|ca|jp)\.)?anthropic\.$/;
+
+/** True when `region` is a well-formed AWS region name. */
+export function isAwsRegion(region: string): boolean {
+  return AWS_REGION.test(region);
+}
+
+/** True when `prefix` is one of the Bedrock model-id prefixes listed above. */
+export function isBedrockModelPrefix(prefix: string): boolean {
+  return BEDROCK_MODEL_PREFIX.test(prefix);
+}
+
+/**
+ * The Bedrock id for a model: `claude-sonnet-5-5` becomes `global.anthropic.claude-sonnet-5-5`.
+ * A name that already has a dot (an id or profile someone set on purpose) is used as it is.
+ */
+export function bedrockModelId(model: string, prefix = DEFAULT_BEDROCK_MODEL_PREFIX): string {
+  return model.includes('.') ? model : `${prefix}${model}`;
+}
+
+/**
+ * Claude on Amazon Bedrock, through Bedrock's Anthropic Messages endpoint
+ * (`https://bedrock-runtime.<region>.amazonaws.com/anthropic/v1/messages`) with the same SDK and
+ * the same request body as the Anthropic provider. `apiKey` is an Amazon Bedrock API key (a
+ * Worker secret, AWS_BEARER_TOKEN_BEDROCK); the SDK sends it as `Authorization: Bearer`, which is
+ * how Bedrock takes an API key. Throws on a malformed region or prefix, so a typo can never send
+ * the key to another host.
+ */
+export function createBedrockProvider(
+  apiKey: string,
+  region: string,
+  modelPrefix: string = DEFAULT_BEDROCK_MODEL_PREFIX,
+  fetchImpl?: typeof fetch,
+): VisionProvider {
+  if (!isAwsRegion(region)) throw new Error('Bedrock region is not a valid AWS region name');
+  if (!isBedrockModelPrefix(modelPrefix)) throw new Error('Bedrock model prefix is not valid');
+  const client = new Anthropic({
+    apiKey,
+    baseURL: `https://bedrock-runtime.${region}.amazonaws.com/anthropic`,
+    maxRetries: 0,
+    ...(fetchImpl ? { fetch: fetchImpl } : {}),
+  });
+  return messagesProvider('bedrock', client, (model) => bedrockModelId(model, modelPrefix));
 }
 
 /** The first `{ ... }` object in a model answer (it may arrive in a code fence). Null if none. */

@@ -31,6 +31,7 @@ import { mergePrescriptionPages, normalizePrescription } from './rx-sanity.js';
 import { invoicePromptFor, parseInvoiceReply, promptVersionFor } from './invoice-read.js';
 import {
   createAnthropicProvider,
+  createBedrockProvider,
   extractJsonObject,
   type VisionProvider,
   type VisionResult,
@@ -282,6 +283,7 @@ async function handleRead(
       okImages: usable.length,
       ms: deps.now() - started,
       model,
+      ...(deps.provider?.name ? { provider: deps.provider.name } : {}),
       ...(failed.length > 0 ? { failed, maxTokens: MAX_TOKENS[kind] } : {}),
       ...extra,
     });
@@ -400,10 +402,31 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
   return fail(400, 'invalid_request', 'Unknown address');
 }
 
+/**
+ * The model provider MODEL_PROVIDER picks, or null when its secret is missing or its settings are
+ * malformed: every read then fails with "not set up" instead of reaching the wrong service. The
+ * other provider's secret is never read.
+ */
+export function providerFor(
+  env: Env,
+  settings: Settings = readSettings(env),
+): VisionProvider | null {
+  if (settings.provider === 'bedrock') {
+    const key = env.AWS_BEARER_TOKEN_BEDROCK;
+    if (!key) return null;
+    try {
+      return createBedrockProvider(key, settings.bedrockRegion, settings.bedrockModelPrefix);
+    } catch {
+      return null;
+    }
+  }
+  return env.ANTHROPIC_API_KEY ? createAnthropicProvider(env.ANTHROPIC_API_KEY) : null;
+}
+
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
     const deps: Deps = {
-      provider: env.ANTHROPIC_API_KEY ? createAnthropicProvider(env.ANTHROPIC_API_KEY) : null,
+      provider: providerFor(env),
       // Without a bound KV namespace nothing can be counted (the free trial would be unlimited), so
       // every read fails with a clear "not set up" error until the owner binds USAGE.
       usage: env.USAGE ? kvUsageStore(env.USAGE) : unboundUsageStore(),

@@ -1,6 +1,13 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { describe, expect, it } from 'vitest';
-import { apiErrorDetail, createAnthropicProvider, extractJsonObject } from './provider.js';
+import {
+  apiErrorDetail,
+  bedrockModelId,
+  createAnthropicProvider,
+  createBedrockProvider,
+  extractJsonObject,
+  isAwsRegion,
+} from './provider.js';
 
 function mockFetch(responder: (body: Record<string, unknown>, headers: Headers) => Response) {
   const seen: { body: Record<string, unknown>; headers: Headers; url: string }[] = [];
@@ -70,6 +77,10 @@ describe('Anthropic provider (mocked; CI never calls the real API)', () => {
       source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' },
     });
     expect(content[1]).toEqual({ type: 'text', text: 'PROMPT' });
+  });
+
+  it('names itself anthropic, for the log', () => {
+    expect(createAnthropicProvider('k').name).toBe('anthropic');
   });
 
   it('sends thinking disabled only when asked (the pack call)', async () => {
@@ -183,6 +194,100 @@ describe('Anthropic provider (mocked; CI never calls the real API)', () => {
         requestId: 'req_011ABC',
       },
     });
+  });
+});
+
+describe('Bedrock provider (mocked; CI never calls AWS)', () => {
+  const SONNET = { ...REQ, model: 'claude-sonnet-5-5' };
+  const bedrock = (f: typeof fetch) => createBedrockProvider('k', 'eu-west-1', undefined, f);
+
+  it("calls Bedrock's Anthropic endpoint in the region, with the Bedrock key", async () => {
+    const { f, seen } = mockFetch(() => messageJson());
+    const provider = createBedrockProvider('bedrock-test-key', 'eu-west-1', undefined, f);
+    expect(provider.name).toBe('bedrock');
+    const r = await provider.read(SONNET);
+    expect(r).toMatchObject({ ok: true, text: '{"batch":"X1"}' });
+    const url = 'https://bedrock-runtime.eu-west-1.amazonaws.com/anthropic/v1/messages';
+    expect(seen[0]?.url).toBe(url);
+    expect(seen[0]?.headers.get('authorization')).toBe('Bearer bedrock-test-key');
+  });
+
+  it('sends the same body as Anthropic, with the global profile id', async () => {
+    const a = mockFetch(() => messageJson());
+    const b = mockFetch(() => messageJson());
+    const req = { ...SONNET, system: 'RULES' };
+    await createAnthropicProvider('k', a.f).read(req);
+    await bedrock(b.f).read(req);
+    expect(b.seen[0]?.body.model).toBe('global.anthropic.claude-sonnet-5-5');
+    expect({ ...b.seen[0]?.body, model: 'x' }).toEqual({ ...a.seen[0]?.body, model: 'x' });
+  });
+
+  it('keeps between_tools for Sonnet 5.5 and disabled for Haiku when thinking is off', async () => {
+    const sonnet = mockFetch(() => messageJson());
+    await bedrock(sonnet.f).read({ ...SONNET, disableThinking: true });
+    expect(sonnet.seen[0]?.body.thinking).toEqual({ type: 'between_tools' });
+    const haiku = mockFetch(() => messageJson());
+    await bedrock(haiku.f).read({ ...REQ, disableThinking: true });
+    expect(haiku.seen[0]?.body.model).toBe('global.anthropic.claude-haiku-5-5');
+    expect(haiku.seen[0]?.body.thinking).toEqual({ type: 'disabled' });
+  });
+
+  it('uses another prefix when set, and leaves an id that already has a dot alone', async () => {
+    const eu = mockFetch(() => messageJson());
+    await createBedrockProvider('k', 'eu-central-1', 'eu.anthropic.', eu.f).read(SONNET);
+    expect(eu.seen[0]?.body.model).toBe('eu.anthropic.claude-sonnet-5-5');
+    expect(bedrockModelId('us.anthropic.claude-sonnet-5-5')).toBe('us.anthropic.claude-sonnet-5-5');
+    expect(bedrockModelId('claude-haiku-5-5', 'anthropic.')).toBe('anthropic.claude-haiku-5-5');
+  });
+
+  it('refuses a region or prefix that could send the key somewhere else', () => {
+    for (const region of ['eu-west-1.evil.com', 'evil.com/x?', '', 'EU-WEST-1', 'eu-west-1/']) {
+      expect(isAwsRegion(region)).toBe(false);
+      expect(() => createBedrockProvider('k', region)).toThrow();
+    }
+    expect(isAwsRegion('us-gov-west-1')).toBe(true);
+    expect(() => createBedrockProvider('k', 'eu-west-1', 'evil.')).toThrow();
+  });
+
+  it("logs AWS's own error shape without the key", async () => {
+    const FAKE_KEY = 'ABSKQmVkcm9ja0FQSUtleS1zZWNyZXQ+/=';
+    const f = (() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({ message: `Authentication failed for key ${FAKE_KEY} please check` }),
+          {
+            status: 403,
+            headers: {
+              'content-type': 'application/json',
+              'x-amzn-errortype': 'AccessDeniedException:http://internal.amazon.com/coral/',
+              'x-amzn-requestid': '0d3c6a1e-7b2f-4c11-9a55-2f1e3d4c5b6a',
+            },
+          },
+        ),
+      )) as typeof fetch;
+    const r = await bedrock(f).read(SONNET);
+    expect(JSON.stringify(r)).not.toContain('QmVkcm9ja0FQSUtleS1zZWNyZXQ');
+    expect(r).toMatchObject({
+      ok: false,
+      kind: 'error',
+      reason: 'api_status',
+      status: 403,
+      message: 'The model service answered 403',
+      apiError: {
+        type: 'AccessDeniedException',
+        message: 'Authentication failed for key ABSK[removed] please check',
+        requestId: '0d3c6a1e-7b2f-4c11-9a55-2f1e3d4c5b6a',
+      },
+    });
+  });
+
+  it('maps a refusal and an unreachable service the same way as Anthropic', async () => {
+    const refusal = mockFetch(() => messageJson({ stop_reason: 'refusal', content: [] }));
+    const declined = await bedrock(refusal.f).read(SONNET);
+    expect(declined).toMatchObject({ ok: false, kind: 'refusal', reason: 'refusal' });
+    const down = (() => Promise.reject(new TypeError('fetch failed'))) as typeof fetch;
+    const lost = await bedrock(down).read(SONNET);
+    expect(lost).toMatchObject({ ok: false, kind: 'error', reason: 'unreachable' });
   });
 });
 

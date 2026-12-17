@@ -50,6 +50,12 @@ showed as two batches.
   never in an app, and never in a response. Tests fail if an app source or an app dependency mentions
   the key name, the SDK or the model host (`apps/web/src/reading/source-guards.test.ts`), and the
   Worker bundle check refuses a bundle that contains an `sk-ant-` string.
+- **Update (December 2026): the model can also run on Amazon Bedrock.** `MODEL_PROVIDER` picks
+  `anthropic` (default, `ANTHROPIC_API_KEY`) or `bedrock` (secret `AWS_BEARER_TOKEN_BEDROCK`, an
+  Amazon Bedrock API key). Bedrock is called through its Anthropic Messages endpoint with the same
+  SDK and the same request body; the model name gets the `global.anthropic.` inference-profile
+  prefix. Staging uses Bedrock, production stays on Anthropic until the owner moves it. Steps:
+  `docs/hosting/CLOUDFLARE.md` C3a.
 - Official SDK `@anthropic-ai/sdk` (pinned, 1.14.0: the Messages API with a base64 JPEG image block
   and the text prompt), `output_config: { effort: 'low' }`, **no temperature**, `maxRetries: 0` (the
   app times out and falls back, so a hidden retry would only make it later). `stop_reason: "refusal"`,

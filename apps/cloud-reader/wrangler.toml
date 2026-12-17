@@ -1,9 +1,11 @@
 # DawaTill cloud reader (ADR-022). Deployed from the Cloudflare dashboard or `wrangler deploy`
 # under the dawatill.app account; the steps are in docs/hosting/CLOUDFLARE.md.
 #
-# NO SECRET IS EVER WRITTEN HERE. ANTHROPIC_API_KEY is a Worker secret that the owner sets in the
-# dashboard (Settings > Variables and Secrets > Add > Secret). The real vendor licence PUBLIC key
-# is not a secret and goes in LICENCE_PUBLIC_KEYS (dashboard variable), not in git.
+# NO SECRET IS EVER WRITTEN HERE. ANTHROPIC_API_KEY (Anthropic's API) and AWS_BEARER_TOKEN_BEDROCK
+# (an Amazon Bedrock API key) are Worker secrets that the owner sets in the dashboard (Settings >
+# Variables and Secrets > Add > Secret); MODEL_PROVIDER below says which one is used. The real
+# vendor licence PUBLIC key is not a secret and goes in LICENCE_PUBLIC_KEYS (dashboard variable),
+# not in git.
 name = "dawatill-cloud-reader"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
@@ -24,6 +26,10 @@ enabled = true
 head_sampling_rate = 1
 
 [vars]
+# Who runs the model: "anthropic" (Anthropic's API, secret ANTHROPIC_API_KEY) or "bedrock" (Claude
+# on Amazon Bedrock, secret AWS_BEARER_TOKEN_BEDROCK). Production stays on Anthropic until the
+# owner moves it; staging tries Bedrock first (below).
+MODEL_PROVIDER = "anthropic"
 # Models (ADR-022): the latest Haiku for pack photos, Sonnet 5.5 for invoices. Never an older model.
 PACK_MODEL = "claude-haiku-5-5"
 INVOICE_MODEL = "claude-sonnet-5-5"
@@ -133,6 +139,11 @@ namespace_id = "2602"
 simple = { limit = 20, period = 60 }
 
 [env.staging.vars]
+# Claude on Amazon Bedrock: Bedrock's Anthropic endpoint in eu-west-1 (Ireland), with the global
+# inference profiles (global.anthropic.claude-sonnet-5-5 and ...-haiku-5-5; no price premium).
+MODEL_PROVIDER = "bedrock"
+BEDROCK_REGION = "eu-west-1"
+BEDROCK_MODEL_PREFIX = "global.anthropic."
 PACK_MODEL = "claude-haiku-5-5"
 INVOICE_MODEL = "claude-sonnet-5-5"
 RX_MODEL = "claude-sonnet-5-5"
