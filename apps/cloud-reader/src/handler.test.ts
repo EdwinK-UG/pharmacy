@@ -255,6 +255,12 @@ describe('POST /v1/read/invoice', () => {
     expect(body.failedPages).toEqual([1]);
     expect(body.lines).toHaveLength(2);
     expect(body.notes.join(' ')).toMatch(/Page 2 could not be read/);
+    // The log says which page failed and why, even though the read as a whole succeeded.
+    expect(h.logs.at(-1)).toMatchObject({
+      status: 200,
+      failed: [{ image: 2, reason: 'timeout', ms: 1 }],
+      maxTokens: 8000,
+    });
   });
 });
 
@@ -466,6 +472,41 @@ describe('privacy and secrets', () => {
         'status',
       ]);
     }
+  });
+
+  it('logs why a read failed as a short code and a time, never the text', async () => {
+    const h = harness();
+    h.script(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'max_tokens',
+      message: 'The answer was cut off',
+      latencyMs: 41_000,
+    }));
+    const cut = await handleRequest(await post('/v1/read/invoice', form({})), env(), h.deps);
+    expect(cut.status).toBe(502);
+    expect(h.logs.at(-1)).toMatchObject({
+      kind: 'invoice',
+      status: 502,
+      outcome: 'max_tokens',
+      failed: [{ image: 1, reason: 'max_tokens', ms: 41_000 }],
+      maxTokens: 8000,
+    });
+    h.script(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'api_status',
+      status: 529,
+      message: 'The model service answered 529',
+      latencyMs: 300,
+    }));
+    await handleRequest(await post('/v1/read/invoice', form({})), env(), h.deps);
+    expect(h.logs.at(-1)).toMatchObject({ outcome: 'api_529' });
+    h.script(() => ({ ok: true, text: 'Patient Jane Doe, Amoxil', latencyMs: 2 }));
+    await handleRequest(await post('/v1/read/invoice', form({})), env(), h.deps);
+    expect(h.logs.at(-1)).toMatchObject({ outcome: 'unparsable' });
+    const text = JSON.stringify(h.logs);
+    expect(text).not.toMatch(/Jane|Amoxil|cut off|answered 529/);
   });
 
   it('answers 500 "not set up" with no provider, never anything about the key', async () => {

@@ -90,6 +90,39 @@ describe('Anthropic provider (mocked; CI never calls the real API)', () => {
     expect(await createAnthropicProvider('k', cut.f).read(REQ)).toMatchObject({
       ok: false,
       kind: 'error',
+      reason: 'max_tokens',
+    });
+  });
+
+  it('names why a read failed, for the log', async () => {
+    const refusal = mockFetch(() => messageJson({ stop_reason: 'refusal', content: [] }));
+    expect(await createAnthropicProvider('k', refusal.f).read(REQ)).toMatchObject({
+      reason: 'refusal',
+    });
+    const empty = mockFetch(() => messageJson({ content: [{ type: 'text', text: '  ' }] }));
+    expect(await createAnthropicProvider('k', empty.f).read(REQ)).toMatchObject({
+      ok: false,
+      kind: 'error',
+      reason: 'no_text',
+    });
+    const busy = mockFetch(
+      () =>
+        new Response(
+          JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'busy' } }),
+          { status: 529, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    expect(await createAnthropicProvider('k', busy.f).read(REQ)).toMatchObject({
+      ok: false,
+      kind: 'error',
+      reason: 'api_status',
+      status: 529,
+    });
+    const down = (() => Promise.reject(new TypeError('fetch failed'))) as typeof fetch;
+    expect(await createAnthropicProvider('k', down).read(REQ)).toMatchObject({
+      ok: false,
+      kind: 'error',
+      reason: 'unreachable',
     });
   });
 

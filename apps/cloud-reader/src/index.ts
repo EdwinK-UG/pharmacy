@@ -177,6 +177,17 @@ async function readAll(
   return out;
 }
 
+/**
+ * A short code for why one image gave nothing usable, for the log: `timeout`, `max_tokens`,
+ * `no_text`, `api_529` (the model service's HTTP status), `unreachable`, `refusal`, or
+ * `unparsable` (the model answered, but not in a shape the reader could use). Never any text.
+ */
+export function failureReason(r: VisionResult): string {
+  if (r.ok) return 'unparsable';
+  if (r.reason === 'api_status' && r.status) return `api_${String(r.status)}`;
+  return r.reason ?? r.kind;
+}
+
 function providerFailure(results: VisionResult[]): Response {
   const refused = results.some((r) => !r.ok && r.kind === 'refusal');
   if (refused) return fail(422, 'refused', 'The reader declined to read this image');
@@ -246,8 +257,13 @@ async function handleRead(
     return reply.answer;
   });
   const usable = answers.filter((a): a is Record<string, unknown> => a !== null);
+  // For each image that gave nothing usable: why (a short code) and how long the model took, so a
+  // fall back on the till can be explained from the Worker logs. Empty when every image was read.
+  const failed = results.flatMap((r, i) =>
+    answers[i] === null ? [{ image: i + 1, reason: failureReason(r), ms: r.latencyMs }] : [],
+  );
   const log = (status: number, extra: Record<string, unknown> = {}) =>
-    // Counts and timings only: never an image, an answer, a licence or a pharmacy.
+    // Counts, timings and failure codes only: never an image, an answer, a licence or a pharmacy.
     deps.log({
       kind,
       status,
@@ -255,6 +271,7 @@ async function handleRead(
       okImages: usable.length,
       ms: deps.now() - started,
       model,
+      ...(failed.length > 0 ? { failed, maxTokens: MAX_TOKENS[kind] } : {}),
       ...extra,
     });
 
@@ -263,7 +280,7 @@ async function handleRead(
     // answered something unusable, the call was paid for, so it stays counted.
     if (results.every((r) => !r.ok)) await granted.refund();
     log(results.some((r) => !r.ok && r.kind === 'refusal') ? 422 : 502, {
-      outcome: results.map((r) => (r.ok ? 'unparsable' : r.kind)).join(','),
+      outcome: results.map(failureReason).join(','),
     });
     return providerFailure(results);
   }
@@ -360,8 +377,13 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
     if (request.method === 'POST' && url.pathname === CLOUD_READ_PATHS.prescription) {
       return await handleRead(request, 'prescription', settings, deps);
     }
-  } catch {
-    deps.log({ status: 500, outcome: 'unhandled' });
+  } catch (err) {
+    // The error's class name only (TypeError, RangeError...), never its message.
+    deps.log({
+      status: 500,
+      outcome: 'unhandled',
+      error: err instanceof Error ? err.name : typeof err,
+    });
     return fail(500, 'server', 'The reader failed. Try again, or read on this computer.');
   }
   return fail(400, 'invalid_request', 'Unknown address');
