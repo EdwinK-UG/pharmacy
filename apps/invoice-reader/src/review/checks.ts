@@ -1,6 +1,6 @@
 import type { CellConfidence, CellFieldName, DraftInvoice, DraftInvoiceLine } from '@dawa/ingest';
 import { effectivePackBaseQty } from '../export/writer.js';
-import { parsePackBaseQty } from '../matching/pack-size.js';
+import { packSizeFromName, parsePackBaseQty } from '../matching/pack-size.js';
 import { matchLineToClientList } from '../matching/product-list.js';
 import type {
   ClientProduct,
@@ -140,6 +140,38 @@ export function formatKampalaDate(isoTimestamp: string): string {
   return kampalaTodayIso(parsed);
 }
 
+/**
+ * The pack cell exactly as the reader read it. The draft fills an empty pack cell with "1's" for
+ * DawaTill's receiving screen; the reader's own record of the cell (its confidence entry) says
+ * whether anything was printed there.
+ */
+function readPackCell(draftLine: DraftInvoiceLine, confidences: readonly CellConfidence[]): string {
+  const read = confidences.find((c) => c.lineIndex === draftLine.lineIndex && c.field === 'pack');
+  return (read ? read.rawText : draftLine.packText)?.trim() ?? '';
+}
+
+/**
+ * Pack size for a new line. A pack cell with a number in it is read as typed (unknown forms such as
+ * "10 strips" stay null so the person is asked). An empty cell, or one with only a word such as
+ * "Pkt", gives no size, so the size is read from the product name when the name says it clearly.
+ * Otherwise the size stays unknown; it is never set to 1 by default.
+ */
+function readLinePack(
+  draftLine: DraftInvoiceLine,
+  confidences: readonly CellConfidence[],
+  description: string,
+): { packText: string | null; packBaseQty: number | null; packFromName: boolean } {
+  const cell = readPackCell(draftLine, confidences);
+  if (/\d/.test(cell)) {
+    return { packText: cell, packBaseQty: parsePackBaseQty(cell).value, packFromName: false };
+  }
+  const fromName = packSizeFromName(description);
+  if (fromName.value !== null && fromName.text !== null) {
+    return { packText: fromName.text, packBaseQty: fromName.value, packFromName: true };
+  }
+  return { packText: null, packBaseQty: null, packFromName: false };
+}
+
 function toReaderLine(
   draftLine: DraftInvoiceLine,
   index: number,
@@ -160,11 +192,9 @@ function toReaderLine(
   if (draftLine.batchStruck) uncertainSet.add('batchNo');
 
   const description = draftLine.description ?? '';
-  const packText = draftLine.packText?.trim() || null;
-  // Only accept pack sizes parsed cleanly by parsePackBaseQty (unknown forms like "10 strips"
-  // stay null so the app flags them and asks the person).
-  const parsedPack = parsePackBaseQty(packText);
-  const packBaseQty = parsedPack.value;
+  const { packText, packBaseQty, packFromName } = readLinePack(draftLine, confidences, description);
+  // A size read from the name is shown amber so the person looks at it before ticking the line.
+  if (packFromName) uncertainSet.add('pack');
 
   const match = matchLineToClientList(
     { description, packText, packBaseQty },
@@ -198,6 +228,7 @@ function toReaderLine(
     productCode: match.bestProduct?.productCode ?? null,
     matchedProductName: match.bestProduct?.name ?? null,
     matchedPackBaseQty: match.bestProduct?.packBaseQty ?? null,
+    ...(packFromName ? { packFromName: true } : {}),
     isNonMedicine: Boolean(draftLine.noExpiry),
     uncertainFields: [...uncertainSet],
     checkedFields: [],

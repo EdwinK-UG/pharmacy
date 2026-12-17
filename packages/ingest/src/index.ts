@@ -44,6 +44,12 @@ export {
   type NormalizedPack,
 } from './normalizers.js';
 export {
+  packSizeFromName,
+  parsePackBaseQty,
+  type PackSizeFromName,
+  type PackSizeParseResult,
+} from './pack-size.js';
+export {
   evaluateOcrTokenRecall,
   SYNTHETIC_UGANDA_INVOICE,
   type SyntheticInvoiceFixture,
