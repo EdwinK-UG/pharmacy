@@ -215,6 +215,65 @@ jobs:
       - name: Run the real-Worker sync E2E
         run: pnpm test:sync-worker
 
+  invoice-reader-e2e:
+    name: Invoice Reader (E2E)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+
+      - name: Build workspace packages
+        run: pnpm -r --filter "./packages/*" run build
+
+      - name: Build Invoice Reader (staging test mode)
+        env:
+          DAWA_ENV: staging
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm --filter @dawa/invoice-reader build
+
+      - name: Verify Invoice Reader dist reaches only allowlisted hosts
+        run: pnpm --filter @dawa/invoice-reader run check:dist
+
+      - name: Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+      - name: Install Playwright Chromium
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            pnpm exec playwright install-deps chromium
+          else
+            pnpm exec playwright install --with-deps chromium
+          fi
+
+      - name: Run Invoice Reader Playwright E2E
+        env:
+          DAWA_E2E_PREBUILT: '1'
+        run: pnpm exec playwright test --config=playwright.invoice-reader.config.ts
+
   # The browser suite in four shards side by side (Playwright --shard, about a quarter of the tests
   # each). The required check is the job "Playwright E2E" below, which needs all of them.
   e2e-shard:

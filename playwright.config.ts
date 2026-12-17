@@ -24,7 +24,7 @@ const config = defineConfig({
     {
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
-      testIgnore: /phone\.spec\.ts/,
+      testIgnore: /(?:phone|invoice-reader)\.spec\.ts/,
     },
     // PH1: the phone layouts. The device descriptors give the viewport, pixel ratio, touch and user
     // agent. The iPhone runs on Chromium too (CI installs only Chromium), so real Safari is checked
