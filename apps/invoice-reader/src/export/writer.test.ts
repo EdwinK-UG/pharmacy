@@ -200,7 +200,7 @@ describe('CSV export writer', () => {
     expect(csv).toContain('Paracétamol 500mg Tabs,-500');
   });
 
-  it('leaves base-unit cells blank and blocks export when pack size is missing', () => {
+  it('leaves base-unit cells blank and blocks CSV & XLSX export when pack size is missing', async () => {
     const inv = sampleInvoice();
     const profile: ExportProfile = {
       ...DAWATILL_STANDARD_PROFILE,
@@ -218,9 +218,12 @@ describe('CSV export writer', () => {
     expect(preview.rows[0]).toEqual(['300', '125', '37,500']);
     expect(preview.rows[1]).toEqual(['', '', '55,000']);
 
-    // Flagged as missing pack size and export is blocked
+    // Flagged as missing pack size and BOTH CSV and XLSX exports are blocked
     expect(findMissingPackSizeLines(inv, profile).map((l) => l.lineNo)).toEqual([2]);
     expect(() => buildCsvText(inv, profile)).toThrow(ExportBlockedError);
+    await expect(buildXlsxBytes(inv, { ...profile, format: 'xlsx' })).rejects.toThrow(
+      ExportBlockedError,
+    );
 
     // Once line 2 has a pack size (e.g. 25), export succeeds with true base-unit math
     const second = inv.lines[1];
@@ -231,6 +234,14 @@ describe('CSV export writer', () => {
     expect(rows[1]).toBe('300,125,"37,500"');
     // Line 2: qty 2 * 25 = 50; unitCost 27500 / 25 = 1,100; total 55,000
     expect(rows[2]).toBe('50,"1,100","55,000"');
+
+    // A volume-only liquid pack ("100ml" -> packBaseQty = 1 bottle) exports 1 base unit per bottle
+    if (second) {
+      second.packText = '100ml';
+      second.packBaseQty = 1;
+    }
+    const liquidRows = buildCsvText(inv, profile).trim().split('\n');
+    expect(liquidRows[2]).toBe('2,"27,500","55,000"');
   });
 
   it('enforces unmatchedLines block, blank-code, and omit modes', () => {

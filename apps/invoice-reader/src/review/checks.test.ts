@@ -6,6 +6,7 @@ import {
   formatKampalaDate,
   hasLineArithmeticMismatch,
   invoiceTotalComparisonNote,
+  readerInvoiceFromDraft,
 } from './checks.js';
 
 function makeInvoice(): ReaderInvoice {
@@ -74,20 +75,29 @@ describe('review checks', () => {
     expect(computeActiveAmberFields(line)).toEqual([]);
   });
 
-  it('flags pack cell amber when pack text is invalid or pack size is required for export', () => {
+  it('flags pack cell amber when pack text is strip-only/invalid or pack size is required for export', () => {
     const inv = makeInvoice();
     const line = inv.lines[0];
     if (!line) throw new Error('missing line');
 
-    line.packText = '10x';
+    line.packText = '10 strips';
     line.packBaseQty = null;
     expect(computeActiveAmberFields(line)).toContain('pack');
+
+    line.packText = 'Box of 10 strips';
+    line.packBaseQty = null;
+    expect(computeActiveAmberFields(line)).toContain('pack');
+
+    line.packText = '60 ml';
+    line.packBaseQty = 1;
+    expect(computeActiveAmberFields(line, { requirePackSize: true })).not.toContain('pack');
 
     line.packText = null;
     line.packBaseQty = null;
     line.matchedPackBaseQty = null;
     expect(computeActiveAmberFields(line, { requirePackSize: false })).not.toContain('pack');
     expect(computeActiveAmberFields(line, { requirePackSize: true })).toContain('pack');
+    expect(canExportInvoice(inv, { requirePackSize: true }).allowed).toBe(false);
   });
 
   it('blocks export while any line is unticked or has an unchecked amber cell', () => {
@@ -116,5 +126,65 @@ describe('review checks', () => {
     // 22:30 UTC on June 15 is 01:30 EAT on June 16 in Africa/Kampala
     expect(formatKampalaDate('2026-06-15T22:30:00.000Z')).toBe('2026-06-16');
     expect(formatKampalaDate('2026-06-15T20:59:59.000Z')).toBe('2026-06-15');
+  });
+
+  it('keeps strip-only packs unknown (null) and reads volume-only liquids as 1 bottle from drafts', () => {
+    const inv = readerInvoiceFromDraft(
+      {
+        sourceTier: 'T3_CLOUD',
+        supplierName: 'Sample Supplier Ltd',
+        invoiceNo: 'SMP-22',
+        invoiceDate: '2026-06-15',
+        subtotalUgx: 30000,
+        discountUgx: 0,
+        taxUgx: 0,
+        totalUgx: 30000,
+        lines: [
+          {
+            lineIndex: 0,
+            description: 'Amoxicillin 500mg Caps',
+            packText: 'Box of 10 strips',
+            packBaseQty: 10,
+            batchNo: 'B1',
+            expiryDate: '2028-06-30',
+            invoicedQty: 1,
+            receivedQty: 1,
+            freeQty: 0,
+            unitCostUgx: 20000,
+            lineTotalUgx: 20000,
+            verified: false,
+          },
+          {
+            lineIndex: 1,
+            description: 'Cough Syrup 60ml',
+            packText: '60 ml',
+            packBaseQty: 1,
+            batchNo: 'B2',
+            expiryDate: '2028-06-30',
+            invoicedQty: 2,
+            receivedQty: 2,
+            freeQty: 0,
+            unitCostUgx: 5000,
+            lineTotalUgx: 10000,
+            verified: false,
+          },
+        ],
+      },
+      [],
+      'cloud',
+      [],
+      [],
+    );
+
+    expect(inv.lines[0]?.packBaseQty).toBeNull();
+    expect(inv.lines[1]?.packBaseQty).toBe(1);
+    expect(computeActiveAmberFields(inv.lines[0] as NonNullable<(typeof inv.lines)[0]>)).toContain(
+      'pack',
+    );
+    expect(
+      computeActiveAmberFields(inv.lines[1] as NonNullable<(typeof inv.lines)[1]>, {
+        requirePackSize: true,
+      }),
+    ).not.toContain('pack');
   });
 });

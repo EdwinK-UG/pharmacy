@@ -35,8 +35,34 @@ describe('parsePackBaseQty', () => {
     expect(parsePackBaseQty('')).toEqual({ value: null, invalid: false });
   });
 
-  it('rejects ambiguous or malformed pack strings so the app asks the person', () => {
-    for (const bad of ['abc', '10x', '0', '-5', '100ml/5ml', '1.5', '0x10']) {
+  it('treats volume-only liquid packs as 1 bottle in base units, matching DawaTill', () => {
+    expect(parsePackBaseQty('100ml')).toEqual({ value: 1, invalid: false });
+    expect(parsePackBaseQty('60 ml')).toEqual({ value: 1, invalid: false });
+    expect(parsePackBaseQty('100 ML')).toEqual({ value: 1, invalid: false });
+    expect(parsePackBaseQty('Bottle 100ml')).toEqual({ value: 1, invalid: false });
+    expect(parsePackBaseQty('Btl of 60 ml')).toEqual({ value: 1, invalid: false });
+  });
+
+  it('treats strip-only and pack-only counts as unknown so the app asks the person', () => {
+    for (const unknown of [
+      '10 strips',
+      '10 strip',
+      '3 packs',
+      '3 pack',
+      'Box of 10 strips',
+      'Box of 3 packs',
+      '10x10 strips',
+      '2x5 packs',
+    ]) {
+      expect(parsePackBaseQty(unknown), `expected "${unknown}" to be treated as unknown`).toEqual({
+        value: null,
+        invalid: true,
+      });
+    }
+  });
+
+  it('rejects mixed liquid ratios and malformed pack strings so the app asks the person', () => {
+    for (const bad of ['abc', '10x', '0', '-5', '0ml', '100ml/5ml', '125mg/5ml', '1.5', '0x10']) {
       expect(parsePackBaseQty(bad), `expected "${bad}" to be rejected`).toEqual({
         value: null,
         invalid: true,

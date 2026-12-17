@@ -161,14 +161,10 @@ function toReaderLine(
 
   const description = draftLine.description ?? '';
   const packText = draftLine.packText?.trim() || null;
-  // Only trust a parsed pack size when the pack cell actually carried one (not a default 1).
+  // Only accept pack sizes parsed cleanly by parsePackBaseQty (unknown forms like "10 strips"
+  // stay null so the app flags them and asks the person).
   const parsedPack = parsePackBaseQty(packText);
-  const packBaseQty =
-    parsedPack.value !== null
-      ? parsedPack.value
-      : packText && draftLine.packBaseQty > 1
-        ? draftLine.packBaseQty
-        : null;
+  const packBaseQty = parsedPack.value;
 
   const match = matchLineToClientList(
     { description, packText, packBaseQty },
