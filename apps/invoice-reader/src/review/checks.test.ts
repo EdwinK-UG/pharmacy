@@ -3,6 +3,7 @@ import type { ReaderInvoice } from '../model/types.js';
 import {
   canExportInvoice,
   computeActiveAmberFields,
+  formatKampalaDate,
   hasLineArithmeticMismatch,
   invoiceTotalComparisonNote,
 } from './checks.js';
@@ -10,8 +11,8 @@ import {
 function makeInvoice(): ReaderInvoice {
   return {
     id: 'inv-check',
-    supplierName: 'Kampala Wholesale',
-    invoiceNo: 'KW-10',
+    supplierName: 'Sample Supplier Ltd',
+    invoiceNo: 'SMP-10',
     invoiceDate: '2026-06-01',
     invoiceTotalUgx: 50000,
     notes: [],
@@ -73,6 +74,22 @@ describe('review checks', () => {
     expect(computeActiveAmberFields(line)).toEqual([]);
   });
 
+  it('flags pack cell amber when pack text is invalid or pack size is required for export', () => {
+    const inv = makeInvoice();
+    const line = inv.lines[0];
+    if (!line) throw new Error('missing line');
+
+    line.packText = '10x';
+    line.packBaseQty = null;
+    expect(computeActiveAmberFields(line)).toContain('pack');
+
+    line.packText = null;
+    line.packBaseQty = null;
+    line.matchedPackBaseQty = null;
+    expect(computeActiveAmberFields(line, { requirePackSize: false })).not.toContain('pack');
+    expect(computeActiveAmberFields(line, { requirePackSize: true })).toContain('pack');
+  });
+
   it('blocks export while any line is unticked or has an unchecked amber cell', () => {
     const inv = makeInvoice();
     const line = inv.lines[0];
@@ -93,5 +110,11 @@ describe('review checks', () => {
     expect(invoiceTotalComparisonNote(inv)).toBeNull();
     inv.invoiceTotalUgx = 55000;
     expect(invoiceTotalComparisonNote(inv)).toContain('5,000 less');
+  });
+
+  it('formats duplicate-export timestamps in Africa/Kampala (UTC+3), not UTC', () => {
+    // 22:30 UTC on June 15 is 01:30 EAT on June 16 in Africa/Kampala
+    expect(formatKampalaDate('2026-06-15T22:30:00.000Z')).toBe('2026-06-16');
+    expect(formatKampalaDate('2026-06-15T20:59:59.000Z')).toBe('2026-06-15');
   });
 });

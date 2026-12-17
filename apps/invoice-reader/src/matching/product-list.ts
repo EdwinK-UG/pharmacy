@@ -13,6 +13,9 @@ import type {
   ProductListColumnMapping,
   ReaderInvoiceLine,
 } from '../model/types.js';
+import { parsePackBaseQty } from './pack-size.js';
+
+export { parsePackBaseQty, type PackSizeParseResult } from './pack-size.js';
 
 /** Hard size limit on uploaded product-list files (ADR-036 §9). */
 export const MAX_PRODUCT_LIST_BYTES = 10 * 1024 * 1024;
@@ -22,6 +25,18 @@ export interface ParsedTablePreview {
   rows: string[][];
   headerFingerprint: string;
   suggestedMapping: ProductListColumnMapping;
+}
+
+export interface InvalidPackSizeEntry {
+  rowNumber: number;
+  productCode: string;
+  name: string;
+  rawValue: string;
+}
+
+export interface ProductImportBuildResult {
+  products: ClientProduct[];
+  invalidPackSizes: InvalidPackSizeEntry[];
 }
 
 export function normalizeSupplierKey(supplierName: string): string {
@@ -109,21 +124,20 @@ export function parseUntrustedProductTable(
   };
 }
 
-function parsePositiveInt(raw: string | undefined): number | null {
-  if (!raw) return null;
-  const cleaned = raw.replace(/[^0-9]/g, '');
-  if (!cleaned) return null;
-  const n = Number(cleaned);
-  return Number.isInteger(n) && n > 0 ? n : null;
-}
-
-/** Converts parsed string rows + column mapping into deduplicated `ClientProduct[]`. */
-export function buildClientProducts(
+/**
+ * Converts parsed string rows + column mapping into deduplicated `ClientProduct[]` and
+ * reports any rows whose pack size could not be parsed cleanly (never concatenating digits).
+ */
+export function buildClientProductsWithReport(
   rows: readonly (readonly string[])[],
   mapping: ProductListColumnMapping,
-): ClientProduct[] {
+): ProductImportBuildResult {
   const byCode = new Map<string, ClientProduct>();
-  for (const row of rows) {
+  const invalidPackSizes: InvalidPackSizeEntry[] = [];
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!row) continue;
     const productCode = (row[mapping.productCodeCol] ?? '').trim();
     const name = (row[mapping.nameCol] ?? '').trim();
     if (!productCode || !name) continue;
@@ -134,8 +148,23 @@ export function buildClientProducts(
       mapping.strengthCol !== null ? (row[mapping.strengthCol] ?? '').trim() || null : null;
     const dosageForm =
       mapping.dosageFormCol !== null ? (row[mapping.dosageFormCol] ?? '').trim() || null : null;
-    const packBaseQty =
-      mapping.packBaseQtyCol !== null ? parsePositiveInt(row[mapping.packBaseQtyCol]) : null;
+
+    let packBaseQty: number | null = null;
+    if (mapping.packBaseQtyCol !== null) {
+      const rawPack = (row[mapping.packBaseQtyCol] ?? '').trim();
+      const parsed = parsePackBaseQty(rawPack);
+      if (parsed.invalid) {
+        invalidPackSizes.push({
+          rowNumber: i + 2, // 1-based header + data row
+          productCode,
+          name,
+          rawValue: rawPack,
+        });
+      } else {
+        packBaseQty = parsed.value;
+      }
+    }
+
     const barcodeRaw = mapping.barcodeCol !== null ? (row[mapping.barcodeCol] ?? '').trim() : '';
     const barcodes = barcodeRaw
       ? barcodeRaw
@@ -154,7 +183,15 @@ export function buildClientProducts(
       barcodes,
     });
   }
-  return [...byCode.values()];
+  return { products: [...byCode.values()], invalidPackSizes };
+}
+
+/** Convenience wrapper returning only the parsed products. */
+export function buildClientProducts(
+  rows: readonly (readonly string[])[],
+  mapping: ProductListColumnMapping,
+): ClientProduct[] {
+  return buildClientProductsWithReport(rows, mapping).products;
 }
 
 /**

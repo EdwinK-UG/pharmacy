@@ -2,11 +2,13 @@ import type { ReadingMode } from '@dawa/core';
 import { verifyLicence } from '@dawa/licensing';
 import type { ReadPrompts } from '@dawa/reader-kit';
 import { useEffect, useState } from 'react';
+import { usesBaseUnitColumns } from './export/writer.js';
 import {
-  buildClientProducts,
+  buildClientProductsWithReport,
   makeAliasId,
   normalizeSupplierKey,
   pruneOrphanedAliases,
+  type InvalidPackSizeEntry,
   type ParsedTablePreview,
 } from './matching/product-list.js';
 import type {
@@ -63,6 +65,7 @@ export function App() {
   }
 
   const profiles = allProfiles(state.customProfiles);
+  const activeProfile = profiles.find((p) => p.id === state.activeProfileId) ?? profiles[0];
 
   async function handleActivateLicence(rawJson: string): Promise<{ ok: boolean; error?: string }> {
     const pubkeys = typeof __DAWA_LICENCE_PUBKEYS__ !== 'undefined' ? __DAWA_LICENCE_PUBKEYS__ : [];
@@ -85,16 +88,20 @@ export function App() {
   async function handleImportProducts(
     preview: ParsedTablePreview,
     mapping: ProductListColumnMapping,
-  ): Promise<{ count: number; droppedAliases: number }> {
-    if (!state) return { count: 0, droppedAliases: 0 };
-    const products = buildClientProducts(preview.rows, mapping);
+  ): Promise<{
+    count: number;
+    droppedAliases: number;
+    invalidPackSizes: InvalidPackSizeEntry[];
+  }> {
+    if (!state) return { count: 0, droppedAliases: 0, invalidPackSizes: [] };
+    const { products, invalidPackSizes } = buildClientProductsWithReport(preview.rows, mapping);
     const { kept, droppedCount } = pruneOrphanedAliases(state.aliases, products);
     const nextMappings = { ...state.columnMappings, [preview.headerFingerprint]: mapping };
     await Promise.all([saveProductsAndAliases(products, kept), saveColumnMappings(nextMappings)]);
     setState((prev) =>
       prev ? { ...prev, products, aliases: kept, columnMappings: nextMappings } : prev,
     );
-    return { count: products.length, droppedAliases: droppedCount };
+    return { count: products.length, droppedAliases: droppedCount, invalidPackSizes };
   }
 
   async function handleSelectProfile(profileId: string) {
@@ -277,6 +284,7 @@ export function App() {
         invoice={invoice}
         readNotice={readNotice}
         products={state.products}
+        requirePackSize={Boolean(activeProfile && usesBaseUnitColumns(activeProfile))}
         onChangeInvoice={setInvoice}
         onLearnAlias={(sup, desc, code) => void handleLearnAlias(sup, desc, code)}
         onBack={() => setScreen('photos')}

@@ -7,7 +7,7 @@ import type {
   ExportProfile,
   ProductListColumnMapping,
 } from '../model/types.js';
-import type { ParsedTablePreview } from '../matching/product-list.js';
+import type { InvalidPackSizeEntry, ParsedTablePreview } from '../matching/product-list.js';
 import { parseProductListFileInWorker } from '../reading/read-invoice.js';
 import type { StoredLicence } from '../storage/idb.js';
 
@@ -24,7 +24,11 @@ interface StartScreenProps {
   onImportProducts: (
     preview: ParsedTablePreview,
     mapping: ProductListColumnMapping,
-  ) => Promise<{ count: number; droppedAliases: number }>;
+  ) => Promise<{
+    count: number;
+    droppedAliases: number;
+    invalidPackSizes: InvalidPackSizeEntry[];
+  }>;
   onSelectProfile: (profileId: string) => void;
   onOpenCustomMapper: () => void;
   onChangeReadingMode: (mode: ReadingMode) => void;
@@ -58,6 +62,7 @@ export function StartScreen(props: StartScreenProps) {
   const [pendingMapping, setPendingMapping] = useState<ProductListColumnMapping | null>(null);
   const [productMsg, setProductMsg] = useState<string | null>(null);
   const [productErr, setProductErr] = useState<string | null>(null);
+  const [invalidPacks, setInvalidPacks] = useState<InvalidPackSizeEntry[]>([]);
   const [skippedProductList, setSkippedProductList] = useState(false);
 
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
@@ -87,6 +92,7 @@ export function StartScreen(props: StartScreenProps) {
     if (!file) return;
     setProductErr(null);
     setProductMsg(null);
+    setInvalidPacks([]);
     try {
       const preview = await parseProductListFileInWorker(file);
       const remembered = columnMappings[preview.headerFingerprint];
@@ -102,6 +108,7 @@ export function StartScreen(props: StartScreenProps) {
     const result = await onImportProducts(pendingPreview, pendingMapping);
     setPendingPreview(null);
     setPendingMapping(null);
+    setInvalidPacks(result.invalidPackSizes);
     const droppedNote =
       result.droppedAliases > 0
         ? ` (${result.droppedAliases} old saved match${result.droppedAliases === 1 ? '' : 'es'} removed because those codes are no longer in your list.)`
@@ -365,6 +372,27 @@ export function StartScreen(props: StartScreenProps) {
         {productMsg && (
           <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-900">
             {productMsg}
+          </div>
+        )}
+        {invalidPacks.length > 0 && (
+          <div
+            role="alert"
+            className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2 text-xs text-amber-950 space-y-1"
+          >
+            <p className="font-semibold">
+              {invalidPacks.length} product{invalidPacks.length === 1 ? '' : 's'} had a pack size we
+              could not read (left blank — please check them if you export base-unit columns):
+            </p>
+            <ul className="list-disc pl-4 space-y-0.5">
+              {invalidPacks.slice(0, 5).map((entry) => (
+                <li key={`${entry.rowNumber}-${entry.productCode}`}>
+                  Row {entry.rowNumber} ({entry.productCode} — {entry.name}): &ldquo;
+                  {entry.rawValue}
+                  &rdquo;
+                </li>
+              ))}
+              {invalidPacks.length > 5 && <li>…and {invalidPacks.length - 5} more</li>}
+            </ul>
           </div>
         )}
         {productErr && (

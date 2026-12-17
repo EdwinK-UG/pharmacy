@@ -115,7 +115,7 @@ function formatMoney(amount: number | null, thousandsSeparator: boolean): string
   return rounded.toLocaleString('en-US', { maximumFractionDigits: 0 });
 }
 
-function effectivePackBaseQty(line: ReaderInvoiceLine): number | null {
+export function effectivePackBaseQty(line: ReaderInvoiceLine): number | null {
   if (line.matchedPackBaseQty !== null && line.matchedPackBaseQty > 0) {
     return line.matchedPackBaseQty;
   }
@@ -123,6 +123,29 @@ function effectivePackBaseQty(line: ReaderInvoiceLine): number | null {
     return line.packBaseQty;
   }
   return null;
+}
+
+/** True when the export profile contains any base-unit column that requires a known pack size. */
+export function usesBaseUnitColumns(profile: ExportProfile): boolean {
+  return profile.columns.some(
+    (c) => c.source === 'qtyInBaseUnits' || c.source === 'unitCostPerBaseUnit',
+  );
+}
+
+/**
+ * Returns exportable lines that are missing a pack size when the profile asks for
+ * `qtyInBaseUnits` or `unitCostPerBaseUnit`. Export is blocked until every such line has a pack size.
+ */
+export function findMissingPackSizeLines(
+  invoice: ReaderInvoice,
+  profile: ExportProfile,
+): ReaderInvoiceLine[] {
+  if (!usesBaseUnitColumns(profile)) return [];
+  const candidateLines =
+    profile.unmatchedLines === 'omit'
+      ? invoice.lines.filter((l) => Boolean(l.productCode && l.productCode.trim() !== ''))
+      : invoice.lines;
+  return candidateLines.filter((l) => effectivePackBaseQty(l) === null);
 }
 
 export interface EvaluatedCell {
@@ -197,16 +220,18 @@ function evaluateCell(
     case 'qty':
       return numCell(line.qty);
     case 'qtyInBaseUnits': {
-      if (line.qty === null) return numCell(null);
+      // Never silently fall back to per-pack qty when pack size is unknown.
       const pack = effectivePackBaseQty(line);
-      return numCell(pack !== null ? line.qty * pack : line.qty);
+      if (line.qty === null || pack === null) return numCell(null);
+      return numCell(line.qty * pack);
     }
     case 'unitCostUgx':
       return numCell(line.unitCostUgx, true);
     case 'unitCostPerBaseUnit': {
-      if (line.unitCostUgx === null) return numCell(null, true);
+      // Never silently fall back to per-pack unit cost when pack size is unknown.
       const pack = effectivePackBaseQty(line);
-      if (pack === null || pack <= 1) return numCell(line.unitCostUgx, true);
+      if (line.unitCostUgx === null || pack === null) return numCell(null, true);
+      if (pack === 1) return numCell(line.unitCostUgx, true);
       const perBase = divRoundHalfUpUgx(ugx(Math.round(line.unitCostUgx)), pack);
       return numCell(perBase as number, true);
     }
@@ -234,7 +259,10 @@ export class ExportBlockedError extends Error {
   }
 }
 
-/** Filters lines according to `profile.unmatchedLines` (or throws when 'block'). */
+/**
+ * Selects lines for export, enforcing both `profile.unmatchedLines` and the requirement
+ * that every exported line has a known pack size when base-unit columns are present.
+ */
 export function selectLinesForExport(
   invoice: ReaderInvoice,
   profile: ExportProfile,
@@ -245,10 +273,22 @@ export function selectLinesForExport(
       `${unmatched.length} line${unmatched.length === 1 ? '' : 's'} still need a product code before exporting with "${profile.name}".`,
     );
   }
-  if (profile.unmatchedLines === 'omit') {
-    return invoice.lines.filter((l) => Boolean(l.productCode && l.productCode.trim() !== ''));
+  const selected =
+    profile.unmatchedLines === 'omit'
+      ? invoice.lines.filter((l) => Boolean(l.productCode && l.productCode.trim() !== ''))
+      : [...invoice.lines];
+
+  if (usesBaseUnitColumns(profile)) {
+    const missingPack = selected.filter((l) => effectivePackBaseQty(l) === null);
+    if (missingPack.length > 0) {
+      const nums = missingPack.map((l) => l.lineNo).join(', ');
+      throw new ExportBlockedError(
+        `Set a pack size on line${missingPack.length === 1 ? '' : 's'} ${nums} before exporting base-unit columns with "${profile.name}".`,
+      );
+    }
   }
-  return [...invoice.lines];
+
+  return selected;
 }
 
 function escapeCsvField(
@@ -298,6 +338,74 @@ const CP1252_EXTRA = new Map<number, number>([
   [0x017e, 0x9e], // ž
   [0x0178, 0x9f], // Ÿ
 ]);
+
+export function isWindows1252Representable(ch: string): boolean {
+  const cp = ch.codePointAt(0);
+  if (cp === undefined) return true;
+  if (cp <= 0x7f || (cp >= 0xa0 && cp <= 0xff)) return true;
+  return CP1252_EXTRA.has(cp);
+}
+
+function unconvertibleWindows1252Chars(text: string): string[] {
+  const bad = new Set<string>();
+  for (const ch of text) {
+    if (!isWindows1252Representable(ch)) bad.add(ch);
+  }
+  return [...bad];
+}
+
+export interface Windows1252Issue {
+  /** 0 for the invoice header, or the 1-based line number. */
+  lineNo: number;
+  column: string;
+  chars: string[];
+}
+
+/**
+ * Finds every character that cannot be represented in Windows-1252 (and would be written as `?`).
+ * Returns an empty array for non-Windows-1252 profiles or XLSX profiles.
+ */
+export function findWindows1252Issues(
+  invoice: ReaderInvoice,
+  profile: ExportProfile,
+): Windows1252Issue[] {
+  if (profile.format !== 'csv' || profile.encoding !== 'windows-1252') return [];
+  const issues: Windows1252Issue[] = [];
+
+  if (profile.layout === 'header-block') {
+    for (const [label, value] of [
+      ['Supplier', invoice.supplierName],
+      ['Invoice No', invoice.invoiceNo],
+    ] as const) {
+      const chars = unconvertibleWindows1252Chars(value);
+      if (chars.length > 0) issues.push({ lineNo: 0, column: label, chars });
+    }
+  }
+
+  if (profile.includeHeaderRow) {
+    for (const col of profile.columns) {
+      const chars = unconvertibleWindows1252Chars(col.header);
+      if (chars.length > 0) issues.push({ lineNo: 0, column: `Header "${col.header}"`, chars });
+    }
+  }
+
+  const lines =
+    profile.unmatchedLines === 'omit'
+      ? invoice.lines.filter((l) => Boolean(l.productCode && l.productCode.trim() !== ''))
+      : invoice.lines;
+
+  for (const line of lines) {
+    for (const spec of profile.columns) {
+      const cell = evaluateCell(invoice, line, spec, profile);
+      const chars = unconvertibleWindows1252Chars(cell.rawText);
+      if (chars.length > 0) {
+        issues.push({ lineNo: line.lineNo, column: spec.header, chars });
+      }
+    }
+  }
+
+  return issues;
+}
 
 export function encodeTextBytes(
   text: string,

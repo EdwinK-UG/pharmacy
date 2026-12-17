@@ -1,6 +1,7 @@
 import type { ReadingMode } from '@dawa/core';
 import { draftFromCloudInvoice, type PhotoPageResult } from '@dawa/ingest';
 import {
+  cloudReaderBaseUrl,
   effectiveReadingMode,
   extractInvoiceFromImageFile,
   getDeviceReadingOverride,
@@ -35,6 +36,14 @@ export type ReadInvoiceResult =
   | { status: 'ok'; invoice: ReaderInvoice; notice: string | null }
   | { status: 'cancelled' };
 
+function appCloudReaderBaseUrl(): string {
+  const configuredUrl = ((import.meta as { env?: Record<string, string | undefined> }).env ?? {})[
+    'VITE_CLOUD_READER_URL'
+  ];
+  const testMode = typeof __DAWA_TEST_MODE__ !== 'undefined' ? __DAWA_TEST_MODE__ : false;
+  return cloudReaderBaseUrl({ configuredUrl, testMode });
+}
+
 /**
  * Reads 1..N invoice photos using cloud reading first (when licensed & online)
  * with automatic offline fallback via PaddleOCR in the OCR worker.
@@ -64,7 +73,9 @@ export async function readInvoicePhotosForApp(
         throw new Error('No active licence for cloud reading');
       }
       onProgress?.('Reading invoice photos in the cloud...');
-      const cloudResp = await readInvoiceInCloud(files, sessionId, identity);
+      const cloudResp = await readInvoiceInCloud(files, sessionId, identity, {
+        baseUrl: appCloudReaderBaseUrl(),
+      });
       const draftResult = draftFromCloudInvoice(cloudResp);
       const invoiceTotal =
         cloudResp.header.total !== null ? Math.round(cloudResp.header.total) : null;

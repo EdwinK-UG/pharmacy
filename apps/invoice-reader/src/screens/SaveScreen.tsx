@@ -11,6 +11,8 @@ import {
   buildPreviewRows,
   buildXlsxBytes,
   ExportBlockedError,
+  findMissingPackSizeLines,
+  findWindows1252Issues,
 } from '../export/writer.js';
 import type {
   ColumnSource,
@@ -20,6 +22,7 @@ import type {
   ReaderInvoice,
 } from '../model/types.js';
 import { parseProductListFileInWorker } from '../reading/read-invoice.js';
+import { formatKampalaDate } from '../review/checks.js';
 
 interface SaveScreenProps {
   invoice: ReaderInvoice;
@@ -90,8 +93,12 @@ export function SaveScreen(props: SaveScreenProps) {
     activeProfile.format,
   );
 
-  const preview = buildPreviewRows(invoice, editingProfile ?? activeProfile, 3);
+  const previewProfile = editingProfile ?? activeProfile;
+  const preview = buildPreviewRows(invoice, previewProfile, 3);
+  const missingPackLines = findMissingPackSizeLines(invoice, activeProfile);
+  const win1252Issues = findWindows1252Issues(invoice, previewProfile);
   const needsDuplicateAck = Boolean(duplicateExport) && !confirmDuplicate;
+  const saveBlocked = needsDuplicateAck || missingPackLines.length > 0;
 
   async function handleDownload() {
     if (!activeProfile) return;
@@ -162,14 +169,15 @@ export function SaveScreen(props: SaveScreenProps) {
         </button>
       </div>
 
-      {/* Duplicate warning */}
+      {/* Duplicate warning (date in Africa/Kampala) */}
       {duplicateExport && (
         <div
           role="alert"
           className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2 text-sm text-amber-950"
         >
           <p className="font-semibold">
-            You exported this invoice on {duplicateExport.exportedAt.slice(0, 10)}. Export again?
+            You exported this invoice on {formatKampalaDate(duplicateExport.exportedAt)}. Export
+            again?
           </p>
           <p className="text-xs text-amber-900">
             Previous file: <span className="font-mono">{duplicateExport.filename}</span>
@@ -182,6 +190,52 @@ export function SaveScreen(props: SaveScreenProps) {
             />
             Yes, export this invoice again
           </label>
+        </div>
+      )}
+
+      {/* Missing pack size warning for base-unit columns */}
+      {missingPackLines.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-400 bg-amber-50 p-4 space-y-2 text-sm text-amber-950"
+        >
+          <p className="font-semibold">
+            Pack size needed before saving with &ldquo;{activeProfile.name}&rdquo;
+          </p>
+          <p className="text-xs text-amber-900">
+            This layout exports smallest-unit quantity or cost. Go back to Check and enter a pack
+            size (for example 10x10, 1x100, or 100s) on:
+          </p>
+          <ul className="list-disc pl-5 text-xs text-amber-950 space-y-0.5">
+            {missingPackLines.map((l) => (
+              <li key={l.id}>
+                Line {l.lineNo}: {l.description || 'Unnamed item'}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Windows-1252 unconvertible character warning */}
+      {win1252Issues.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2 text-sm text-amber-950"
+        >
+          <p className="font-semibold">
+            Some characters cannot be saved in Windows-1252 and will become &ldquo;?&rdquo;
+          </p>
+          <p className="text-xs text-amber-900">
+            Switch the layout encoding to UTF-8 if your system accepts it, or edit the lines below:
+          </p>
+          <ul className="list-disc pl-5 text-xs text-amber-950 space-y-0.5">
+            {win1252Issues.map((issue, idx) => (
+              <li key={idx}>
+                {issue.lineNo === 0 ? 'Invoice header' : `Line ${issue.lineNo}`} ({issue.column}):{' '}
+                <span className="font-mono">{issue.chars.join(' ')}</span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -226,7 +280,7 @@ export function SaveScreen(props: SaveScreenProps) {
             <button
               type="button"
               onClick={handleDownload}
-              disabled={needsDuplicateAck}
+              disabled={saveBlocked}
               className="rounded-lg bg-teal-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               Save file for {activeProfile.name}

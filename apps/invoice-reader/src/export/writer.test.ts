@@ -5,8 +5,11 @@ import { DAWATILL_STANDARD_PROFILE } from './profiles.js';
 import {
   buildCsvBytes,
   buildCsvText,
+  buildPreviewRows,
   buildXlsxBytes,
   ExportBlockedError,
+  findMissingPackSizeLines,
+  findWindows1252Issues,
   formatDateValue,
   neutraliseFormula,
 } from './writer.js';
@@ -14,8 +17,8 @@ import {
 function sampleInvoice(): ReaderInvoice {
   return {
     id: 'inv-1',
-    supplierName: 'Kampala Wholesale Meds',
-    invoiceNo: 'KWM-2026-042',
+    supplierName: 'Sample Supplier Ltd',
+    invoiceNo: 'SMP-2026-042',
     invoiceDate: '2026-06-15',
     invoiceTotalUgx: 92500,
     notes: [],
@@ -48,7 +51,7 @@ function sampleInvoice(): ReaderInvoice {
         id: 'l2',
         lineNo: 2,
         description: '=CMD("bad")',
-        packText: 'Box of 1',
+        packText: null,
         packBaseQty: null,
         batchNo: 'AMX2609',
         expiryDate: '2027-11',
@@ -144,6 +147,26 @@ describe('CSV export writer', () => {
     expect(Array.from(cp1252)).toContain(0x80);
   });
 
+  it('reports lines and characters that cannot be represented in Windows-1252', () => {
+    const inv = sampleInvoice();
+    const first = inv.lines[0];
+    const second = inv.lines[1];
+    if (first) first.description = 'Paracétamol 500mg €';
+    if (second) second.description = 'Test Item ✓ ≤5mg';
+
+    const winProfile: ExportProfile = {
+      ...DAWATILL_STANDARD_PROFILE,
+      encoding: 'windows-1252',
+      columns: [{ header: 'Description', source: 'description' }],
+    };
+
+    const issues = findWindows1252Issues(inv, winProfile);
+    expect(issues).toEqual([{ lineNo: 2, column: 'Description', chars: ['✓', '≤'] }]);
+
+    // UTF-8 profiles report zero Windows-1252 issues
+    expect(findWindows1252Issues(inv, { ...winProfile, encoding: 'utf-8-bom' })).toEqual([]);
+  });
+
   it('supports CRLF vs LF and quoteRule always vs as-needed', () => {
     const inv = sampleInvoice();
     const profile: ExportProfile = {
@@ -177,7 +200,7 @@ describe('CSV export writer', () => {
     expect(csv).toContain('Paracétamol 500mg Tabs,-500');
   });
 
-  it('computes integer UGX money, qtyInBaseUnits, and unitCostPerBaseUnit', () => {
+  it('leaves base-unit cells blank and blocks export when pack size is missing', () => {
     const inv = sampleInvoice();
     const profile: ExportProfile = {
       ...DAWATILL_STANDARD_PROFILE,
@@ -189,12 +212,25 @@ describe('CSV export writer', () => {
         { header: 'Total', source: 'lineTotalUgx' },
       ],
     };
+
+    // Line 2 has no pack size: preview must leave BaseQty and PerBase BLANK (never per-pack numbers)
+    const preview = buildPreviewRows(inv, profile, 3);
+    expect(preview.rows[0]).toEqual(['300', '125', '37,500']);
+    expect(preview.rows[1]).toEqual(['', '', '55,000']);
+
+    // Flagged as missing pack size and export is blocked
+    expect(findMissingPackSizeLines(inv, profile).map((l) => l.lineNo)).toEqual([2]);
+    expect(() => buildCsvText(inv, profile)).toThrow(ExportBlockedError);
+
+    // Once line 2 has a pack size (e.g. 25), export succeeds with true base-unit math
+    const second = inv.lines[1];
+    if (second) second.packBaseQty = 25;
+    expect(findMissingPackSizeLines(inv, profile)).toEqual([]);
     const csv = buildCsvText(inv, profile);
     const rows = csv.trim().split('\n');
-    // Line 1: qty 3 * pack 100 = 300; unitCost 12500 / 100 = 125; total 37,500
     expect(rows[1]).toBe('300,125,"37,500"');
-    // Line 2: no pack size -> qty 2, unitCost 27,500, total 55,000
-    expect(rows[2]).toBe('2,"27,500","55,000"');
+    // Line 2: qty 2 * 25 = 50; unitCost 27500 / 25 = 1,100; total 55,000
+    expect(rows[2]).toBe('50,"1,100","55,000"');
   });
 
   it('enforces unmatchedLines block, blank-code, and omit modes', () => {
@@ -237,7 +273,7 @@ describe('CSV export writer', () => {
       lineEnding: 'lf',
       columns: [{ header: 'Code', source: 'productCode' }],
     });
-    expect(csv.startsWith('Supplier,Kampala Wholesale Meds\nInvoice No,KWM-2026-042\n')).toBe(true);
+    expect(csv.startsWith('Supplier,Sample Supplier Ltd\nInvoice No,SMP-2026-042\n')).toBe(true);
   });
 });
 

@@ -1,5 +1,6 @@
 import type { CellFieldName } from '@dawa/ingest';
 import { useState } from 'react';
+import { parsePackBaseQty } from '../matching/pack-size.js';
 import { searchClientProducts } from '../matching/product-list.js';
 import type { ClientProduct, ReaderInvoice, ReaderInvoiceLine } from '../model/types.js';
 import {
@@ -14,6 +15,7 @@ interface CheckScreenProps {
   invoice: ReaderInvoice;
   readNotice: string | null;
   products: readonly ClientProduct[];
+  requirePackSize?: boolean;
   onChangeInvoice: (next: ReaderInvoice) => void;
   onLearnAlias: (supplierName: string, description: string, productCode: string) => void;
   onBack: () => void;
@@ -28,15 +30,24 @@ function parseIntOrNull(raw: string): number | null {
 }
 
 export function CheckScreen(props: CheckScreenProps) {
-  const { invoice, readNotice, products, onChangeInvoice, onLearnAlias, onBack, onContinueToSave } =
-    props;
+  const {
+    invoice,
+    readNotice,
+    products,
+    requirePackSize = false,
+    onChangeInvoice,
+    onLearnAlias,
+    onBack,
+    onContinueToSave,
+  } = props;
 
   const [onlyAmber, setOnlyAmber] = useState(false);
   const [matchingLineId, setMatchingLineId] = useState<string | null>(null);
   const [productQuery, setProductQuery] = useState('');
 
-  const remaining = countUncheckedLines(invoice);
-  const exportGate = canExportInvoice(invoice);
+  const checkOpts = { requirePackSize };
+  const remaining = countUncheckedLines(invoice, checkOpts);
+  const exportGate = canExportInvoice(invoice, checkOpts);
   const totalNote = invoiceTotalComparisonNote(invoice);
 
   function updateLine(
@@ -70,7 +81,7 @@ export function CheckScreen(props: CheckScreenProps) {
   function markAllAmberCheckedOnLine(lineId: string) {
     const nextLines = invoice.lines.map((line) => {
       if (line.id !== lineId) return line;
-      const amber = computeActiveAmberFields(line);
+      const amber = computeActiveAmberFields(line, checkOpts);
       const nextChecked = new Set<CellFieldName>([...line.checkedFields, ...amber]);
       return { ...line, checkedFields: [...nextChecked] };
     });
@@ -125,7 +136,7 @@ export function CheckScreen(props: CheckScreenProps) {
   }
 
   const visibleLines = onlyAmber
-    ? invoice.lines.filter((l) => computeActiveAmberFields(l).length > 0 || !l.confirmed)
+    ? invoice.lines.filter((l) => computeActiveAmberFields(l, checkOpts).length > 0 || !l.confirmed)
     : invoice.lines;
 
   const cellClass = (isAmber: boolean) =>
@@ -269,9 +280,10 @@ export function CheckScreen(props: CheckScreenProps) {
           </thead>
           <tbody>
             {visibleLines.map((line) => {
-              const amber = new Set(computeActiveAmberFields(line));
+              const amber = new Set(computeActiveAmberFields(line, checkOpts));
               const hasAmber = amber.size > 0;
               const arithBad = hasLineArithmeticMismatch(line);
+              const parsedPack = parsePackBaseQty(line.packText);
               return (
                 <tr
                   key={line.id}
@@ -362,17 +374,39 @@ export function CheckScreen(props: CheckScreenProps) {
                       </div>
                     )}
                   </td>
-                  <td className="p-2">
+                  <td className="p-2 space-y-1">
                     <input
                       aria-label={`Line ${line.lineNo} pack`}
                       type="text"
                       value={line.packText ?? ''}
-                      onChange={(e) =>
-                        updateLine(line.id, { packText: e.target.value || null }, 'pack')
-                      }
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const parsed = parsePackBaseQty(raw);
+                        updateLine(
+                          line.id,
+                          {
+                            packText: raw || null,
+                            packBaseQty: parsed.value,
+                            matchedPackBaseQty:
+                              parsed.value !== null ? null : line.matchedPackBaseQty,
+                          },
+                          'pack',
+                        );
+                      }}
                       placeholder="e.g. 10x10"
                       className={cellClass(amber.has('pack'))}
                     />
+                    {parsedPack.invalid && (
+                      <div className="text-[11px] text-amber-800">
+                        Use e.g. 10x10, 1x100, or 100s
+                      </div>
+                    )}
+                    {!parsedPack.invalid &&
+                      requirePackSize &&
+                      line.packBaseQty === null &&
+                      line.matchedPackBaseQty === null && (
+                        <div className="text-[11px] text-amber-800">Pack size needed</div>
+                      )}
                   </td>
                   <td className="p-2">
                     <input

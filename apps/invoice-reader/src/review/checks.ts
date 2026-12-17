@@ -1,4 +1,6 @@
 import type { CellConfidence, CellFieldName, DraftInvoice, DraftInvoiceLine } from '@dawa/ingest';
+import { effectivePackBaseQty } from '../export/writer.js';
+import { parsePackBaseQty } from '../matching/pack-size.js';
 import { matchLineToClientList } from '../matching/product-list.js';
 import type {
   ClientProduct,
@@ -22,8 +24,13 @@ export function hasLineArithmeticMismatch(
  * - Preserves reader-flagged uncertain fields unless the user has already checked them
  * - Always flags `invoicedQty`, `unitCostUgx`, `lineTotalUgx` when `qty * unitCost !== lineTotal`
  * - Flags `batchNo` / `expiryDate` when missing on a medicine line
+ * - Flags `pack` when the entered pack text cannot be parsed, or when `requirePackSize` is set
+ *   (active export format uses base-unit columns) and the line has no known pack size.
  */
-export function computeActiveAmberFields(line: ReaderInvoiceLine): CellFieldName[] {
+export function computeActiveAmberFields(
+  line: ReaderInvoiceLine,
+  options: { requirePackSize?: boolean } = {},
+): CellFieldName[] {
   const set = new Set<CellFieldName>();
   const checked = new Set<CellFieldName>(line.checkedFields);
 
@@ -46,6 +53,13 @@ export function computeActiveAmberFields(line: ReaderInvoiceLine): CellFieldName
     }
   }
 
+  const parsedPack = parsePackBaseQty(line.packText);
+  if (parsedPack.invalid) {
+    set.add('pack');
+  } else if (options.requirePackSize && effectivePackBaseQty(line) === null) {
+    set.add('pack');
+  }
+
   if (!line.description || line.description.trim() === '') {
     set.add('description');
   }
@@ -56,20 +70,26 @@ export function computeActiveAmberFields(line: ReaderInvoiceLine): CellFieldName
   return [...set];
 }
 
-export function countUncheckedLines(invoice: ReaderInvoice): number {
+export function countUncheckedLines(
+  invoice: ReaderInvoice,
+  options: { requirePackSize?: boolean } = {},
+): number {
   return invoice.lines.filter(
-    (line) => !line.confirmed || computeActiveAmberFields(line).length > 0,
+    (line) => !line.confirmed || computeActiveAmberFields(line, options).length > 0,
   ).length;
 }
 
-export function canExportInvoice(invoice: ReaderInvoice): {
+export function canExportInvoice(
+  invoice: ReaderInvoice,
+  options: { requirePackSize?: boolean } = {},
+): {
   allowed: boolean;
   reason: string | null;
 } {
   if (invoice.lines.length === 0) {
     return { allowed: false, reason: 'Add at least one invoice line before saving.' };
   }
-  const amberLines = invoice.lines.filter((l) => computeActiveAmberFields(l).length > 0);
+  const amberLines = invoice.lines.filter((l) => computeActiveAmberFields(l, options).length > 0);
   if (amberLines.length > 0) {
     return {
       allowed: false,
@@ -99,7 +119,7 @@ export function invoiceTotalComparisonNote(invoice: ReaderInvoice): string | nul
   return `Lines add up to UGX ${fmt(sum)}, which is UGX ${fmt(diff)} ${diff > 0 ? 'more' : 'less'} than the invoice total (UGX ${fmt(invoice.invoiceTotalUgx)}).`;
 }
 
-/** Today's YYYY-MM-DD in Africa/Kampala. */
+/** Formats any Date as YYYY-MM-DD in Africa/Kampala. */
 export function kampalaTodayIso(now = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Africa/Kampala',
@@ -111,6 +131,13 @@ export function kampalaTodayIso(now = new Date()): string {
   const m = parts.find((p) => p.type === 'month')?.value ?? '01';
   const d = parts.find((p) => p.type === 'day')?.value ?? '01';
   return `${y}-${m}-${d}`;
+}
+
+/** Formats an ISO timestamp string as YYYY-MM-DD in Africa/Kampala (never UTC). */
+export function formatKampalaDate(isoTimestamp: string): string {
+  const parsed = new Date(isoTimestamp);
+  if (Number.isNaN(parsed.getTime())) return isoTimestamp.slice(0, 10);
+  return kampalaTodayIso(parsed);
 }
 
 function toReaderLine(
@@ -133,8 +160,16 @@ function toReaderLine(
   if (draftLine.batchStruck) uncertainSet.add('batchNo');
 
   const description = draftLine.description ?? '';
-  const packText = draftLine.packText || null;
-  const packBaseQty = draftLine.packBaseQty > 0 ? draftLine.packBaseQty : null;
+  const packText = draftLine.packText?.trim() || null;
+  // Only trust a parsed pack size when the pack cell actually carried one (not a default 1).
+  const parsedPack = parsePackBaseQty(packText);
+  const packBaseQty =
+    parsedPack.value !== null
+      ? parsedPack.value
+      : packText && draftLine.packBaseQty > 1
+        ? draftLine.packBaseQty
+        : null;
+
   const match = matchLineToClientList(
     { description, packText, packBaseQty },
     supplierName,
