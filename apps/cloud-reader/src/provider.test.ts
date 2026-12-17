@@ -1,5 +1,6 @@
+import Anthropic from '@anthropic-ai/sdk';
 import { describe, expect, it } from 'vitest';
-import { createAnthropicProvider, extractJsonObject } from './provider.js';
+import { apiErrorDetail, createAnthropicProvider, extractJsonObject } from './provider.js';
 
 function mockFetch(responder: (body: Record<string, unknown>, headers: Headers) => Response) {
   const seen: { body: Record<string, unknown>; headers: Headers; url: string }[] = [];
@@ -126,7 +127,7 @@ describe('Anthropic provider (mocked; CI never calls the real API)', () => {
     });
   });
 
-  it('an API error never leaks the provider text', async () => {
+  it('an API error never leaks the key', async () => {
     const { f } = mockFetch(
       () =>
         new Response(
@@ -143,6 +144,72 @@ describe('Anthropic provider (mocked; CI never calls the real API)', () => {
     const r = await createAnthropicProvider('k', f).read(REQ);
     expect(r.ok).toBe(false);
     expect(JSON.stringify(r)).not.toContain('SECRETTAIL');
+    if (!r.ok) {
+      expect(r.message).toBe('The model service answered 401');
+      expect(r.apiError?.type).toBe('authentication_error');
+      expect(r.apiError?.message).toBe('invalid x-api-key sk-ant-[removed]');
+    }
+  });
+
+  it("keeps the service's error type, code and message on a 400, for the log", async () => {
+    const f = (() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            type: 'error',
+            error: {
+              type: 'invalid_request_error',
+              message: 'Your credit balance is too low to access the Anthropic API.',
+              details: { error_code: 'credit_balance_too_low' },
+            },
+          }),
+          {
+            status: 400,
+            headers: { 'content-type': 'application/json', 'request-id': 'req_011ABC' },
+          },
+        ),
+      )) as typeof fetch;
+    const r = await createAnthropicProvider('k', f).read(REQ);
+    expect(r).toMatchObject({
+      ok: false,
+      kind: 'error',
+      reason: 'api_status',
+      status: 400,
+      message: 'The model service answered 400',
+      apiError: {
+        type: 'invalid_request_error',
+        code: 'credit_balance_too_low',
+        message: 'Your credit balance is too low to access the Anthropic API.',
+        requestId: 'req_011ABC',
+      },
+    });
+  });
+});
+
+describe('apiErrorDetail', () => {
+  const make = (body: unknown, status = 400) =>
+    Anthropic.APIError.generate(status, body as object, undefined, new Headers());
+
+  it('removes anything shaped like a key and cuts long messages', () => {
+    const long = 'x '.repeat(400);
+    const d = apiErrorDetail(
+      make({
+        type: 'error',
+        error: {
+          type: 'invalid_request_error',
+          message: `bad key sk-ant-api03-AbC_dEf and token ${'Q'.repeat(40)} ${long}`,
+        },
+      }),
+    );
+    expect(d.type).toBe('invalid_request_error');
+    expect(d.message).not.toContain('AbC_dEf');
+    expect(d.message).not.toContain('Q'.repeat(40));
+    expect(d.message.length).toBeLessThanOrEqual(300);
+  });
+
+  it('falls back to unknown for an odd type and leaves out a missing message', () => {
+    const d = apiErrorDetail(make({ type: 'error', error: { type: 'Weird Type!' } }, 500));
+    expect(d).toEqual({ type: 'unknown', message: '' });
   });
 });
 

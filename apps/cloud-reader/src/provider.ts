@@ -24,6 +24,8 @@ export type VisionResult =
       reason?: FailureReason;
       /** The model service's HTTP status, when `reason` is `api_status`. */
       status?: number;
+      /** The model service's own error type and message, cleaned by apiErrorDetail (no key). */
+      apiError?: ApiErrorDetail;
       message: string;
       latencyMs: number;
     };
@@ -39,6 +41,45 @@ export type FailureReason =
   | 'no_text'
   | 'api_status'
   | 'unreachable';
+
+/** What the model service said was wrong with a call, for the Worker log. */
+export interface ApiErrorDetail {
+  /** e.g. `invalid_request_error`, `authentication_error`, `overloaded_error`. */
+  type: string;
+  /** The service's message, with anything that looks like a key removed, at most 300 characters. */
+  message: string;
+  /** The service's stable code for the cause (`error.details.error_code`), when it sends one. */
+  code?: string;
+  /** The service's request id, so a failed call can be looked up with Anthropic. */
+  requestId?: string;
+}
+
+/**
+ * The error type and message from an API error, made safe to log: anything shaped like an API
+ * key (`sk-ant-...`, or a long run of key characters) is replaced, and the message is cut to 300
+ * characters. The request never contains a patient's details in a form that comes back here: the
+ * service's messages name fields and limits, not the image or the prompt.
+ */
+export function apiErrorDetail(err: InstanceType<typeof Anthropic.APIError>): ApiErrorDetail {
+  const rawType = typeof err.type === 'string' ? err.type : '';
+  const type = /^[a-z_]{1,60}$/.test(rawType) ? rawType : 'unknown';
+  const rawMessage = typeof err.apiMessage === 'string' ? err.apiMessage : '';
+  const message = rawMessage
+    .replace(/sk-ant-[A-Za-z0-9_-]*/g, 'sk-ant-[removed]')
+    .replace(/[A-Za-z0-9_-]{32,}/g, '[removed]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 300);
+  const requestId =
+    typeof err.requestID === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(err.requestID)
+      ? err.requestID
+      : undefined;
+  const code =
+    typeof err.errorCode === 'string' && /^[a-z0-9_.-]{1,60}$/.test(err.errorCode)
+      ? err.errorCode
+      : undefined;
+  return { type, message, ...(code ? { code } : {}), ...(requestId ? { requestId } : {}) };
+}
 
 export interface VisionProvider {
   read(request: VisionRequest): Promise<VisionResult>;
@@ -144,13 +185,15 @@ export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch
             latencyMs: elapsed(),
           };
         }
-        // Never pass the provider's error text on: it can name the account or the key's tail.
-        const status = err instanceof Anthropic.APIError ? err.status : undefined;
+        // The user-facing message never carries the service's text. Its type and message go to
+        // the log only, cleaned of anything shaped like a key (see apiErrorDetail).
+        const apiErr = err instanceof Anthropic.APIError ? err : undefined;
+        const status = apiErr?.status;
         return {
           ok: false,
           kind: 'error',
-          ...(status
-            ? { reason: 'api_status' as const, status }
+          ...(status && apiErr
+            ? { reason: 'api_status' as const, status, apiError: apiErrorDetail(apiErr) }
             : { reason: 'unreachable' as const }),
           message: status
             ? `The model service answered ${String(status)}`

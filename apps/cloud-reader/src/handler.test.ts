@@ -509,6 +509,42 @@ describe('privacy and secrets', () => {
     expect(text).not.toMatch(/Jane|Amoxil|cut off|answered 529/);
   });
 
+  it("logs the model service's error type and message on an API error, never to the till", async () => {
+    const h = harness();
+    h.script(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'api_status',
+      status: 400,
+      apiError: {
+        type: 'invalid_request_error',
+        message: 'Your credit balance is too low to access the Anthropic API.',
+        requestId: 'req_011ABC',
+      },
+      message: 'The model service answered 400',
+      latencyMs: 900,
+    }));
+    const res = await handleRequest(await post('/v1/read/invoice', form({})), env(), h.deps);
+    expect(res.status).toBe(502);
+    expect(h.logs.at(-1)).toMatchObject({
+      status: 502,
+      outcome: 'api_400',
+      failed: [
+        {
+          image: 1,
+          reason: 'api_400',
+          ms: 900,
+          apiError: {
+            type: 'invalid_request_error',
+            message: 'Your credit balance is too low to access the Anthropic API.',
+            requestId: 'req_011ABC',
+          },
+        },
+      ],
+    });
+    expect(await res.text()).not.toMatch(/credit|invalid_request_error|req_011ABC/);
+  });
+
   it('answers 500 "not set up" with no provider, never anything about the key', async () => {
     const h = harness();
     h.deps.provider = null;

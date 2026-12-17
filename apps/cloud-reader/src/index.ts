@@ -260,10 +260,21 @@ async function handleRead(
   // For each image that gave nothing usable: why (a short code) and how long the model took, so a
   // fall back on the till can be explained from the Worker logs. Empty when every image was read.
   const failed = results.flatMap((r, i) =>
-    answers[i] === null ? [{ image: i + 1, reason: failureReason(r), ms: r.latencyMs }] : [],
+    answers[i] === null
+      ? [
+          {
+            image: i + 1,
+            reason: failureReason(r),
+            ms: r.latencyMs,
+            // The model service's own error type and message (keys removed), so an api_400 says why.
+            ...(!r.ok && r.apiError ? { apiError: r.apiError } : {}),
+          },
+        ]
+      : [],
   );
   const log = (status: number, extra: Record<string, unknown> = {}) =>
-    // Counts, timings and failure codes only: never an image, an answer, a licence or a pharmacy.
+    // Counts, timings, failure codes and the service's cleaned error text only: never an image,
+    // an answer, a key, a licence or a pharmacy.
     deps.log({
       kind,
       status,
