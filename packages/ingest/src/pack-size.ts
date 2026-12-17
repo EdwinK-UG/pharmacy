@@ -115,6 +115,12 @@ const COUNT_S_RE = /(?<![\w./])\d+\s*'?s(?![a-z])/gi;
 /** "30 tabs", "24 caps", "12 sachets". */
 const COUNT_WORD_RE = new RegExp(`(?<![\\w./])\\d+\\s*(?:${COUNT_WORDS})(?![a-z])`, 'gi');
 
+/**
+ * A count or volume followed by "x" and a number ("5ml x 100", "10's x 10", "30 tabs x 3"): the
+ * size is a product of parts that the pack column does not accept either, so the person is asked.
+ */
+const JOINED_RE = new RegExp(`\\d+\\s*(?:'?s|ml|${COUNT_WORDS})(?![a-z])\\s*[x×*]\\s*\\d`, 'i');
+
 /** "100ml", "2 ML": a volume on its own. "125mg/5ml" is a strength, not a bottle, so it is skipped. */
 const VOLUME_RE = /(?<![\w./]|\/\s*)\d+(?:\.\d+)?\s*ml(?![a-z])(?!\s*\/)/gi;
 
@@ -122,20 +128,23 @@ const VOLUME_RE = /(?<![\w./]|\/\s*)\d+(?:\.\d+)?\s*ml(?![a-z])(?!\s*\/)/gi;
  * Reads a pack size written inside a product name ("Zentol Tab 100s", "Mylocin 500mg Caps 10x10's",
  * "Cough Syrup 100ml") for an invoice line whose pack column is empty. The size is read only when
  * the name says it one way: two different counts, a count and a volume, three-part grids ("7x1x6"),
- * packs-only counts ("3 strips") or a grid joined to a measure ("5x4m") all give null so the person
+ * packs-only counts ("3 strips"), a grid joined to a measure ("5x4m") or a count or volume
+ * followed by "x" and a number ("5ml x 100", "10's x 10") all give null so the person
  * is asked. The part found is read again with `parsePackBaseQty`, so it obeys the same rules as a
  * pack typed by hand.
  */
 export function packSizeFromName(name: string | null | undefined): PackSizeFromName {
   if (!name) return NONE;
   let rest = name;
-  if (PACKS_ONLY_RE.test(rest)) return NONE;
+  if (PACKS_ONLY_RE.test(rest) || JOINED_RE.test(rest)) return NONE;
 
   const counts: string[] = [];
   for (const m of rest.matchAll(GRID_RE)) {
     const after = rest.slice((m.index ?? 0) + m[0].length);
     // "5X4Mtr", "2x5ml": a grid joined to a measure is a size, not a count of units.
     if (/^[a-z]/i.test(after)) continue;
+    // "10x10's x 5": a further "x" makes it a grid of more parts.
+    if (/^\s*[x×*]\s*\d/i.test(after)) return NONE;
     if (m[3] !== undefined) return NONE;
     counts.push(m[0]);
   }
