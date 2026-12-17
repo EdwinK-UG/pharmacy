@@ -29,11 +29,13 @@ Build a small, standalone web app in the same monorepo — **`apps/invoice-reade
 
 Extract the browser-side reading modules shared by `apps/web` and `apps/invoice-reader` out of `apps/web` into a new workspace package `@dawa/reader-kit`:
 
-- `ocr/`: `ocr.worker.ts`, `ocr-client.ts`, `ocr-client.test.ts`
-- `reading/`: `cloud-client.ts`, `cloud-client.test.ts`, `policy.ts`, `policy.test.ts`, `mode.ts`, `mode.test.ts`, `choice.ts`, `choice.test.ts`, `resize.ts`, `session-id.ts`
-- `receiving/`: `ocr-extractor.ts`, `reader-flags.ts`, `reader-flags.test.ts`
+- `ocr/`: `ocr.worker.ts`, `ocr-client.ts`
+- `reading/`: `cloud-client.ts`, `policy.ts`, `mode.ts`, `choice.ts`, `resize.ts`, `session-id.ts`, `provider.ts`
+- `receiving/`: `ocr-extractor.ts`, `reader-flags.ts`
 
-DawaTill's ledger-specific glue (`loadSettings`, `readStoredLicence`, `getAppLedger`, `LicenceProvider` integration) stays in `apps/web` behind a minimal interface implemented by each app:
+DawaTill's existing unit tests (`ocr-client.test.ts`, `cloud-client.test.ts`, `policy.test.ts`, `mode.test.ts`, `choice.test.ts`, `reader-flags.test.ts`, `source-guards.test.ts`) stay in `apps/web` exercising the re-exports unchanged, while `packages/reader-kit` adds its own unit tests (`reader-kit.test.ts`) covering the shared kit directly.
+
+DawaTill's ledger-specific glue (`loadSettings`, `readStoredLicence`, `getAppLedger`, `LicenceProvider` integration) and build-time environment flags (`__DAWA_TEST_MODE__`, `VITE_CLOUD_READER_URL`) stay in `apps/web` behind a minimal interface implemented by each app:
 
 ```ts
 export interface ReaderIdentityProvider {

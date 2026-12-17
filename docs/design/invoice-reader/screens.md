@@ -28,8 +28,8 @@ Wording stays plain and short throughout: **"invoice"**, **"read"**, **"check"**
 |                                                                      |
 |  Recent saved files (this computer only)                             |
 |  ------------------------------------------------------------------  |
-|  Kampala Medical Supply  | INV-2026-0418 | 12 lines | Today 10:14    |
-|  Central Pharma Dist.    | INV-2026-0399 | 28 lines | Yesterday      |
+|  Sample Supplier Ltd     | INV-2026-0418 | 12 lines | Today 10:14    |
+|  Example Distributor Co. | INV-2026-0399 | 28 lines | Yesterday      |
 +----------------------------------------------------------------------+
 ```
 
@@ -64,7 +64,7 @@ Wording stays plain and short throughout: **"invoice"**, **"read"**, **"check"**
 +----------------------------------------------------------------------+
 |  < Photos    Check invoice                 [ 2 lines left to check ] |
 +----------------------------------------------------------------------+
-|  Supplier: [ Kampala Medical Supply  ]  Invoice #: [ INV-2026-0418 ] |
+|  Supplier: [ Sample Supplier Ltd     ]  Invoice #: [ INV-2026-0418 ] |
 |  Date:     [ 2026-12-17              ]  Total UGX: [ 609,000       ] |
 |  Note: Lines add up to UGX 609,000 (matches invoice total).          |
 +----------------------------------------------------------------------+
@@ -94,7 +94,7 @@ Wording stays plain and short throughout: **"invoice"**, **"read"**, **"check"**
 |  < Check    Save file                                                |
 +----------------------------------------------------------------------+
 |  Export format: [ DawaTill standard (CSV) v ]   [ Edit / New format ]|
-|  File name:     kampala-medical-supply-INV-2026-0418-2026-12-17.csv  |
+|  File name:     sample-supplier-ltd-INV-2026-0418-2026-12-17.csv     |
 |                                                                      |
 |  (If already exported on this computer:)                             |
 |  [!] You exported this invoice on 2026-12-17. Export again?          |
@@ -103,7 +103,7 @@ Wording stays plain and short throughout: **"invoice"**, **"read"**, **"check"**
 |  [ Save to folder (Phase 3) ]   [ Copy rows (Phase 3) ]              |
 |                                                                      |
 |  After saving:                                                       |
-|  "Now import kampala-medical-supply-INV-2026-0418-2026-12-17.csv     |
+|  "Now import sample-supplier-ltd-INV-2026-0418-2026-12-17.csv        |
 |   in your system."                                                   |
 |  (Plus optional short note from the export profile.)                 |
 +----------------------------------------------------------------------+
