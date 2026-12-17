@@ -387,6 +387,7 @@ export function CheckScreen(props: CheckScreenProps) {
                           {
                             packText: raw || null,
                             packBaseQty: parsed.value,
+                            packFromName: false,
                             matchedPackBaseQty:
                               parsed.value !== null ? null : line.matchedPackBaseQty,
                           },
@@ -396,6 +397,14 @@ export function CheckScreen(props: CheckScreenProps) {
                       placeholder="e.g. 10x10"
                       className={cellClass(amber.has('pack'))}
                     />
+                    {line.packFromName && !parsedPack.invalid && (
+                      <div
+                        data-testid={`pack-from-name-${line.lineNo}`}
+                        className="text-[11px] text-slate-500"
+                      >
+                        Read from the name. Change it if wrong.
+                      </div>
+                    )}
                     {parsedPack.invalid && (
                       <div className="text-[11px] text-amber-800">
                         Use e.g. 10x10, 1x100, or 100s

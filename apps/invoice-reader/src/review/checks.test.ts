@@ -1,3 +1,4 @@
+import { draftFromCloudInvoice } from '@dawa/ingest';
 import { describe, expect, it } from 'vitest';
 import type { ReaderInvoice } from '../model/types.js';
 import {
@@ -186,5 +187,78 @@ describe('review checks', () => {
         requirePackSize: true,
       }),
     ).not.toContain('pack');
+  });
+
+  describe('pack size when the invoice has no pack column', () => {
+    function readLines(lines: Array<{ description: string; packText: string }>) {
+      const draft = draftFromCloudInvoice({
+        header: {
+          supplier: 'Sample Supplier Ltd',
+          invoiceNo: 'SMP-30',
+          invoiceDate: '2026-06-20',
+          total: null,
+        },
+        lines: lines.map((l) => ({
+          ...l,
+          batchNo: 'B1',
+          expiryDate: '2028-06',
+          qty: 1,
+          freeQty: 0,
+          unitCost: 13000,
+          lineTotal: 13000,
+          arithmetic: 'ok' as const,
+          uncertain: [],
+        })),
+      });
+      return readerInvoiceFromDraft(draft, draft.confidences, 'cloud', [], []);
+    }
+
+    it('reads the pack size from the name instead of treating the line as a pack of 1', () => {
+      const inv = readLines([
+        { description: 'Zentol Tab 100s', packText: '' },
+        { description: "Ferrovit Tabs 10x10's (Brand)", packText: 'Pkt' },
+        { description: 'Tussix Syrup 100ml', packText: '' },
+      ]);
+      expect(inv.lines.map((l) => [l.packText, l.packBaseQty, l.packFromName])).toEqual([
+        ['100s', 100, true],
+        ["10x10's", 100, true],
+        ['100ml', 1, true],
+      ]);
+      for (const line of inv.lines) {
+        expect(computeActiveAmberFields(line, { requirePackSize: true })).toContain('pack');
+        line.checkedFields = ['pack'];
+        expect(computeActiveAmberFields(line, { requirePackSize: true })).not.toContain('pack');
+      }
+    });
+
+    it('keeps the pack unknown and blocks a base-unit export when the name is not clear', () => {
+      const inv = readLines([
+        { description: 'Gastrokit Tab 7x1x6', packText: '' },
+        { description: 'Nasalin Drops', packText: 'Pcs' },
+        { description: 'Bandex Wrap 7X5Mtr', packText: '' },
+      ]);
+      for (const line of inv.lines) {
+        expect(line.packBaseQty).toBeNull();
+        expect(line.packText).toBeNull();
+        expect(line.packFromName).toBeUndefined();
+        line.checkedFields = ['pack'];
+        expect(computeActiveAmberFields(line, { requirePackSize: true })).toContain('pack');
+        line.confirmed = true;
+      }
+      expect(canExportInvoice(inv, { requirePackSize: true }).allowed).toBe(false);
+    });
+
+    it('uses a pack cell with a number in it over the name', () => {
+      const inv = readLines([
+        { description: 'Zentol Tab 100s', packText: '1x30' },
+        { description: 'Zentol Tab 100s', packText: '10 strips' },
+      ]);
+      expect(inv.lines[0]).toMatchObject({ packText: '1x30', packBaseQty: 30 });
+      expect(inv.lines[0]?.packFromName).toBeUndefined();
+      expect(inv.lines[1]).toMatchObject({ packText: '10 strips', packBaseQty: null });
+      expect(
+        computeActiveAmberFields(inv.lines[1] as NonNullable<(typeof inv.lines)[1]>),
+      ).toContain('pack');
+    });
   });
 });

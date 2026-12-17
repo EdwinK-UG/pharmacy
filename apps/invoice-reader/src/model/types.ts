@@ -8,6 +8,8 @@ export interface ReaderInvoiceLine {
   description: string;
   packText: string | null;
   packBaseQty: number | null;
+  /** The pack size was read from the product name because the invoice's pack cell was empty. */
+  packFromName?: boolean;
   batchNo: string | null;
   /** YYYY-MM or YYYY-MM-DD (or null if missing). */
   expiryDate: string | null;
