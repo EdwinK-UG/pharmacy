@@ -1,0 +1,34 @@
+{
+  "name": "@dawa/invoice-reader",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/sync-ocr-assets.mjs && vite --port 5175 --strictPort",
+    "build": "node scripts/sync-ocr-assets.mjs && vite build",
+    "preview": "vite preview --port 4175 --strictPort",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run src",
+    "check:dist": "node scripts/check-dist.mjs"
+  },
+  "dependencies": {
+    "@dawa/cloud-reading": "workspace:*",
+    "@dawa/core": "workspace:*",
+    "@dawa/ingest": "workspace:*",
+    "@dawa/licensing": "workspace:*",
+    "@dawa/reader-kit": "workspace:*",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "write-excel-file": "4.1.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.2.1",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.1.4",
+    "tailwindcss": "4.2.1",
+    "vite": "6.4.1",
+    "vite-plugin-pwa": "2.0.0",
+    "workbox-window": "7.4.1"
+  }
+}

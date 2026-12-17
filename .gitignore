@@ -11,6 +11,8 @@ build/
 *.tsbuildinfo
 apps/web/public/ocr-models/
 apps/web/public/ort/
+apps/invoice-reader/public/ocr-models/
+apps/invoice-reader/public/ort/
 
 # Rust / Tauri
 apps/desktop/src-tauri/target/
