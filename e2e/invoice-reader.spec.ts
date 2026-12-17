@@ -237,3 +237,78 @@ test('Invoice Reader MVP: offline reader reads a synthetic invoice photo with ze
   expect(csvLines.length).toBe(rowCount + 1); // header + extracted rows
   expect(externalRequests).toEqual([]);
 });
+
+test('Invoice Reader installs in Chrome and, after one online visit and read, opens and reads offline', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(180_000);
+
+  // 1. First visit, online.
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: /DawaTill Invoice Reader/i })).toBeVisible();
+
+  // Installable: a manifest with a name, a standalone start page and 192 + 512 PNG icons that load.
+  const manifest = await page.evaluate(async () => {
+    const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    if (!link) return null;
+    const res = await fetch(link.href);
+    return (await res.json()) as {
+      name?: string;
+      start_url?: string;
+      display?: string;
+      icons?: { src: string; sizes: string; type: string }[];
+    };
+  });
+  expect(manifest?.name).toMatch(/Invoice Reader/);
+  expect(manifest?.start_url).toBe('/');
+  expect(manifest?.display).toBe('standalone');
+  const iconSizes = (manifest?.icons ?? [])
+    .filter((i) => i.type === 'image/png')
+    .map((i) => i.sizes);
+  expect(iconSizes).toEqual(expect.arrayContaining(['192x192', '512x512']));
+  for (const icon of manifest?.icons ?? []) {
+    const res = await page.request.get(icon.src);
+    expect(res.status(), icon.src).toBe(200);
+    expect(res.headers()['content-type'], icon.src).toContain('image/png');
+  }
+
+  // Chrome's own install check. Test browsers run every context like an incognito window, which
+  // Chrome reports as "in-incognito"; any other reason means Chrome would not offer Install.
+  const cdp = await context.newCDPSession(page);
+  const { installabilityErrors } = await cdp.send('Page.getInstallabilityErrors');
+  expect(installabilityErrors.map((e) => e.errorId).filter((id) => id !== 'in-incognito')).toEqual(
+    [],
+  );
+
+  // The service worker now controls the page, so every file fetched from here on is kept.
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+
+  const sampleImagePath = resolve(
+    process.cwd(),
+    'fixtures/synthetic-invoices/images/syn-a-01-p1.jpg',
+  );
+  const readSamplePhoto = async () => {
+    await page.getByRole('button', { name: 'Read an invoice' }).click();
+    await page.locator('input[type="file"][accept="image/*"]').setInputFiles(sampleImagePath);
+    await page.getByRole('button', { name: 'Read invoice' }).click();
+    await expect(page.getByRole('heading', { name: 'Check every line' })).toBeVisible({
+      timeout: 90_000,
+    });
+    expect(await page.locator('tbody tr').count()).toBeGreaterThan(0);
+  };
+
+  // 2. One read while online: this keeps the photo-reading files on the device.
+  await readSamplePhoto();
+
+  // 3. No internet: the app still opens from the device and reads the same photo there.
+  await context.setOffline(true);
+  await page.reload();
+  expect(await page.evaluate(() => navigator.onLine)).toBe(false);
+  await expect(page.getByRole('heading', { name: /DawaTill Invoice Reader/i })).toBeVisible();
+  await readSamplePhoto();
+  await context.setOffline(false);
+});
