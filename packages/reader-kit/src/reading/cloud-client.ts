@@ -34,11 +34,30 @@ export interface CloudClientOptions {
   resize?: (blob: Blob, longEdge: number) => Promise<Blob>;
 }
 
-export function cloudReaderBaseUrl(opts?: { configuredUrl?: string; testMode?: boolean }): string {
-  const metaEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
-  const configured = opts?.configuredUrl ?? metaEnv?.['VITE_CLOUD_READER_URL'];
-  const testMode =
-    opts?.testMode ?? Boolean((globalThis as { __DAWA_TEST_MODE__?: boolean }).__DAWA_TEST_MODE__);
+export interface CloudReaderConfig {
+  configuredUrl?: string | undefined;
+  testMode?: boolean | undefined;
+}
+
+let defaultCloudConfig: CloudReaderConfig = {};
+
+/**
+ * Sets the host app's build-time cloud reader configuration (`__DAWA_TEST_MODE__` and
+ * `VITE_CLOUD_READER_URL`). Host apps call this on startup because `@dawa/reader-kit` is
+ * precompiled and does not see Vite's per-app `define` replacements.
+ */
+export function configureCloudReader(config: CloudReaderConfig): void {
+  defaultCloudConfig = { ...config };
+}
+
+/** Resets configured defaults (for unit tests). */
+export function resetCloudReaderConfig(): void {
+  defaultCloudConfig = {};
+}
+
+export function cloudReaderBaseUrl(opts?: CloudReaderConfig): string {
+  const configured = opts?.configuredUrl ?? defaultCloudConfig.configuredUrl;
+  const testMode = opts?.testMode ?? defaultCloudConfig.testMode ?? false;
   const fallback = testMode ? CLOUD_READER_STAGING_URL : CLOUD_READER_DEFAULT_URL;
   return (configured?.trim() || fallback).replace(/\/+$/, '');
 }

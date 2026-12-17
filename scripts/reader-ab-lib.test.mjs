@@ -560,8 +560,11 @@ test('the analysis states the one-sided alpha and the resamples used', () => {
   assert.equal(res.arms.B.vs_reference.metrics.qty.resamples_used, 10000);
 });
 
-test('the eval resizes exactly like the app (pinned to apps/web/src/reading/resize.ts)', () => {
-  const app = readFileSync(new URL('../apps/web/src/reading/resize.ts', import.meta.url), 'utf8');
+test('the eval resizes exactly like the app (pinned to packages/reader-kit/src/reading/resize.ts)', () => {
+  const app = readFileSync(
+    new URL('../packages/reader-kit/src/reading/resize.ts', import.meta.url),
+    'utf8',
+  );
   const evalSrc = readFileSync(new URL('./reader-ab-eval.mjs', import.meta.url), 'utf8');
   const norm = (s) => s.replace(/\s+/g, '').replace(/longEdge/g, 'edge');
   for (const piece of [
