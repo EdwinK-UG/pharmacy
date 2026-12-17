@@ -17,11 +17,14 @@ export {
 } from './reading/choice.js';
 export {
   cloudReaderBaseUrl,
+  configureCloudReader,
   readInvoiceInCloud,
   readPackInCloud,
   readPrescriptionInCloud,
+  resetCloudReaderConfig,
   type CloudClientOptions,
   type CloudIdentity,
+  type CloudReaderConfig,
   type PrescriptionReadGate,
 } from './reading/cloud-client.js';
 export {

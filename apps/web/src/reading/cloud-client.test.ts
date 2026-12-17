@@ -1,7 +1,12 @@
-import { requestBinding } from '@dawa/cloud-reading';
+import {
+  CLOUD_READER_DEFAULT_URL,
+  CLOUD_READER_STAGING_URL,
+  requestBinding,
+} from '@dawa/cloud-reading';
 import { generateDeviceKeyPair, verifyDeviceProof } from '@dawa/licensing';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  cloudReaderBaseUrl,
   readInvoiceInCloud,
   readPackInCloud,
   readPrescriptionInCloud,
@@ -290,5 +295,38 @@ describe('cloud client: prescriptions (ADR-024)', () => {
     ).rejects.toMatchObject({ code: 'consent_withdrawn' });
     expect(f).toHaveBeenCalledTimes(1);
     expect(asked).toEqual(['pat-9', 'pat-9']);
+  });
+
+  it('picks the staging reader in test builds and honours an explicit configured URL', async () => {
+    const expectedDefault = __DAWA_TEST_MODE__
+      ? CLOUD_READER_STAGING_URL
+      : CLOUD_READER_DEFAULT_URL;
+    expect(cloudReaderBaseUrl()).toBe(expectedDefault);
+    expect(cloudReaderBaseUrl({ testMode: true })).toBe(CLOUD_READER_STAGING_URL);
+    expect(cloudReaderBaseUrl({ testMode: false })).toBe(CLOUD_READER_DEFAULT_URL);
+    expect(
+      cloudReaderBaseUrl({ testMode: true, configuredUrl: 'https://reader-override.test///' }),
+    ).toBe('https://reader-override.test');
+
+    // Without baseUrl override, readInvoiceInCloud uses apps/web's resolved build URL.
+    const f = vi.fn(() =>
+      Promise.resolve(
+        json(200, {
+          kind: 'invoice',
+          header: {},
+          lines: [],
+          notes: [],
+          failedPages: [],
+          totalMatches: null,
+          meta: {},
+        }),
+      ),
+    );
+    await readInvoiceInCloud([blob], 'rd-envcheck01', identity, {
+      resize,
+      fetch: f as unknown as typeof fetch,
+    });
+    const [calledUrl] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(calledUrl).toBe(`${expectedDefault}/v1/read/invoice`);
   });
 });
