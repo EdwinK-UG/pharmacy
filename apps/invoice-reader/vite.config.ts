@@ -2,7 +2,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
-import { resolveBuildEnv } from '../../scripts/build-env.mjs';
+import { isPagesBuild, resolveBuildEnv } from '../../scripts/build-env.mjs';
 import { opencvNoEvalPlugin } from '../../scripts/lib/opencv-no-eval-plugin.mjs';
 import { ortCpuOnlyPlugin } from '../../scripts/lib/ort-cpu-only-plugin.mjs';
 import { INVOICE_READER_CONFIG } from './src/config.js';
@@ -50,6 +50,41 @@ function rewriteExternalOcrUrlsPlugin(): Plugin {
   };
 }
 
+/** Home-screen icons (the DawaTill ones): Chrome offers "Install" only with a 192 and a 512 icon. */
+const MANIFEST_ICONS = [
+  { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+  { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+  { src: '/icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+];
+
+/**
+ * Writes `dawa-build.json` (environment and test-mode flag, never a key or secret), as apps/web
+ * does, so `scripts/check-dist.mjs --deploy --expect <env>` can prove what was built before a
+ * Cloudflare Pages deploy.
+ */
+function buildInfoPlugin(): Plugin {
+  return {
+    name: 'dawa-invoice-reader-build-info',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'dawa-build.json',
+        source: `${JSON.stringify(
+          {
+            app: INVOICE_READER_CONFIG.appName,
+            env: buildEnv.name,
+            testMode: buildEnv.testMode,
+            label: buildEnv.label,
+            pages: isPagesBuild(process.env),
+          },
+          null,
+          2,
+        )}\n`,
+      });
+    },
+  };
+}
+
 function ocrChunkFileNames(chunk: { name: string; moduleIds: readonly string[] }): string {
   return chunk.name === 'dist' &&
     chunk.moduleIds.some((id) => id.includes('/@techstark/opencv-js/'))
@@ -86,6 +121,7 @@ export default defineConfig({
     opencvNoEvalPlugin(),
     ortCpuOnlyPlugin(),
     rewriteExternalOcrUrlsPlugin(),
+    buildInfoPlugin(),
     {
       name: 'dawa-invoice-reader-html',
       transformIndexHtml(html) {
@@ -104,6 +140,7 @@ export default defineConfig({
         display: 'standalone',
         background_color: INVOICE_READER_CONFIG.backgroundColor,
         theme_color: INVOICE_READER_CONFIG.themeColor,
+        icons: MANIFEST_ICONS,
       },
       workbox: {
         clientsClaim: true,

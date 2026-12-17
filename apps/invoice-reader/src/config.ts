@@ -13,6 +13,12 @@ export const INVOICE_READER_CONFIG = {
     'Read supplier invoice photos and export checked CSV or Excel files for your pharmacy system.',
   /** Placeholder web origin (see ADR-036 Open Question 4). */
   origin: 'https://invoice.dawatill.app',
+  /**
+   * Test address: the staging build of this app (built from dev/phase-1, TEST licence mode),
+   * next to staging.dawatill.app. Set up as its own Cloudflare Pages project
+   * (docs/hosting/CLOUDFLARE.md, "Invoice Reader test address").
+   */
+  stagingOrigin: 'https://invoice-staging.dawatill.app',
   themeColor: '#0f766e',
   backgroundColor: '#f8fafc',
   /** Support contact shown on HTTP 402 (populated from brand pack at build time when configured). */

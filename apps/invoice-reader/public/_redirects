@@ -1,0 +1,7 @@
+# Cloudflare Pages redirects for the Invoice Reader (docs/hosting/CLOUDFLARE.md).
+#
+# Deliberately NO catch-all "/* /index.html 200" rule, and public/404.html exists, exactly as in
+# apps/web. The app is a single page at "/", and the service worker answers navigations itself when
+# offline. Pages' automatic single-page fallback is switched OFF by the top-level 404.html, so a
+# missing /ocr-models/*.tar, /ort/*.wasm or /assets/*.js returns a real 404 instead of index.html
+# with status 200 (which the service worker could otherwise keep as a model file).

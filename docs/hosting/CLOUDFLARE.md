@@ -749,6 +749,55 @@ U6. **First time at each pharmacy.** Install one build that contains the updater
 | "...is already published and is NEWER than this build; a feed never goes back" | By design: a feed never moves back. Raise the version above the published one |
 | In the app: "The update did not pass the safety check" | The app's public key differs from the key that signed the file. Rebuild and install one installer with the right `pubkey.txt` (U3, U6) |
 
+## Invoice Reader test address (invoice-staging.dawatill.app)
+
+**What it is.** A **separate** Pages project that serves the standalone Invoice Reader
+(`apps/invoice-reader`, ADR-036) at a test address, built from `dev/phase-1` as a **staging** (TEST)
+build, next to `staging.dawatill.app`. It is the only place the Invoice Reader is published for now:
+the planned live address (`invoice.dawatill.app`) is not set up, and the build **refuses** to make a
+production build. Both addresses live in one file, `apps/invoice-reader/src/config.ts`.
+
+**Until this project exists nothing is built or deployed**: there is no GitHub workflow for it, and
+the main `pharmacy` and `dawatill-staging` projects are not touched.
+
+**What to create (names only; no value here is secret):**
+
+1. **Workers & Pages → Create → Pages → Connect to Git**, repository `EdwinK-UG/pharmacy` (as in
+   step 1), with:
+
+   | Field | Value |
+   |---|---|
+   | **Project name** | `dawatill-invoice-staging` |
+   | **Production branch** | `dev/phase-1` |
+   | **Framework preset** | **None** |
+   | **Build command** | `pnpm install --frozen-lockfile && pnpm cf:build:reader` |
+   | **Build output directory** | `apps/invoice-reader/dist` |
+   | **Root directory** | leave **empty** |
+
+2. **Variables**, in **both** lists: `NODE_VERSION` = `22` and `PNPM_VERSION` = `12.21.0`. Optional:
+   the encrypted `DAWA_OCR_RELEASE_TOKEN` from step 4. **Nothing else.** Do **not** add `DAWA_ENV`,
+   `DAWA_PRODUCTION_BRANCH` or `LICENCE_PUBLIC_KEYS` (the build stops if it finds them).
+3. **Settings → Builds → Branch control → Preview branches: None**, so each push builds once.
+4. **Custom domains** → `invoice-staging.dawatill.app` (Cloudflare adds the DNS record itself when
+   `dawatill.app` is on the same account).
+5. Optional: keep it private with **Zero Trust → Access → Applications → Self-hosted**, domain
+   `invoice-staging.dawatill.app`, policy **Allow → Emails**, as for staging.
+
+No Worker, KV store or other secret is needed: without a licence the reader reads photos on the
+device; with a TEST licence it sends cloud reads to the staging cloud reader (C5), which already
+accepts any web address.
+
+**Check it, once, in Chrome (computer or Android phone):**
+
+1. Open `https://invoice-staging.dawatill.app`. The title says **TEST**.
+2. Chrome offers **Install** (the install icon in the address bar, or **⋮ → Install app**).
+3. While online, read one invoice photo. This keeps the photo-reading files on the device.
+4. Turn the internet off, open the installed app: it opens, and reading a photo still works.
+
+**How much a first visit downloads** is printed by `pnpm --filter @dawa/invoice-reader check:dist`
+(and in the Pages build log): the app itself on the first visit, then the photo-reading files the
+first time an invoice is read on that device.
+
 ## Demo site (demo.dawatill.app)
 
 **What it is.** A **third** Pages project, `dawatill-demo`, serving a **DEMO build** of the app at
