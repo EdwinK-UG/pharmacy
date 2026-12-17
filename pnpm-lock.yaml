@@ -291,6 +291,9 @@ importers:
       '@dawa/print':
         specifier: workspace:*
         version: link:../../packages/print
+      '@dawa/reader-kit':
+        specifier: workspace:*
+        version: link:../../packages/reader-kit
       '@dawa/search':
         specifier: workspace:*
         version: link:../../packages/search
@@ -439,6 +442,28 @@ importers:
   packages/notify: {}
 
   packages/print: {}
+
+  packages/reader-kit:
+    dependencies:
+      '@dawa/cloud-reading':
+        specifier: workspace:*
+        version: link:../cloud-reading
+      '@dawa/core':
+        specifier: workspace:*
+        version: link:../core
+      '@dawa/ingest':
+        specifier: workspace:*
+        version: link:../ingest
+      '@dawa/licensing':
+        specifier: workspace:*
+        version: link:../licensing
+    devDependencies:
+      '@types/react':
+        specifier: 19.2.14
+        version: 19.2.14
+      react:
+        specifier: 19.2.4
+        version: 19.2.4
 
   packages/rules: {}
 
