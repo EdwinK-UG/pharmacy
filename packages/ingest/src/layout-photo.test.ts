@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   estimateHeaderSlope,
   estimateRowSlope,
+  estimateSlopeField,
   parsePhotoLayout,
   clusterTokensIntoRows,
   alignRowsByDrift,
@@ -2117,5 +2118,89 @@ describe('row numbers that reach the description (no Sr.No column)', () => {
     const c = d.confidences.find((x) => x.field === 'description');
     expect(c?.rawText).toBe('2 WAY FOLEY 16FR');
     expect(c?.confidence).toBeGreaterThanOrEqual(0.85);
+  });
+});
+
+describe('a bent sheet: the row slope changes down the page', () => {
+  // 30 rows; the paper curls, so the rows tilt by 2 degrees at the top and lie flat at the bottom
+  // (as on a Velvet Pharma invoice photo). One slope lines the top up and pulls the bottom out of step:
+  // the names on the left joined the batch and expiry of the row above.
+  const rows: RowA[] = Array.from({ length: 30 }, (_, i) => ({
+    n: i + 1,
+    desc: `PRODUCT ${String(i + 1)} TABS`,
+    qty: `${String(i + 2)} Pkt`,
+    batch: `BT${String(1000 + i)}A`,
+    exp: `28-Feb-2${String(i % 9)}`,
+    rate: '2,000.00',
+    amount: `${(2000 * (i + 2)).toLocaleString('en-US')}.00`,
+  }));
+  const page = layoutAPage(rows, true, true);
+  const top = 244; // the header row
+  const bottom = top + 44 + 29 * 42;
+  const warp = (slopeAt: (y: number) => number): PositionedTextToken[] =>
+    page.map((t) => {
+      const cx = t.x + (t.width ?? 0) / 2;
+      return { ...t, y: t.y + slopeAt(t.y) * (cx - 620) };
+    });
+  const curled = (y: number): number =>
+    0.035 * Math.min(1, Math.max(0, (bottom - y) / (bottom - top)));
+  const read = (tokens: PositionedTextToken[], cleanup = true) =>
+    reconstructInvoiceFromPages([{ tokens, width: 1240 }], 'T1_OCR', { flags: { cleanup } });
+  const eachOnItsOwnRow = (d: ReturnType<typeof read>): boolean =>
+    d.lines.length === 30 &&
+    d.lines.every(
+      (l, i) =>
+        l.description === `PRODUCT ${String(i + 1)} TABS` &&
+        l.batchNo === `BT${String(1000 + i)}A` &&
+        l.invoicedQty === i + 2 &&
+        l.lineTotalUgx === 2000 * (i + 2),
+    );
+
+  it('keeps every name on the row of its own batch, expiry and figures', () => {
+    const d = read(warp(curled));
+    expect(eachOnItsOwnRow(d)).toBe(true);
+    expect(d.lines[5]?.expiryDate).toBe('2025-02-28');
+    expect(d.pageStats[0]?.slopeVaries).toBe(true);
+  });
+
+  it('without the cleanup flag the page is straightened by one slope, as before (names slip)', () => {
+    const d = read(warp(curled), false);
+    expect(eachOnItsOwnRow(d)).toBe(false);
+    expect(d.pageStats[0]?.slopeVaries).toBe(false);
+  });
+
+  it('an evenly tilted page is still straightened by one slope', () => {
+    const d = read(warp(() => 0.035));
+    expect(eachOnItsOwnRow(d)).toBe(true);
+    expect(d.pageStats[0]?.slopeVaries).toBe(false);
+    expect(d.pageStats[0]?.slope).toBe('2+');
+  });
+
+  it('a flat page is left alone', () => {
+    const d = read(page);
+    expect(eachOnItsOwnRow(d)).toBe(true);
+    expect(d.pageStats[0]?.slopeVaries).toBe(false);
+    expect(d.pageStats[0]?.slope).toBe('none');
+    expect(estimateSlopeField(page, null)).toBeNull();
+  });
+
+  it('a little jitter in the boxes of a tilted page does not count as a bend', () => {
+    let seed = 7;
+    const jitter = (): number => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed / 2147483647 - 0.5) * 8;
+    };
+    const shaken = warp(() => 0.02).map((t) => ({ ...t, x: t.x + jitter(), y: t.y + jitter() }));
+    expect(estimateSlopeField(shaken, estimateRowSlope(shaken))).toBeNull();
+    expect(eachOnItsOwnRow(read(shaken))).toBe(true);
+  });
+
+  it('the field follows the bend: steep near the header, flat near the total', () => {
+    const tokens = warp(curled);
+    const field = estimateSlopeField(tokens, estimateRowSlope(tokens));
+    expect(field).not.toBeNull();
+    const bands = field?.bands ?? [];
+    expect(bands[0]?.slope ?? 0).toBeGreaterThan(0.02);
+    expect(Math.abs(bands[bands.length - 1]?.slope ?? 1)).toBeLessThan(0.01);
   });
 });
