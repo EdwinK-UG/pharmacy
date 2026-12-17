@@ -1,0 +1,34 @@
+{
+  "name": "@dawa/reader-kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./resize": {
+      "types": "./dist/reading/resize.d.ts",
+      "import": "./dist/reading/resize.js"
+    }
+  },
+  "dependencies": {
+    "@dawa/cloud-reading": "workspace:*",
+    "@dawa/core": "workspace:*",
+    "@dawa/ingest": "workspace:*",
+    "@dawa/licensing": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.14",
+    "react": "19.2.4"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run src"
+  }
+}

@@ -19,6 +19,7 @@
     "@dawa/licensing": "workspace:*",
     "@dawa/notify": "workspace:*",
     "@dawa/print": "workspace:*",
+    "@dawa/reader-kit": "workspace:*",
     "@dawa/search": "workspace:*",
     "@dawa/sync": "workspace:*",
     "@paddleocr/paddleocr-js": "0.4.2",
