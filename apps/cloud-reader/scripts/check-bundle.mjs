@@ -110,6 +110,23 @@ if (/^\[env\.staging\.observability/m.test(stagingPart) || /observability\s*=/.t
   console.error('[cloud-reader] FAILED: staging must inherit [observability], not override it');
   process.exit(1);
 }
+// Each Worker names its model provider on purpose (production stays on Anthropic until the owner
+// moves it), so a missing or misspelt value can't quietly change which service is called.
+const PROVIDER = /^MODEL_PROVIDER\s*=\s*"(anthropic|bedrock)"/m;
+for (const [where, part] of [
+  ['production', prodPart],
+  ['staging', stagingPart],
+]) {
+  if (!PROVIDER.test(part)) {
+    console.error(`[cloud-reader] FAILED: ${where} must set MODEL_PROVIDER (anthropic, bedrock)`);
+    process.exit(1);
+  }
+}
+// An Amazon Bedrock API key (ABSK...) is a secret too: never in the bundle or in wrangler.toml.
+if (/ABSK[A-Za-z0-9+/=]{20,}/.test(code) || /ABSK[A-Za-z0-9+/=]{20,}/.test(wranglerToml)) {
+  console.error('[cloud-reader] FAILED: something that looks like a Bedrock API key is committed');
+  process.exit(1);
+}
 if (/sk-ant-[A-Za-z0-9_-]{10,}/.test(code)) {
   console.error('[cloud-reader] FAILED: the bundle contains something that looks like an API key');
   process.exit(1);

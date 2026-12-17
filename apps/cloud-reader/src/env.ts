@@ -24,6 +24,23 @@ export interface DurableObjectNamespaceLike {
 export interface Env {
   /** SECRET. Set only in the Cloudflare dashboard. Never read except by the provider. */
   ANTHROPIC_API_KEY?: string;
+  /**
+   * Which service runs the model: "anthropic" (default: Anthropic's API, ANTHROPIC_API_KEY) or
+   * "bedrock" (Claude on Amazon Bedrock, AWS_BEARER_TOKEN_BEDROCK). Anything else is "anthropic".
+   */
+  MODEL_PROVIDER?: string;
+  /**
+   * SECRET. An Amazon Bedrock API key, set only in the Cloudflare dashboard, used only when
+   * MODEL_PROVIDER is "bedrock". Never read except by the provider.
+   */
+  AWS_BEARER_TOKEN_BEDROCK?: string;
+  /** The AWS region whose Bedrock endpoint is called (default eu-west-1). */
+  BEDROCK_REGION?: string;
+  /**
+   * What goes in front of a model name to make its Bedrock id. Default "global.anthropic."
+   * (the global inference profile); "eu.anthropic." keeps the work in the EU at a 10% premium.
+   */
+  BEDROCK_MODEL_PREFIX?: string;
   /** Vendor licence public key(s), 64 hex characters each, comma separated. Public, not secret. */
   LICENCE_PUBLIC_KEYS?: string;
   /** "true" only on a staging Worker: the public test licence key is then trusted. */
@@ -62,6 +79,7 @@ export interface Env {
   SYNC_RATE_PER_TENANT_MINUTE?: string;
 }
 
+import { DEFAULT_BEDROCK_MODEL_PREFIX, type ProviderName } from './provider.js';
 import {
   parseInvoiceFormat,
   parseInvoiceThinking,
@@ -72,8 +90,15 @@ import {
 export const DEFAULT_PACK_MODEL = 'claude-haiku-5-5';
 export const DEFAULT_INVOICE_MODEL = 'claude-sonnet-5-5';
 export const DEFAULT_RX_MODEL = 'claude-sonnet-5-5';
+export const DEFAULT_BEDROCK_REGION = 'eu-west-1';
 
 export interface Settings {
+  /** Which service runs the model (MODEL_PROVIDER). */
+  provider: ProviderName;
+  /** Bedrock only: the AWS region (checked when the provider is built). */
+  bedrockRegion: string;
+  /** Bedrock only: the model-id prefix (checked when the provider is built). */
+  bedrockModelPrefix: string;
   packModel: string;
   invoiceModel: string;
   rxModel: string;
@@ -95,6 +120,9 @@ function int(v: string | undefined, fallback: number): number {
 
 export function readSettings(env: Env): Settings {
   return {
+    provider: env.MODEL_PROVIDER?.trim().toLowerCase() === 'bedrock' ? 'bedrock' : 'anthropic',
+    bedrockRegion: env.BEDROCK_REGION?.trim() || DEFAULT_BEDROCK_REGION,
+    bedrockModelPrefix: env.BEDROCK_MODEL_PREFIX?.trim() || DEFAULT_BEDROCK_MODEL_PREFIX,
     packModel: env.PACK_MODEL?.trim() || DEFAULT_PACK_MODEL,
     invoiceModel: env.INVOICE_MODEL?.trim() || DEFAULT_INVOICE_MODEL,
     rxModel: env.RX_MODEL?.trim() || DEFAULT_RX_MODEL,

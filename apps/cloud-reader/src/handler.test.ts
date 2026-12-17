@@ -1,10 +1,10 @@
 import type { CloudErrorBody, CloudInvoiceResponse, CloudPackResponse } from '@dawa/cloud-reading';
 import { SYNC_DEVICE_HEADER, SYNC_KID_HEADER, SYNC_LICENCE_HEADER } from '@dawa/sync';
 import { describe, expect, it } from 'vitest';
-import { handleRequest } from './index.js';
+import { handleRequest, providerFor } from './index.js';
 import { PACK_PROMPT, INVOICE_PROMPT } from './prompts.js';
 import { NOW, form, harness, ok, post, proofFor, signed, vendor, JPEG } from './test-helpers.js';
-import type { Env } from './env.js';
+import { readSettings, type Env } from './env.js';
 
 const env = (over: Partial<Env> = {}): Env => ({
   LICENCE_PUBLIC_KEYS: vendor.publicKeyHex,
@@ -509,6 +509,42 @@ describe('privacy and secrets', () => {
     expect(text).not.toMatch(/Jane|Amoxil|cut off|answered 529/);
   });
 
+  it("logs the model service's error type and message on an API error, never to the till", async () => {
+    const h = harness();
+    h.script(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'api_status',
+      status: 400,
+      apiError: {
+        type: 'invalid_request_error',
+        message: 'Your credit balance is too low to access the Anthropic API.',
+        requestId: 'req_011ABC',
+      },
+      message: 'The model service answered 400',
+      latencyMs: 900,
+    }));
+    const res = await handleRequest(await post('/v1/read/invoice', form({})), env(), h.deps);
+    expect(res.status).toBe(502);
+    expect(h.logs.at(-1)).toMatchObject({
+      status: 502,
+      outcome: 'api_400',
+      failed: [
+        {
+          image: 1,
+          reason: 'api_400',
+          ms: 900,
+          apiError: {
+            type: 'invalid_request_error',
+            message: 'Your credit balance is too low to access the Anthropic API.',
+            requestId: 'req_011ABC',
+          },
+        },
+      ],
+    });
+    expect(await res.text()).not.toMatch(/credit|invalid_request_error|req_011ABC/);
+  });
+
   it('answers 500 "not set up" with no provider, never anything about the key', async () => {
     const h = harness();
     h.deps.provider = null;
@@ -545,5 +581,49 @@ describe('privacy and secrets', () => {
 
   it('keeps NOW stable for the tests above', () => {
     expect(NOW).toBe(Date.UTC(2026, 11, 4, 9));
+  });
+});
+
+describe('MODEL_PROVIDER: Anthropic by default, Amazon Bedrock when set', () => {
+  it('reads the provider settings, with Anthropic and eu-west-1 as the defaults', () => {
+    expect(readSettings(env())).toMatchObject({
+      provider: 'anthropic',
+      bedrockRegion: 'eu-west-1',
+      bedrockModelPrefix: 'global.anthropic.',
+    });
+    const s = readSettings(
+      env({
+        MODEL_PROVIDER: ' Bedrock ',
+        BEDROCK_REGION: 'us-east-1',
+        BEDROCK_MODEL_PREFIX: 'us.anthropic.',
+      }),
+    );
+    expect(s).toMatchObject({
+      provider: 'bedrock',
+      bedrockRegion: 'us-east-1',
+      bedrockModelPrefix: 'us.anthropic.',
+    });
+    expect(readSettings(env({ MODEL_PROVIDER: 'openai' })).provider).toBe('anthropic');
+  });
+
+  it("builds the provider the setting names, from that provider's own secret", () => {
+    expect(providerFor(env())?.name).toBe('anthropic');
+    const bedrock = { MODEL_PROVIDER: 'bedrock', AWS_BEARER_TOKEN_BEDROCK: 'bedrock-test-key' };
+    expect(providerFor(env(bedrock))?.name).toBe('bedrock');
+    // Bedrock never falls back to the Anthropic key, and a bad region is "not set up".
+    expect(providerFor(env({ MODEL_PROVIDER: 'bedrock' }))).toBeNull();
+    expect(providerFor(env({ ...bedrock, BEDROCK_REGION: 'evil.example' }))).toBeNull();
+    expect(providerFor(env({ ...bedrock, BEDROCK_MODEL_PREFIX: 'evil.' }))).toBeNull();
+    expect(providerFor(env({ ANTHROPIC_API_KEY: '' }))).toBeNull();
+  });
+
+  it('names the provider in the read log', async () => {
+    const h = harness();
+    h.script(() => ok(PACK_OK));
+    const fake = h.deps.provider;
+    if (!fake) throw new Error('the harness always has a provider');
+    h.deps.provider = { name: 'bedrock', read: (req) => fake.read(req) };
+    await handleRequest(await post('/v1/read/pack', form({})), env(), h.deps);
+    expect(h.logs.at(-1)).toMatchObject({ kind: 'pack', status: 200, provider: 'bedrock' });
   });
 });
