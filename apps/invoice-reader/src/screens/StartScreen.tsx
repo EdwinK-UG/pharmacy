@@ -33,6 +33,10 @@ interface StartScreenProps {
   onOpenCustomMapper: () => void;
   onChangeReadingMode: (mode: ReadingMode) => void;
   onClearAllData: () => Promise<void>;
+  /** The free reader inside DawaTill before activation: no licence and no cloud reading here. */
+  deviceOnly?: boolean;
+  /** Shows a "Back" button that leaves the reader. */
+  onClose?: () => void;
 }
 
 export function StartScreen(props: StartScreenProps) {
@@ -51,6 +55,8 @@ export function StartScreen(props: StartScreenProps) {
     onOpenCustomMapper,
     onChangeReadingMode,
     onClearAllData,
+    deviceOnly = false,
+    onClose,
   } = props;
 
   const [showLicenceBox, setShowLicenceBox] = useState(false);
@@ -116,7 +122,10 @@ export function StartScreen(props: StartScreenProps) {
     setProductMsg(`Loaded ${result.count} products.${droppedNote}`);
   }
 
-  const setupComplete = Boolean(licence) && (products.length > 0 || skippedProductList);
+  const setupComplete =
+    (deviceOnly || Boolean(licence)) && (products.length > 0 || skippedProductList);
+  // The licence card is not shown in the free reader, so the other steps move up one.
+  const step = (n: number) => (deviceOnly ? n - 1 : n);
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-8 space-y-6">
@@ -124,12 +133,24 @@ export function StartScreen(props: StartScreenProps) {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">{INVOICE_READER_CONFIG.appName}</h1>
           <p className="text-sm text-slate-600">
-            {licence
-              ? licence.tradingName
-              : 'Read supplier invoice photos and save a clean file for your pharmacy system.'}
+            {deviceOnly
+              ? 'Free. Reads invoice photos on this computer only, and keeps nothing in your pharmacy records.'
+              : licence
+                ? licence.tradingName
+                : 'Read supplier invoice photos and save a clean file for your pharmacy system.'}
           </p>
         </div>
         <div className="flex items-center gap-3">
+          {onClose && (
+            <button
+              type="button"
+              data-testid="reader-close"
+              onClick={onClose}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100"
+            >
+              Back
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowSettings((s) => !s)}
@@ -150,31 +171,34 @@ export function StartScreen(props: StartScreenProps) {
       {showSettings && (
         <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 shadow-sm">
           <h2 className="text-base font-semibold text-slate-900">Settings</h2>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-medium text-slate-800">How invoices are read</div>
-              <p className="text-xs text-slate-500">
-                Auto uses cloud reading when online and falls back to this computer when offline.
-              </p>
+          {!deviceOnly && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-medium text-slate-800">How invoices are read</div>
+                <p className="text-xs text-slate-500">
+                  Auto uses cloud reading when online and falls back to this computer when offline.
+                </p>
+              </div>
+              <select
+                aria-label="How invoices are read"
+                value={readingMode}
+                onChange={(e) => onChangeReadingMode(e.target.value as ReadingMode)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              >
+                <option value="cloud">
+                  Cloud reading (falls back to this computer when offline)
+                </option>
+                <option value="offline">Always on this computer (offline)</option>
+              </select>
             </div>
-            <select
-              aria-label="How invoices are read"
-              value={readingMode}
-              onChange={(e) => onChangeReadingMode(e.target.value as ReadingMode)}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-            >
-              <option value="cloud">
-                Cloud reading (falls back to this computer when offline)
-              </option>
-              <option value="offline">Always on this computer (offline)</option>
-            </select>
-          </div>
+          )}
           <div className="border-t border-slate-100 pt-4 flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="text-sm font-medium text-slate-800">Shared computer privacy</div>
               <p className="text-xs text-slate-500">
-                Removes your licence, product list, saved matches, export formats, and recent
-                history from this browser.
+                {deviceOnly
+                  ? 'Removes your product list, saved matches, export formats, and recent history from this computer.'
+                  : 'Removes your licence, product list, saved matches, export formats, and recent history from this browser.'}
               </p>
             </div>
             {!confirmClear ? (
@@ -224,37 +248,41 @@ export function StartScreen(props: StartScreenProps) {
           )}
         </div>
 
-        <div className="grid gap-4 md:grid-cols-3">
-          {/* 1. Licence */}
-          <div className="rounded-lg border border-slate-200 p-4 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-slate-900">1. Licence</span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-xs font-medium ${
-                  licence ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-                }`}
+        <div className={`grid gap-4 ${deviceOnly ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
+          {/* 1. Licence (not in the free reader) */}
+          {!deviceOnly && (
+            <div className="rounded-lg border border-slate-200 p-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-slate-900">1. Licence</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                    licence ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {licence ? 'Active' : 'Not set'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600">
+                {licence
+                  ? `${licence.tradingName} (${licence.licenceId})`
+                  : 'Needed for fast cloud reading. Reading on this computer works without a licence.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowLicenceBox((v) => !v)}
+                className="text-xs font-medium text-teal-700 hover:underline"
               >
-                {licence ? 'Active' : 'Not set'}
-              </span>
+                {licence ? 'Replace licence' : 'Add licence'}
+              </button>
             </div>
-            <p className="text-xs text-slate-600">
-              {licence
-                ? `${licence.tradingName} (${licence.licenceId})`
-                : 'Needed for fast cloud reading. Reading on this computer works without a licence.'}
-            </p>
-            <button
-              type="button"
-              onClick={() => setShowLicenceBox((v) => !v)}
-              className="text-xs font-medium text-teal-700 hover:underline"
-            >
-              {licence ? 'Replace licence' : 'Add licence'}
-            </button>
-          </div>
+          )}
 
           {/* 2. Product list */}
           <div className="rounded-lg border border-slate-200 p-4 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-slate-900">2. Your product list</span>
+              <span className="text-sm font-semibold text-slate-900">
+                {step(2)}. Your product list
+              </span>
               <span
                 className={`rounded-full px-2 py-0.5 text-xs font-medium ${
                   products.length > 0
@@ -294,7 +322,7 @@ export function StartScreen(props: StartScreenProps) {
           {/* 3. Export format */}
           <div className="rounded-lg border border-slate-200 p-4 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-slate-900">3. File layout</span>
+              <span className="text-sm font-semibold text-slate-900">{step(3)}. File layout</span>
               <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">
                 {activeProfile?.name ?? 'DawaTill standard'}
               </span>
@@ -326,7 +354,7 @@ export function StartScreen(props: StartScreenProps) {
           </div>
         </div>
 
-        {showLicenceBox && (
+        {!deviceOnly && showLicenceBox && (
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-sm font-medium text-slate-900">

@@ -20,6 +20,7 @@ import type {
   ExportHistoryEntry,
   ExportProfile,
   ReaderInvoice,
+  SaveExportFile,
 } from '../model/types.js';
 import { parseProductListFileInWorker } from '../reading/read-invoice.js';
 import { formatKampalaDate } from '../review/checks.js';
@@ -35,6 +36,8 @@ interface SaveScreenProps {
   onExportRecorded: (filename: string, profileName: string) => Promise<void>;
   onBackToCheck: () => void;
   onStartNewInvoice: () => void;
+  /** Saves the file another way than a browser download (DawaTill's desktop app). */
+  saveExportFile?: SaveExportFile;
 }
 
 const DATE_FORMATS: readonly DateFormatPattern[] = [
@@ -73,6 +76,7 @@ export function SaveScreen(props: SaveScreenProps) {
     onExportRecorded,
     onBackToCheck,
     onStartNewInvoice,
+    saveExportFile,
   } = props;
 
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
@@ -81,6 +85,7 @@ export function SaveScreen(props: SaveScreenProps) {
   );
   const [confirmDuplicate, setConfirmDuplicate] = useState(false);
   const [savedFilename, setSavedFilename] = useState<string | null>(null);
+  const [savedWhere, setSavedWhere] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [sampleError, setSampleError] = useState<string | null>(null);
 
@@ -113,9 +118,16 @@ export function SaveScreen(props: SaveScreenProps) {
         bytes = buildCsvBytes(invoice, activeProfile);
         mime = 'text/csv;charset=utf-8';
       }
-      triggerBrowserDownload(bytes, filename, mime);
+      let where: string | null = null;
+      if (saveExportFile) {
+        const saved = await saveExportFile(bytes, filename, mime);
+        where = saved.savedTo ? `Saved to ${saved.savedTo}.` : (saved.note ?? null);
+      } else {
+        triggerBrowserDownload(bytes, filename, mime);
+      }
       await onExportRecorded(filename, activeProfile.name);
       setSavedFilename(filename);
+      setSavedWhere(where);
     } catch (err) {
       setExportError(
         err instanceof ExportBlockedError
@@ -299,6 +311,11 @@ export function SaveScreen(props: SaveScreenProps) {
           <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-950">
             <span className="font-semibold">Saved.</span> Now import{' '}
             <span className="font-mono font-semibold">{savedFilename}</span> in your system.
+            {savedWhere && (
+              <p data-testid="reader-saved-where" className="mt-1 text-xs">
+                {savedWhere}
+              </p>
+            )}
           </div>
         )}
       </section>

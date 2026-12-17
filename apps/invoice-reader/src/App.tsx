@@ -16,6 +16,7 @@ import type {
   LearnedAlias,
   ProductListColumnMapping,
   ReaderInvoice,
+  SaveExportFile,
 } from './model/types.js';
 import { readInvoicePhotosForApp } from './reading/read-invoice.js';
 import { CheckScreen } from './screens/CheckScreen.js';
@@ -40,7 +41,19 @@ import {
 
 type Screen = 'start' | 'photos' | 'check' | 'save';
 
-export function App() {
+export interface AppProps {
+  /**
+   * The free reader inside DawaTill before activation: reads only on this device (no licence, no
+   * cloud reading, no reading-mode choice). Default false: the standalone app.
+   */
+  deviceOnly?: boolean;
+  /** How an exported file is saved. Default: a browser download. */
+  saveExportFile?: SaveExportFile;
+  /** Shown as a "Back" button on the start screen when set. */
+  onClose?: () => void;
+}
+
+export function App({ deviceOnly = false, saveExportFile, onClose }: AppProps = {}) {
   const [state, setState] = useState<ReaderAppState | null>(null);
   const [screen, setScreen] = useState<Screen>('start');
   const [files, setFiles] = useState<File[]>([]);
@@ -68,6 +81,7 @@ export function App() {
   const activeProfile = profiles.find((p) => p.id === state.activeProfileId) ?? profiles[0];
 
   async function handleActivateLicence(rawJson: string): Promise<{ ok: boolean; error?: string }> {
+    if (deviceOnly) return { ok: false, error: 'This reader reads on this computer only.' };
     const pubkeys = typeof __DAWA_LICENCE_PUBKEYS__ !== 'undefined' ? __DAWA_LICENCE_PUBKEYS__ : [];
     const allowTest = typeof __DAWA_TEST_MODE__ !== 'undefined' ? __DAWA_TEST_MODE__ : false;
     const verified = verifyLicence(rawJson, pubkeys, { allowTestLicence: allowTest });
@@ -128,7 +142,7 @@ export function App() {
   }
 
   async function handleClearAllData() {
-    await clearAllLocalData();
+    await clearAllLocalData({ readerOnly: deviceOnly });
     const fresh = await loadAppState();
     setState(fresh);
     setInvoice(null);
@@ -177,7 +191,7 @@ export function App() {
 
     try {
       const identity =
-        state.licence && state.deviceKeys
+        !deviceOnly && state.licence && state.deviceKeys
           ? {
               licenceJson: state.licence.rawJson,
               licenceId: state.licence.licenceId,
@@ -194,6 +208,7 @@ export function App() {
         aliases: state.aliases,
         prompts,
         onProgress: setProgress,
+        cloudAllowed: !deviceOnly,
       });
 
       if (result.status === 'cancelled') {
@@ -313,6 +328,7 @@ export function App() {
         onSelectProfile={(id) => void handleSelectProfile(id)}
         onSaveCustomProfile={(p) => void handleSaveCustomProfile(p)}
         onExportRecorded={handleExportRecorded}
+        {...(saveExportFile ? { saveExportFile } : {})}
         onBackToCheck={() => setScreen('check')}
         onStartNewInvoice={() => {
           setInvoice(null);
@@ -325,13 +341,15 @@ export function App() {
 
   return (
     <StartScreen
-      licence={state.licence}
+      licence={deviceOnly ? null : state.licence}
       products={state.products}
       profiles={profiles}
       activeProfileId={state.activeProfileId}
       exportHistory={state.exportHistory}
-      readingMode={state.readingMode}
+      readingMode={deviceOnly ? 'offline' : state.readingMode}
       columnMappings={state.columnMappings}
+      deviceOnly={deviceOnly}
+      {...(onClose ? { onClose } : {})}
       onStartRead={() => {
         setFiles([]);
         setReadError(null);
