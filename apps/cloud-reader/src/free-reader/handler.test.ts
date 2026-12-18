@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { KvLike } from '../env.js';
 import type { VisionProvider, VisionRequest, VisionResult } from '../provider.js';
 import {
   FREE_CLOUD_PATHS,
   handleFreeReader,
   kampalaDay,
   readFreeReaderSettings,
+  visitorAddress,
   visitorKey,
   type FreeReaderEnv,
 } from './handler.js';
+import { countsStartingWith, sqliteD1 } from './d1-sqlite.test-support.js';
 
 /** Made-up invoice page, as the model would answer it. */
 const PAGE = JSON.stringify({
@@ -40,22 +41,6 @@ const PAGE = JSON.stringify({
   ],
 });
 
-function memoryKv(): KvLike & { data: Map<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    data,
-    get: (k) => Promise.resolve(data.get(k) ?? null),
-    put: (k, v) => {
-      data.set(k, v);
-      return Promise.resolve();
-    },
-    delete: (k) => {
-      data.delete(k);
-      return Promise.resolve();
-    },
-  };
-}
-
 function fakeProvider(answer: (req: VisionRequest) => VisionResult) {
   const calls: VisionRequest[] = [];
   const provider: VisionProvider = {
@@ -81,13 +66,13 @@ const NOW = Date.UTC(2031, 1, 3, 9, 30);
 
 function env(
   over: Partial<FreeReaderEnv> = {},
-): FreeReaderEnv & { READER_USAGE: ReturnType<typeof memoryKv> } {
+): FreeReaderEnv & { READER_DB: ReturnType<typeof sqliteD1> } {
   return {
     FREE_CLOUD_READER: 'on',
     GEMINI_API_KEY: 'test-key',
-    READER_USAGE: memoryKv(),
+    READER_DB: sqliteD1(),
     ...over,
-  } as FreeReaderEnv & { READER_USAGE: ReturnType<typeof memoryKv> };
+  } as FreeReaderEnv & { READER_DB: ReturnType<typeof sqliteD1> };
 }
 
 function upload(
@@ -124,7 +109,7 @@ describe('free cloud reader settings', () => {
       readFreeReaderSettings({
         FREE_CLOUD_READER: 'yes',
         GEMINI_API_KEY: 'k',
-        READER_USAGE: memoryKv(),
+        READER_DB: sqliteD1(),
       }).enabled,
     ).toBe(false);
     expect(readFreeReaderSettings(env()).enabled).toBe(true);
@@ -159,10 +144,29 @@ describe('free cloud reader settings', () => {
 
   it('counts days in Kampala time and never stores the address', async () => {
     expect(kampalaDay(Date.UTC(2031, 0, 1, 21, 30))).toBe('2031-01-02');
-    const key = await visitorKey('2031-01-02', '192.0.2.10');
+    const key = await visitorKey('2031-01-02', '192.0.2.10', 'secret-a');
     expect(key).toMatch(/^[0-9a-f]{32}$/);
     expect(key).not.toContain('192');
-    expect(await visitorKey('2031-01-03', '192.0.2.10')).not.toBe(key);
+    expect(await visitorKey('2031-01-03', '192.0.2.10', 'secret-a')).not.toBe(key);
+    // Keyed with the site's secret: without it, trying every address does not find the visitor.
+    expect(await visitorKey('2031-01-02', '192.0.2.10', 'secret-b')).not.toBe(key);
+  });
+
+  it('counts an IPv6 visitor by its /64 block and IPv4 by its whole address', async () => {
+    expect(visitorAddress('2001:db8:1:2:aaaa:bbbb:cccc:dddd')).toBe('2001:db8:1:2::/64');
+    expect(visitorAddress('2001:DB8:1:2::1')).toBe('2001:db8:1:2::/64');
+    expect(visitorAddress('2001:db8::1')).toBe('2001:db8:0:0::/64');
+    expect(visitorAddress('[2001:db8:1:2::5]')).toBe('2001:db8:1:2::/64');
+    expect(visitorAddress('fe80::1%eth0')).toBe('fe80:0:0:0::/64');
+    expect(visitorAddress('::ffff:192.0.2.10')).toBe('192.0.2.10');
+    expect(visitorAddress('192.0.2.10')).toBe('192.0.2.10');
+    expect(visitorAddress('2001:db8:1:3::1')).not.toBe(visitorAddress('2001:db8:1:2::1'));
+    expect(visitorAddress('not-an-address')).toBe('not-an-address');
+    expect(visitorAddress('1:2:3:4:5:6:7:8:9')).toBe('1:2:3:4:5:6:7:8:9');
+    const day = '2031-01-02';
+    expect(await visitorKey(day, '2001:db8:1:2::1', 's')).toBe(
+      await visitorKey(day, '2001:db8:1:2:ffff::9', 's'),
+    );
   });
 });
 
@@ -301,6 +305,74 @@ describe('free cloud reader: limits', () => {
     expect(await res.json()).toMatchObject({ error: { code: 'busy' } });
   });
 
+  it("lets only one of several reads sent at once through a visitor's daily allowance", async () => {
+    const e = env({ FREE_CLOUD_PAGES_PER_MINUTE: '100' });
+    const { provider, calls } = fakeProvider(ok);
+    const results = await Promise.all(Array.from({ length: 6 }, () => run(upload(5), e, provider)));
+    const codes = await Promise.all(
+      results.map(async (r) =>
+        r.status === 200 ? 'ok' : ((await r.json()) as { error: { code: string } }).error.code,
+      ),
+    );
+    expect(codes.filter((c) => c === 'ok')).toHaveLength(1);
+    expect(codes.filter((c) => c === 'visitor_limit')).toHaveLength(5);
+    expect(calls).toHaveLength(5);
+    expect(countsStartingWith(e.READER_DB, 'visitor:')).toEqual([5]);
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([5]);
+  });
+
+  it("never passes the site's daily cap with reads from many visitors at once", async () => {
+    const e = env({ FREE_CLOUD_DAILY_PAGES: '7', FREE_CLOUD_PAGES_PER_MINUTE: '100' });
+    const { provider, calls } = fakeProvider(ok);
+    const results = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        run(upload(2, { 'cf-connecting-ip': `198.51.100.${String(i + 1)}` }), e, provider),
+      ),
+    );
+    const accepted = results.filter((r) => r.status === 200).length;
+    expect(accepted).toBe(3);
+    for (const r of results.filter((x) => x.status !== 200)) {
+      expect(await r.json()).toMatchObject({ error: { code: 'daily_limit' } });
+    }
+    expect(calls).toHaveLength(6);
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([6]);
+  });
+
+  it('never passes the per-minute rate with reads from many visitors at once', async () => {
+    const e = env({ FREE_CLOUD_PAGES_PER_MINUTE: '4' });
+    const { provider, calls } = fakeProvider(ok);
+    const results = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        run(upload(1, { 'cf-connecting-ip': `203.0.113.${String(i + 1)}` }), e, provider),
+      ),
+    );
+    expect(results.filter((r) => r.status === 200)).toHaveLength(4);
+    for (const r of results.filter((x) => x.status !== 200)) {
+      expect(await r.json()).toMatchObject({ error: { code: 'busy' } });
+    }
+    expect(calls).toHaveLength(4);
+    expect(countsStartingWith(e.READER_DB, 'minute:')).toEqual([4]);
+    // A refused read takes nothing from the visitor's own allowance or the site's day.
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([4]);
+  });
+
+  it('counts the addresses of one IPv6 network as one visitor', async () => {
+    const e = env({ FREE_CLOUD_PAGES_PER_MINUTE: '100' });
+    const { provider } = fakeProvider(ok);
+    const statuses: number[] = [];
+    for (let i = 1; i <= 15; i++) {
+      const address = `2001:db8:4:5:${i.toString(16)}::${(i * 7).toString(16)}`;
+      statuses.push((await run(upload(1, { 'cf-connecting-ip': address }), e, provider)).status);
+    }
+    expect(statuses.filter((s) => s === 200)).toHaveLength(5);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(10);
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([5]);
+    // The next network along has its own allowance.
+    expect(
+      (await run(upload(1, { 'cf-connecting-ip': '2001:db8:4:6::1' }), e, provider)).status,
+    ).toBe(200);
+  });
+
   it('passes on Google being busy, once, and hands the pages back', async () => {
     const e = env();
     const { provider, calls } = fakeProvider(() => ({
@@ -319,9 +391,10 @@ describe('free cloud reader: limits', () => {
     expect(body.error.message).toContain('read on this device');
     expect(calls).toHaveLength(1);
     expect(logs[0]).toMatchObject({ status: 429, failed: [{ page: 1, reason: 'api_429' }] });
-    // The page was handed back: the visitor still has all five.
-    const visitor = [...e.READER_USAGE.data.entries()].find(([k]) => k.startsWith('free:visitor:'));
-    expect(visitor?.[1]).toBe('0');
+    // The page was handed back, to the visitor, the site and the minute.
+    expect(countsStartingWith(e.READER_DB, 'visitor:')).toEqual([0]);
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([0]);
+    expect(countsStartingWith(e.READER_DB, 'minute:')).toEqual([0]);
   });
 
   it('keeps a page counted when the model ran but the answer was cut off', async () => {
@@ -334,8 +407,7 @@ describe('free cloud reader: limits', () => {
       latencyMs: 1,
     }));
     expect((await run(upload(1), e, provider)).status).toBe(502);
-    const visitor = [...e.READER_USAGE.data.entries()].find(([k]) => k.startsWith('free:visitor:'));
-    expect(visitor?.[1]).toBe('1');
+    expect(countsStartingWith(e.READER_DB, 'visitor:')).toEqual([1]);
   });
 
   it('returns the pages that worked when one page fails', async () => {

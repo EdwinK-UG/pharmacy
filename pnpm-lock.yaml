@@ -216,10 +216,10 @@ importers:
         version: 8.54.0(eslint@9.39.2(jiti@2.7.0)(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.9.3)
       vitest:
         specifier: 4.0.18
-        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4)
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(happy-dom@21.0.4)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4)
       wrangler:
         specifier: 4.166.0
-        version: 4.166.0(@types/node@22.19.1)(vitest@4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4))
+        version: 4.166.0(@types/node@22.19.1)(vitest@4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(happy-dom@21.0.4)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4))
 
   apps/cloud-reader:
     dependencies:
@@ -288,6 +288,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: 5.1.4
         version: 5.1.4(supports-color@7.2.0)(vite@6.4.1(@types/node@22.19.1)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4))
+      happy-dom:
+        specifier: 21.0.4
+        version: 21.0.4
       tailwindcss:
         specifier: 4.2.1
         version: 4.2.1
@@ -2297,6 +2300,12 @@ packages:
   '@types/trusted-types@2.0.7':
     resolution: {integrity: sha512-ScaPdn1dQczgbl0QFTeTOmVHFULt394XJgOQNoyVhZ6r2vLnMLJfBPd53SB52T/3G36VI1/g2MZaX0cwDuXsfw==}
 
+  '@types/whatwg-mimetype@3.0.2':
+    resolution: {integrity: sha512-c2AKvDT8ToxLIOUlN51gTiHXflsfIFisS4pO7pDPoKouJCESkhZnEy623gwP9laCy5lnLDAw1vAzu2vM2YLOrA==}
+
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
+
   '@types/yargs-parser@21.0.3':
     resolution: {integrity: sha512-I4q9QU9MQv4oEOz4tAHJtNz1cwuLxn2F3xcc2iV5WdqLPpUnj30aUuxt1mAxYTG+oe8CZMV/+6rU4S4gRDzqtQ==}
 
@@ -2507,6 +2516,10 @@ packages:
   buffer-from@1.1.2:
     resolution: {integrity: sha512-E+XQCRwSbaaiChtv6k6Dwgc+bx+Bs6vuKJHHl5kox/BaKbhiXzqQOwK4cO22yElGp2OCmjwVhT3HmxgyPGnJfQ==}
 
+  buffer-image-size@0.6.4:
+    resolution: {integrity: sha512-nEh+kZOPY1w+gcCMobZ6ETUp9WfibndnosbpwB1iJk/8Gt5ZF2bhS6+B6bPYz424KtwsR6Rflc3tCz1/ghX2dQ==}
+    engines: {node: '>=4.0'}
+
   call-bind-apply-helpers@1.0.2:
     resolution: {integrity: sha512-Sp1ablJ0ivDkSzjcaJdxEunN5/XvksFJ2sMBFfq6x0ryhQV/2b/KwFe21cMpmHtPOSij8K99/wSfoEuTObmuMQ==}
     engines: {node: '>= 0.4'}
@@ -2666,6 +2679,10 @@ packages:
   enhanced-resolve@5.27.0:
     resolution: {integrity: sha512-Do6BB2xzlcc/odFg+XEYyneAx4T/WfywO71yw9ePS2tVfRsf7JVR4mUeELadIeHzixkzbG5DpluiEFPi2WGfYQ==}
     engines: {node: '>=10.13.0'}
+
+  entities@7.0.1:
+    resolution: {integrity: sha512-TWrgLOFUQTH994YUyl1yT4uyavY5nNB5muff+RtWaqNVCAK408b5ZnnbNAUEWLTCpum9w6arT70i1XdQ4UeOPA==}
+    engines: {node: '>=0.12'}
 
   error-stack-parser-es@1.0.5:
     resolution: {integrity: sha512-5qucVt2XcuGMcEGgWI7i+yZpmpByQ8J1lHhcL7PwqCwu9FPP3VUXzT4ltHe5i2z9dePwEHcDVOAfSnHsOlCXRA==}
@@ -2946,6 +2963,10 @@ packages:
 
   guid-typescript@1.0.9:
     resolution: {integrity: sha512-Y8T4vYhEfwJOTbouREvG+3XDsjr8E3kIr7uf+JZ0BYloFsttiHU0WfvANVsR7TxNUJa/WpCnw/Ino/p+DeBhBQ==}
+
+  happy-dom@21.0.4:
+    resolution: {integrity: sha512-tFm+GaLBgo6o0awHnvHaNoraVo27qJ+2tZEtZ+cIa08hXbeitrxAJajLI05hsUy/2/YTKcUjQYzHe5mCcraLBw==}
+    engines: {node: '>=20.0.0'}
 
   has-bigints@1.1.0:
     resolution: {integrity: sha512-R3pbpkcIqv2Pm3dUwgjclDRVmWpTJW2DcMzcIhEXEx1oh/CEMObMm3KLmRJOdvhM7o4uQBnwr8pzRK2sJWIqfg==}
@@ -3984,6 +4005,10 @@ packages:
   webidl-conversions@3.0.1:
     resolution: {integrity: sha512-2JAn3z8AR6rjK8Sm8orRC0h/bcl/DqL7tRPdGZ4I1CjdF+EaMLmYxBHyXuKL849eucPFhvBoxMsflfOb8kxaeQ==}
 
+  whatwg-mimetype@3.0.0:
+    resolution: {integrity: sha512-nt+N2dzIutVRxARx1nghPKGv1xHikU7HKdfafKkLNLindmPU/ch3U31NOCGGA/dmPcmb1VlofO0vnKAcsm0o/Q==}
+    engines: {node: '>=12'}
+
   whatwg-url@5.0.0:
     resolution: {integrity: sha512-saE57nupxk6v3HY35+jzBwYa0rKSy0XR8JSxZPwgLr7ys0IBzhGviA1/TUGJLmSVqs8pb9AnvICXEuOHLprYTw==}
 
@@ -4844,14 +4869,14 @@ snapshots:
   '@cloudflare/workerd-windows-64@1.20261119.1':
     optional: true
 
-  '@cloudflare/workers-utils@0.56.0(vitest@4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4))':
+  '@cloudflare/workers-utils@0.56.0(vitest@4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(happy-dom@21.0.4)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4))':
     dependencies:
       '@cspotcode/source-map-support': 0.8.1
       chalk: 5.3.0
       dotenv: 16.3.1
       undici: 7.30.2
     optionalDependencies:
-      vitest: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4)
+      vitest: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(happy-dom@21.0.4)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4)
 
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
@@ -5665,6 +5690,12 @@ snapshots:
 
   '@types/trusted-types@2.0.7': {}
 
+  '@types/whatwg-mimetype@3.0.2': {}
+
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 22.19.1
+
   '@types/yargs-parser@21.0.3': {}
 
   '@types/yargs@17.0.24':
@@ -5931,6 +5962,10 @@ snapshots:
 
   buffer-from@1.1.2: {}
 
+  buffer-image-size@0.6.4:
+    dependencies:
+      '@types/node': 22.19.1
+
   call-bind-apply-helpers@1.0.2:
     dependencies:
       es-errors: 1.3.0
@@ -6082,6 +6117,8 @@ snapshots:
     dependencies:
       graceful-fs: 4.2.12
       tapable: 2.3.4
+
+  entities@7.0.1: {}
 
   error-stack-parser-es@1.0.5: {}
 
@@ -6479,6 +6516,19 @@ snapshots:
   graceful-fs@4.2.12: {}
 
   guid-typescript@1.0.9: {}
+
+  happy-dom@21.0.4:
+    dependencies:
+      '@types/node': 22.19.1
+      '@types/whatwg-mimetype': 3.0.2
+      '@types/ws': 8.18.2
+      buffer-image-size: 0.6.4
+      entities: 7.0.1
+      whatwg-mimetype: 3.0.0
+      ws: 8.21.0
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
 
   has-bigints@1.1.0: {}
 
@@ -7452,7 +7502,7 @@ snapshots:
       lightningcss: 1.31.1
       terser: 5.51.4
 
-  vitest@4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4):
+  vitest@4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(happy-dom@21.0.4)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4):
     dependencies:
       '@vitest/expect': 4.0.18
       '@vitest/mocker': 4.0.18(vite@7.3.8(@types/node@22.19.1)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4))
@@ -7477,6 +7527,7 @@ snapshots:
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
       '@types/node': 22.19.1
+      happy-dom: 21.0.4
     transitivePeerDependencies:
       - jiti
       - less
@@ -7493,6 +7544,8 @@ snapshots:
   web-streams-polyfill@4.0.0-beta.3: {}
 
   webidl-conversions@3.0.1: {}
+
+  whatwg-mimetype@3.0.0: {}
 
   whatwg-url@5.0.0:
     dependencies:
@@ -7676,11 +7729,11 @@ snapshots:
       '@cloudflare/workerd-linux-arm64': 1.20261119.1
       '@cloudflare/workerd-windows-64': 1.20261119.1
 
-  wrangler@4.166.0(@types/node@22.19.1)(vitest@4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4)):
+  wrangler@4.166.0(@types/node@22.19.1)(vitest@4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(happy-dom@21.0.4)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4)):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.1
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261119.1)
-      '@cloudflare/workers-utils': 0.56.0(vitest@4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4))
+      '@cloudflare/workers-utils': 0.56.0(vitest@4.0.18(@opentelemetry/api@1.10.0)(@types/node@22.19.1)(happy-dom@21.0.4)(jiti@2.7.0)(lightningcss@1.31.1)(terser@5.51.4))
       '@cspotcode/source-map-support': 0.8.1
       '@types/yargs': 17.0.24
       cloudflare: 5.2.0

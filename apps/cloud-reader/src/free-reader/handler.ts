@@ -4,7 +4,6 @@ import {
   MAX_INVOICE_PAGES,
   type CloudInvoiceResponse,
 } from '@dawa/cloud-reading';
-import type { KvLike } from '../env.js';
 import {
   invoicePromptFor,
   parseInvoiceFormat,
@@ -14,16 +13,17 @@ import {
 import { MAX_TOKENS } from '../prompts.js';
 import type { VisionProvider, VisionResult } from '../provider.js';
 import { invoiceBodyFrom, readAll } from '../read-pages.js';
+import { givePagesBack, readCounts, takePages, type D1Like, type UsageLimit } from './usage-db.js';
 
 /**
  * The free cloud reader of the standalone Invoice Reader (ADR-036): a Pages Function on the
  * reader's own site, with no licence. It reads invoice photos with the same prompt, the same
  * parsing and the same reply as the licensed Worker, through any VisionProvider (Gemini today).
  *
- * Off unless FREE_CLOUD_READER is "on", the provider's key is set and the READER_USAGE KV store is
- * bound. Pages are counted before the model is called: a site-wide cap per day, a cap per visitor
- * per day and a site-wide cap per minute (sized for a free-tier key). A page the model never ran on
- * is handed back. The model service saying "too many requests" is passed on as `busy`, never
+ * Off unless FREE_CLOUD_READER is "on", the provider's key is set and the READER_DB database is
+ * bound. Pages are counted before the model is called, each limit checked and counted in one step
+ * (usage-db.ts): a site-wide cap per day, a cap per visitor per day and a site-wide cap per minute
+ * (sized for a free-tier key). A page the model never ran on is handed back. The model service saying "too many requests" is passed on as `busy`, never
  * retried. Logs hold counts, timings, token use and failure codes only: never a photo, a word of an
  * answer, an address or the key.
  */
@@ -39,7 +39,10 @@ export type FreeCloudTier = 'free' | 'paid';
 export interface FreeReaderEnv {
   /** "on" turns the free cloud reader on. Anything else (the default): off. */
   FREE_CLOUD_READER?: string;
-  /** SECRET (Pages dashboard, encrypted). Never read except to build the provider. */
+  /**
+   * SECRET (Pages dashboard, encrypted). Read only to build the provider and as the key of the
+   * one-way visitor hash. Never logged or sent anywhere but to Google.
+   */
   GEMINI_API_KEY?: string;
   /** The Gemini model (default DEFAULT_FREE_CLOUD_MODEL). */
   GEMINI_MODEL?: string;
@@ -55,8 +58,8 @@ export interface FreeReaderEnv {
   FREE_CLOUD_FORMAT?: string;
   /** Output token budget per page (default 16000: Gemini counts thinking against it). */
   FREE_CLOUD_MAX_TOKENS?: string;
-  /** KV store for the counts. Without it nothing can be counted, so the reader stays off. */
-  READER_USAGE?: KvLike;
+  /** D1 database for the counts. Without it nothing can be counted, so the reader stays off. */
+  READER_DB?: D1Like;
 }
 
 export const DEFAULT_FREE_CLOUD_MODEL = 'gemini-4-hydrogen';
@@ -82,7 +85,7 @@ export function readFreeReaderSettings(env: FreeReaderEnv): FreeReaderSettings {
     enabled:
       env.FREE_CLOUD_READER?.trim().toLowerCase() === 'on' &&
       Boolean(env.GEMINI_API_KEY) &&
-      Boolean(env.READER_USAGE),
+      Boolean(env.READER_DB),
     model: env.GEMINI_MODEL?.trim() || DEFAULT_FREE_CLOUD_MODEL,
     tier: env.GEMINI_TIER?.trim().toLowerCase() === 'paid' ? 'paid' : 'free',
     dailyPages: int(env.FREE_CLOUD_DAILY_PAGES, 50),
@@ -148,48 +151,67 @@ export function kampalaDay(nowMs: number): string {
 }
 
 /**
- * The visitor's key for one day: a hash of the day and the connecting address, so the address
- * itself is never stored, and yesterday's key cannot be linked to today's.
+ * The address a visitor is counted under. IPv4 is kept whole. IPv6 is cut to its /64 block, the
+ * part a home or office network is given, so one network cannot pass the visitor limit by moving
+ * through its many addresses. An IPv4 address written as IPv6 ("::ffff:a.b.c.d") counts as IPv4.
+ * Anything that does not parse is used as it is.
  */
-export async function visitorKey(day: string, address: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(`free-reader|${day}|${address}`),
+export function visitorAddress(raw: string): string {
+  const a =
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/g, '')
+      .split('%')[0] ?? '';
+  if (!a.includes(':')) return a;
+  let text = a;
+  const v4 = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
+  if (v4) {
+    const b = v4.slice(1).map(Number);
+    if (b.some((x) => x > 255)) return a;
+    const hi = ((b[0] ?? 0) << 8) | (b[1] ?? 0);
+    const lo = ((b[2] ?? 0) << 8) | (b[3] ?? 0);
+    text = `${text.slice(0, v4.index)}${hi.toString(16)}:${lo.toString(16)}`;
+  }
+  const halves = text.split('::');
+  if (halves.length > 2) return a;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 ? (halves[1] ? halves[1].split(':') : []) : null;
+  const fill = tail === null ? 0 : 8 - head.length - tail.length;
+  if (fill < 0 || (tail !== null && fill === 0)) return a;
+  const groups = tail === null ? head : [...head, ...Array<string>(fill).fill('0'), ...tail];
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return a;
+  const n = groups.map((g) => Number.parseInt(g, 16));
+  if (n.slice(0, 5).every((x) => x === 0) && n[5] === 0xffff) {
+    const [p, q] = [n[6] ?? 0, n[7] ?? 0];
+    return `${String(p >> 8)}.${String(p & 255)}.${String(q >> 8)}.${String(q & 255)}`;
+  }
+  return `${n
+    .slice(0, 4)
+    .map((x) => x.toString(16))
+    .join(':')}::/64`;
+}
+
+const utf8 = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
+
+/**
+ * The visitor's key for one day: a keyed hash (HMAC) of the day and the visitor's address, keyed
+ * with the site's secret. The address itself is never stored, yesterday's key cannot be linked to
+ * today's, and without the secret the key cannot be turned back into an address by trying them all.
+ */
+export async function visitorKey(day: string, address: string, secret: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    utf8(`free-reader-visitor|${secret}`),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
   );
-  return [...new Uint8Array(digest)]
+  const mac = await crypto.subtle.sign('HMAC', key, utf8(`${day}|${visitorAddress(address)}`));
+  return [...new Uint8Array(mac)]
     .slice(0, 16)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
-}
-
-const TWO_DAYS = 2 * 24 * 3600;
-
-async function getCount(kv: KvLike, key: string): Promise<number> {
-  const v = Number.parseInt((await kv.get(key)) ?? '0', 10);
-  return Number.isInteger(v) && v > 0 ? v : 0;
-}
-
-/**
- * Counts in KV. KV is eventually consistent, so two reads at the same moment may both pass a cap:
- * the caps are a guard against runaway use, not an exact meter.
- */
-interface Counts {
-  site: string;
-  visitor: string;
-  minute: string;
-}
-
-async function add(kv: KvLike, keys: Counts, pages: number, ttlMinute: number): Promise<void> {
-  const [s, v, m] = await Promise.all([
-    getCount(kv, keys.site),
-    getCount(kv, keys.visitor),
-    getCount(kv, keys.minute),
-  ]);
-  await Promise.all([
-    kv.put(keys.site, String(Math.max(0, s + pages)), { expirationTtl: TWO_DAYS }),
-    kv.put(keys.visitor, String(Math.max(0, v + pages)), { expirationTtl: TWO_DAYS }),
-    kv.put(keys.minute, String(Math.max(0, m + pages)), { expirationTtl: ttlMinute }),
-  ]);
 }
 
 function statusOf(settings: FreeReaderSettings): FreeCloudStatus {
@@ -249,8 +271,9 @@ export async function handleFreeReader(
     return fail(404, 'invalid_request', 'Unknown address');
   }
   if (request.method !== 'POST') return fail(405, 'invalid_request', 'Use POST');
-  const kv = env.READER_USAGE;
-  if (!settings.enabled || !kv || !deps.provider) {
+  const db = env.READER_DB;
+  const secret = env.GEMINI_API_KEY;
+  if (!settings.enabled || !db || !secret || !deps.provider) {
     return fail(503, 'not_enabled', 'Reading in the cloud is not available. Read on this device.');
   }
   if (!sameOrigin(request)) return fail(403, 'forbidden', 'Not allowed from this page');
@@ -283,49 +306,65 @@ export async function handleFreeReader(
     return fail(400, 'invalid_request', `At most ${String(maxPages)} pages at a time`);
   }
 
-  // The caps, checked and counted before the model is called.
+  // The caps, each checked and counted in one step, before the model is called.
   const nowMs = deps.now();
+  const nowSeconds = Math.floor(nowMs / 1000);
   const day = kampalaDay(nowMs);
   const minute = Math.floor(nowMs / 60_000);
   const address = request.headers.get('cf-connecting-ip') ?? 'unknown';
-  const keys: Counts = {
-    site: `free:site:${day}`,
-    visitor: `free:visitor:${day}:${await visitorKey(day, address)}`,
-    minute: `free:minute:${String(minute)}`,
-  };
+  const keepDay = nowSeconds + 2 * 24 * 3600;
+  const limits = {
+    visitor: {
+      key: `visitor:${day}:${await visitorKey(day, address, secret)}`,
+      cap: settings.visitorDailyPages,
+      expires: keepDay,
+    },
+    site: { key: `site:${day}`, cap: settings.dailyPages, expires: keepDay },
+    minute: {
+      key: `minute:${String(minute)}`,
+      cap: settings.pagesPerMinute,
+      expires: (minute + 2) * 60,
+    },
+  } satisfies Record<string, UsageLimit>;
+  const keys = [limits.visitor.key, limits.site.key, limits.minute.key];
   const pages = images.length;
-  const [site, visitor, perMinute] = await Promise.all([
-    getCount(kv, keys.site),
-    getCount(kv, keys.visitor),
-    getCount(kv, keys.minute),
-  ]);
   const refuse = (status: number, code: FreeCloudErrorCode, message: string): Response => {
     deps.log({ route: 'free-invoice', status, code, pages });
     return fail(status, code, message);
   };
-  if (visitor + pages > settings.visitorDailyPages) {
-    return refuse(
-      429,
-      'visitor_limit',
-      `You have used today's ${String(settings.visitorDailyPages)} free cloud pages. Read on this device, or try again tomorrow.`,
-    );
+  let taken;
+  try {
+    taken = await takePages(db, [limits.visitor, limits.site, limits.minute], pages, nowSeconds);
+  } catch (e) {
+    deps.log({
+      route: 'free-invoice',
+      status: 503,
+      code: 'usage_store',
+      error: e instanceof Error ? e.name : 'unknown',
+    });
+    return fail(503, 'not_enabled', 'Reading in the cloud is not available. Read on this device.');
   }
-  if (site + pages > settings.dailyPages) {
-    return refuse(
-      429,
-      'daily_limit',
-      'The free cloud reader is full for today. Read on this device, or try again tomorrow.',
-    );
-  }
-  if (perMinute + pages > settings.pagesPerMinute) {
+  if (!taken.ok) {
+    if (taken.over.includes(limits.visitor.key)) {
+      return refuse(
+        429,
+        'visitor_limit',
+        `You have used today's ${String(settings.visitorDailyPages)} free cloud pages. Read on this device, or try again tomorrow.`,
+      );
+    }
+    if (taken.over.includes(limits.site.key)) {
+      return refuse(
+        429,
+        'daily_limit',
+        'The free cloud reader is full for today. Read on this device, or try again tomorrow.',
+      );
+    }
     return refuse(
       429,
       'busy',
       'The free cloud reader is busy. Try again in a minute, or read on this device.',
     );
   }
-  // 120 s, the shortest KV allows above a minute.
-  await add(kv, keys, pages, 120);
 
   const started = deps.now();
   const results = await readAll(
@@ -380,7 +419,18 @@ export async function handleFreeReader(
   const neverRan = results.filter(
     (r) => !r.ok && (r.reason === 'api_status' || r.reason === 'unreachable'),
   ).length;
-  if (neverRan > 0) await add(kv, keys, -neverRan, 120);
+  if (neverRan > 0) {
+    try {
+      await givePagesBack(db, keys, neverRan);
+    } catch (e) {
+      // Pages not handed back only cost the visitor some of today's allowance.
+      deps.log({
+        route: 'free-invoice',
+        code: 'give_back_failed',
+        error: e instanceof Error ? e.name : 'unknown',
+      });
+    }
+  }
 
   if (okPages === 0) {
     if (results.some((r) => !r.ok && r.reason === 'api_status' && r.status === 429)) {
@@ -407,7 +457,15 @@ export async function handleFreeReader(
     );
   }
 
-  const used = Math.min(settings.visitorDailyPages, visitor + pages - neverRan);
+  let used = Math.min(settings.visitorDailyPages, pages - neverRan);
+  try {
+    used = Math.min(
+      settings.visitorDailyPages,
+      (await readCounts(db, [limits.visitor.key])).get(limits.visitor.key) ?? used,
+    );
+  } catch {
+    // The count is only shown to the visitor; the read itself succeeded.
+  }
   const body: CloudInvoiceResponse = invoiceBodyFrom(answers, badRows, nowMs, {
     model: settings.model,
     latencyMs: Math.max(0, deps.now() - started),

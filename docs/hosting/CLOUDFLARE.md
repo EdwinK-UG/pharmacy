@@ -797,15 +797,19 @@ answer goes through the same checks as a read on the device (an unknown pack siz
 export). Reading on the device stays free and is always offered. The reader inside DawaTill before
 activation never shows the button.
 
-Until **all three** of the flag, the key and the KV store are set, it answers "not available" and the
-app shows no button.
+Until **all three** of the flag, the key and the D1 database are set, it answers "not available" and
+the app shows no button.
 
 **What to create** (in the `dawatill-invoice-staging` project; names only, no value goes in the repo):
 
-1. **Workers & Pages → KV → Create**, namespace `dawatill-invoice-reader-usage`. Then in the Pages
-   project **Settings → Bindings → Add → KV namespace**: variable name `READER_USAGE`, that namespace.
-   It holds page counts only (per day for the site, per day for each visitor under a one-way hash
-   of the day and address, per minute for the site), each kept 2 days at most.
+1. **Storage & Databases → D1 → Create database**, name `dawatill-invoice-reader-usage`. Then in the
+   Pages project **Settings → Bindings → Add → D1 database**: variable name `READER_DB`, that
+   database. Nothing needs to be typed into it: the reader makes its one table
+   (`free_reader_usage`) itself on first use. It holds page counts only (per day for the site, per
+   day for each visitor, per minute for the site), each removed after 2 days at most. A visitor is
+   counted under a keyed one-way hash of the day and the address, never the address itself; an IPv6
+   visitor by the /64 block of the address (one home or office network). Each limit is checked and
+   counted in one step, so reads sent at the same moment cannot pass a limit between them.
 2. **Settings → Variables and Secrets**, production list:
 
    | Type | Name | Value |
@@ -825,9 +829,13 @@ notice says so. The free tier allows only a few requests a minute and a day: the
 at a time, never retries, and when Google says "too many requests" it tells the person to try later or
 read on the device. Pages Google refused are not counted against the visitor.
 
-**Moving to a paid key** is a settings change only: replace the `GEMINI_API_KEY` secret with a key
-from a billed project, set `GEMINI_TIER` = `paid`, raise the page limits if wanted, and retry the
-deployment.
+**Moving to a paid key** is a settings change only. **First**, in Google Cloud Console, open the
+billed project's **APIs & Services → Generative Language API → Quotas** and set a daily limit on
+requests per day (for example a little above `FREE_CLOUD_DAILY_PAGES`). That is a second limit,
+on Google's side, so a mistake in these settings can never run up a large bill. Then replace the
+`GEMINI_API_KEY` secret with a key from that project, set `GEMINI_TIER` = `paid`, raise the page
+limits if wanted, and retry the deployment. Changing the key also starts every visitor's count for
+the day again (the key is part of the visitor hash).
 
 **Logs** (Pages project → Functions → Real-time logs) show one line per read: pages, pages read,
 seconds, model, tokens in and out, and failure codes. Never a photo, a word of the invoice, an address
