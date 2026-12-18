@@ -109,7 +109,9 @@ export function buildGeminiBody(
       {
         role: 'user',
         parts: [
-          { inline_data: { mime_type: 'image/jpeg', data: req.imageBase64 } },
+          ...(req.imageBase64
+            ? [{ inline_data: { mime_type: 'image/jpeg', data: req.imageBase64 } }]
+            : []),
           { text: req.prompt },
         ],
       },

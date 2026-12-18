@@ -87,6 +87,9 @@ export function form(opts: {
   fileType?: string;
   /** The cloud reader the app asks for (form field `provider`). */
   provider?: string;
+  /** Form field `mode` ("max" for cloud reading Max) and `reviewer`. */
+  mode?: string;
+  reviewer?: string;
 }): FormData {
   const f = new FormData();
   if (opts.licence !== null)
@@ -100,6 +103,8 @@ export function form(opts: {
   }
   if (opts.session) f.set('session', opts.session);
   if (opts.provider !== undefined) f.set('provider', opts.provider);
+  if (opts.mode !== undefined) f.set('mode', opts.mode);
+  if (opts.reviewer !== undefined) f.set('reviewer', opts.reviewer);
   FORM_IMAGES.set(f, opts.images ?? [JPEG]);
   return f;
 }

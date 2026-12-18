@@ -4,8 +4,8 @@ export interface VisionRequest {
   prompt: string;
   /** Rules the model must keep whatever the image says (untrusted photos: prescriptions). */
   system?: string;
-  /** Base64 of a JPEG (no data: prefix). */
-  imageBase64: string;
+  /** Base64 of a JPEG (no data: prefix). Absent for a text-only call (cloud reading Max's match). */
+  imageBase64?: string;
   maxTokens: number;
   timeoutMs: number;
   /**

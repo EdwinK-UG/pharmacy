@@ -11,6 +11,10 @@ export const READING_DEVICE_KEY = 'dawa.reading.device';
 export const READING_NOTICE_KEY = 'dawa.reading.noticeSeen.v2';
 /** This computer's pick of cloud reader (only used when the server allows a choice). */
 export const READING_PROVIDER_KEY = 'dawa.reading.provider';
+/** "1" when this computer reads invoices with cloud reading Max (ADR-040); off by default. */
+export const READING_MAX_KEY = 'dawa.reading.max';
+/** Whether the reader server last said it offers cloud reading Max ("1" on, "0" off). */
+export const READING_MAX_AVAILABLE_KEY = 'dawa.reading.maxAvailable';
 
 function store(): Storage | null {
   try {
@@ -76,4 +80,47 @@ export function setDeviceCloudProvider(provider: CloudReaderProvider | null): vo
   } catch {
     // Storage unavailable: the choice lasts for this page only.
   }
+}
+
+/** Whether this computer reads invoices with cloud reading Max (read, check, product match). */
+export function getDeviceCloudMax(): boolean {
+  try {
+    return store()?.getItem(READING_MAX_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setDeviceCloudMax(on: boolean): void {
+  try {
+    if (on) store()?.setItem(READING_MAX_KEY, '1');
+    else store()?.removeItem(READING_MAX_KEY);
+  } catch {
+    // Storage unavailable: the choice lasts for this page only.
+  }
+}
+
+/**
+ * Whether the reader server offers cloud reading Max, as it last said (on /health or with an
+ * invoice read). False until it has said so, so the option shows only where it works.
+ */
+export function getCloudMaxAvailable(): boolean {
+  try {
+    return store()?.getItem(READING_MAX_AVAILABLE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setCloudMaxAvailable(on: boolean): void {
+  try {
+    store()?.setItem(READING_MAX_AVAILABLE_KEY, on ? '1' : '0');
+  } catch {
+    // Storage unavailable: asked again next time.
+  }
+}
+
+/** Read invoices with Max: this computer ticked it, and the reader server offers it. */
+export function cloudMaxWanted(): boolean {
+  return getDeviceCloudMax() && getCloudMaxAvailable();
 }

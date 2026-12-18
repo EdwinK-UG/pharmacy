@@ -87,7 +87,10 @@ import { PackPhotoButton, PackPhotoPanel } from '../packscan/PackPhoto.js';
 import { usePackPhoto } from '../packscan/use-pack-photo.js';
 import type { CloudInvoiceResponse } from '@dawa/cloud-reading';
 import { ReadingToggle } from '../reading/ReadingToggle.js';
-import { readInvoiceInCloud } from '../reading/cloud-client.js';
+import { matchInvoiceInCloud, readInvoiceInCloud } from '../reading/cloud-client.js';
+import { cloudMaxWanted } from '../reading/mode.js';
+import { headerCheckFrom, headerNeedsCheck, type HeaderCheck } from './header-check.js';
+import { applyCloudPicks, planCloudMatch } from './cloud-match.js';
 import { loadCloudIdentity } from '../reading/identity.js';
 import { CloudReadError } from '../reading/policy.js';
 import { newReadSessionId } from '../reading/session-id.js';
@@ -284,6 +287,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     sources: Array<string | null | undefined>;
   } | null>(null);
   // An invoice read by the cloud reader: its pages share one id so they count once (ADR-022).
+  // Cloud reading Max: invoice details the check changed (shown amber with the reason).
+  const [headerCheck, setHeaderCheck] = useState<HeaderCheck | null>(null);
   const [cloudSession, setCloudSession] = useState<{ sessionId: string; pages: number } | null>(
     null,
   );
@@ -711,6 +716,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     });
     const matched = applyAutoMatching(extracted, selectedSupplierId);
     setDraft(matched);
+    setHeaderCheck(null);
     setConfidences(extracted.confidences);
     setWizardRows(null);
 
@@ -764,6 +770,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       const extracted = await extractInvoiceFromPdfFile(file);
       const matched = applyAutoMatching(extracted, selectedSupplierId);
       setDraft(matched);
+      setHeaderCheck(null);
       setConfidences(extracted.confidences);
       setStatusBanner(`Extracted ${String(matched.lines.length)} line(s) from digital PDF (T0).`);
     } catch (err) {
@@ -788,12 +795,17 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     const append = appendPage && cloudSession !== null;
     const sessionId = append && cloudSession ? cloudSession.sessionId : newReadSessionId();
     try {
+      const max = cloudMaxWanted();
       const outcome = await readingFlow.read<CloudInvoiceResponse, undefined>({
         cloud: async () => {
-          setBusyMessage('Reading the invoice with cloud reading...');
+          setBusyMessage(
+            max
+              ? 'Reading the invoice with cloud reading Max (read, then checked)...'
+              : 'Reading the invoice with cloud reading...',
+          );
           const identity = await loadCloudIdentity();
           if (!identity) throw new CloudReadError('licence_invalid', 'No licence on this computer');
-          return readInvoiceInCloud([file], sessionId, identity);
+          return readInvoiceInCloud([file], sessionId, identity, max ? { max: true } : {});
         },
         offline: async () => {
           await (append ? runOfflineNextPage(file) : runOfflinePhoto(file, false));
@@ -802,7 +814,13 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       });
       if (outcome.source === 'cancelled') return;
       if (outcome.source === 'cloud') {
-        await applyCloudInvoice(file, outcome.value, sessionId, append);
+        const added = await applyCloudInvoice(file, outcome.value, sessionId, append);
+        if (outcome.value.meta.mode === 'max') await runCloudMatch(added, sessionId);
+        else if (max) {
+          const note =
+            'Cloud reading Max is off on the reader, so this invoice was read with normal cloud reading.';
+          setStatusBanner((prev) => (prev ? `${note} ${prev}` : note));
+        }
       } else if (outcome.fellBack) {
         const note = outcome.fellBack.message;
         setStatusBanner((prev) => (prev ? `${note} ${prev}` : note));
@@ -865,13 +883,50 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     });
   }
 
-  /** Puts a cloud-read invoice (or its next page) into the grid; amber cells need confirming. */
+  /**
+   * Cloud reading Max, step 3 (ADR-040): for the lines just added that this pharmacy's own product
+   * search did not settle, the cloud picks one of the search's own top five products, or none. Only
+   * product names, strength, form and pack sizes are sent. The pick fills the product cell; staff
+   * still check and tick every line. If matching fails, the lines stay as the search left them.
+   */
+  async function runCloudMatch(added: readonly DraftInvoiceLine[], sessionId: string) {
+    const plan = planCloudMatch({
+      lines: added,
+      fromIndex: 0,
+      catalogue,
+      aliases,
+      supplierId: selectedSupplierId || null,
+    });
+    if (plan.lines.length === 0) return;
+    setBusyMessage('Matching the lines to your products...');
+    try {
+      const identity = await loadCloudIdentity();
+      if (!identity) return;
+      const resp = await matchInvoiceInCloud(plan.lines, sessionId, identity);
+      setDraft((prev) => ({ ...prev, lines: applyCloudPicks(prev.lines, plan, resp.picks).lines }));
+      const asked = resp.picks.filter((p) => plan.byLine.has(p.line));
+      const picked = asked.filter((p) => p.pick !== null).length;
+      const none = asked.length - picked;
+      const note = `Cloud check picked a product for ${String(picked)} line(s)${
+        none > 0 ? ` and found none of your products fits ${String(none)}` : ''
+      }. Check each product before you tick the line.`;
+      setStatusBanner((prev) => (prev ? `${prev} ${note}` : note));
+    } catch (err) {
+      const note = `Product matching did not run (${errorText(err)}). Match those lines by hand.`;
+      setStatusBanner((prev) => (prev ? `${prev} ${note}` : note));
+    }
+  }
+
+  /**
+   * Puts a cloud-read invoice (or its next page) into the grid; amber cells need confirming.
+   * Returns the lines it added, after the product search.
+   */
   async function applyCloudInvoice(
     file: File,
     resp: CloudInvoiceResponse,
     sessionId: string,
     append: boolean,
-  ) {
+  ): Promise<DraftInvoiceLine[]> {
     const extracted = draftFromCloudInvoice(resp);
     const matched = applyAutoMatchingRef.current(extracted, selectedSupplierId);
     const notes = resp.notes.length > 0 ? ` ${resp.notes.join(' ')}` : '';
@@ -884,20 +939,23 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         invoiceDate: prev.invoiceDate ?? matched.invoiceDate,
       }));
       setConfidences((prev) => [...prev, ...newPageConfidences(extracted.confidences, 0, base)]);
+      setHeaderCheck((prev) => headerCheckFrom(resp.header, prev));
       setStatusBanner(
         `Cloud reading: page ${String((cloudSession?.pages ?? 0) + 1)} added ${String(matched.lines.length)} line(s). Check amber cells and tick each line.${notes}`,
       );
-      return;
+      return matched.lines;
     }
     await attachInvoicePhoto(file);
     setPhotoSession(null);
     setPhotoLayoutDraft(null);
     setPhotoOverride(null);
     setDraft(matched);
+    setHeaderCheck(headerCheckFrom(resp.header));
     setConfidences(extracted.confidences);
     setStatusBanner(
       `Cloud reading found ${String(matched.lines.length)} line(s). Amber cells need checking; tick each line when the goods are counted.${notes}`,
     );
+    return matched.lines;
   }
 
   /** The next page of a cloud-read invoice, read on this computer (cloud unavailable or declined). */
@@ -982,6 +1040,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         );
       } else {
         setDraft(matched);
+        setHeaderCheck(null);
         setConfidences(extracted.draft.confidences);
         setStatusBanner(
           extracted.draft.templateRejected
@@ -1479,6 +1538,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         `Posted ${grnNo} (${String(grnLines.length)} batch(es) received, payable ${formatUgx(ugx(draft.totalUgx))} recorded).`,
       );
       setDraft(emptyDraft());
+      setHeaderCheck(null);
       setConfidences([]);
       setBatchChoices({});
       setAcceptedSellPrices({});
@@ -1799,6 +1859,24 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         </div>
       )}
 
+      {headerCheck && headerCheck.notes.length > 0 && (
+        <div
+          data-testid="grn-header-review"
+          role="status"
+          className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900"
+        >
+          <p className="font-medium">
+            The cloud check changed the invoice details marked amber. Check them against the invoice
+            before you save:
+          </p>
+          <ul className="mt-1 list-disc pl-5">
+            {headerCheck.notes.map((n, i) => (
+              <li key={i}>Cloud check: {n}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Invoice header metadata */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-50 rounded-lg p-3.5 border border-slate-200">
         <div>
@@ -1808,7 +1886,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               data-testid="grn-supplier-select"
               value={selectedSupplierId}
               onChange={(e) => setSelectedSupplierId(e.target.value)}
-              className="flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              data-check={headerNeedsCheck(headerCheck, 'supplier') ? 'amber' : undefined}
+              className={`flex-1 rounded-md border px-2.5 py-1.5 text-xs ${headerNeedsCheck(headerCheck, 'supplier') ? 'border-amber-400 bg-amber-50' : 'border-slate-300 bg-white'}`}
             >
               <option value="">-- Select Supplier --</option>
               {suppliers.map((s) => (
@@ -1856,7 +1935,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             placeholder="e.g. INV-2026-0418"
             value={draft.invoiceNo}
             onChange={(e) => setDraft((p) => ({ ...p, invoiceNo: e.target.value }))}
-            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            data-check={headerNeedsCheck(headerCheck, 'invoiceNo') ? 'amber' : undefined}
+            className={`w-full rounded-md border px-2.5 py-1.5 text-xs ${headerNeedsCheck(headerCheck, 'invoiceNo') ? 'border-amber-400 bg-amber-50' : 'border-slate-300 bg-white'}`}
           />
         </div>
 
@@ -1864,9 +1944,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           <label className="block text-xs font-medium text-slate-600 mb-1.5">Invoice Date</label>
           <input
             type="date"
+            data-testid="grn-invoice-date"
             value={draft.invoiceDate ?? asOfDateIso}
             onChange={(e) => setDraft((p) => ({ ...p, invoiceDate: e.target.value }))}
-            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            data-check={headerNeedsCheck(headerCheck, 'invoiceDate') ? 'amber' : undefined}
+            className={`w-full rounded-md border px-2.5 py-1.5 text-xs ${headerNeedsCheck(headerCheck, 'invoiceDate') ? 'border-amber-400 bg-amber-50' : 'border-slate-300 bg-white'}`}
           />
         </div>
 
@@ -2011,7 +2093,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               />
               % &middot; Amber cells = low OCR confidence (&lt;85%)
             </div>
-            <div className="text-xs font-mono font-semibold text-slate-800">
+            <div
+              data-testid="grn-total"
+              data-check={headerNeedsCheck(headerCheck, 'total') ? 'amber' : undefined}
+              className={`text-xs font-mono font-semibold text-slate-800 ${headerNeedsCheck(headerCheck, 'total') ? 'rounded bg-amber-100 px-1.5 ring-1 ring-amber-400' : ''}`}
+            >
               Total: {formatUgx(ugx(draft.totalUgx))}
             </div>
           </div>
@@ -2065,6 +2151,16 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             lowConf={isLowConf(idx, 'description')}
                             onChange={(v) => updateLine(idx, { description: v })}
                           />
+                          {line.reviewNotes && line.reviewNotes.length > 0 && (
+                            <ul
+                              data-testid={`grn-line-review-${String(idx)}`}
+                              className="text-[11px] text-amber-800 list-disc pl-4"
+                            >
+                              {line.reviewNotes.map((n) => (
+                                <li key={n}>Cloud check: {n}</li>
+                              ))}
+                            </ul>
+                          )}
                           {was !== null && (
                             <div
                               data-testid={`grn-line-was-${String(idx)}`}
@@ -2188,7 +2284,17 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                           )}
                           {line.matchSource && (
                             <div className="text-[10px] text-teal-700">
-                              Matched via {line.matchSource}
+                              {line.matchSource === 'cloud'
+                                ? 'Matched by the cloud check: confirm it is the right product'
+                                : `Matched via ${line.matchSource}`}
+                            </div>
+                          )}
+                          {line.matchNote && (
+                            <div
+                              data-testid={`grn-line-match-note-${String(idx)}`}
+                              className="text-[10px] text-slate-600"
+                            >
+                              {line.matchNote}
                             </div>
                           )}
                         </td>

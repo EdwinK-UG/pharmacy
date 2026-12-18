@@ -43,6 +43,12 @@ PROVIDER_CHOICE = "on"
 # How an invoice page is asked for and read back: "json", as the free Invoice Reader sends it, so a
 # figure measured on one holds for the other.
 INVOICE_FORMAT = "json"
+# Cloud reading Max (ADR-040): each invoice page is read, then checked against the photo, and the
+# lines the app's own product search could not settle are matched to the pharmacy's own products.
+# Counts as 3 pages. OFF here until it is tried on staging: set "on" to allow it (each till still
+# turns it on in Settings > Reading). MAX_REVIEWER: "same" (default) or "other" reader checks.
+# MAX_READING = "on"
+# MAX_REVIEWER = "same"
 # Free trial allowance per licence per calendar month (UTC), for licences without "cloud-reading".
 TRIAL_INVOICES_PER_MONTH = "20"
 TRIAL_PACKS_PER_MONTH = "100"
@@ -144,6 +150,8 @@ simple = { limit = 20, period = 60 }
 MODEL_PROVIDER = "gemini"
 PROVIDER_CHOICE = "on"
 INVOICE_FORMAT = "json"
+# Cloud reading Max is allowed on staging to try it; a till uses it only once it is ticked there.
+MAX_READING = "on"
 TRIAL_INVOICES_PER_MONTH = "10"
 TRIAL_PACKS_PER_MONTH = "30"
 RATE_LIMIT_PER_MINUTE = "20"
