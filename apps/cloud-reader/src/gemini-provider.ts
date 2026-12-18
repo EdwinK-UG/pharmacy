@@ -7,7 +7,7 @@ import type {
 } from './provider.js';
 
 /**
- * Google's Gemini API as a model provider (the same VisionProvider as Anthropic and Bedrock): one
+ * Google's Gemini API as a model provider (the same VisionProvider as DeepSeek): one
  * image and one prompt in, the model's text out. Plain `fetch` to the REST endpoint, no SDK, so it
  * runs in a Worker or a Pages Function without Node modules.
  *

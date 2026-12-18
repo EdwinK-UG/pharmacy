@@ -12,6 +12,7 @@ import {
   readPrescriptionInCloud,
   type CloudIdentity,
 } from './cloud-client.js';
+import { getDeviceCloudProvider, setDeviceCloudProvider } from './mode.js';
 import { CloudReadError } from './policy.js';
 
 const device = generateDeviceKeyPair();
@@ -107,6 +108,42 @@ describe('cloud client (ADR-022)', () => {
     expect(resize).toHaveBeenLastCalledWith(blob, 1600);
     const form = (f.mock.calls[0] as unknown as [string, RequestInit])[1].body as FormData;
     expect(form.get('session')).toBe('rd-abc123456789');
+    // No pick on this computer: the server's own setting decides.
+    expect(form.get('provider')).toBeNull();
+  });
+
+  it("sends this computer's cloud reader pick, or the one the caller names", async () => {
+    const f = vi.fn((_u: RequestInfo | URL, _i?: RequestInit) =>
+      Promise.resolve(json(200, packOk)),
+    );
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    try {
+      setDeviceCloudProvider('deepseek');
+      await readPackInCloud([blob], identity, { ...base, fetch: f as typeof fetch });
+      await readPackInCloud([blob], identity, {
+        ...base,
+        fetch: f as typeof fetch,
+        provider: 'gemini',
+      });
+      await readPackInCloud([blob], identity, {
+        ...base,
+        fetch: f as typeof fetch,
+        provider: null,
+      });
+      const sent = f.mock.calls.map((c) =>
+        ((c[1] as RequestInit).body as FormData).get('provider'),
+      );
+      expect(sent).toEqual(['deepseek', 'gemini', null]);
+      setDeviceCloudProvider(null);
+      expect(getDeviceCloudProvider()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('turns an allowance answer into a typed error with the allowance', async () => {

@@ -43,3 +43,4 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [034](034-receipt-reprints.md) | Reprinting a receipt: no drawer, and a record of each reprint | Accepted | Phase 3 |
 | [035](035-signed-access-changes.md) | People sign their own changes to users, roles and settings | Accepted | Phase 3 |
 | [036](036-invoice-reader-for-other-systems.md) | Invoice reader for pharmacies that keep their existing system (`packages/reader-kit`, `apps/invoice-reader`, export profiles) | Proposed | IR0 |
+| [039](039-cloud-reading-gemini-deepseek.md) | DawaTill's cloud reading uses Gemini or DeepSeek (shared with the free Invoice Reader) | Proposed | IR |

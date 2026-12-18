@@ -20,7 +20,6 @@ import {
 
 const env = (over: Partial<Env> = {}): Env => ({
   LICENCE_PUBLIC_KEYS: `${vendor.publicKeyHex},${TEST_PUBLIC_KEY_HEX}`,
-  ANTHROPIC_API_KEY: 'sk-ant-test-not-real-0000000000',
   ...over,
 });
 const PACK = { batch: 'AB12345', expiry: '2028-03', mfg: null };

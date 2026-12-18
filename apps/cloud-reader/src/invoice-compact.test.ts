@@ -4,14 +4,19 @@ import { readSettings } from './env.js';
 import type { Env } from './env.js';
 import { handleRequest } from './index.js';
 import { COMPACT_COLUMNS, MAX_COMPACT_ROWS, parseCompactInvoice } from './invoice-compact.js';
-import { invoicePromptFor, parseInvoiceReply, promptVersionFor } from './invoice-read.js';
+import {
+  freeReaderPromptFor,
+  freeReaderPromptVersion,
+  invoicePromptFor,
+  parseInvoiceReply,
+  promptVersionFor,
+} from './invoice-read.js';
 import {
   COMPACT_FIELDS,
   INVOICE_PROMPT,
   INVOICE_PROMPT_COMPACT,
   PROMPT_VERSION,
 } from './prompts.js';
-import { buildMessageParams, createAnthropicProvider, thinkingOffFor } from './provider.js';
 import { normalizeInvoicePage, toNumber } from './sanity.js';
 import { JPEG, NOW, form, harness, post, vendor } from './test-helpers.js';
 
@@ -293,103 +298,11 @@ describe('toNumber', () => {
   });
 });
 
-describe('thinking off, per model', () => {
-  it('Sonnet 5.5 uses between_tools; Haiku 5.5 and others keep disabled', () => {
-    expect(thinkingOffFor('claude-sonnet-5-5')).toEqual({ type: 'between_tools' });
-    expect(thinkingOffFor('claude-sonnet-5-5-20261201')).toEqual({ type: 'between_tools' });
-    expect(thinkingOffFor('claude-sonnet-5-5-something')).toEqual({ type: 'disabled' });
-    expect(thinkingOffFor('claude-sonnet-5-5-2026120')).toEqual({ type: 'disabled' });
-    expect(thinkingOffFor('xclaude-sonnet-5-5')).toEqual({ type: 'disabled' });
-    expect(thinkingOffFor('claude-haiku-5-5')).toEqual({ type: 'disabled' });
-    expect(thinkingOffFor('claude-sonnet-5-50')).toEqual({ type: 'disabled' });
-    expect(thinkingOffFor('some-other-model')).toEqual({ type: 'disabled' });
-  });
-
-  it('effort never exceeds high when between_tools is used', () => {
-    const body = buildMessageParams({
-      model: 'claude-sonnet-5-5',
-      prompt: 'P',
-      imageBase64: 'QQ==',
-      maxTokens: 10,
-      timeoutMs: 1,
-      disableThinking: true,
-    });
-    expect(body.thinking).toEqual({ type: 'between_tools' });
-    expect(['low', 'medium', 'high']).toContain(body.output_config?.effort);
-  });
-
-  it('the pack request body is exactly what it was (Haiku, thinking disabled, effort low)', () => {
-    expect(
-      buildMessageParams({
-        model: 'claude-haiku-5-5',
-        prompt: 'P',
-        imageBase64: 'QUJD',
-        maxTokens: 2000,
-        timeoutMs: 1,
-        disableThinking: true,
-      }),
-    ).toEqual({
-      model: 'claude-haiku-5-5',
-      max_tokens: 2000,
-      output_config: { effort: 'low' },
-      thinking: { type: 'disabled' },
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' } },
-            { type: 'text', text: 'P' },
-          ],
-        },
-      ],
-    });
-  });
-
-  it('the wire request carries the right thinking for each model', async () => {
-    const seen: Record<string, unknown>[] = [];
-    const f = ((_u: RequestInfo | URL, init?: RequestInit) => {
-      seen.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            id: 'm',
-            type: 'message',
-            role: 'assistant',
-            model: 'x',
-            content: [{ type: 'text', text: '{}' }],
-            stop_reason: 'end_turn',
-            stop_sequence: null,
-            usage: { input_tokens: 1, output_tokens: 1 },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        ),
-      );
-    }) as typeof fetch;
-    const provider = createAnthropicProvider('test-key', f);
-    const req = {
-      prompt: 'P',
-      imageBase64: 'QQ==',
-      maxTokens: 10,
-      timeoutMs: 1000,
-      disableThinking: true,
-    };
-    await provider.read({ ...req, model: 'claude-sonnet-5-5' });
-    await provider.read({ ...req, model: 'claude-haiku-5-5' });
-    expect(seen[0]?.thinking).toEqual({ type: 'between_tools' });
-    expect(seen[1]?.thinking).toEqual({ type: 'disabled' });
-  });
-});
-
-describe('invoice format and thinking config', () => {
-  it('defaults stay json + adaptive; only the exact values switch', () => {
-    expect(readSettings({})).toMatchObject({ invoiceFormat: 'json', invoiceThinking: 'adaptive' });
-    expect(readSettings({ INVOICE_FORMAT: 'weird', INVOICE_THINKING: '' })).toMatchObject({
-      invoiceFormat: 'json',
-      invoiceThinking: 'adaptive',
-    });
-    expect(
-      readSettings({ INVOICE_FORMAT: ' Compact ', INVOICE_THINKING: 'disabled' }),
-    ).toMatchObject({ invoiceFormat: 'compact', invoiceThinking: 'disabled' });
+describe('invoice format config', () => {
+  it('defaults to json; only the exact value switches', () => {
+    expect(readSettings({}).invoiceFormat).toBe('json');
+    expect(readSettings({ INVOICE_FORMAT: 'weird' }).invoiceFormat).toBe('json');
+    expect(readSettings({ INVOICE_FORMAT: ' Compact ' }).invoiceFormat).toBe('compact');
   });
 
   it('picks the prompt and version per format', () => {
@@ -398,26 +311,6 @@ describe('invoice format and thinking config', () => {
     expect(promptVersionFor('invoice', 'json')).toBe(PROMPT_VERSION);
     expect(promptVersionFor('pack', 'compact')).toBe(PROMPT_VERSION);
     expect(promptVersionFor('invoice', 'compact')).not.toBe(PROMPT_VERSION);
-  });
-
-  it('the request keeps effort low; thinking is sent only when disabled', () => {
-    const base = { model: 'm', prompt: 'p', imageBase64: 'QQ==', maxTokens: 8000, timeoutMs: 1 };
-    const adaptive = buildMessageParams(base);
-    expect(adaptive.output_config).toEqual({ effort: 'low' });
-    expect(adaptive).not.toHaveProperty('thinking');
-    expect(adaptive.max_tokens).toBe(8000);
-    expect(
-      buildMessageParams({ ...base, model: 'claude-haiku-5-5', disableThinking: true }),
-    ).toMatchObject({
-      thinking: { type: 'disabled' },
-      output_config: { effort: 'low' },
-    });
-    expect(
-      buildMessageParams({ ...base, model: 'claude-sonnet-5-5', disableThinking: true }),
-    ).toMatchObject({
-      thinking: { type: 'between_tools' },
-      output_config: { effort: 'low' },
-    });
   });
 
   it('keeps every instruction of the JSON prompt in the compact one', () => {
@@ -435,10 +328,9 @@ describe('invoice format and thinking config', () => {
   });
 });
 
-describe('Worker with INVOICE_FORMAT / INVOICE_THINKING', () => {
+describe('Worker with INVOICE_FORMAT', () => {
   const env = (over: Partial<Env> = {}): Env => ({
     LICENCE_PUBLIC_KEYS: vendor.publicKeyHex,
-    ANTHROPIC_API_KEY: 'sk-ant-test-not-real-0000000000',
     ...over,
   });
   const run = async (over: Partial<Env>, reply: (n: number) => string) => {
@@ -452,20 +344,19 @@ describe('Worker with INVOICE_FORMAT / INVOICE_THINKING', () => {
     return { h, res, body: (await res.json()) as CloudInvoiceResponse };
   };
 
-  it('default: JSON prompt, thinking left to the model', async () => {
+  it('default: the JSON prompt with the pack note, thinking left to the model', async () => {
     const { h, body } = await run({}, () => JSON.stringify(PAGE));
-    expect(h.calls.every((c) => c.prompt === INVOICE_PROMPT && !c.disableThinking)).toBe(true);
-    expect(body.meta.promptVersion).toBe(PROMPT_VERSION);
+    expect(
+      h.calls.every((c) => c.prompt === freeReaderPromptFor('json') && !c.disableThinking),
+    ).toBe(true);
+    expect(body.meta.promptVersion).toBe(freeReaderPromptVersion('json'));
   });
 
-  it('compact + disabled: same response body as JSON, different request', async () => {
+  it('compact: same response body as JSON, different request', async () => {
     const json = await run({}, () => JSON.stringify(PAGE));
-    const compact = await run({ INVOICE_FORMAT: 'compact', INVOICE_THINKING: 'disabled' }, () =>
-      toCompact(PAGE),
-    );
-    expect(compact.h.calls.every((c) => c.prompt === INVOICE_PROMPT_COMPACT)).toBe(true);
-    expect(compact.h.calls.every((c) => c.disableThinking === true)).toBe(true);
-    expect(compact.body.meta.promptVersion).toBe(promptVersionFor('invoice', 'compact'));
+    const compact = await run({ INVOICE_FORMAT: 'compact' }, () => toCompact(PAGE));
+    expect(compact.h.calls.every((c) => c.prompt === freeReaderPromptFor('compact'))).toBe(true);
+    expect(compact.body.meta.promptVersion).toBe(freeReaderPromptVersion('compact'));
     const strip = ({ meta: _m, ...rest }: CloudInvoiceResponse) => rest;
     expect(strip(compact.body)).toEqual(strip(json.body));
   });

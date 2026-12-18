@@ -10,8 +10,22 @@ import {
   parseInvoiceFormat,
   parseInvoiceReply,
 } from '../invoice-read.js';
-import { parseDeepSeekReasoning, type DeepSeekReasoning } from '../deepseek-provider.js';
-import { parseGeminiThinkingLevel, type GeminiThinkingLevel } from '../gemini-provider.js';
+import type { DeepSeekReasoning } from '../deepseek-provider.js';
+import type { GeminiThinkingLevel } from '../gemini-provider.js';
+import {
+  CLOUD_PROVIDERS,
+  DEFAULT_DEEPSEEK_MODEL,
+  DEFAULT_DEEPSEEK_REASONING,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING,
+  VENDOR,
+  deepSeekReasoning,
+  geminiThinkingLevel,
+  providerModels,
+  providersWithKeys,
+  thinkingOf,
+  type CloudProviderId,
+} from '../providers.js';
 import { MAX_TOKENS } from '../prompts.js';
 import type { VisionProvider, VisionResult } from '../provider.js';
 import { invoiceBodyFrom, readAll } from '../read-pages.js';
@@ -88,36 +102,23 @@ export interface FreeReaderEnv {
   READER_DB?: D1Like;
 }
 
-export const DEFAULT_FREE_CLOUD_MODEL = 'gemini-4-hydrogen';
-export const DEFAULT_DEEPSEEK_MODEL = 'deepseek-flash';
+export const DEFAULT_FREE_CLOUD_MODEL = DEFAULT_GEMINI_MODEL;
+export { DEFAULT_DEEPSEEK_MODEL, DEFAULT_DEEPSEEK_REASONING };
 
 /** The cloud readers this site can offer, in the order the app lists them. */
-export const FREE_CLOUD_PROVIDERS = ['gemini', 'deepseek'] as const;
-export type FreeCloudProviderId = (typeof FREE_CLOUD_PROVIDERS)[number];
+export const FREE_CLOUD_PROVIDERS = CLOUD_PROVIDERS;
+export type FreeCloudProviderId = CloudProviderId;
 
-/**
- * DeepSeek thinks hard unless told not to. "none" unless set: reading a table off a clear photo
- * needs no long think. "default" leaves it to the service.
- */
-export const DEFAULT_DEEPSEEK_REASONING: DeepSeekReasoning = 'none';
-
+/** DeepSeek's reasoning for this site (shared with DawaTill's Worker: providers.ts). */
 export function freeReaderDeepSeekReasoning(env: FreeReaderEnv): DeepSeekReasoning | undefined {
-  const text = env.DEEPSEEK_REASONING?.trim();
-  if (!text) return DEFAULT_DEEPSEEK_REASONING;
-  if (text.toLowerCase() === 'default') return undefined;
-  return parseDeepSeekReasoning(text) ?? DEFAULT_DEEPSEEK_REASONING;
+  return deepSeekReasoning(env);
 }
-/**
- * LOW unless set: reading a table off a photo needs little reasoning, and a long think made a
- * one-page read run out of time or out of output tokens. "default" leaves it to the model.
- */
-export const DEFAULT_FREE_CLOUD_THINKING: GeminiThinkingLevel = 'LOW';
 
+export const DEFAULT_FREE_CLOUD_THINKING: GeminiThinkingLevel = DEFAULT_GEMINI_THINKING;
+
+/** Gemini's thinking level for this site (shared with DawaTill's Worker: providers.ts). */
 export function freeReaderThinkingLevel(env: FreeReaderEnv): GeminiThinkingLevel | undefined {
-  const text = env.GEMINI_THINKING_LEVEL?.trim();
-  if (!text) return DEFAULT_FREE_CLOUD_THINKING;
-  if (text.toLowerCase() === 'default') return undefined;
-  return parseGeminiThinkingLevel(text) ?? DEFAULT_FREE_CLOUD_THINKING;
+  return geminiThinkingLevel(env);
 }
 
 export interface FreeReaderSettings {
@@ -142,21 +143,14 @@ function int(v: string | undefined, fallback: number, min = 0): number {
 
 export function readFreeReaderSettings(env: FreeReaderEnv): FreeReaderSettings {
   const visitorDailyPages = int(env.FREE_CLOUD_VISITOR_DAILY_PAGES, 5);
-  const keys: Record<FreeCloudProviderId, string | undefined> = {
-    gemini: env.GEMINI_API_KEY,
-    deepseek: env.DEEPSEEK_API_KEY,
-  };
-  const providers = FREE_CLOUD_PROVIDERS.filter((id) => Boolean(keys[id]?.trim()));
+  const providers = providersWithKeys(env);
   return {
     enabled:
       env.FREE_CLOUD_READER?.trim().toLowerCase() === 'on' &&
       providers.length > 0 &&
       Boolean(env.READER_DB),
     providers,
-    models: {
-      gemini: env.GEMINI_MODEL?.trim() || DEFAULT_FREE_CLOUD_MODEL,
-      deepseek: env.DEEPSEEK_MODEL?.trim() || DEFAULT_DEEPSEEK_MODEL,
-    },
+    models: providerModels(env),
     tier: env.GEMINI_TIER?.trim().toLowerCase() === 'paid' ? 'paid' : 'free',
     dailyPages: int(env.FREE_CLOUD_DAILY_PAGES, 50),
     visitorDailyPages,
@@ -389,9 +383,6 @@ const modelMissing = (r: VisionResult): boolean =>
     !r.ok &&
     /model.{0,20}not.{0,5}(exist|found)/i.test(r.apiError?.message ?? ''));
 
-/** The name the log and the reply use for the vendor. */
-const VENDOR: Record<FreeCloudProviderId, string> = { gemini: 'Google', deepseek: 'DeepSeek' };
-
 export async function handleFreeReader(
   request: Request,
   env: FreeReaderEnv,
@@ -591,10 +582,7 @@ export async function handleFreeReader(
       ms: deps.now() - started,
       provider: providerId,
       model,
-      thinking:
-        (providerId === 'gemini'
-          ? freeReaderThinkingLevel(env)
-          : freeReaderDeepSeekReasoning(env)) ?? 'default',
+      thinking: thinkingOf(env, providerId),
       ...tokensOf(results),
       ...(failed.length > 0 ? { failed } : {}),
       ...extra,

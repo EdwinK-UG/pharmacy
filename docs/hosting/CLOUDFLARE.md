@@ -988,10 +988,12 @@ There are **two** Workers, like the two kinds of app build: **production**
 (`reader-staging.dawatill.app`, for the test builds; it accepts the public test licence, so it must
 be small and never hold anything but a low-limit key). Do production first.
 
-You need an **Anthropic API key** (from <https://console.anthropic.com>, **API keys** → **Create
-key**; set a monthly **spend limit** on the account first). The price is per photo read: pack photos
-use the small, cheap model and invoices the larger one, so cost scales with how many photos are read.
-The free trial allowance and the limits below keep a mistake from running up a bill.
+You need a **Gemini API key** (Google AI Studio, <https://aistudio.google.com/apikey>) and, for the
+second reader, a **DeepSeek API key** (<https://platform.deepseek.com>, with a small balance). These
+are the same two readers as the free Invoice Reader. On Gemini's free tier Google may use the
+photos to improve its products (the app's notice says so); a paid Gemini key avoids that. The
+price is per photo read, so cost scales with how many photos are read. The free trial allowance and
+the limits below keep a mistake from running up a bill.
 
 ### C1. Create the usage counter (KV)
 
@@ -1028,13 +1030,12 @@ Open the Worker → **Settings** → **Variables and Secrets** → **Add**:
 
 | Type | Name | Value |
 |---|---|---|
-| **Secret** | `ANTHROPIC_API_KEY` | your Anthropic API key. **Type Secret**, so it is encrypted and cannot be read back. Used when `MODEL_PROVIDER` is `anthropic`. |
-| **Secret** | `AWS_BEARER_TOKEN_BEDROCK` | only when `MODEL_PROVIDER` is `bedrock`: an Amazon Bedrock API key (C3a). **Type Secret**. |
-| (in `wrangler.toml`) | `MODEL_PROVIDER`, `BEDROCK_REGION`, `BEDROCK_MODEL_PREFIX` | who runs the model: `anthropic` (Anthropic's API) or `bedrock` (Claude on Amazon Bedrock, C3a). Production is `anthropic`; staging is `bedrock` in `eu-west-1` with the `global.anthropic.` inference profiles. |
-| **Secret** | `GEMINI_API_KEY` | only when `MODEL_PROVIDER` is `gemini` (Google's Gemini API; the model variables must then name Gemini models). **Type Secret**. Not used by production or staging today. |
+| **Secret** | `GEMINI_API_KEY` | your Gemini API key (Google AI Studio). **Type Secret**, so it is encrypted and cannot be read back. Without it, Gemini is not offered. |
+| **Secret** | `DEEPSEEK_API_KEY` | your DeepSeek API key. **Type Secret**. Without it, DeepSeek is not offered. |
+| (in `wrangler.toml`) | `MODEL_PROVIDER`, `PROVIDER_CHOICE`, `RX_PROVIDER` | which reader reads: `gemini` (default) or `deepseek`. A licence feature `cloud-provider:gemini` or `cloud-provider:deepseek` overrides it for one pharmacy (account types). `PROVIDER_CHOICE = "on"` lets each computer pick in **Settings → Reading** (for testing). `RX_PROVIDER` turns prescription reading on with that reader; unset, prescriptions are typed in. |
 | **Secret** (or Text) | `LICENCE_PUBLIC_KEYS` | the vendor **public** key (the same 64 characters as the GitHub variable `LICENCE_PUBLIC_KEYS`; several separated by commas). Never the secret signing key. It is not secret, but adding it as Secret guarantees a deploy never removes it. |
-| (in `wrangler.toml`) | `PACK_MODEL`, `INVOICE_MODEL`, `RX_MODEL` | leave unset: the defaults are `claude-haiku-5-5` for packs and `claude-sonnet-5-5` for invoices and prescriptions (ADR-024). Never use an older model. |
-| (in `wrangler.toml`) | `INVOICE_FORMAT`, `INVOICE_THINKING` | `compact` and `adaptive` (chosen after the A/B exam, ADR-022 "Invoice reply format"). `json` is the old reply and can be set back at any time. Leave `INVOICE_THINKING` at `adaptive`: `disabled` saved nothing and read expiry dates worse. Re-run `node scripts/reader-ab-eval.mjs` (header: usage) before changing either. |
+| (in `wrangler.toml`) | `GEMINI_MODEL`, `DEEPSEEK_MODEL`, `GEMINI_THINKING_LEVEL`, `DEEPSEEK_REASONING` | leave unset: the defaults are `gemini-4-hydrogen` (thinking `LOW`) and `deepseek-flash` (reasoning off), as in the free Invoice Reader. |
+| (in `wrangler.toml`) | `INVOICE_FORMAT`, `INVOICE_MAX_TOKENS`, `INVOICE_PARALLEL` | `json` (the prompt the free Invoice Reader sends), 16000 output tokens per page (Gemini counts its thinking in it), 2 pages at a time. |
 | (in `wrangler.toml`) | `TRIAL_INVOICES_PER_MONTH`, `TRIAL_PACKS_PER_MONTH` | free reads per licence per month for licences **without** DawaTill Plus. Default 20 and 100. `0` turns the free trial off. |
 | (in `wrangler.toml`) | `RATE_LIMIT_PER_MINUTE`, `DAILY_CEILING_PER_LICENCE`, `TRIAL_GLOBAL_DAILY_CAP` | defaults 20, 600, 300. |
 
@@ -1046,69 +1047,14 @@ The **`USAGE`** KV binding to `dawatill-reader-usage` comes from `wrangler.toml`
 adds it; check it under **Settings** → **Bindings**. **Without it every read fails with "not set up"** (on purpose: an uncounted
 free trial would be unlimited). Do not set `ALLOW_TEST_LICENCE` on this Worker.
 
-### C3a. Claude on Amazon Bedrock instead of Anthropic's API (optional)
+### C3a. Gemini or DeepSeek
 
-The same models (Sonnet 5.5 for invoices and prescriptions, Haiku 5.5 for packs) can run on
-Amazon Bedrock, billed to your AWS account (AWS Activate credits can pay for it). The Worker calls
-Bedrock's Anthropic endpoint (`https://bedrock-runtime.<region>.amazonaws.com/anthropic`) with the
-same request as before, so reads, limits and the logs work the same. Set it up once:
-
-1. **AWS console → Amazon Bedrock**, region **Europe (Ireland) eu-west-1**. Open the playground and
-   run one short test prompt with **Claude Sonnet 5.5**, then one with **Claude Haiku 5.5**, signed
-   in as an administrator. The first use may ask you to fill in Anthropic's use-case form and
-   subscribes your account to the model in AWS Marketplace: accepting those terms is yours to do.
-2. **Bedrock → API keys → Long-term API keys → Generate**. Give it an expiry (for example 90 days)
-   and copy it straight into step 4, never into a chat or a file. AWS creates an IAM user for it
-   with the broad `AmazonBedrockLimitedAccess` policy.
-3. **Narrow that user**: open it in IAM (the key's page links to it) → **Permissions**: remove
-   `AmazonBedrockLimitedAccess` and add this inline policy, with your 12-digit account id in place
-   of `ACCOUNT_ID`:
-
-   ```json
-   {
-     "Version": "2012-10-17",
-     "Statement": [
-       { "Sid": "UseApiKey", "Effect": "Allow", "Action": "bedrock:CallWithBearerToken", "Resource": "*" },
-       {
-         "Sid": "ReaderProfiles",
-         "Effect": "Allow",
-         "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
-         "Resource": [
-           "arn:aws:bedrock:eu-west-1:ACCOUNT_ID:inference-profile/global.anthropic.claude-sonnet-5-5",
-           "arn:aws:bedrock:eu-west-1:ACCOUNT_ID:inference-profile/global.anthropic.claude-haiku-5-5"
-         ]
-       },
-       {
-         "Sid": "ModelsBehindTheProfiles",
-         "Effect": "Allow",
-         "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
-         "Resource": [
-           "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-5-5",
-           "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-5-5",
-           "arn:aws:bedrock:::foundation-model/anthropic.claude-sonnet-5-5",
-           "arn:aws:bedrock:::foundation-model/anthropic.claude-haiku-5-5"
-         ],
-         "Condition": {
-           "StringLike": {
-             "bedrock:InferenceProfileArn": "arn:aws:bedrock:eu-west-1:ACCOUNT_ID:inference-profile/global.anthropic.*"
-           }
-         }
-       }
-     ]
-   }
-   ```
-
-4. **Cloudflare → the Worker → Settings → Variables and Secrets → Add → Secret** named
-   `AWS_BEARER_TOKEN_BEDROCK`, value: the key from step 2. (Not under the build settings.)
-5. `MODEL_PROVIDER = "bedrock"` in that Worker's `[vars]` section of `wrangler.toml` (staging
-   already has it), then deploy and read one invoice. If it fails, the Worker log line shows
-   `provider: "bedrock"` and the service's own error type (for example `AccessDeniedException`).
-6. Optional but wise: **AWS Billing → Budgets** with an email alert at a small monthly amount.
-
-Without the secret, or with a malformed `BEDROCK_REGION` or `BEDROCK_MODEL_PREFIX`, every read
-fails with "not set up"; the Worker never falls back to the Anthropic key. When the key expires,
-generate a new one and replace the secret. `BEDROCK_MODEL_PREFIX = "eu.anthropic."` keeps the work
-inside the EU (10% dearer; use an EU region and change the policy's profile names to match).
+Both readers use the same prompt and the same checks as the free Invoice Reader, so what is
+measured on one holds for the other. Set both secrets on **both** Workers (production and
+staging). To try one reader only, leave the other key out: it is then not offered. To stop the
+app's per-computer choice, set `PROVIDER_CHOICE` to anything but `on`; to give one pharmacy a
+fixed reader, add the licence feature `cloud-provider:<id>`. The Worker logs which reader read,
+its thinking setting and the tokens used, never the photo or the answer.
 
 ### C4. Give it its address
 
@@ -1130,9 +1076,8 @@ staging reads fail with "not set up"). Differences in C3:
 
 - `ALLOW_TEST_LICENCE` = `true` is already set by `[env.staging.vars]` (only there);
 - `LICENCE_PUBLIC_KEYS`: the same real key is fine (the test key is built into the code);
-- staging runs on **Amazon Bedrock** (`MODEL_PROVIDER = "bedrock"` in `[env.staging.vars]`): set
-  the secret `AWS_BEARER_TOKEN_BEDROCK` as in C3a, and an AWS budget alert. To go back to
-  Anthropic's API there, set `MODEL_PROVIDER = "anthropic"` and use the key below;
+- staging runs on the same readers (`MODEL_PROVIDER = "gemini"`, `PROVIDER_CHOICE = "on"` in
+  `[env.staging.vars]`): set `GEMINI_API_KEY` and `DEEPSEEK_API_KEY` there too;
 - **use a separate key with a small spend limit.** The test licence's signing key is
   public, so assume anyone could try this Worker. It accepts a test-key licence only if its id is
   the one fixed test licence id (`lic_TESTBUILD0001`), and that licence **never counts as paid**: it
@@ -1297,7 +1242,7 @@ listed in the licence, and when a till is removed the new revision is handed to 
    name). If you see anything else, tell the maintainer.
 4. Turn the computer's internet off and read again: "You're offline ... read on this computer now."
 5. **Settings → Variables**: the secret shows as hidden. If it ever appears in a log, a message or a
-   file, **delete the key in the Anthropic console and make a new one** (Worker → Settings →
+   file, **delete the key in Google AI Studio (or the DeepSeek platform) and make a new one** (Worker → Settings →
    Variables and Secrets → Edit).
 
 The Worker's code and the safety reasoning are in

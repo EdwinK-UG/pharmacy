@@ -11,9 +11,11 @@ import {
   type CloudPackResponse,
   type CloudPrescriptionResponse,
   type CloudReadKind,
+  type CloudReaderProvider,
 } from '@dawa/cloud-reading';
 import { createDeviceProof } from '@dawa/licensing';
 import { setLastAllowance } from './choice.js';
+import { getDeviceCloudProvider } from './mode.js';
 import { CloudReadError, type CloudFailure } from './policy.js';
 import { resizeToJpeg } from './resize.js';
 
@@ -32,6 +34,11 @@ export interface CloudClientOptions {
   now?: () => number;
   /** Test hook: skip the canvas resize (tests have no image decoder). */
   resize?: (blob: Blob, longEdge: number) => Promise<Blob>;
+  /**
+   * Which cloud reader to ask for. Defaults to this computer's pick (Settings > Reading); the
+   * server uses it only when it allows a choice, otherwise its own setting decides.
+   */
+  provider?: CloudReaderProvider | null;
 }
 
 export interface CloudReaderConfig {
@@ -90,6 +97,8 @@ async function post<T extends CloudPackResponse | CloudInvoiceResponse | CloudPr
   const form = new FormData();
   form.set('licence', identity.licenceJson);
   if (sessionId) form.set('session', sessionId);
+  const provider = opts.provider === undefined ? getDeviceCloudProvider() : opts.provider;
+  if (provider) form.set('provider', provider);
   const sent: Blob[] = [];
   for (const img of images) sent.push(await resize(img, longEdge));
   for (const img of sent) form.append('image', img, 'photo.jpg');

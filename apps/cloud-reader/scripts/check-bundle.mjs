@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Proves the Worker bundles the way Cloudflare will bundle it (esbuild, worker conditions): every
- * import resolves (including the built @dawa/licensing and the Anthropic SDK) and no Node-only
+ * import resolves (including the built @dawa/licensing) and no Node-only
  * module is needed. Also proves no secret-looking key text is in the bundle.
  */
 import { readFileSync } from 'node:fs';
@@ -22,8 +22,8 @@ const result = await esbuild.build({
   platform: 'neutral',
   mainFields: ['module', 'main'],
   conditions: ['worker', 'browser'],
-  // Cloudflare's nodejs_compat flag (wrangler.toml) provides node:* for the SDK's optional
-  // credential helpers; the bundle may reference them but must not need anything else.
+  // Cloudflare's nodejs_compat flag (wrangler.toml) provides node:*; the bundle may reference them
+  // but must not need anything else.
   external: ['node:*'],
   logLevel: 'silent',
 });
@@ -110,15 +110,15 @@ if (/^\[env\.staging\.observability/m.test(stagingPart) || /observability\s*=/.t
   console.error('[cloud-reader] FAILED: staging must inherit [observability], not override it');
   process.exit(1);
 }
-// Each Worker names its model provider on purpose (production stays on Anthropic until the owner
-// moves it), so a missing or misspelt value can't quietly change which service is called.
-const PROVIDER = /^MODEL_PROVIDER\s*=\s*"(anthropic|bedrock)"/m;
+// Each Worker names its cloud reader on purpose, so a missing or misspelt value can't quietly
+// change which service is called.
+const PROVIDER = /^MODEL_PROVIDER\s*=\s*"(gemini|deepseek)"/m;
 for (const [where, part] of [
   ['production', prodPart],
   ['staging', stagingPart],
 ]) {
   if (!PROVIDER.test(part)) {
-    console.error(`[cloud-reader] FAILED: ${where} must set MODEL_PROVIDER (anthropic, bedrock)`);
+    console.error(`[cloud-reader] FAILED: ${where} must set MODEL_PROVIDER (gemini, deepseek)`);
     process.exit(1);
   }
 }
@@ -127,7 +127,9 @@ if (/ABSK[A-Za-z0-9+/=]{20,}/.test(code) || /ABSK[A-Za-z0-9+/=]{20,}/.test(wrang
   console.error('[cloud-reader] FAILED: something that looks like a Bedrock API key is committed');
   process.exit(1);
 }
-if (/sk-ant-[A-Za-z0-9_-]{10,}/.test(code)) {
+// Google API keys start AIza; DeepSeek and Anthropic keys start sk-. Never in the bundle or here.
+const KEY = /AIza[0-9A-Za-z_-]{30,}|sk-ant-[A-Za-z0-9_-]{10,}|\bsk-[0-9a-f]{32}\b/;
+if (KEY.test(code) || KEY.test(wranglerToml)) {
   console.error('[cloud-reader] FAILED: the bundle contains something that looks like an API key');
   process.exit(1);
 }

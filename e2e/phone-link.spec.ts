@@ -274,7 +274,7 @@ test('phone link: pair, send an invoice page, a barcode and a pack photo; discon
   await relay.attach(context);
   await page.addInitScript(() => {
     window.localStorage.setItem('dawa.reading.device', 'cloud');
-    window.localStorage.setItem('dawa.reading.noticeSeen.v1', '1');
+    window.localStorage.setItem('dawa.reading.noticeSeen.v2', '1');
   });
   const external: string[] = [];
   await page.route('**/*', (route) => {

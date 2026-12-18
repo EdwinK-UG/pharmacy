@@ -26,15 +26,16 @@ import {
   RX_SYSTEM_PROMPT,
 } from './prompts.js';
 import { mergePrescriptionPages, normalizePrescription } from './rx-sanity.js';
-import { invoicePromptFor, parseInvoiceReply, promptVersionFor } from './invoice-read.js';
+import { freeReaderPromptFor, freeReaderPromptVersion, parseInvoiceReply } from './invoice-read.js';
+import { extractJsonObject, type VisionProvider, type VisionResult } from './provider.js';
 import {
-  createAnthropicProvider,
-  createBedrockProvider,
-  extractJsonObject,
-  type VisionProvider,
-  type VisionResult,
-} from './provider.js';
-import { createGeminiProvider } from './gemini-provider.js';
+  buildProviders,
+  parseCloudProviderId,
+  thinkingOf,
+  VENDOR,
+  type CloudProviderId,
+  type ProviderEnv,
+} from './providers.js';
 import { mergePackReads, normalizePackAnswer, type PackPhotoRead } from './sanity.js';
 import { CORS, json } from './http.js';
 import { invoiceBodyFrom, readAll } from './read-pages.js';
@@ -44,7 +45,10 @@ import { kvUsageStore, unboundUsageStore, type UsageStore } from './usage.js';
 
 /** Everything the handler needs from outside, so a test can replace the provider and the clock. */
 export interface Deps {
-  provider: VisionProvider | null;
+  /** The providers whose key is set (providers.ts). Each read picks one (pickProvider). */
+  providers: Partial<Record<CloudProviderId, VisionProvider>>;
+  /** Used to log each provider's thinking setting. Optional so tests can leave it out. */
+  providerEnv?: ProviderEnv;
   usage: UsageStore;
   now: () => number;
   log: (entry: Record<string, unknown>) => void;
@@ -71,6 +75,8 @@ interface ParsedRequest {
   licence: string | null;
   sessionId: string | null;
   images: Uint8Array[];
+  /** The cloud reader the app asked for (form field `provider`), when it named one. */
+  asked: string | null;
 }
 
 function maxImages(kind: CloudReadKind): number {
@@ -97,6 +103,7 @@ async function parse(request: Request, kind: CloudReadKind): Promise<ParsedReque
   }
   const licence = form.get('licence');
   const session = form.get('session');
+  const provider = form.get('provider');
   const images: Uint8Array[] = [];
   for (const part of form.getAll('image')) {
     if (typeof part === 'string') return fail(400, 'invalid_request', 'An image is not a file');
@@ -116,11 +123,17 @@ async function parse(request: Request, kind: CloudReadKind): Promise<ParsedReque
   }
   const sessionId =
     typeof session === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(session) ? session : null;
-  return { licence: typeof licence === 'string' ? licence : null, sessionId, images };
+  return {
+    licence: typeof licence === 'string' ? licence : null,
+    sessionId,
+    images,
+    asked: typeof provider === 'string' && provider.trim() !== '' ? provider : null,
+  };
 }
 
 function metaOf(
   model: string,
+  provider: CloudProviderId,
   started: number,
   now: number,
   images: number,
@@ -129,6 +142,7 @@ function metaOf(
 ): CloudMeta {
   return {
     model,
+    provider,
     latencyMs: Math.max(0, now - started),
     images,
     promptVersion,
@@ -157,15 +171,91 @@ function providerFailure(results: VisionResult[]): Response {
   );
 }
 
+/** The licence feature that ties a licence (an account type) to one cloud reader. */
+export const PROVIDER_FEATURE_PREFIX = 'cloud-provider:';
+
+/** The provider a licence is tied to by a `cloud-provider:<id>` feature, if any. */
+export function licenceProvider(features: readonly string[]): CloudProviderId | undefined {
+  for (const f of features) {
+    if (f.startsWith(PROVIDER_FEATURE_PREFIX)) {
+      const id = parseCloudProviderId(f.slice(PROVIDER_FEATURE_PREFIX.length));
+      if (id) return id;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Which cloud reader reads this request. Prescriptions: RX_PROVIDER only (off by default). Otherwise,
+ * in order: the licence's `cloud-provider:` feature (account types), the app's pick when
+ * PROVIDER_CHOICE is "on", then MODEL_PROVIDER. Null for a prescription when RX_PROVIDER is off.
+ */
+export function pickProvider(
+  kind: CloudReadKind,
+  settings: Settings,
+  asked: CloudProviderId | undefined,
+  features: readonly string[] = [],
+): CloudProviderId | null {
+  if (kind === 'prescription') return settings.rxProvider;
+  return (
+    licenceProvider(features) ??
+    (settings.providerChoice ? asked : undefined) ??
+    settings.defaultProvider
+  );
+}
+
+/** Output budget per image: Gemini counts its thinking against it, so it is larger than before. */
+export function maxTokensFor(kind: CloudReadKind, settings: Settings): number {
+  if (kind === 'invoice') return settings.invoiceMaxTokens;
+  if (kind === 'pack') return Math.max(MAX_TOKENS.pack, 4000);
+  return Math.max(MAX_TOKENS.prescription, 12_000);
+}
+
+/** Tokens of every call, failed ones too (the services bill them the same). */
+export function tokensOf(results: readonly VisionResult[]): {
+  inputTokens: number;
+  outputTokens: number;
+} {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  for (const r of results) {
+    if (r.usage) {
+      inputTokens += r.usage.inputTokens;
+      outputTokens += r.usage.outputTokens;
+    }
+  }
+  return { inputTokens, outputTokens };
+}
+
 async function handleRead(
   request: Request,
   kind: CloudReadKind,
   settings: Settings,
   deps: Deps,
 ): Promise<Response> {
-  if (!deps.provider) return fail(500, 'server', 'The reader is not set up yet');
+  if (kind === 'prescription' && !settings.rxProvider) {
+    return fail(
+      503,
+      'server',
+      'Reading prescriptions online is turned off. Type the prescription in.',
+    );
+  }
+  if (Object.keys(deps.providers).length === 0) {
+    return fail(500, 'server', 'The reader is not set up yet');
+  }
   const parsed = await parse(request, kind);
   if (parsed instanceof Response) return parsed;
+  const asked = parsed.asked === null ? undefined : parseCloudProviderId(parsed.asked);
+  if (parsed.asked !== null && kind !== 'prescription' && settings.providerChoice) {
+    // A pick this Worker cannot honour is refused before anything is counted.
+    if (!asked || !deps.providers[asked]) {
+      return fail(
+        400,
+        'invalid_request',
+        'That cloud reader is not available. Choose another in Settings, or read on this computer.',
+      );
+    }
+  }
   const nowMs = deps.now();
   const granted = await authorize({
     licenceJson: parsed.licence,
@@ -182,28 +272,36 @@ async function handleRead(
     deps.log({ kind, status: granted.status, code: granted.code, images: parsed.images.length });
     return denied(granted);
   }
+  const providerId = pickProvider(kind, settings, asked, granted.licence.features);
+  const provider = providerId ? deps.providers[providerId] : undefined;
+  if (!providerId || !provider) {
+    // Its key is not set: nothing was read, so nothing stays counted.
+    await granted.refund();
+    deps.log({ kind, status: 500, code: 'provider_not_set_up', provider: providerId });
+    const which = providerId ? `${VENDOR[providerId]} ` : '';
+    return fail(
+      500,
+      'server',
+      `The ${which}cloud reader is not set up yet. Read on this computer.`,
+    );
+  }
 
   const started = deps.now();
-  const model =
-    kind === 'pack'
-      ? settings.packModel
-      : kind === 'prescription'
-        ? settings.rxModel
-        : settings.invoiceModel;
+  const model = settings.models[providerId];
   const timeoutMs = kind === 'pack' ? CLOUD_TIMEOUT_MS.pack - 1500 : CLOUD_TIMEOUT_MS[kind] - 3000;
   const results = await readAll(
-    deps.provider,
+    provider,
     parsed.images,
     model,
     kind === 'pack'
       ? PACK_PROMPT
       : kind === 'prescription'
         ? RX_PROMPT
-        : invoicePromptFor(settings.invoiceFormat),
-    MAX_TOKENS[kind],
+        : freeReaderPromptFor(settings.invoiceFormat),
+    maxTokensFor(kind, settings),
     timeoutMs,
-    kind === 'pack' ? 3 : 4,
-    kind === 'pack' || (kind === 'invoice' && settings.invoiceThinking === 'disabled'),
+    kind === 'invoice' ? settings.invoiceParallel : 3,
+    kind === 'pack',
     kind === 'prescription' ? RX_SYSTEM_PROMPT : undefined,
   );
   let badRows = 0;
@@ -241,8 +339,10 @@ async function handleRead(
       okImages: usable.length,
       ms: deps.now() - started,
       model,
-      ...(deps.provider?.name ? { provider: deps.provider.name } : {}),
-      ...(failed.length > 0 ? { failed, maxTokens: MAX_TOKENS[kind] } : {}),
+      provider: providerId,
+      ...(deps.providerEnv ? { thinking: thinkingOf(deps.providerEnv, providerId) } : {}),
+      ...tokensOf(results),
+      ...(failed.length > 0 ? { failed, maxTokens: maxTokensFor(kind, settings) } : {}),
       ...extra,
     });
 
@@ -258,11 +358,16 @@ async function handleRead(
 
   const meta = metaOf(
     model,
+    providerId,
     started,
     deps.now(),
     parsed.images.length,
     granted,
-    kind === 'prescription' ? RX_PROMPT_VERSION : promptVersionFor(kind, settings.invoiceFormat),
+    kind === 'prescription'
+      ? RX_PROMPT_VERSION
+      : kind === 'pack'
+        ? PROMPT_VERSION
+        : freeReaderPromptVersion(settings.invoiceFormat),
   );
   if (kind === 'pack') {
     const reads: PackPhotoRead[] = usable.map(normalizePackAnswer);
@@ -334,34 +439,12 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
   return fail(400, 'invalid_request', 'Unknown address');
 }
 
-/**
- * The model provider MODEL_PROVIDER picks, or null when its secret is missing or its settings are
- * malformed: every read then fails with "not set up" instead of reaching the wrong service. The
- * other provider's secret is never read.
- */
-export function providerFor(
-  env: Env,
-  settings: Settings = readSettings(env),
-): VisionProvider | null {
-  if (settings.provider === 'bedrock') {
-    const key = env.AWS_BEARER_TOKEN_BEDROCK;
-    if (!key) return null;
-    try {
-      return createBedrockProvider(key, settings.bedrockRegion, settings.bedrockModelPrefix);
-    } catch {
-      return null;
-    }
-  }
-  if (settings.provider === 'gemini') {
-    return env.GEMINI_API_KEY ? createGeminiProvider(env.GEMINI_API_KEY) : null;
-  }
-  return env.ANTHROPIC_API_KEY ? createAnthropicProvider(env.ANTHROPIC_API_KEY) : null;
-}
-
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
     const deps: Deps = {
-      provider: providerFor(env),
+      // Only the providers whose key is set are built; no other secret is read.
+      providers: buildProviders(env),
+      providerEnv: env,
       // Without a bound KV namespace nothing can be counted (the free trial would be unlimited), so
       // every read fails with a clear "not set up" error until the owner binds USAGE.
       usage: env.USAGE ? kvUsageStore(env.USAGE) : unboundUsageStore(),

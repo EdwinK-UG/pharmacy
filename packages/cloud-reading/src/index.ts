@@ -69,8 +69,14 @@ export interface CloudErrorBody {
   allowance?: CloudAllowance;
 }
 
+/** The cloud readers the Worker can use (the app may ask for one; the Worker decides). */
+export const CLOUD_READER_PROVIDERS = ['gemini', 'deepseek'] as const;
+export type CloudReaderProvider = (typeof CLOUD_READER_PROVIDERS)[number];
+
 export interface CloudMeta {
   model: string;
+  /** Which service read it (absent from Workers older than the Gemini/DeepSeek change). */
+  provider?: CloudReaderProvider;
   latencyMs: number;
   images: number;
   promptVersion: string;

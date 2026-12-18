@@ -155,7 +155,9 @@ test('pack photo: the first-use notice, then cloud suggestions; an unsure value 
   });
   // Nothing is sent before the person has seen the notice.
   await expect(page.getByTestId('reading-notice')).toBeVisible();
-  await expect(page.getByTestId('reading-notice')).toContainText('processed by Anthropic');
+  await expect(page.getByTestId('reading-notice')).toContainText(
+    'processed by Google (Gemini) or DeepSeek',
+  );
   expect(seen.count).toBe(0);
   await page.getByTestId('reading-notice-ok').click();
 

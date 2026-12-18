@@ -1,5 +1,5 @@
 /**
- * Pure pieces of the cloud-reader A/B eval (scripts/reader-ab-eval.mjs): truth loading and
+ * Pure pieces of the cloud-reader A/B eval (its Claude CLI, scripts/reader-ab-eval.mjs, was removed when the reader moved to Gemini and DeepSeek): truth loading and
  * selection, line alignment, field scoring, aggregation, the cluster bootstrap and the
  * non-inferiority verdict. No network, no file writes, no invoice content in anything it returns
  * except `scorePage().debug`, which the CLI writes only when `--debug-file` is given.

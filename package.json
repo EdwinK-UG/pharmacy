@@ -36,7 +36,6 @@
     "nda:check": "node scripts/build-nda-dictionary.mjs --check",
     "cloud-reader:build": "pnpm --filter \"@dawa/cloud-reader...\" build",
     "reader:eval": "node scripts/reader-eval.mjs",
-    "reader:ab": "node scripts/reader-ab-eval.mjs",
     "fixtures:synthetic-invoices": "node scripts/generate-synthetic-invoices.mjs",
     "test:lan": "playwright test -c playwright.lan.config.ts"
   },

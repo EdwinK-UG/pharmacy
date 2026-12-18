@@ -8,7 +8,7 @@ import {
 } from '@dawa/licensing';
 import { DEVICE_PROOF_PURPOSE, requestBinding, type CloudReadKind } from '@dawa/cloud-reading';
 import type { Deps } from './index.js';
-import type { VisionProvider, VisionRequest, VisionResult } from './provider.js';
+import type { ProviderName, VisionProvider, VisionRequest, VisionResult } from './provider.js';
 import { memoryUsageStore } from './usage.js';
 
 export const NOW = Date.UTC(2026, 11, 4, 9, 0, 0);
@@ -85,6 +85,8 @@ export function form(opts: {
   images?: Uint8Array[];
   session?: string;
   fileType?: string;
+  /** The cloud reader the app asks for (form field `provider`). */
+  provider?: string;
 }): FormData {
   const f = new FormData();
   if (opts.licence !== null)
@@ -97,6 +99,7 @@ export function form(opts: {
     );
   }
   if (opts.session) f.set('session', opts.session);
+  if (opts.provider !== undefined) f.set('provider', opts.provider);
   FORM_IMAGES.set(f, opts.images ?? [JPEG]);
   return f;
 }
@@ -121,6 +124,8 @@ export interface Harness {
   deps: Deps;
   logs: Record<string, unknown>[];
   calls: VisionRequest[];
+  /** Which provider took each call, in order. */
+  providersCalled: ProviderName[];
   usage: ReturnType<typeof memoryUsageStore>;
   script: (fn: (req: VisionRequest, n: number) => VisionResult) => void;
 }
@@ -128,20 +133,30 @@ export interface Harness {
 export function harness(): Harness {
   const logs: Record<string, unknown>[] = [];
   const calls: VisionRequest[] = [];
+  const providersCalled: ProviderName[] = [];
   const usage = memoryUsageStore();
   let fn: (req: VisionRequest, n: number) => VisionResult = () => ({
     ok: true,
     text: '{}',
     latencyMs: 5,
   });
-  const provider: VisionProvider = {
+  // Both cloud readers answer through the same script; each call is recorded with its provider.
+  const fake = (name: ProviderName): VisionProvider => ({
+    name,
     read(req) {
       calls.push(req);
+      providersCalled.push(name);
       return Promise.resolve(fn(req, calls.length - 1));
     },
-  };
+  });
   return {
-    deps: { provider, usage, now: () => NOW, log: (e) => logs.push(e) },
+    deps: {
+      providers: { gemini: fake('gemini'), deepseek: fake('deepseek') },
+      usage,
+      now: () => NOW,
+      log: (e) => logs.push(e),
+    },
+    providersCalled,
     logs,
     calls,
     usage,
