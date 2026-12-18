@@ -10,7 +10,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.14.0",
     "@dawa/cloud-reading": "workspace:*",
     "@dawa/licensing": "workspace:*",
     "@dawa/sync": "workspace:*"

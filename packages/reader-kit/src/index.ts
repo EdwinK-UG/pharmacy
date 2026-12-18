@@ -29,11 +29,14 @@ export {
 } from './reading/cloud-client.js';
 export {
   effectiveReadingMode,
+  getDeviceCloudProvider,
   getDeviceReadingOverride,
   markReadingNoticeSeen,
   READING_DEVICE_KEY,
   READING_NOTICE_KEY,
+  READING_PROVIDER_KEY,
   readingNoticeSeen,
+  setDeviceCloudProvider,
   setDeviceReadingOverride,
 } from './reading/mode.js';
 export {

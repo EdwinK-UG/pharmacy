@@ -1,15 +1,16 @@
 # DawaTill cloud reader (ADR-022). Deployed from the Cloudflare dashboard or `wrangler deploy`
 # under the dawatill.app account; the steps are in docs/hosting/CLOUDFLARE.md.
 #
-# NO SECRET IS EVER WRITTEN HERE. ANTHROPIC_API_KEY (Anthropic's API) and AWS_BEARER_TOKEN_BEDROCK
-# (an Amazon Bedrock API key) are Worker secrets that the owner sets in the dashboard (Settings >
-# Variables and Secrets > Add > Secret); MODEL_PROVIDER below says which one is used. The real
+# NO SECRET IS EVER WRITTEN HERE. GEMINI_API_KEY (Google AI Studio) and DEEPSEEK_API_KEY (DeepSeek
+# platform) are Worker secrets that the owner sets in the dashboard (Settings > Variables and
+# Secrets > Add > Secret), on this Worker AND on the staging one. A reader whose key is missing is
+# simply not offered; MODEL_PROVIDER below says which one is used by default. The real
 # vendor licence PUBLIC key is not a secret and goes in LICENCE_PUBLIC_KEYS (dashboard variable),
 # not in git.
 name = "dawatill-cloud-reader"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
-# The Anthropic SDK references node:* modules for optional helpers; Cloudflare provides them.
+# Kept on: Cloudflare provides node:* modules if a dependency asks for one.
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 # Keep plain variables added ONLY in the dashboard (not declared under [vars]) when GitHub
@@ -26,21 +27,22 @@ enabled = true
 head_sampling_rate = 1
 
 [vars]
-# Who runs the model: "anthropic" (Anthropic's API, secret ANTHROPIC_API_KEY) or "bedrock" (Claude
-# on Amazon Bedrock, secret AWS_BEARER_TOKEN_BEDROCK). Production stays on Anthropic until the
-# owner moves it; staging tries Bedrock first (below).
-MODEL_PROVIDER = "anthropic"
-# Models (ADR-022): the latest Haiku for pack photos, Sonnet 5.5 for invoices. Never an older model.
-PACK_MODEL = "claude-haiku-5-5"
-INVOICE_MODEL = "claude-sonnet-5-5"
-# Prescriptions (ADR-024): Sonnet 5.5 as well.
-RX_MODEL = "claude-sonnet-5-5"
-# How an invoice page is asked for and read back (output tokens are ~90% of the cost). "compact"
-# was chosen after the A/B exam (ADR-022, "Invoice reply format"): about half the errors and 27%
-# lower cost than "json". Set back to "json" to return to the old reply at any time.
-# INVOICE_THINKING stays "adaptive": "disabled" saved nothing and read expiry dates worse.
-INVOICE_FORMAT = "compact"
-INVOICE_THINKING = "adaptive"
+# Which cloud reader reads (the same Gemini and DeepSeek readers as the free Invoice Reader):
+# "gemini" (secret GEMINI_API_KEY) or "deepseek" (secret DEEPSEEK_API_KEY). A licence feature
+# "cloud-provider:gemini" or "cloud-provider:deepseek" overrides it per pharmacy (account types).
+MODEL_PROVIDER = "gemini"
+# "on": the app may ask for Gemini or DeepSeek per read (Settings > Reading), for testing. Anything
+# else: the app's pick is ignored and MODEL_PROVIDER (or the licence feature) decides.
+PROVIDER_CHOICE = "on"
+# Prescriptions stay OFF until the owner names a reader here ("gemini" or "deepseek"): they carry
+# patient details, and the patient notice must name the new service first.
+# RX_PROVIDER = ""
+# Models: optional overrides; the defaults are gemini-4-hydrogen and deepseek-flash.
+# GEMINI_MODEL = "gemini-4-hydrogen"
+# DEEPSEEK_MODEL = "deepseek-flash"
+# How an invoice page is asked for and read back: "json", as the free Invoice Reader sends it, so a
+# figure measured on one holds for the other.
+INVOICE_FORMAT = "json"
 # Free trial allowance per licence per calendar month (UTC), for licences without "cloud-reading".
 TRIAL_INVOICES_PER_MONTH = "20"
 TRIAL_PACKS_PER_MONTH = "100"
@@ -139,16 +141,9 @@ namespace_id = "2602"
 simple = { limit = 20, period = 60 }
 
 [env.staging.vars]
-# Claude on Amazon Bedrock: Bedrock's Anthropic endpoint in eu-west-1 (Ireland), with the global
-# inference profiles (global.anthropic.claude-sonnet-5-5 and ...-haiku-5-5; no price premium).
-MODEL_PROVIDER = "bedrock"
-BEDROCK_REGION = "eu-west-1"
-BEDROCK_MODEL_PREFIX = "global.anthropic."
-PACK_MODEL = "claude-haiku-5-5"
-INVOICE_MODEL = "claude-sonnet-5-5"
-RX_MODEL = "claude-sonnet-5-5"
-INVOICE_FORMAT = "compact"
-INVOICE_THINKING = "adaptive"
+MODEL_PROVIDER = "gemini"
+PROVIDER_CHOICE = "on"
+INVOICE_FORMAT = "json"
 TRIAL_INVOICES_PER_MONTH = "10"
 TRIAL_PACKS_PER_MONTH = "30"
 RATE_LIMIT_PER_MINUTE = "20"

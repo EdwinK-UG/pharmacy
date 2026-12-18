@@ -1,11 +1,5 @@
-import { createDeepSeekProvider } from '../deepseek-provider.js';
-import { createGeminiProvider } from '../gemini-provider.js';
-import {
-  freeReaderDeepSeekReasoning,
-  freeReaderThinkingLevel,
-  handleFreeReader,
-  type FreeReaderEnv,
-} from './handler.js';
+import { buildProviders } from '../providers.js';
+import { handleFreeReader, type FreeReaderEnv } from './handler.js';
 
 /**
  * The Invoice Reader site's `_worker.js` (Cloudflare Pages, advanced mode). The build of
@@ -23,22 +17,7 @@ export default {
     if (!url.pathname.startsWith('/api/cloud-read/')) return env.ASSETS.fetch(request);
     try {
       return await handleFreeReader(request, env, {
-        providers: {
-          ...(env.GEMINI_API_KEY
-            ? {
-                gemini: createGeminiProvider(env.GEMINI_API_KEY, {
-                  thinkingLevel: freeReaderThinkingLevel(env),
-                }),
-              }
-            : {}),
-          ...(env.DEEPSEEK_API_KEY
-            ? {
-                deepseek: createDeepSeekProvider(env.DEEPSEEK_API_KEY, {
-                  reasoning: freeReaderDeepSeekReasoning(env),
-                }),
-              }
-            : {}),
-        },
+        providers: buildProviders(env),
         now: () => Date.now(),
         log: (entry) => console.log(JSON.stringify(entry)),
       });

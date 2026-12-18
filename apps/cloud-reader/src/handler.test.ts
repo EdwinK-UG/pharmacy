@@ -1,21 +1,21 @@
 import type { CloudErrorBody, CloudInvoiceResponse, CloudPackResponse } from '@dawa/cloud-reading';
 import { SYNC_DEVICE_HEADER, SYNC_KID_HEADER, SYNC_LICENCE_HEADER } from '@dawa/sync';
 import { describe, expect, it } from 'vitest';
-import { handleRequest, providerFor } from './index.js';
-import { PACK_PROMPT, INVOICE_PROMPT } from './prompts.js';
+import { handleRequest, licenceProvider, maxTokensFor, pickProvider } from './index.js';
+import { DEFAULT_INVOICE_FORMAT, freeReaderPromptFor } from './invoice-read.js';
+import { PACK_PROMPT } from './prompts.js';
 import { NOW, form, harness, ok, post, proofFor, signed, vendor, JPEG } from './test-helpers.js';
 import { readSettings, type Env } from './env.js';
 
 const env = (over: Partial<Env> = {}): Env => ({
   LICENCE_PUBLIC_KEYS: vendor.publicKeyHex,
-  ANTHROPIC_API_KEY: 'sk-ant-test-not-real-0000000000',
   ...over,
 });
 
 const PACK_OK = { batch: 'Batch No. AB12345', expiry: '2028-03', mfg: '2025-03' };
 
 describe('POST /v1/read/pack', () => {
-  it('reads a pack photo with the Haiku default and the tested prompt', async () => {
+  it('reads a pack photo with the Gemini default and the tested prompt', async () => {
     const h = harness();
     h.script(() => ok(PACK_OK));
     const res = await handleRequest(await post('/v1/read/pack', form({})), env(), h.deps);
@@ -25,22 +25,22 @@ describe('POST /v1/read/pack', () => {
     expect(body.batch).toMatchObject({ value: 'AB12345', uncertain: false });
     expect(body.expiry.value).toBe('2028-03');
     expect(body.mfg.value).toBe('2025-03');
-    expect(body.meta.model).toBe('claude-haiku-5-5');
+    expect(body.meta.model).toBe('gemini-4-hydrogen');
     expect(body.meta.allowance).toEqual({ entitled: true });
     expect(h.calls).toHaveLength(1);
-    expect(h.calls[0]?.model).toBe('claude-haiku-5-5');
+    expect(h.calls[0]?.model).toBe('gemini-4-hydrogen');
     expect(h.calls[0]?.prompt).toBe(PACK_PROMPT);
   });
 
-  it('model ids come from env vars', async () => {
+  it("the model id comes from the provider's env var", async () => {
     const h = harness();
     h.script(() => ok(PACK_OK));
     await handleRequest(
       await post('/v1/read/pack', form({})),
-      env({ PACK_MODEL: 'claude-haiku-9-9' }),
+      env({ GEMINI_MODEL: 'gemini-9-test' }),
       h.deps,
     );
-    expect(h.calls[0]?.model).toBe('claude-haiku-9-9');
+    expect(h.calls[0]?.model).toBe('gemini-9-test');
   });
 
   it('merges up to three photos: agreement is sure, disagreement is uncertain', async () => {
@@ -185,7 +185,7 @@ describe('POST /v1/read/invoice', () => {
     ],
   };
 
-  it('reads pages with the Sonnet default and merges them in order', async () => {
+  it('reads pages with the Gemini default and merges them in order', async () => {
     const h = harness();
     h.script((_r, n) => ok(n === 0 ? page1 : page2));
     const res = await handleRequest(
@@ -195,8 +195,11 @@ describe('POST /v1/read/invoice', () => {
     );
     expect(res.status).toBe(200);
     const body = (await res.json()) as CloudInvoiceResponse;
-    expect(body.meta.model).toBe('claude-sonnet-5-5');
-    expect(h.calls.every((c) => c.prompt === INVOICE_PROMPT)).toBe(true);
+    expect(body.meta.model).toBe('gemini-4-hydrogen');
+    expect(body.meta.provider).toBe('gemini');
+    expect(h.calls.every((c) => c.prompt === freeReaderPromptFor(DEFAULT_INVOICE_FORMAT))).toBe(
+      true,
+    );
     expect(body.header).toEqual({
       supplier: 'S1 Pharma Ltd',
       invoiceNo: 'INV-0042',
@@ -259,7 +262,7 @@ describe('POST /v1/read/invoice', () => {
     expect(h.logs.at(-1)).toMatchObject({
       status: 200,
       failed: [{ image: 2, reason: 'timeout', ms: 1 }],
-      maxTokens: 8000,
+      maxTokens: 16000,
     });
   });
 });
@@ -465,10 +468,13 @@ describe('privacy and secrets', () => {
     for (const l of h.logs) {
       expect(Object.keys(l).sort()).toEqual([
         'images',
+        'inputTokens',
         'kind',
         'model',
         'ms',
         'okImages',
+        'outputTokens',
+        'provider',
         'status',
       ]);
     }
@@ -490,7 +496,7 @@ describe('privacy and secrets', () => {
       status: 502,
       outcome: 'max_tokens',
       failed: [{ image: 1, reason: 'max_tokens', ms: 41_000 }],
-      maxTokens: 8000,
+      maxTokens: 16000,
     });
     h.script(() => ({
       ok: false,
@@ -518,7 +524,7 @@ describe('privacy and secrets', () => {
       status: 400,
       apiError: {
         type: 'invalid_request_error',
-        message: 'Your credit balance is too low to access the Anthropic API.',
+        message: 'Your credit balance is too low to use the model service.',
         requestId: 'req_011ABC',
       },
       message: 'The model service answered 400',
@@ -536,7 +542,7 @@ describe('privacy and secrets', () => {
           ms: 900,
           apiError: {
             type: 'invalid_request_error',
-            message: 'Your credit balance is too low to access the Anthropic API.',
+            message: 'Your credit balance is too low to use the model service.',
             requestId: 'req_011ABC',
           },
         },
@@ -547,13 +553,10 @@ describe('privacy and secrets', () => {
 
   it('answers 500 "not set up" with no provider, never anything about the key', async () => {
     const h = harness();
-    h.deps.provider = null;
-    const res = await handleRequest(
-      await post('/v1/read/pack', form({})),
-      env({ ANTHROPIC_API_KEY: '' }),
-      h.deps,
-    );
+    h.deps.providers = {};
+    const res = await handleRequest(await post('/v1/read/pack', form({})), env(), h.deps);
     expect(res.status).toBe(500);
+    expect(await res.text()).not.toMatch(/key|GEMINI|DEEPSEEK/i);
   });
 
   it('answers /health, CORS preflight and unknown paths', async () => {
@@ -584,46 +587,90 @@ describe('privacy and secrets', () => {
   });
 });
 
-describe('MODEL_PROVIDER: Anthropic by default, Amazon Bedrock when set', () => {
-  it('reads the provider settings, with Anthropic and eu-west-1 as the defaults', () => {
+describe('which cloud reader reads (Gemini or DeepSeek)', () => {
+  it('reads the provider settings: Gemini by default, no app choice, prescriptions off', () => {
     expect(readSettings(env())).toMatchObject({
-      provider: 'anthropic',
-      bedrockRegion: 'eu-west-1',
-      bedrockModelPrefix: 'global.anthropic.',
+      defaultProvider: 'gemini',
+      providerChoice: false,
+      rxProvider: null,
+      models: { gemini: 'gemini-4-hydrogen', deepseek: 'deepseek-flash' },
     });
     const s = readSettings(
-      env({
-        MODEL_PROVIDER: ' Bedrock ',
-        BEDROCK_REGION: 'us-east-1',
-        BEDROCK_MODEL_PREFIX: 'us.anthropic.',
-      }),
+      env({ MODEL_PROVIDER: ' DeepSeek ', PROVIDER_CHOICE: 'on', RX_PROVIDER: 'gemini' }),
     );
     expect(s).toMatchObject({
-      provider: 'bedrock',
-      bedrockRegion: 'us-east-1',
-      bedrockModelPrefix: 'us.anthropic.',
+      defaultProvider: 'deepseek',
+      providerChoice: true,
+      rxProvider: 'gemini',
     });
-    expect(readSettings(env({ MODEL_PROVIDER: 'openai' })).provider).toBe('anthropic');
+    // Anything else falls back to Gemini, never to a provider that is gone.
+    expect(readSettings(env({ MODEL_PROVIDER: 'anthropic' })).defaultProvider).toBe('gemini');
+    expect(readSettings(env({ RX_PROVIDER: 'bedrock' })).rxProvider).toBeNull();
   });
 
-  it("builds the provider the setting names, from that provider's own secret", () => {
-    expect(providerFor(env())?.name).toBe('anthropic');
-    const bedrock = { MODEL_PROVIDER: 'bedrock', AWS_BEARER_TOKEN_BEDROCK: 'bedrock-test-key' };
-    expect(providerFor(env(bedrock))?.name).toBe('bedrock');
-    // Bedrock never falls back to the Anthropic key, and a bad region is "not set up".
-    expect(providerFor(env({ MODEL_PROVIDER: 'bedrock' }))).toBeNull();
-    expect(providerFor(env({ ...bedrock, BEDROCK_REGION: 'evil.example' }))).toBeNull();
-    expect(providerFor(env({ ...bedrock, BEDROCK_MODEL_PREFIX: 'evil.' }))).toBeNull();
-    expect(providerFor(env({ ANTHROPIC_API_KEY: '' }))).toBeNull();
+  it('picks the licence feature first, then the app (when allowed), then the server setting', () => {
+    const on = readSettings(env({ PROVIDER_CHOICE: 'on' }));
+    const off = readSettings(env());
+    expect(pickProvider('invoice', off, 'deepseek')).toBe('gemini');
+    expect(pickProvider('invoice', on, 'deepseek')).toBe('deepseek');
+    expect(pickProvider('invoice', on, undefined)).toBe('gemini');
+    expect(pickProvider('invoice', on, 'deepseek', ['pos', 'cloud-provider:gemini'])).toBe(
+      'gemini',
+    );
+    expect(pickProvider('pack', off, undefined, ['cloud-provider:deepseek'])).toBe('deepseek');
+    expect(pickProvider('prescription', on, 'deepseek')).toBeNull();
+    expect(licenceProvider(['cloud-provider:openai', 'pos'])).toBeUndefined();
   });
 
-  it('names the provider in the read log', async () => {
+  it('gives Gemini room to think within its output budget', () => {
+    const s = readSettings(env());
+    expect(maxTokensFor('invoice', s)).toBe(16000);
+    expect(maxTokensFor('pack', s)).toBeGreaterThanOrEqual(4000);
+    expect(
+      maxTokensFor('invoice', readSettings(env({ INVOICE_MAX_TOKENS: '100' }))),
+    ).toBeGreaterThanOrEqual(8000);
+  });
+
+  it("uses the app's pick only when PROVIDER_CHOICE is on, and names it in the answer and the log", async () => {
     const h = harness();
     h.script(() => ok(PACK_OK));
-    const fake = h.deps.provider;
-    if (!fake) throw new Error('the harness always has a provider');
-    h.deps.provider = { name: 'bedrock', read: (req) => fake.read(req) };
-    await handleRequest(await post('/v1/read/pack', form({})), env(), h.deps);
-    expect(h.logs.at(-1)).toMatchObject({ kind: 'pack', status: 200, provider: 'bedrock' });
+    await handleRequest(await post('/v1/read/pack', form({ provider: 'deepseek' })), env(), h.deps);
+    expect(h.providersCalled).toEqual(['gemini']);
+    const res = await handleRequest(
+      await post('/v1/read/pack', form({ provider: 'deepseek' })),
+      env({ PROVIDER_CHOICE: 'on' }),
+      h.deps,
+    );
+    expect(h.providersCalled).toEqual(['gemini', 'deepseek']);
+    expect(((await res.json()) as CloudPackResponse).meta).toMatchObject({
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+    });
+    expect(h.logs.at(-1)).toMatchObject({ kind: 'pack', status: 200, provider: 'deepseek' });
+  });
+
+  it('refuses an unknown pick before counting anything', async () => {
+    const h = harness();
+    h.script(() => ok(PACK_OK));
+    const res = await handleRequest(
+      await post('/v1/read/pack', form({ provider: 'claude' })),
+      env({ PROVIDER_CHOICE: 'on' }),
+      h.deps,
+    );
+    expect(res.status).toBe(400);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it('says the chosen reader is not set up when its key is missing, and gives the read back', async () => {
+    const h = harness();
+    h.script(() => ok(PACK_OK));
+    delete h.deps.providers.deepseek;
+    const res = await handleRequest(
+      await post('/v1/read/pack', form({})),
+      env({ MODEL_PROVIDER: 'deepseek' }),
+      h.deps,
+    );
+    expect(res.status).toBe(500);
+    expect(h.calls).toHaveLength(0);
   });
 });

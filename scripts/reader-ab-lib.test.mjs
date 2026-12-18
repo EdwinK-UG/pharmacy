@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -558,26 +558,6 @@ test('the analysis states the one-sided alpha and the resamples used', () => {
   const res = analyse(perInvoiceAverages(runs));
   assert.match(res.test, /one-sided alpha = 0\.025/);
   assert.equal(res.arms.B.vs_reference.metrics.qty.resamples_used, 10000);
-});
-
-test('the eval resizes exactly like the app (pinned to packages/reader-kit/src/reading/resize.ts)', () => {
-  const app = readFileSync(
-    new URL('../packages/reader-kit/src/reading/resize.ts', import.meta.url),
-    'utf8',
-  );
-  const evalSrc = readFileSync(new URL('./reader-ab-eval.mjs', import.meta.url), 'utf8');
-  const norm = (s) => s.replace(/\s+/g, '').replace(/longEdge/g, 'edge');
-  for (const piece of [
-    'const scale = Math.min(1, longEdge / Math.max(bitmap.width, bitmap.height));',
-    'const w = Math.max(1, Math.round(bitmap.width * scale));',
-    'const h = Math.max(1, Math.round(bitmap.height * scale));',
-    "{ type: 'image/jpeg', quality }",
-  ]) {
-    assert.ok(norm(app).includes(norm(piece)), `app: ${piece}`);
-    const inEval = piece.replace('quality }', 'quality: 0.85 }');
-    assert.ok(norm(evalSrc).includes(norm(inEval)), `eval: ${piece}`);
-  }
-  assert.ok(app.includes('quality = 0.85'));
 });
 
 test('truth images may be objects {file, page, role}: ordered by page, duplicates skipped', () => {

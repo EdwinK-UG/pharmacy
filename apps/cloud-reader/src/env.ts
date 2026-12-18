@@ -21,45 +21,35 @@ export interface DurableObjectNamespaceLike {
   get(id: unknown): DurableObjectStubLike;
 }
 
-export interface Env {
-  /** SECRET. Set only in the Cloudflare dashboard. Never read except by the provider. */
-  ANTHROPIC_API_KEY?: string;
+export interface Env extends ProviderEnv {
   /**
-   * Which service runs the model: "anthropic" (default: Anthropic's API, ANTHROPIC_API_KEY),
-   * "bedrock" (Claude on Amazon Bedrock, AWS_BEARER_TOKEN_BEDROCK) or "gemini" (Google's Gemini
-   * API, GEMINI_API_KEY). Anything else is "anthropic".
+   * The cloud reader used when the app does not pick one (and the only one when PROVIDER_CHOICE is
+   * not "on"): "gemini" (the default) or "deepseek". Its key (GEMINI_API_KEY or DEEPSEEK_API_KEY,
+   * Worker secrets set only in the Cloudflare dashboard) must be set.
    */
   MODEL_PROVIDER?: string;
   /**
-   * SECRET. An Amazon Bedrock API key, set only in the Cloudflare dashboard, used only when
-   * MODEL_PROVIDER is "bedrock". Never read except by the provider.
+   * "on" lets the app pick Gemini or DeepSeek for each read (the owner is comparing them). Anything
+   * else: every read uses MODEL_PROVIDER, whatever the app asks for. A licence feature
+   * `cloud-provider:gemini` or `cloud-provider:deepseek` always wins over both (account types).
    */
-  AWS_BEARER_TOKEN_BEDROCK?: string;
+  PROVIDER_CHOICE?: string;
   /**
-   * SECRET. A Google Gemini API key, set only in the Cloudflare dashboard, used only when
-   * MODEL_PROVIDER is "gemini" (then PACK_MODEL, INVOICE_MODEL and RX_MODEL must be Gemini model
-   * names). Never read except by the provider.
+   * Prescriptions (ADR-024) carry patient details, and patients agreed to online reading under a
+   * named processor. Off unless set to "gemini" or "deepseek": a prescription read answers "not set
+   * up" and the pharmacist types it in.
    */
-  GEMINI_API_KEY?: string;
-  /** The AWS region whose Bedrock endpoint is called (default eu-west-1). */
-  BEDROCK_REGION?: string;
-  /**
-   * What goes in front of a model name to make its Bedrock id. Default "global.anthropic."
-   * (the global inference profile); "eu.anthropic." keeps the work in the EU at a 10% premium.
-   */
-  BEDROCK_MODEL_PREFIX?: string;
+  RX_PROVIDER?: string;
+  /** Output tokens per invoice page (default 16000: Gemini counts its thinking against it). */
+  INVOICE_MAX_TOKENS?: string;
+  /** Invoice pages read at the same time (default 2; a free-tier key allows only a few a minute). */
+  INVOICE_PARALLEL?: string;
   /** Vendor licence public key(s), 64 hex characters each, comma separated. Public, not secret. */
   LICENCE_PUBLIC_KEYS?: string;
   /** "true" only on a staging Worker: the public test licence key is then trusted. */
   ALLOW_TEST_LICENCE?: string;
-  PACK_MODEL?: string;
-  INVOICE_MODEL?: string;
-  /** Prescriptions (PT1 part B). Defaults to Sonnet 5.5, like invoices. */
-  RX_MODEL?: string;
   /** "json" (default) or "compact": the shape of the model's invoice reply. */
   INVOICE_FORMAT?: string;
-  /** "adaptive" (default) or "disabled": whether the invoice read may think. */
-  INVOICE_THINKING?: string;
   TRIAL_INVOICES_PER_MONTH?: string;
   TRIAL_PACKS_PER_MONTH?: string;
   RATE_LIMIT_PER_MINUTE?: string;
@@ -86,31 +76,29 @@ export interface Env {
   SYNC_RATE_PER_TENANT_MINUTE?: string;
 }
 
-import { DEFAULT_BEDROCK_MODEL_PREFIX, type ProviderName } from './provider.js';
+import { MAX_TOKENS } from './prompts.js';
 import {
-  parseInvoiceFormat,
-  parseInvoiceThinking,
-  type InvoiceFormat,
-  type InvoiceThinking,
-} from './invoice-read.js';
+  parseCloudProviderId,
+  providerModels,
+  type CloudProviderId,
+  type ProviderEnv,
+} from './providers.js';
+import { parseInvoiceFormat, type InvoiceFormat } from './invoice-read.js';
 
-export const DEFAULT_PACK_MODEL = 'claude-haiku-5-5';
-export const DEFAULT_INVOICE_MODEL = 'claude-sonnet-5-5';
-export const DEFAULT_RX_MODEL = 'claude-sonnet-5-5';
-export const DEFAULT_BEDROCK_REGION = 'eu-west-1';
+export const DEFAULT_PROVIDER: CloudProviderId = 'gemini';
 
 export interface Settings {
-  /** Which service runs the model (MODEL_PROVIDER). */
-  provider: ProviderName;
-  /** Bedrock only: the AWS region (checked when the provider is built). */
-  bedrockRegion: string;
-  /** Bedrock only: the model-id prefix (checked when the provider is built). */
-  bedrockModelPrefix: string;
-  packModel: string;
-  invoiceModel: string;
-  rxModel: string;
+  /** The cloud reader used unless the app's pick or the licence says otherwise (MODEL_PROVIDER). */
+  defaultProvider: CloudProviderId;
+  /** True when the app may pick the provider for each read (PROVIDER_CHOICE = "on"). */
+  providerChoice: boolean;
+  /** Prescriptions' provider, or null: prescriptions are not read in the cloud (RX_PROVIDER). */
+  rxProvider: CloudProviderId | null;
+  /** The model each provider uses (GEMINI_MODEL, DEEPSEEK_MODEL). */
+  models: Record<CloudProviderId, string>;
+  invoiceMaxTokens: number;
+  invoiceParallel: number;
   invoiceFormat: InvoiceFormat;
-  invoiceThinking: InvoiceThinking;
   trialInvoices: number;
   trialPacks: number;
   ratePerMinute: number;
@@ -120,27 +108,20 @@ export interface Settings {
   licenceKeys: string[];
 }
 
-function int(v: string | undefined, fallback: number): number {
+function int(v: string | undefined, fallback: number, min = 0): number {
   const n = v === undefined ? NaN : Number.parseInt(v, 10);
-  return Number.isInteger(n) && n >= 0 ? n : fallback;
-}
-
-/** MODEL_PROVIDER: "bedrock" or "gemini"; anything else is "anthropic". */
-function providerName(v: string | undefined): ProviderName {
-  const p = v?.trim().toLowerCase();
-  return p === 'bedrock' || p === 'gemini' ? p : 'anthropic';
+  return Number.isInteger(n) && n >= min ? n : fallback;
 }
 
 export function readSettings(env: Env): Settings {
   return {
-    provider: providerName(env.MODEL_PROVIDER),
-    bedrockRegion: env.BEDROCK_REGION?.trim() || DEFAULT_BEDROCK_REGION,
-    bedrockModelPrefix: env.BEDROCK_MODEL_PREFIX?.trim() || DEFAULT_BEDROCK_MODEL_PREFIX,
-    packModel: env.PACK_MODEL?.trim() || DEFAULT_PACK_MODEL,
-    invoiceModel: env.INVOICE_MODEL?.trim() || DEFAULT_INVOICE_MODEL,
-    rxModel: env.RX_MODEL?.trim() || DEFAULT_RX_MODEL,
+    defaultProvider: parseCloudProviderId(env.MODEL_PROVIDER) ?? DEFAULT_PROVIDER,
+    providerChoice: env.PROVIDER_CHOICE?.trim().toLowerCase() === 'on',
+    rxProvider: parseCloudProviderId(env.RX_PROVIDER) ?? null,
+    models: providerModels(env),
+    invoiceMaxTokens: int(env.INVOICE_MAX_TOKENS, 16_000, MAX_TOKENS.invoice),
+    invoiceParallel: Math.min(8, int(env.INVOICE_PARALLEL, 2, 1)),
     invoiceFormat: parseInvoiceFormat(env.INVOICE_FORMAT),
-    invoiceThinking: parseInvoiceThinking(env.INVOICE_THINKING),
     trialInvoices: int(env.TRIAL_INVOICES_PER_MONTH, 20),
     trialPacks: int(env.TRIAL_PACKS_PER_MONTH, 100),
     ratePerMinute: int(env.RATE_LIMIT_PER_MINUTE, 20),

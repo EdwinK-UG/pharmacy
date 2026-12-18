@@ -411,7 +411,8 @@ export function PrescriptionFlow({
           {cloudOk.ok && (
             <p className="text-xs text-fg-3" data-testid="rx-cloud-note">
               {patient?.name} agreed to online reading. The photo is sent over the internet to the
-              DawaTill reader (processed by Anthropic) only to be read, and is not kept by us.
+              DawaTill reader (processed by Google or DeepSeek) only to be read, and is not kept by
+              us.
             </p>
           )}
           <div className="flex flex-wrap gap-2">

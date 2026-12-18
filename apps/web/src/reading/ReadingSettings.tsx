@@ -2,7 +2,13 @@ import { loadSettings, type ReadingMode } from '@dawa/core';
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
-import { getDeviceReadingOverride, setDeviceReadingOverride } from './mode.js';
+import type { CloudReaderProvider } from '@dawa/cloud-reading';
+import {
+  getDeviceCloudProvider,
+  getDeviceReadingOverride,
+  setDeviceCloudProvider,
+  setDeviceReadingOverride,
+} from './mode.js';
 
 const READING_LABEL: Record<ReadingMode, string> = {
   cloud: 'Cloud reading — online, most accurate',
@@ -25,6 +31,9 @@ export function ReadingSettings({
   const { can } = useAuth();
   const [shop, setShop] = useState<ReadingMode>('cloud');
   const [device, setDevice] = useState<ReadingMode | null>(() => getDeviceReadingOverride());
+  const [provider, setProvider] = useState<CloudReaderProvider | null>(() =>
+    getDeviceCloudProvider(),
+  );
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -42,7 +51,8 @@ export function ReadingSettings({
       <h3 className="font-semibold">Reading</h3>
       <p className="text-xs text-slate-500">
         How invoice and pack photos are read. Cloud reading sends the photo over the internet to the
-        DawaTill cloud reader (processed by Anthropic, not stored by us). Offline reading never
+        DawaTill cloud reader (processed by Google or DeepSeek, not stored by us). On Google&apos;s
+        free service, Google may use the photos to improve its products. Offline reading never
         leaves this computer.
       </p>
       <label className="flex flex-wrap items-center gap-2 text-sm">
@@ -80,6 +90,24 @@ export function ReadingSettings({
           <option value="shop">Same as the shop</option>
           <option value="cloud">{READING_LABEL.cloud}</option>
           <option value="offline">{READING_LABEL.offline}</option>
+        </select>
+      </label>
+      <label className="flex flex-wrap items-center gap-2 text-sm">
+        Cloud reader on this computer
+        <select
+          data-testid="reading-device-provider"
+          className={f}
+          value={provider ?? 'auto'}
+          onChange={(e) => {
+            const v = e.target.value;
+            const next = v === 'gemini' || v === 'deepseek' ? v : null;
+            setDeviceCloudProvider(next);
+            setProvider(next);
+          }}
+        >
+          <option value="auto">Let DawaTill choose</option>
+          <option value="gemini">Gemini (Google)</option>
+          <option value="deepseek">DeepSeek</option>
         </select>
       </label>
       {error && (

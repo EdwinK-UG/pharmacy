@@ -1,3 +1,4 @@
+import type { CloudReaderProvider } from '@dawa/cloud-reading';
 import type { ReadingMode } from '@dawa/core';
 
 /**
@@ -6,7 +7,10 @@ import type { ReadingMode } from '@dawa/core';
  * "photos go to the cloud reader" notice live in this device's own storage, never in the ledger.
  */
 export const READING_DEVICE_KEY = 'dawa.reading.device';
-export const READING_NOTICE_KEY = 'dawa.reading.noticeSeen.v1';
+/** v2: the notice now names Google and DeepSeek, so every computer sees it once more. */
+export const READING_NOTICE_KEY = 'dawa.reading.noticeSeen.v2';
+/** This computer's pick of cloud reader (only used when the server allows a choice). */
+export const READING_PROVIDER_KEY = 'dawa.reading.provider';
 
 function store(): Storage | null {
   try {
@@ -52,5 +56,24 @@ export function markReadingNoticeSeen(): void {
     store()?.setItem(READING_NOTICE_KEY, '1');
   } catch {
     // Without storage the notice shows again next time, which is harmless.
+  }
+}
+
+/** This computer's pick of cloud reader, or null to let DawaTill choose. */
+export function getDeviceCloudProvider(): CloudReaderProvider | null {
+  try {
+    const v = store()?.getItem(READING_PROVIDER_KEY);
+    return v === 'gemini' || v === 'deepseek' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setDeviceCloudProvider(provider: CloudReaderProvider | null): void {
+  try {
+    if (provider === null) store()?.removeItem(READING_PROVIDER_KEY);
+    else store()?.setItem(READING_PROVIDER_KEY, provider);
+  } catch {
+    // Storage unavailable: the choice lasts for this page only.
   }
 }
