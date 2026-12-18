@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { VisionProvider, VisionRequest, VisionResult } from '../provider.js';
 import {
   FREE_CLOUD_PATHS,
+  freeReaderThinkingLevel,
   handleFreeReader,
   kampalaDay,
   readFreeReaderSettings,
@@ -100,6 +101,16 @@ function run(
 }
 
 describe('free cloud reader settings', () => {
+  it('thinks LOW unless told otherwise, and "default" leaves it to the model', () => {
+    expect(freeReaderThinkingLevel({})).toBe('LOW');
+    expect(freeReaderThinkingLevel({ GEMINI_THINKING_LEVEL: ' minimal ' })).toBe('MINIMAL');
+    expect(freeReaderThinkingLevel({ GEMINI_THINKING_LEVEL: 'high' })).toBe('HIGH');
+    expect(freeReaderThinkingLevel({ GEMINI_THINKING_LEVEL: 'Default' })).toBeUndefined();
+    expect(freeReaderThinkingLevel({ GEMINI_THINKING_LEVEL: 'lots' })).toBe('LOW');
+    // Only the levels Google documents.
+    expect(freeReaderThinkingLevel({ GEMINI_THINKING_LEVEL: 'xhigh' })).toBe('LOW');
+  });
+
   it('is off unless the flag, the key and the counts store are all there', () => {
     expect(readFreeReaderSettings({}).enabled).toBe(false);
     expect(readFreeReaderSettings({ FREE_CLOUD_READER: 'on', GEMINI_API_KEY: 'k' }).enabled).toBe(
@@ -121,6 +132,7 @@ describe('free cloud reader settings', () => {
       tier: 'free',
       dailyPages: 50,
       visitorDailyPages: 5,
+      visitorDailyTries: 10,
       pagesPerMinute: 4,
     });
     const paid = readFreeReaderSettings(
@@ -136,9 +148,14 @@ describe('free cloud reader settings', () => {
       tier: 'paid',
       dailyPages: 500,
       visitorDailyPages: 20,
+      // Twice the daily pages unless set.
+      visitorDailyTries: 40,
       pagesPerMinute: 30,
       model: 'gemini-other',
     });
+    expect(
+      readFreeReaderSettings(env({ FREE_CLOUD_VISITOR_DAILY_TRIES: '7' })).visitorDailyTries,
+    ).toBe(7);
     expect(readFreeReaderSettings(env({ FREE_CLOUD_DAILY_PAGES: 'lots' })).dailyPages).toBe(50);
   });
 
@@ -305,6 +322,9 @@ describe('free cloud reader: limits', () => {
     expect(
       await statusWith({ FREE_CLOUD_VISITOR_DAILY_PAGES: '40', FREE_CLOUD_PAGES_PER_MINUTE: '30' }),
     ).toBe(8);
+    expect(
+      await statusWith({ FREE_CLOUD_VISITOR_DAILY_TRIES: '2', FREE_CLOUD_PAGES_PER_MINUTE: '30' }),
+    ).toBe(2);
   });
 
   it('stops a visitor at the daily allowance, before calling the model', async () => {
@@ -433,17 +453,227 @@ describe('free cloud reader: limits', () => {
     expect(countsStartingWith(e.READER_DB, 'minute:')).toEqual([0]);
   });
 
-  it('keeps a page counted when the model ran but the answer was cut off', async () => {
+  it('gives a cut-off page back to the visitor but keeps it counted for the site', async () => {
     const e = env();
     const { provider } = fakeProvider(() => ({
       ok: false,
       kind: 'error',
       reason: 'max_tokens',
+      finishReason: 'MAX_TOKENS',
+      usage: { inputTokens: 1500, outputTokens: 16000 },
       message: 'cut',
       latencyMs: 1,
     }));
-    expect((await run(upload(1), e, provider)).status).toBe(502);
+    const logs: Record<string, unknown>[] = [];
+    expect((await run(upload(1), e, provider, logs)).status).toBe(502);
+    // The visitor got nothing, so it costs them nothing.
+    expect(countsStartingWith(e.READER_DB, 'visitor:')).toEqual([0]);
+    // The model ran, so the key's own allowance at Google was used: the site counts stay.
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([1]);
+    expect(countsStartingWith(e.READER_DB, 'minute:')).toEqual([1]);
+    expect(logs[0]).toMatchObject({
+      status: 502,
+      code: 'provider_error',
+      outputTokens: 16000,
+      failed: [{ page: 1, reason: 'max_tokens', finish: 'MAX_TOKENS', outputTokens: 16000 }],
+    });
+  });
+
+  it('stops one visitor whose pages keep failing at their pages tried, not at the site day', async () => {
+    const e = env();
+    const empty = (): VisionResult => ({
+      ok: false,
+      kind: 'error',
+      reason: 'no_text',
+      message: 'empty',
+      latencyMs: 1,
+    });
+    const { provider, calls } = fakeProvider(empty);
+    const statuses: number[] = [];
+    // 4 pages a minute (the site's per-minute limit) for 20 minutes, all from one address.
+    for (let minute = 0; minute < 20; minute++) {
+      const at = NOW + minute * 60_000;
+      const res = await handleFreeReader(upload(4), e, {
+        provider,
+        now: () => at,
+        log: () => undefined,
+      });
+      statuses.push(res.status);
+    }
+    // Two reads of 4 fit in the 10 pages tried; the third would pass it, and so does every later one.
+    expect(calls).toHaveLength(8);
+    expect(statuses.slice(0, 2)).toEqual([502, 502]);
+    expect(statuses.slice(2).every((s) => s === 429)).toBe(true);
+    expect(countsStartingWith(e.READER_DB, 'tried:')).toEqual([8]);
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([8]);
+    // The pages that gave nothing still cost the visitor none of their pages read.
+    expect(countsStartingWith(e.READER_DB, 'visitor:')).toEqual([0]);
+    // Another visitor can still read (a minute on, so the per-minute limit has room).
+    const other = fakeProvider(ok);
+    const later = NOW + 20 * 60_000;
+    expect(
+      (
+        await handleFreeReader(upload(1, { 'cf-connecting-ip': '198.51.100.20' }), e, {
+          provider: other.provider,
+          now: () => later,
+          log: () => undefined,
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it('hands pages tried back when Google never ran them', async () => {
+    const e = env();
+    const { provider } = fakeProvider(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'unreachable',
+      message: 'down',
+      latencyMs: 1,
+    }));
+    expect((await run(upload(2), e, provider)).status).toBe(502);
+    expect(countsStartingWith(e.READER_DB, 'tried:')).toEqual([0]);
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([0]);
+  });
+
+  it('logs the length of an answer it could not parse, never the answer', async () => {
+    const e = env();
+    const secretWords = 'Examplomol not json at all';
+    const { provider } = fakeProvider(() => ({ ok: true, text: secretWords, latencyMs: 2 }));
+    const logs: Record<string, unknown>[] = [];
+    expect((await run(upload(1), e, provider, logs)).status).toBe(502);
+    expect(logs[0]).toMatchObject({
+      failed: [{ page: 1, reason: 'unparsable', chars: secretWords.length }],
+    });
+    expect(JSON.stringify(logs)).not.toContain('Examplomol');
+    expect(countsStartingWith(e.READER_DB, 'visitor:')).toEqual([0]);
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([1]);
+  });
+
+  it("says the key was not accepted, logs Google's status and reason, and hands the page back", async () => {
+    const e = env();
+    const { provider } = fakeProvider(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'api_status',
+      status: 400,
+      apiError: {
+        type: 'INVALID_ARGUMENT',
+        message: 'API key not valid.',
+        code: 'API_KEY_INVALID',
+      },
+      message: 'bad',
+      latencyMs: 1,
+    }));
+    const logs: Record<string, unknown>[] = [];
+    const res = await run(upload(1), e, provider, logs);
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ error: { code: 'key_invalid' } });
+    expect(logs[0]).toMatchObject({
+      code: 'key_invalid',
+      failed: [
+        {
+          reason: 'api_400',
+          httpStatus: 400,
+          apiError: { type: 'INVALID_ARGUMENT', code: 'API_KEY_INVALID' },
+        },
+      ],
+    });
+    expect(countsStartingWith(e.READER_DB, 'visitor:')).toEqual([0]);
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([0]);
+    expect(countsStartingWith(e.READER_DB, 'minute:')).toEqual([0]);
+  });
+
+  it.each([401, 403])('treats Google answering %i as a key it did not accept', async (status) => {
+    const { provider } = fakeProvider(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'api_status',
+      status,
+      message: 'no',
+      latencyMs: 1,
+    }));
+    const res = await run(upload(1), env(), provider);
+    expect(await res.json()).toMatchObject({ error: { code: 'key_invalid' } });
+  });
+
+  it('keeps an ordinary bad request apart from a bad key', async () => {
+    const { provider } = fakeProvider(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'api_status',
+      status: 400,
+      apiError: { type: 'INVALID_ARGUMENT', message: 'Bad field.' },
+      message: 'bad',
+      latencyMs: 1,
+    }));
+    const res = await run(upload(1), env(), provider);
+    expect(await res.json()).toMatchObject({ error: { code: 'provider_error' } });
+  });
+
+  it('says the model was not found and hands the page back', async () => {
+    const e = env({ GEMINI_MODEL: 'no-such-model' });
+    const { provider, calls } = fakeProvider(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'api_status',
+      status: 404,
+      apiError: { type: 'NOT_FOUND', message: 'models/no-such-model is not found.' },
+      message: 'gone',
+      latencyMs: 1,
+    }));
+    const logs: Record<string, unknown>[] = [];
+    const res = await run(upload(1), e, provider, logs);
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ error: { code: 'model_not_found' } });
+    expect(calls[0]?.model).toBe('no-such-model');
+    expect(logs[0]).toMatchObject({ model: 'no-such-model', code: 'model_not_found' });
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([0]);
+  });
+
+  it('says the reader took too long when every page ran out of time', async () => {
+    const e = env();
+    const { provider } = fakeProvider(() => ({
+      ok: false,
+      kind: 'timeout',
+      reason: 'timeout',
+      message: 'slow',
+      latencyMs: 42000,
+    }));
+    const logs: Record<string, unknown>[] = [];
+    const res = await run(upload(1), e, provider, logs);
+    expect(res.status).toBe(504);
+    expect(await res.json()).toMatchObject({ error: { code: 'slow' } });
+    expect(logs[0]).toMatchObject({ failed: [{ reason: 'timeout', ms: 42000 }] });
+    expect(countsStartingWith(e.READER_DB, 'visitor:')).toEqual([0]);
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([1]);
+  });
+
+  it('hands the visitor their pages back when reading crashes', async () => {
+    const e = env();
+    const provider: VisionProvider = { read: () => Promise.reject(new TypeError('boom')) };
+    const logs: Record<string, unknown>[] = [];
+    const res = await run(upload(1), e, provider, logs);
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ error: { code: 'server' } });
+    expect(logs[0]).toMatchObject({ code: 'server', error: 'TypeError' });
+    expect(countsStartingWith(e.READER_DB, 'visitor:')).toEqual([0]);
+  });
+
+  it('counts only the pages that worked against the visitor', async () => {
+    const e = env();
+    let n = 0;
+    const { provider } = fakeProvider(() =>
+      ++n === 2
+        ? { ok: false, kind: 'timeout', reason: 'timeout', message: 'slow', latencyMs: 1 }
+        : ok(),
+    );
+    const res = await run(upload(2), e, provider);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { meta: { allowance: { used: number } } };
+    expect(body.meta.allowance.used).toBe(1);
     expect(countsStartingWith(e.READER_DB, 'visitor:')).toEqual([1]);
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([2]);
   });
 
   it('returns the pages that worked when one page fails', async () => {

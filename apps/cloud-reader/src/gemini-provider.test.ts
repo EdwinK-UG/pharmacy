@@ -4,6 +4,8 @@ import {
   cleanGeminiMessage,
   createGeminiProvider,
   GEMINI_API_BASE,
+  geminiErrorDetail,
+  parseGeminiThinkingLevel,
 } from './gemini-provider.js';
 
 const REQ = {
@@ -165,5 +167,99 @@ describe('Gemini provider (mocked; CI never calls the real API)', () => {
     });
     expect(r.ok).toBe(false);
     expect(seen).toHaveLength(0);
+  });
+  it('sends a thinking level only when one is set', async () => {
+    const plain = mockFetch(() => reply(answer()));
+    await createGeminiProvider('k', { fetch: plain.f }).read(REQ);
+    expect(plain.seen[0]?.body).toEqual(
+      expect.objectContaining({ generationConfig: { maxOutputTokens: 300 } }),
+    );
+    const low = mockFetch(() => reply(answer()));
+    await createGeminiProvider('k', { fetch: low.f, thinkingLevel: 'LOW' }).read(REQ);
+    expect(low.seen[0]?.body).toMatchObject({
+      generationConfig: { maxOutputTokens: 300, thinkingConfig: { thinkingLevel: 'LOW' } },
+    });
+    expect(parseGeminiThinkingLevel('high')).toBe('HIGH');
+    expect(parseGeminiThinkingLevel('xhigh')).toBeUndefined();
+    expect(parseGeminiThinkingLevel('off')).toBeUndefined();
+    expect(parseGeminiThinkingLevel(undefined)).toBeUndefined();
+  });
+
+  it("keeps Google's error status, its reason code and a cleaned message", async () => {
+    const { f } = mockFetch(() =>
+      reply(
+        {
+          error: {
+            code: 400,
+            message: 'API key not valid. Please pass a valid API key. AIzaSyFAKEFAKEFAKEFAKE',
+            status: 'INVALID_ARGUMENT',
+            details: [
+              { '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'API_KEY_INVALID' },
+            ],
+          },
+        },
+        400,
+      ),
+    );
+    const r = await createGeminiProvider('k', { fetch: f }).read(REQ);
+    expect(r).toMatchObject({
+      ok: false,
+      reason: 'api_status',
+      status: 400,
+      apiError: { type: 'INVALID_ARGUMENT', code: 'API_KEY_INVALID' },
+    });
+    expect(JSON.stringify(r)).not.toContain('AIzaSyFAKE');
+    // Newer pages send the code as a word.
+    expect(geminiErrorDetail({ error: { code: 'model_not_found', message: 'x' } })).toEqual({
+      type: 'model_not_found',
+      message: 'x',
+    });
+    expect(geminiErrorDetail(null)).toEqual({ type: 'unknown', message: '' });
+  });
+
+  it('keeps the finish word and tokens of a failed answer, never its text', async () => {
+    const { f } = mockFetch(() =>
+      reply({
+        candidates: [
+          {
+            content: { parts: [{ text: 'long thoughts', thought: true }, { text: '{"lines": [' }] },
+            finishReason: 'MAX_TOKENS',
+          },
+        ],
+        usageMetadata: {
+          promptTokenCount: 1500,
+          candidatesTokenCount: 10,
+          thoughtsTokenCount: 15990,
+        },
+      }),
+    );
+    const r = await createGeminiProvider('k', { fetch: f }).read(REQ);
+    expect(r).toMatchObject({
+      ok: false,
+      reason: 'max_tokens',
+      finishReason: 'MAX_TOKENS',
+      usage: { inputTokens: 1500, outputTokens: 16000 },
+    });
+    expect(JSON.stringify(r)).not.toContain('lines');
+  });
+
+  it('treats a stop to continue later as a cut-off answer', async () => {
+    const { f } = mockFetch(() => reply(answer({ finishReason: 'CONTINUATION' })));
+    const r = await createGeminiProvider('k', { fetch: f }).read(REQ);
+    expect(r).toMatchObject({ ok: false, reason: 'max_tokens', finishReason: 'CONTINUATION' });
+  });
+
+  it('counts running out of time while the answer arrives as a timeout', async () => {
+    const f = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+      } as unknown as Response)) as typeof fetch;
+    const r = await createGeminiProvider('k', { fetch: f }).read({ ...REQ, timeoutMs: 5 });
+    expect(r).toMatchObject({ ok: false, kind: 'timeout', reason: 'timeout' });
   });
 });

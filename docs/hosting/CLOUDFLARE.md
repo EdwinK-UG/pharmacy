@@ -818,19 +818,24 @@ the app shows no button.
    | Plain | `FREE_CLOUD_READER` | `on` to turn it on. Remove it (or anything else) to turn it off. |
    | Plain | `GEMINI_MODEL` | optional; default `gemini-4-hydrogen`. Must be a model the key can use. |
    | Plain | `GEMINI_TIER` | optional; default `free`. Set `paid` with a key on a billed project: the notice then no longer says Google may use the photos. |
+   | Plain | `GEMINI_THINKING_LEVEL` | optional; default `LOW`. How long the model thinks before it answers: `MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `default` to leave it to the model. A long think is slow and uses the output budget, and reading a table needs little of it. Not every model takes every level: Google then answers 400 and the log shows it. |
    | Plain | `FREE_CLOUD_DAILY_PAGES` | optional; pages per day for the whole site. Default `50`, kept under the free tier's daily limit. |
    | Plain | `FREE_CLOUD_VISITOR_DAILY_PAGES` | optional; pages per day for one visitor. Default `5`. |
+   | Plain | `FREE_CLOUD_VISITOR_DAILY_TRIES` | optional; pages one visitor may send to the model per day, whether they worked or not. Default twice `FREE_CLOUD_VISITOR_DAILY_PAGES` (`10`). |
    | Plain | `FREE_CLOUD_PAGES_PER_MINUTE` | optional; pages per minute for the whole site. Default `4`, under the free tier's per-minute limit. |
 
-   The most pages in one read is the smallest of these two limits and 8, so a read the app offers
-   is never larger than a limit allows (with the defaults: 4 pages).
+   The most pages in one read is the smallest of the per-visitor limits, the per-minute limit and
+   8, so a read the app offers is never larger than a limit allows (with the defaults: 4 pages).
 
 3. **Deployments → Retry deployment** (variables and bindings take effect on the next build).
 
 **Free tier.** On Google's free tier, Google may use what is sent to improve its products, so the
 notice says so. The free tier allows only a few requests a minute and a day: the reader reads one page
 at a time, never retries, and when Google says "too many requests" it tells the person to try later or
-read on the device. Pages Google refused are not counted against the visitor.
+read on the device. A page that gave the visitor nothing is not counted against the visitor's pages
+read. It still counts against the visitor's pages tried and the whole site when the model ran on it (a
+cut-off, empty or late answer may have used the key's allowance at Google), so one visitor whose pages
+keep failing stops at their pages tried. A page Google refused does not count anywhere.
 
 **Moving to a paid key** is a settings change only. **First**, in Google Cloud Console, open the
 billed project's **APIs & Services → Generative Language API → Quotas** and set a daily limit on
@@ -840,9 +845,20 @@ on Google's side, so a mistake in these settings can never run up a large bill. 
 limits if wanted, and retry the deployment. Changing the key also starts every visitor's count for
 the day again (the key is part of the visitor hash).
 
-**Logs** (Pages project → Functions → Real-time logs) show one line per read: pages, pages read,
-seconds, model, tokens in and out, and failure codes. Never a photo, a word of the invoice, an address
-or the key.
+**Logs** (Pages project → Functions → Real-time logs, or `npx wrangler pages deployment tail
+--project-name dawatill-invoice-staging`) show one line per read: pages, pages read, seconds, model,
+thinking level, tokens in and out, and for each failed page why (`failed`). Never a photo, a word of
+the invoice, an address or the key.
+
+| `failed[].reason` | What it means | What to do |
+|---|---|---|
+| `api_400` with `apiError.code` `API_KEY_INVALID`, `api_401`, `api_403` | Google did not accept the key (the person sees "Google did not accept its key"). | Make a new key in Google AI Studio and replace the `GEMINI_API_KEY` secret, then retry the deployment. |
+| `api_404` | Google does not know the model (the person sees "does not know the model"). | Check `GEMINI_MODEL` against Google's model list. |
+| `api_400` otherwise | Google refused the request; `apiError.message` says why (for example a thinking level the model does not take, or a country Google does not serve). | Act on the message; for a thinking level, set `GEMINI_THINKING_LEVEL` to `default`. |
+| `api_429` | Google's own per-minute or per-day limit for the key. | Wait, or lower the page limits. |
+| `timeout` | No answer within about 42 seconds. | Lower `GEMINI_THINKING_LEVEL`, or try a faster model. |
+| `max_tokens` (`finish` `MAX_TOKENS`) | The answer was cut off; `outputTokens` shows how many were used, thinking included. | Lower `GEMINI_THINKING_LEVEL`, or raise `FREE_CLOUD_MAX_TOKENS`. |
+| `no_text`, `unparsable` (`chars` = length of the answer) | Google answered, but not with an invoice the reader can use. | Try once more; if it repeats, note the model and the `finish` word. |
 
 **Check it:** open `https://invoice-staging.dawatill.app/api/cloud-read/status`. Off: `"enabled":false`.
 On: `"enabled":true`, then the Photos screen shows **Read in the cloud**.

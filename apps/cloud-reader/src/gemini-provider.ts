@@ -21,6 +21,26 @@ export interface GeminiProviderOptions {
   fetch?: typeof fetch;
   baseUrl?: string;
   now?: () => number;
+  /**
+   * How hard the model thinks before it answers (`generationConfig.thinkingConfig.thinkingLevel`).
+   * Left out: the model's own default, which on newer models can be a long think. Reading a table
+   * off a photo needs little reasoning, and thinking is slow and counts against the output budget.
+   */
+  thinkingLevel?: GeminiThinkingLevel;
+}
+
+/** The thinking levels Google documents for Gemini 3 and later. Older models answer 400 to any of them. */
+export const GEMINI_THINKING_LEVELS = ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH'] as const;
+export type GeminiThinkingLevel = (typeof GEMINI_THINKING_LEVELS)[number];
+
+/** A thinking level from a setting, or undefined for "use the model's default" (or anything unknown). */
+export function parseGeminiThinkingLevel(
+  text: string | undefined,
+): GeminiThinkingLevel | undefined {
+  const level = text?.trim().toUpperCase() ?? '';
+  return (GEMINI_THINKING_LEVELS as readonly string[]).includes(level)
+    ? (level as GeminiThinkingLevel)
+    : undefined;
 }
 
 /** Finish reasons that mean the service declined to answer (safety, recitation, blocked terms). */
@@ -31,8 +51,12 @@ const DECLINED = new Set([
   'PROHIBITED_CONTENT',
   'SPII',
   'IMAGE_SAFETY',
+  'IMAGE_PROHIBITED_CONTENT',
   'LANGUAGE',
 ]);
+
+/** Finish reasons that mean the answer stopped before it was complete. */
+const CUT_OFF = new Set(['MAX_TOKENS', 'CONTINUATION']);
 
 /** Anything that looks like a Google API key or another long secret, removed from logged text. */
 export function cleanGeminiMessage(text: string): string {
@@ -44,12 +68,23 @@ export function cleanGeminiMessage(text: string): string {
     .slice(0, 300);
 }
 
-function errorDetail(body: unknown): ApiErrorDetail {
+/**
+ * Google's error, made safe to log. v1beta sends `{error: {code: 400, status: "INVALID_ARGUMENT",
+ * message, details: [{reason: "API_KEY_INVALID"}]}}`; newer pages document `code` as a word such as
+ * `model_not_found`. Either way: the type (status or word code), the cleaned message, and the
+ * first `details[].reason` as `code`.
+ */
+export function geminiErrorDetail(body: unknown): ApiErrorDetail {
   const err = (body as { error?: Record<string, unknown> } | null)?.error ?? {};
-  const rawType = typeof err.status === 'string' ? err.status : '';
+  const rawType =
+    typeof err.status === 'string' ? err.status : typeof err.code === 'string' ? err.code : '';
   const type = /^[A-Za-z_]{1,60}$/.test(rawType) ? rawType : 'unknown';
   const message = typeof err.message === 'string' ? cleanGeminiMessage(err.message) : '';
-  return { type, message };
+  const details = Array.isArray(err.details) ? (err.details as unknown[]) : [];
+  const reason = details
+    .map((d) => (d as { reason?: unknown } | null)?.reason)
+    .find((r): r is string => typeof r === 'string' && /^[A-Za-z0-9_.-]{1,60}$/.test(r));
+  return { type, message, ...(reason ? { code: reason } : {}) };
 }
 
 function usageOf(body: Record<string, unknown>): TokenUsage | undefined {
@@ -64,7 +99,10 @@ function usageOf(body: Record<string, unknown>): TokenUsage | undefined {
 }
 
 /** The request body for one read. Exported for the tests and the eval, so both send what ships. */
-export function buildGeminiBody(req: VisionRequest): Record<string, unknown> {
+export function buildGeminiBody(
+  req: VisionRequest,
+  thinkingLevel?: GeminiThinkingLevel,
+): Record<string, unknown> {
   return {
     ...(req.system ? { system_instruction: { parts: [{ text: req.system }] } } : {}),
     contents: [
@@ -77,8 +115,11 @@ export function buildGeminiBody(req: VisionRequest): Record<string, unknown> {
       },
     ],
     // `disableThinking` is not sent: how thinking is turned off differs between Gemini models and a
-    // wrong field is a 400. The output budget is the only limit.
-    generationConfig: { maxOutputTokens: req.maxTokens },
+    // wrong field is a 400. A thinking level is sent only when one is set for this provider.
+    generationConfig: {
+      maxOutputTokens: req.maxTokens,
+      ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
+    },
   };
 }
 
@@ -89,6 +130,7 @@ export function createGeminiProvider(
   const doFetch = opts.fetch ?? fetch;
   const base = (opts.baseUrl ?? GEMINI_API_BASE).replace(/\/+$/, '');
   const now = opts.now ?? Date.now;
+  const thinkingLevel = opts.thinkingLevel;
   return {
     name: 'gemini',
     async read(req: VisionRequest): Promise<VisionResult> {
@@ -110,7 +152,7 @@ export function createGeminiProvider(
         res = await doFetch(`${base}/models/${req.model}:generateContent`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-          body: JSON.stringify(buildGeminiBody(req)),
+          body: JSON.stringify(buildGeminiBody(req, thinkingLevel)),
           signal: controller.signal,
         });
       } catch {
@@ -139,13 +181,24 @@ export function createGeminiProvider(
       } finally {
         clearTimeout(timer);
       }
+      if (!body && controller.signal.aborted) {
+        // The time ran out while the answer was still arriving.
+        return {
+          ok: false,
+          kind: 'timeout',
+          reason: 'timeout',
+          status: res.status,
+          message: 'No answer in time',
+          latencyMs: took(),
+        };
+      }
       if (!res.ok) {
         return {
           ok: false,
           kind: 'error',
           reason: 'api_status',
           status: res.status,
-          apiError: errorDetail(body),
+          apiError: geminiErrorDetail(body),
           message: `The model service answered ${String(res.status)}`,
           latencyMs: took(),
         };
@@ -159,18 +212,28 @@ export function createGeminiProvider(
           latencyMs: took(),
         };
       }
+      const usage = usageOf(body);
       const feedback = body.promptFeedback as { blockReason?: unknown } | undefined;
+      const candidate = (body.candidates as Record<string, unknown>[] | undefined)?.[0];
+      const rawFinish = typeof candidate?.finishReason === 'string' ? candidate.finishReason : '';
+      const finish = /^[A-Z_]{1,40}$/.test(rawFinish) ? rawFinish : '';
+      // What the log may keep about a failed answer: Google's finish word and the tokens, no text.
+      const about = {
+        ...(finish ? { finishReason: finish } : {}),
+        ...(usage ? { usage } : {}),
+      };
       if (feedback?.blockReason) {
+        const block = String(feedback.blockReason);
         return {
           ok: false,
           kind: 'refusal',
           reason: 'refusal',
           message: 'Declined',
           latencyMs: took(),
+          ...about,
+          ...(/^[A-Z_]{1,40}$/.test(block) ? { finishReason: `BLOCKED_${block}` } : {}),
         };
       }
-      const candidate = (body.candidates as Record<string, unknown>[] | undefined)?.[0];
-      const finish = typeof candidate?.finishReason === 'string' ? candidate.finishReason : '';
       if (DECLINED.has(finish)) {
         return {
           ok: false,
@@ -178,15 +241,17 @@ export function createGeminiProvider(
           reason: 'refusal',
           message: 'Declined',
           latencyMs: took(),
+          ...about,
         };
       }
-      if (finish === 'MAX_TOKENS') {
+      if (CUT_OFF.has(finish)) {
         return {
           ok: false,
           kind: 'error',
           reason: 'max_tokens',
           message: 'The answer was cut off',
           latencyMs: took(),
+          ...about,
         };
       }
       const parts = (candidate?.content as { parts?: Record<string, unknown>[] } | undefined)
@@ -202,9 +267,9 @@ export function createGeminiProvider(
           reason: 'no_text',
           message: 'Empty answer',
           latencyMs: took(),
+          ...about,
         };
       }
-      const usage = usageOf(body);
       return { ok: true, text, latencyMs: took(), ...(usage ? { usage } : {}) };
     },
   };
