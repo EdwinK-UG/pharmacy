@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Once,
+    Arc,
 };
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 use zeroize::Zeroizing;
@@ -13,17 +13,14 @@ pub const MAX_PCM_BYTES: usize = MAX_SAMPLES * 4;
 
 pub struct Transcriber(WhisperContext);
 
-static SILENCE_LOGGING: Once = Once::new();
-
 impl Transcriber {
     pub fn load(path: &Path) -> Result<Self, &'static str> {
         if !cpu_supported() {
             return Err("Whisper requires AVX2, BMI2, FMA and F16C on this computer.");
         }
-        SILENCE_LOGGING.call_once(|| {
-            // No Whisper or GGML diagnostic writes are needed in a till recording session.
-            unsafe { whisper_rs::set_log_callback(Some(discard_log), std::ptr::null_mut()) };
-        });
+        // The binding's logging hooks discard Whisper and GGML logs when neither
+        // logging backend feature is enabled.
+        whisper_rs::install_logging_hooks();
         let mut params = WhisperContextParameters::default();
         params.use_gpu(false);
         WhisperContext::new_with_params(path, params)
@@ -68,10 +65,11 @@ impl Transcriber {
         params.set_temperature_inc(0.0);
         params.set_no_timestamps(true);
         params.set_no_context(true);
-        // Whisper's encoder steps every 20 ms. Leave 640 ms of silence past the
-        // captured audio and use the built-in 30-second context for long clips.
-        let encoder_steps = (pcm.len().div_ceil(SAMPLE_RATE / 50) + 32).clamp(64, 1500);
+        // Short clips still need trailing silence for stable decoding. Bound the
+        // decoder work per clip to limit repetitions on silence and noisy input.
+        let encoder_steps = (pcm.len().div_ceil(SAMPLE_RATE / 50) + 32).clamp(512, 1500);
         params.set_audio_ctx(encoder_steps as i32);
+        params.set_max_tokens((pcm.len().div_ceil(SAMPLE_RATE) * 7 + 16) as i32);
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_special(false);
@@ -115,13 +113,6 @@ pub fn cpu_supported() -> bool {
 #[cfg(not(target_arch = "x86_64"))]
 pub fn cpu_supported() -> bool {
     true
-}
-
-unsafe extern "C" fn discard_log(
-    _level: std::ffi::c_uint,
-    _message: *const std::ffi::c_char,
-    _data: *mut std::ffi::c_void,
-) {
 }
 
 unsafe extern "C" fn abort_callback(data: *mut std::ffi::c_void) -> bool {

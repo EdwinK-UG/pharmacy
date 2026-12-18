@@ -4,8 +4,10 @@
 
 The default model family is [OpenAI Whisper](https://github.com/openai/whisper#license). Use a
 quantised whisper.cpp GGML file. Each till starts with an empty model configuration. OpenAI
-Whisper small.en is the initial candidate for setup and synthetic checks. Select the deployment
-size after measuring the candidates on the target laptop.
+Whisper medium.en Q5_0 with beam 1 is the provisional starting point. It matched all six expected
+products with hints on three synthetic clips, and its 10-second clip took 2.17 seconds on a
+four-thread Apple M1 run. Measure the four candidates on the target Windows laptop before
+selecting the deployment size.
 
 1. Obtain or quantise the chosen OpenAI checkpoint outside the repository. Keep the MIT
    copyright and licence notices with any copy you distribute.
@@ -19,7 +21,7 @@ size after measuring the candidates on the target laptop.
    as a JSON array of lowercase hostnames, for example `["models.example.com"]`. Leave existing
    application policy files and network allowlists as supplied.
 4. Compute the file's hash in PowerShell using
-   `(Get-FileHash -Algorithm SHA256 'C:\DawaModels\ggml-small.en-q5_0.bin').Hash`.
+   `(Get-FileHash -Algorithm SHA256 'C:\DawaModels\ggml-medium.en-q5_0.bin').Hash`.
 5. In **More → Voice sale**, confirm owner access, enter the direct **Model URL** and **Expected
    SHA-256**, then select **Install speech model**. Wait for **Verified Whisper model installed**.
    A mismatch keeps the previous model selected and discards the temporary download. A verified
@@ -96,5 +98,6 @@ On a four-core CPU machine, compare the median and slowest 10-second inference t
 three-second budget. Include more than one 10-second clip and prefer the highest hinted drug-name
 accuracy among configurations meeting the budget. If accuracy is tied, prefer lower word error
 rate and then the smaller install. Update the deployment instructions and the default beam from
-that run. The app uses greedy decoding (beam 1) until those measurements are available. During
+that run. Greedy decoding (beam 1) matched the hinted product accuracy of beam 3 for medium.en in
+the synthetic run and was faster on the 10-second clip. During
 the installed-app check, repeat with the microphone to cover WebView2 capture and IPC.
