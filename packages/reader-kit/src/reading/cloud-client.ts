@@ -1,4 +1,5 @@
 import {
+  CLOUD_HEALTH_PATH,
   CLOUD_IMAGE_LONG_EDGE,
   CLOUD_MATCH_PATH,
   CLOUD_MATCH_TIMEOUT_MS,
@@ -11,6 +12,7 @@ import {
   matchBinding,
   requestBinding,
   type CloudErrorBody,
+  type CloudHealth,
   type CloudInvoiceResponse,
   type CloudMatchLine,
   type CloudMatchResponse,
@@ -21,7 +23,7 @@ import {
 } from '@dawa/cloud-reading';
 import { createDeviceProof } from '@dawa/licensing';
 import { setLastAllowance } from './choice.js';
-import { getDeviceCloudProvider } from './mode.js';
+import { getCloudMaxAvailable, getDeviceCloudProvider, setCloudMaxAvailable } from './mode.js';
 import { CloudReadError, type CloudFailure } from './policy.js';
 import { resizeToJpeg } from './resize.js';
 
@@ -89,6 +91,7 @@ const KNOWN_CODES: ReadonlySet<string> = new Set<CloudFailure>([
   'allowance_exhausted',
   'rate_limited',
   'too_large',
+  'max_off',
   'refused',
   'provider_error',
   'server',
@@ -178,6 +181,8 @@ async function post<T extends CloudPackResponse | CloudInvoiceResponse | CloudPr
     throw new CloudReadError('bad_response', 'Cloud reading answered something unexpected');
   }
   setLastAllowance((body as T).meta.allowance);
+  const available = (body as T).meta.maxAvailable;
+  if (typeof available === 'boolean') setCloudMaxAvailable(available);
   await gate?.afterReceive();
   return body as T;
 }
@@ -191,14 +196,56 @@ export function readPackInCloud(
   return post<CloudPackResponse>('pack', photos, identity, null, opts);
 }
 
-/** Reads invoice page(s). Pages of one invoice share `sessionId`, so they count once. */
-export function readInvoiceInCloud(
+/**
+ * Reads invoice page(s). Pages of one invoice share `sessionId`, so they count once. A Max read
+ * that the server refuses because Max is off there is read again at once with normal cloud
+ * reading (nothing was counted), and the option is hidden from then on.
+ */
+export async function readInvoiceInCloud(
   pages: readonly Blob[],
   sessionId: string,
   identity: CloudIdentity,
   opts: CloudClientOptions = {},
 ): Promise<CloudInvoiceResponse> {
-  return post<CloudInvoiceResponse>('invoice', pages, identity, sessionId, opts);
+  try {
+    return await post<CloudInvoiceResponse>('invoice', pages, identity, sessionId, opts);
+  } catch (err) {
+    if (!opts.max || !(err instanceof CloudReadError) || err.code !== 'max_off') throw err;
+    setCloudMaxAvailable(false);
+    return post<CloudInvoiceResponse>('invoice', pages, identity, sessionId, {
+      ...opts,
+      max: false,
+    });
+  }
+}
+
+/**
+ * Asks the reader server whether it offers cloud reading Max (`GET /health`, no licence needed)
+ * and remembers the answer. Keeps the last answer when the server cannot be reached.
+ */
+export async function refreshCloudMaxAvailable(
+  opts: Pick<CloudClientOptions, 'fetch' | 'baseUrl'> = {},
+): Promise<boolean> {
+  const doFetch = opts.fetch ?? globalThis.fetch;
+  if (typeof doFetch !== 'function') return getCloudMaxAvailable();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await doFetch(`${opts.baseUrl ?? cloudReaderBaseUrl()}${CLOUD_HEALTH_PATH}`, {
+      method: 'GET',
+      credentials: 'omit',
+      signal: controller.signal,
+    });
+    if (!res.ok) return getCloudMaxAvailable();
+    const body = (await res.json()) as Partial<CloudHealth> | null;
+    const on = body?.maxReading === true;
+    setCloudMaxAvailable(on);
+    return on;
+  } catch {
+    return getCloudMaxAvailable();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

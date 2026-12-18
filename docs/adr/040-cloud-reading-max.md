@@ -14,12 +14,20 @@ and what it would cost in tokens.
 
 - **Cloud reading Max** is a separate option, off unless the Worker's `MAX_READING` is `on` and the
   computer ticks it in **Settings → Reading** (off by default on every computer). Invoices only.
+  The option shows only where the reader server offers it: the app asks `GET /health`
+  (`maxReading`) and every invoice read says `meta.maxAvailable`. If a computer asks for Max where
+  it is off, the Worker refuses with `max_off` before counting anything, and the app reads the
+  invoice again at once with normal cloud reading (never falls back to the reader on the computer
+  for this) and hides the option.
 - Step 1, read: the same read as normal cloud reading.
 - Step 2, check: the same reader by default (`MAX_REVIEWER = "same"`), or the other reader
   (`"other"`, or the app's pick when `PROVIDER_CHOICE` is on), gets the photo and the first read and
   returns the corrected page with a reason for each change. Every changed value is marked amber and
-  the line shows the reason ("quantity 5 → 50 (photo says 50)"). If the check fails on a page, that
-  page keeps the first read and a note says so.
+  the line shows the reason ("quantity 5 → 50 (photo says 50)"). The invoice details are checked
+  the same way: a supplier, invoice number, date or total the check changed or called unclear is
+  shown amber on the receiving screen with what changed and why, so a total "corrected" to the sum
+  of the lines never looks as if it simply matched. If the check fails on a page, that page keeps
+  the first read and a note says so.
 - Step 3, match: after the till's own product search, lines it could not settle (unmatched, or a
   weak name match) go to `POST /v1/match/invoice` with at most 5 of the pharmacy's products per
   line, shortlisted on the till (its product search, then a spelling fallback for misspelt names).

@@ -52,6 +52,8 @@ export type CloudErrorCode =
   /** Too many requests in a short time for this licence. */
   | 'rate_limited'
   | 'too_large'
+  /** Cloud reading Max was asked for, but it is off on this reader server (ADR-040). */
+  | 'max_off'
   /** The model declined to read the image. */
   | 'refused'
   /** The model service failed or answered something unusable. */
@@ -87,7 +89,18 @@ export interface CloudMeta {
   allowance: CloudAllowance;
   /** "max" when the read was checked by a second pass (cloud reading Max). */
   mode?: CloudReadMode;
+  /** Invoices: whether this reader server offers cloud reading Max (absent from older Workers). */
+  maxAvailable?: boolean;
 }
+
+/** What `GET /health` answers. `maxReading` is absent from Workers older than ADR-040. */
+export interface CloudHealth {
+  ok: boolean;
+  service: string;
+  promptVersion: string;
+  maxReading?: boolean;
+}
+export const CLOUD_HEALTH_PATH = '/health';
 
 /** Cloud reading: "normal" reads each page once; "max" adds a check of each page (ADR-040). */
 export const CLOUD_READ_MODES = ['normal', 'max'] as const;
@@ -211,7 +224,19 @@ export interface CloudInvoiceHeader {
   /** YYYY-MM-DD */
   invoiceDate: string | null;
   total: number | null;
+  /** Cloud reading Max: header values the check changed or called unclear (shown amber). */
+  uncertain?: CloudHeaderField[];
+  /** Cloud reading Max: what the check changed in the header, and why. */
+  reviewNotes?: string[];
 }
+
+export type CloudHeaderField = 'supplier' | 'invoiceNo' | 'invoiceDate' | 'total';
+export const CLOUD_HEADER_FIELDS: readonly CloudHeaderField[] = [
+  'supplier',
+  'invoiceNo',
+  'invoiceDate',
+  'total',
+];
 
 export interface CloudInvoiceResponse {
   kind: 'invoice';

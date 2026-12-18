@@ -7,6 +7,7 @@ import {
   MAX_PACK_PHOTOS,
   MAX_PRESCRIPTION_PHOTOS,
   type CloudErrorBody,
+  type CloudHealth,
   type CloudErrorCode,
   type CloudMeta,
   type CloudPackResponse,
@@ -268,8 +269,12 @@ async function handleRead(
   }
   if (parsed.max) {
     // Refused before anything is counted: Max is off, or not for this kind of photo.
-    if (kind !== 'invoice' || !settings.maxReading) {
-      return fail(400, 'invalid_request', 'Cloud reading Max is turned off. Use cloud reading.');
+    if (kind !== 'invoice') {
+      return fail(400, 'invalid_request', 'Cloud reading Max reads invoices only');
+    }
+    // A distinct code, so the app reads the invoice again with normal cloud reading.
+    if (!settings.maxReading) {
+      return fail(400, 'max_off', 'Cloud reading Max is turned off. Use cloud reading.');
     }
     if (!parsed.sessionId) {
       return fail(400, 'invalid_request', 'Cloud reading Max needs a read session');
@@ -376,7 +381,7 @@ async function handleRead(
     return providerFailure(results);
   }
 
-  const meta = metaOf(
+  const baseMeta = metaOf(
     model,
     providerId,
     started,
@@ -389,6 +394,9 @@ async function handleRead(
         ? PROMPT_VERSION
         : freeReaderPromptVersion(settings.invoiceFormat),
   );
+  // Invoices say whether Max is on here, so the app offers it only where it works.
+  const meta: CloudMeta =
+    kind === 'invoice' ? { ...baseMeta, maxAvailable: settings.maxReading } : baseMeta;
   if (kind === 'pack') {
     const reads: PackPhotoRead[] = usable.map(normalizePackAnswer);
     const merged = mergePackReads(reads, nowMs);
@@ -485,7 +493,13 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
   const url = new URL(request.url);
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   if (request.method === 'GET' && url.pathname === '/health') {
-    return json(200, { ok: true, service: 'dawatill-cloud-reader', promptVersion: PROMPT_VERSION });
+    const health: CloudHealth = {
+      ok: true,
+      service: 'dawatill-cloud-reader',
+      promptVersion: PROMPT_VERSION,
+      maxReading: readSettings(env).maxReading,
+    };
+    return json(200, health);
   }
   const settings = readSettings(env);
   try {

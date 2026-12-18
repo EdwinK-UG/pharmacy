@@ -1,8 +1,11 @@
-import type {
-  CloudInvoiceLine,
-  CloudLineField,
-  CloudMatchLine,
-  CloudMatchPick,
+import {
+  CLOUD_HEADER_FIELDS,
+  type CloudHeaderField,
+  type CloudInvoiceHeader,
+  type CloudInvoiceLine,
+  type CloudLineField,
+  type CloudMatchLine,
+  type CloudMatchPick,
 } from '@dawa/cloud-reading';
 import { extractJsonObject } from './provider.js';
 import type { InvoicePage } from './sanity.js';
@@ -30,7 +33,7 @@ export function reviewPromptFor(firstRead: Record<string, unknown>): string {
     'Add a product line it missed. Remove a line that is not a product line (a header, subtotal or total row).',
     "Copy text exactly as printed. pack is the pack size exactly as printed (for example 10x10, 100's, 100ml); a number followed by 's, such as 30's, means 30 per pack.",
     'Never guess: when the photo cannot be read for a value, leave the first reading as it is and list it in changes with field set to that value\'s name and reason "unclear".',
-    'Reply with one JSON object and nothing else: {"page": <the corrected page, in exactly the same JSON shape as the first reading>, "changes": [{"line": <1-based line number in your corrected page>, "field": "<field name>", "reason": "<a few words>"}]}.',
+    'Reply with one JSON object and nothing else: {"page": <the corrected page, in exactly the same JSON shape as the first reading>, "changes": [{"line": <1-based line number in your corrected page, or 0 for a header value>, "field": "<field name>", "reason": "<a few words>"}]}.',
     'When everything is right, return the page unchanged and "changes": [].',
     '',
     'First reading:',
@@ -58,11 +61,13 @@ export function parseReview(
     for (const c of obj.changes.slice(0, 200)) {
       if (!c || typeof c !== 'object') continue;
       const r = c as Record<string, unknown>;
+      const field = typeof r.field === 'string' ? r.field.slice(0, 40) : '';
+      const header = HEADER_FIELD_OF[field.toLowerCase()] !== undefined;
       const line = typeof r.line === 'number' ? Math.trunc(r.line) : Number(r.line);
-      if (!Number.isFinite(line) || line < 1) continue;
+      if (!header && (!Number.isFinite(line) || line < 1)) continue;
       changes.push({
-        line,
-        field: typeof r.field === 'string' ? r.field.slice(0, 40) : '',
+        line: header ? 0 : line,
+        field,
         reason: typeof r.reason === 'string' ? clean(r.reason, 120) : '',
       });
     }
@@ -100,6 +105,64 @@ const FIELD_OF: Record<string, CloudLineField> = {
   line_total: 'lineTotal',
   linetotal: 'lineTotal',
 };
+
+/** The reviewer's names for header values (the read's JSON keys) to the app's. */
+const HEADER_FIELD_OF: Record<string, CloudHeaderField> = {
+  supplier: 'supplier',
+  invoice_number: 'invoiceNo',
+  invoicenumber: 'invoiceNo',
+  invoice_no: 'invoiceNo',
+  invoiceno: 'invoiceNo',
+  invoice_date: 'invoiceDate',
+  invoicedate: 'invoiceDate',
+  date: 'invoiceDate',
+  total: 'total',
+  invoice_total: 'total',
+};
+
+const HEADER_LABEL: Record<CloudHeaderField, string> = {
+  supplier: 'supplier',
+  invoiceNo: 'invoice number',
+  invoiceDate: 'invoice date',
+  total: 'invoice total',
+};
+
+/**
+ * Header values the check changed or called unclear, each marked uncertain with what changed and
+ * why. A total the check changed is always flagged: otherwise a total "corrected" to the sum of
+ * the lines would look as if it matched them.
+ */
+export function reviewHeader(
+  first: CloudInvoiceHeader,
+  reviewed: CloudInvoiceHeader,
+  changes: readonly ReviewChange[],
+): { header: CloudInvoiceHeader; changed: number } {
+  const uncertain = new Set<CloudHeaderField>();
+  const why: string[] = [];
+  const reasonOf = (f: CloudHeaderField): string | undefined =>
+    changes.find((c) => c.line === 0 && HEADER_FIELD_OF[c.field.toLowerCase()] === f)?.reason;
+  let changed = 0;
+  for (const f of CLOUD_HEADER_FIELDS) {
+    const r = reasonOf(f);
+    if (reviewed[f] !== first[f]) {
+      uncertain.add(f);
+      changed++;
+      why.push(`${HEADER_LABEL[f]} ${show(first[f])} → ${show(reviewed[f])}${reason(r)}`);
+    } else if (r?.toLowerCase() === 'unclear') {
+      uncertain.add(f);
+      why.push(`${HEADER_LABEL[f]} is unclear on the photo`);
+    }
+  }
+  const header: CloudInvoiceHeader = {
+    supplier: reviewed.supplier,
+    invoiceNo: reviewed.invoiceNo,
+    invoiceDate: reviewed.invoiceDate,
+    total: reviewed.total,
+  };
+  if (uncertain.size > 0) header.uncertain = CLOUD_HEADER_FIELDS.filter((f) => uncertain.has(f));
+  if (why.length > 0) header.reviewNotes = why;
+  return { header, changed };
+}
 
 const LABEL: Record<CloudLineField, string> = {
   description: 'description',
@@ -162,7 +225,9 @@ export function applyReview(
       `The check removed ${String(gone)} line${gone === 1 ? '' : 's'} that ${gone === 1 ? 'was' : 'were'} not a product line. Make sure nothing is missing.`,
     );
   }
-  return { page: { header: reviewed.header, lines }, changed, notes };
+  const checkedHeader = reviewHeader(first.header, reviewed.header, changes);
+  changed += checkedHeader.changed;
+  return { page: { header: checkedHeader.header, lines }, changed, notes };
 }
 
 const show = (v: unknown): string => (v === null || v === '' ? '(none)' : `"${String(v)}"`);

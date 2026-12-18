@@ -76,6 +76,48 @@ describe('cloud reading Max: the check of a page', () => {
     expect(added.page.lines[1]?.reviewNotes).toEqual(['Added by the check']);
     expect(added.page.lines[1]?.uncertain.length).toBeGreaterThan(5);
   });
+
+  it('marks every header value the check changed, with its reason, so a new total is never silent', () => {
+    const first = norm({ ...page([line()]), total: 60000 });
+    const reviewed = norm({
+      ...page([line()]),
+      supplier: 'S1 Pharma Limited',
+      invoice_number: 'INV-7',
+      invoice_date: '2026-11-03',
+      total: 66000,
+    });
+    const out = applyReview(first, reviewed, [
+      { line: 0, field: 'total', reason: 'photo says 66,000' },
+      { line: 0, field: 'invoice_number', reason: 'the 1 is a 7' },
+    ]);
+    expect(out.page.header.uncertain).toEqual(['supplier', 'invoiceNo', 'invoiceDate', 'total']);
+    expect(out.page.header.reviewNotes).toEqual([
+      'supplier "S1 Pharma Ltd" → "S1 Pharma Limited"',
+      'invoice number "INV-1" → "INV-7" (the 1 is a 7)',
+      'invoice date "2026-11-30" → "2026-11-03"',
+      'invoice total "60000" → "66000" (photo says 66,000)',
+    ]);
+    expect(out.changed).toBe(4);
+
+    // Unchanged header: nothing marked. A header value the check calls unclear is marked.
+    const same = applyReview(first, first, [{ line: 0, field: 'invoice_date', reason: 'unclear' }]);
+    expect(same.page.header.uncertain).toEqual(['invoiceDate']);
+    expect(same.page.header.reviewNotes).toEqual(['invoice date is unclear on the photo']);
+    expect(applyReview(first, first, []).page.header.uncertain).toBeUndefined();
+  });
+
+  it('keeps header changes with line 0 (or none) from the check answer', () => {
+    const r = parseReview(
+      JSON.stringify({
+        page: page([line()]),
+        changes: [
+          { field: 'total', reason: 'photo says 66,000' },
+          { line: 0, field: 'qty', reason: 'not a header field, no line' },
+        ],
+      }),
+    );
+    expect(r?.changes).toEqual([{ line: 0, field: 'total', reason: 'photo says 66,000' }]);
+  });
 });
 
 describe('cloud reading Max: the product match', () => {

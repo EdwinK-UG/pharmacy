@@ -3,7 +3,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
 import type { CloudReaderProvider } from '@dawa/cloud-reading';
+import { refreshCloudMaxAvailable } from './cloud-client.js';
 import {
+  getCloudMaxAvailable,
   getDeviceCloudMax,
   getDeviceCloudProvider,
   getDeviceReadingOverride,
@@ -37,6 +39,17 @@ export function ReadingSettings({
     getDeviceCloudProvider(),
   );
   const [max, setMax] = useState<boolean>(() => getDeviceCloudMax());
+  // Max is offered only where the reader server has it on (ADR-040); asked once on opening.
+  const [maxAvailable, setMaxAvailable] = useState<boolean>(() => getCloudMaxAvailable());
+  useEffect(() => {
+    let live = true;
+    void refreshCloudMaxAvailable().then((on) => {
+      if (live) setMaxAvailable(on);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -113,24 +126,28 @@ export function ReadingSettings({
           <option value="deepseek">DeepSeek</option>
         </select>
       </label>
-      <label className="flex flex-wrap items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          data-testid="reading-device-max"
-          checked={max}
-          onChange={(e) => {
-            setDeviceCloudMax(e.target.checked);
-            setMax(e.target.checked);
-          }}
-        />
-        Cloud reading Max for invoices on this computer
-      </label>
-      <p className="text-xs text-slate-600">
-        Max reads each invoice page, checks it against the photo a second time, then picks the most
-        likely of your own products for lines DawaTill could not match. Only product names,
-        strengths, forms and pack sizes are sent for that, never prices or stock. It takes longer
-        and counts as three pages. You still check and tick every line.
-      </p>
+      {maxAvailable && (
+        <>
+          <label className="flex flex-wrap items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              data-testid="reading-device-max"
+              checked={max}
+              onChange={(e) => {
+                setDeviceCloudMax(e.target.checked);
+                setMax(e.target.checked);
+              }}
+            />
+            Cloud reading Max for invoices on this computer
+          </label>
+          <p className="text-xs text-slate-600">
+            Max reads each invoice page, checks it against the photo a second time, then picks the
+            most likely of your own products for lines DawaTill could not match. Only product names,
+            strengths, forms and pack sizes are sent for that, never prices or stock. It takes
+            longer and counts as three pages. You still check and tick every line.
+          </p>
+        </>
+      )}
       {error && (
         <p role="alert" className="text-sm text-red-700">
           {error}

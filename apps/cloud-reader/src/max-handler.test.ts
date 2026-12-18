@@ -3,6 +3,7 @@ import {
   DEVICE_PROOF_PURPOSE,
   matchBinding,
   type CloudErrorBody,
+  type CloudHealth,
   type CloudInvoiceResponse,
   type CloudMatchResponse,
 } from '@dawa/cloud-reading';
@@ -76,8 +77,28 @@ describe('cloud reading Max: read and check', () => {
     const h = harness();
     const res = await maxRead(h, env({ MAX_READING: undefined }));
     expect(res.status).toBe(400);
-    expect(((await res.json()) as CloudErrorBody).error.message).toContain('Max is turned off');
+    const err = (await res.json()) as CloudErrorBody;
+    // Its own code, so the app reads again with normal cloud reading.
+    expect(err.error.code).toBe('max_off');
+    expect(err.error.message).toContain('Max is turned off');
     expect(h.calls).toHaveLength(0);
+  });
+
+  it('tells the app whether Max is on, on /health and on every invoice read', async () => {
+    const health = async (e: Env) =>
+      (await (
+        await handleRequest(new Request('https://reader.test/health'), e, harness().deps)
+      ).json()) as CloudHealth;
+    expect((await health(env())).maxReading).toBe(true);
+    expect((await health(env({ MAX_READING: undefined }))).maxReading).toBe(false);
+
+    const h = harness();
+    const normal = await handleRequest(
+      await post('/v1/read/invoice', form({ session: SESSION })),
+      env({ MAX_READING: undefined }),
+      h.deps,
+    );
+    expect(((await normal.json()) as CloudInvoiceResponse).meta.maxAvailable).toBe(false);
   });
 
   it('reads, then checks with the photo and the first read, and marks what changed', async () => {

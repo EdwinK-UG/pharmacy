@@ -13,9 +13,12 @@ import {
   readInvoiceInCloud,
   readPackInCloud,
   readPrescriptionInCloud,
+  refreshCloudMaxAvailable,
   type CloudIdentity,
 } from './cloud-client.js';
 import {
+  cloudMaxWanted,
+  getCloudMaxAvailable,
   getDeviceCloudMax,
   getDeviceCloudProvider,
   setDeviceCloudMax,
@@ -203,6 +206,89 @@ describe('cloud client (ADR-022)', () => {
       expect(getDeviceCloudMax()).toBe(true);
       setDeviceCloudMax(false);
       expect(store.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('offers Max only where the reader has it on, and reads normally when the reader refuses it', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    try {
+      setDeviceCloudMax(true);
+      // Ticked, but the reader has not said it offers Max: not used, not shown.
+      expect(getCloudMaxAvailable()).toBe(false);
+      expect(cloudMaxWanted()).toBe(false);
+
+      // /health says Max is on; an unreachable reader keeps the last answer.
+      const health = vi.fn((_u: RequestInfo | URL, _i?: RequestInit) =>
+        Promise.resolve(
+          json(200, { ok: true, service: 's', promptVersion: 'v', maxReading: true }),
+        ),
+      );
+      expect(await refreshCloudMaxAvailable({ ...base, fetch: health as typeof fetch })).toBe(true);
+      expect(String(health.mock.calls[0]?.[0])).toBe('https://reader.test/health');
+      expect(cloudMaxWanted()).toBe(true);
+      const down = vi.fn(() => Promise.reject(new TypeError('offline')));
+      expect(await refreshCloudMaxAvailable({ ...base, fetch: down as typeof fetch })).toBe(true);
+
+      // The reader refuses Max (turned off since): read again at once with normal cloud reading.
+      const invoiceOk = {
+        kind: 'invoice',
+        header: {},
+        lines: [],
+        notes: [],
+        failedPages: [],
+        totalMatches: null,
+        meta: { allowance: { entitled: true }, maxAvailable: false },
+      };
+      const f = vi.fn((_u: RequestInfo | URL, i?: RequestInit) =>
+        Promise.resolve(
+          (i?.body as FormData).get('mode') === 'max'
+            ? json(400, { error: { code: 'max_off', message: 'Cloud reading Max is turned off.' } })
+            : json(200, invoiceOk),
+        ),
+      );
+      const resp = await readInvoiceInCloud([blob], 'rd-abc123456789', identity, {
+        ...base,
+        fetch: f as typeof fetch,
+        max: true,
+      });
+      expect(resp.kind).toBe('invoice');
+      expect(f.mock.calls.map((c) => ((c[1] as RequestInit).body as FormData).get('mode'))).toEqual(
+        ['max', null],
+      );
+      expect(getCloudMaxAvailable()).toBe(false);
+      expect(cloudMaxWanted()).toBe(false);
+
+      // A read from a reader with Max on shows the option again.
+      const on = vi.fn(() =>
+        Promise.resolve(
+          json(200, { ...invoiceOk, meta: { ...invoiceOk.meta, maxAvailable: true } }),
+        ),
+      );
+      await readInvoiceInCloud([blob], 'rd-abc123456789', identity, {
+        ...base,
+        fetch: on as typeof fetch,
+      });
+      expect(cloudMaxWanted()).toBe(true);
+
+      // Any other refusal of a Max read is not retried.
+      const busy = vi.fn(() =>
+        Promise.resolve(json(429, { error: { code: 'rate_limited', message: 'slow down' } })),
+      );
+      await expect(
+        readInvoiceInCloud([blob], 'rd-abc123456789', identity, {
+          ...base,
+          fetch: busy as typeof fetch,
+          max: true,
+        }),
+      ).rejects.toMatchObject({ code: 'rate_limited' });
+      expect(busy).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
     }
