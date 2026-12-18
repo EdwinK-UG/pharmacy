@@ -21,6 +21,7 @@ import type {
 import { parseUntrustedProductTable, type ParsedTablePreview } from '../matching/product-list.js';
 import type { ClientProduct, LearnedAlias, ReaderInvoice } from '../model/types.js';
 import { readerInvoiceFromDraft } from '../review/checks.js';
+import { readInvoiceInFreeCloud, type FreeCloudReadOptions } from './free-cloud.js';
 
 export interface ReadInvoicePhotosParams {
   files: readonly File[];
@@ -131,6 +132,36 @@ export async function readInvoicePhotosForApp(
 
   const notice = outcome.fellBack?.message ?? null;
   return { status: 'ok', invoice: outcome.value, notice };
+}
+
+/**
+ * Reads the photos with the site's free cloud reader (Gemini), only after the person pressed
+ * "Read in the cloud". The answer goes through the same checks as every other read: an unknown pack
+ * size still blocks the export. Throws FreeCloudError with plain words when it cannot read.
+ */
+export async function readInvoicePhotosInFreeCloud(
+  params: Pick<ReadInvoicePhotosParams, 'files' | 'products' | 'aliases' | 'onProgress'>,
+  opts: FreeCloudReadOptions = {},
+): Promise<ReadInvoiceResult> {
+  const { files, products, aliases, onProgress } = params;
+  if (files.length === 0) throw new Error('Add at least one invoice photo first.');
+  onProgress?.('Reading invoice photos in the cloud...');
+  const resp = await readInvoiceInFreeCloud(files, opts);
+  const draft = draftFromCloudInvoice(resp);
+  const total = resp.header.total !== null ? Math.round(resp.header.total) : null;
+  return {
+    status: 'ok',
+    invoice: readerInvoiceFromDraft(
+      draft,
+      draft.confidences,
+      'cloud',
+      products,
+      aliases,
+      total,
+      resp.notes,
+    ),
+    notice: null,
+  };
 }
 
 let workerSeq = 1;

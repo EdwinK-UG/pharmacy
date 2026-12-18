@@ -25,8 +25,9 @@ export interface Env {
   /** SECRET. Set only in the Cloudflare dashboard. Never read except by the provider. */
   ANTHROPIC_API_KEY?: string;
   /**
-   * Which service runs the model: "anthropic" (default: Anthropic's API, ANTHROPIC_API_KEY) or
-   * "bedrock" (Claude on Amazon Bedrock, AWS_BEARER_TOKEN_BEDROCK). Anything else is "anthropic".
+   * Which service runs the model: "anthropic" (default: Anthropic's API, ANTHROPIC_API_KEY),
+   * "bedrock" (Claude on Amazon Bedrock, AWS_BEARER_TOKEN_BEDROCK) or "gemini" (Google's Gemini
+   * API, GEMINI_API_KEY). Anything else is "anthropic".
    */
   MODEL_PROVIDER?: string;
   /**
@@ -34,6 +35,12 @@ export interface Env {
    * MODEL_PROVIDER is "bedrock". Never read except by the provider.
    */
   AWS_BEARER_TOKEN_BEDROCK?: string;
+  /**
+   * SECRET. A Google Gemini API key, set only in the Cloudflare dashboard, used only when
+   * MODEL_PROVIDER is "gemini" (then PACK_MODEL, INVOICE_MODEL and RX_MODEL must be Gemini model
+   * names). Never read except by the provider.
+   */
+  GEMINI_API_KEY?: string;
   /** The AWS region whose Bedrock endpoint is called (default eu-west-1). */
   BEDROCK_REGION?: string;
   /**
@@ -118,9 +125,15 @@ function int(v: string | undefined, fallback: number): number {
   return Number.isInteger(n) && n >= 0 ? n : fallback;
 }
 
+/** MODEL_PROVIDER: "bedrock" or "gemini"; anything else is "anthropic". */
+function providerName(v: string | undefined): ProviderName {
+  const p = v?.trim().toLowerCase();
+  return p === 'bedrock' || p === 'gemini' ? p : 'anthropic';
+}
+
 export function readSettings(env: Env): Settings {
   return {
-    provider: env.MODEL_PROVIDER?.trim().toLowerCase() === 'bedrock' ? 'bedrock' : 'anthropic',
+    provider: providerName(env.MODEL_PROVIDER),
     bedrockRegion: env.BEDROCK_REGION?.trim() || DEFAULT_BEDROCK_REGION,
     bedrockModelPrefix: env.BEDROCK_MODEL_PREFIX?.trim() || DEFAULT_BEDROCK_MODEL_PREFIX,
     packModel: env.PACK_MODEL?.trim() || DEFAULT_PACK_MODEL,

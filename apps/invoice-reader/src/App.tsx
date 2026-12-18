@@ -18,7 +18,8 @@ import type {
   ReaderInvoice,
   SaveExportFile,
 } from './model/types.js';
-import { readInvoicePhotosForApp } from './reading/read-invoice.js';
+import { fetchFreeCloudStatus, type FreeCloudStatus } from './reading/free-cloud.js';
+import { readInvoicePhotosForApp, readInvoicePhotosInFreeCloud } from './reading/read-invoice.js';
 import { CheckScreen } from './screens/CheckScreen.js';
 import { PhotosScreen, type ActivePrompt } from './screens/PhotosScreen.js';
 import { SaveScreen } from './screens/SaveScreen.js';
@@ -64,10 +65,23 @@ export function App({ deviceOnly = false, saveExportFile, onClose }: AppProps = 
   const [prompt, setPrompt] = useState<ActivePrompt | null>(null);
   const [invoice, setInvoice] = useState<ReaderInvoice | null>(null);
   const [openMapperOnSave, setOpenMapperOnSave] = useState(false);
+  const [freeCloud, setFreeCloud] = useState<FreeCloudStatus | null>(null);
 
   useEffect(() => {
     void loadAppState().then(setState);
   }, []);
+
+  // The site's free cloud reader, when it is turned on. Never inside DawaTill before activation.
+  useEffect(() => {
+    if (deviceOnly) return;
+    let live = true;
+    void fetchFreeCloudStatus().then((s) => {
+      if (live) setFreeCloud(s);
+    });
+    return () => {
+      live = false;
+    };
+  }, [deviceOnly]);
 
   if (!state) {
     return (
@@ -231,6 +245,32 @@ export function App({ deviceOnly = false, saveExportFile, onClose }: AppProps = 
     }
   }
 
+  async function handleReadInFreeCloud() {
+    if (!state || files.length === 0 || deviceOnly || !freeCloud) return;
+    setBusy(true);
+    setReadError(null);
+    setReadNotice(null);
+    try {
+      const result = await readInvoicePhotosInFreeCloud({
+        files,
+        products: state.products,
+        aliases: state.aliases,
+        onProgress: setProgress,
+      });
+      if (result.status === 'cancelled') return;
+      const nextUsage = await bumpMonthlyUsage(state.usageByMonth, 'cloudReads');
+      setState((prev) => (prev ? { ...prev, usageByMonth: nextUsage } : prev));
+      setInvoice(result.invoice);
+      setReadNotice(result.notice);
+      setScreen('check');
+    } catch (err) {
+      setReadError(err instanceof Error ? err.message : 'Could not read the invoice photos.');
+    } finally {
+      setProgress(null);
+      setBusy(false);
+    }
+  }
+
   async function handleLearnAlias(supplierName: string, description: string, productCode: string) {
     if (!state) return;
     const id = makeAliasId(supplierName, description);
@@ -288,6 +328,8 @@ export function App({ deviceOnly = false, saveExportFile, onClose }: AppProps = 
         }
         onRemoveFile={(idx) => setFiles((prev) => prev.filter((_, i) => i !== idx))}
         onReadInvoice={() => void handleReadInvoice()}
+        freeCloud={deviceOnly ? null : freeCloud}
+        onReadInCloud={() => void handleReadInFreeCloud()}
         onBack={() => setScreen('start')}
       />
     );

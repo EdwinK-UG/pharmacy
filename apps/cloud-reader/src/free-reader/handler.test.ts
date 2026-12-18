@@ -1,0 +1,368 @@
+import { describe, expect, it } from 'vitest';
+import type { KvLike } from '../env.js';
+import type { VisionProvider, VisionRequest, VisionResult } from '../provider.js';
+import {
+  FREE_CLOUD_PATHS,
+  handleFreeReader,
+  kampalaDay,
+  readFreeReaderSettings,
+  visitorKey,
+  type FreeReaderEnv,
+} from './handler.js';
+
+/** Made-up invoice page, as the model would answer it. */
+const PAGE = JSON.stringify({
+  supplier: 'Sample Wholesale Ltd',
+  invoice_number: 'INV-0001',
+  invoice_date: '2031-02-03',
+  total: 23000,
+  lines: [
+    {
+      description: 'Examplomol Tabs 100s',
+      pack: null,
+      qty: 2,
+      free_qty: null,
+      batch: 'TB1001',
+      expiry: '2033-01',
+      unit_price: 4000,
+      amount: 8000,
+    },
+    {
+      description: 'Placebin Syrup 100ml',
+      pack: null,
+      qty: 5,
+      free_qty: null,
+      batch: 'SY2002',
+      expiry: '2032-07',
+      unit_price: 3000,
+      amount: 15000,
+    },
+  ],
+});
+
+function memoryKv(): KvLike & { data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    get: (k) => Promise.resolve(data.get(k) ?? null),
+    put: (k, v) => {
+      data.set(k, v);
+      return Promise.resolve();
+    },
+    delete: (k) => {
+      data.delete(k);
+      return Promise.resolve();
+    },
+  };
+}
+
+function fakeProvider(answer: (req: VisionRequest) => VisionResult) {
+  const calls: VisionRequest[] = [];
+  const provider: VisionProvider = {
+    name: 'gemini',
+    read: (req) => {
+      calls.push(req);
+      return Promise.resolve(answer(req));
+    },
+  };
+  return { provider, calls };
+}
+
+const ok = (): VisionResult => ({
+  ok: true,
+  text: PAGE,
+  latencyMs: 5,
+  usage: { inputTokens: 1000, outputTokens: 400 },
+});
+
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+const SITE = 'https://reader.example.test';
+const NOW = Date.UTC(2031, 1, 3, 9, 30);
+
+function env(
+  over: Partial<FreeReaderEnv> = {},
+): FreeReaderEnv & { READER_USAGE: ReturnType<typeof memoryKv> } {
+  return {
+    FREE_CLOUD_READER: 'on',
+    GEMINI_API_KEY: 'test-key',
+    READER_USAGE: memoryKv(),
+    ...over,
+  } as FreeReaderEnv & { READER_USAGE: ReturnType<typeof memoryKv> };
+}
+
+function upload(
+  pages = 1,
+  headers: Record<string, string> = {},
+  path: string = FREE_CLOUD_PATHS.invoice,
+) {
+  const form = new FormData();
+  for (let i = 0; i < pages; i++)
+    form.append('image', new Blob([JPEG], { type: 'image/jpeg' }), `p${String(i)}.jpg`);
+  return new Request(`${SITE}${path}`, {
+    method: 'POST',
+    body: form,
+    headers: { origin: SITE, 'cf-connecting-ip': '192.0.2.10', ...headers },
+  });
+}
+
+function run(
+  request: Request,
+  e: FreeReaderEnv,
+  provider: VisionProvider | null,
+  logs: Record<string, unknown>[] = [],
+) {
+  return handleFreeReader(request, e, { provider, now: () => NOW, log: (x) => logs.push(x) });
+}
+
+describe('free cloud reader settings', () => {
+  it('is off unless the flag, the key and the counts store are all there', () => {
+    expect(readFreeReaderSettings({}).enabled).toBe(false);
+    expect(readFreeReaderSettings({ FREE_CLOUD_READER: 'on', GEMINI_API_KEY: 'k' }).enabled).toBe(
+      false,
+    );
+    expect(
+      readFreeReaderSettings({
+        FREE_CLOUD_READER: 'yes',
+        GEMINI_API_KEY: 'k',
+        READER_USAGE: memoryKv(),
+      }).enabled,
+    ).toBe(false);
+    expect(readFreeReaderSettings(env()).enabled).toBe(true);
+  });
+
+  it('defaults to the free tier and low caps; a paid key is a setting change', () => {
+    const s = readFreeReaderSettings(env());
+    expect(s).toMatchObject({
+      tier: 'free',
+      dailyPages: 50,
+      visitorDailyPages: 5,
+      pagesPerMinute: 4,
+    });
+    const paid = readFreeReaderSettings(
+      env({
+        GEMINI_TIER: 'paid',
+        FREE_CLOUD_DAILY_PAGES: '500',
+        FREE_CLOUD_VISITOR_DAILY_PAGES: '20',
+        FREE_CLOUD_PAGES_PER_MINUTE: '30',
+        GEMINI_MODEL: 'gemini-other',
+      }),
+    );
+    expect(paid).toMatchObject({
+      tier: 'paid',
+      dailyPages: 500,
+      visitorDailyPages: 20,
+      pagesPerMinute: 30,
+      model: 'gemini-other',
+    });
+    expect(readFreeReaderSettings(env({ FREE_CLOUD_DAILY_PAGES: 'lots' })).dailyPages).toBe(50);
+  });
+
+  it('counts days in Kampala time and never stores the address', async () => {
+    expect(kampalaDay(Date.UTC(2031, 0, 1, 21, 30))).toBe('2031-01-02');
+    const key = await visitorKey('2031-01-02', '192.0.2.10');
+    expect(key).toMatch(/^[0-9a-f]{32}$/);
+    expect(key).not.toContain('192');
+    expect(await visitorKey('2031-01-03', '192.0.2.10')).not.toBe(key);
+  });
+});
+
+describe('free cloud reader status', () => {
+  it('says off when off, on with the tier and the per-visitor allowance when on', async () => {
+    const off = await run(new Request(`${SITE}${FREE_CLOUD_PATHS.status}`), {}, null);
+    expect(await off.json()).toMatchObject({ enabled: false, provider: 'google', tier: 'free' });
+    const on = await run(
+      new Request(`${SITE}${FREE_CLOUD_PATHS.status}`),
+      env(),
+      fakeProvider(ok).provider,
+    );
+    expect(off.headers.get('cache-control')).toBe('no-store');
+    expect(await on.json()).toEqual({
+      enabled: true,
+      provider: 'google',
+      tier: 'free',
+      visitorDailyPages: 5,
+      maxPagesPerRead: 5,
+    });
+  });
+});
+
+describe('free cloud reader: reading', () => {
+  it('reads the photos into the same invoice answer as the licensed reader', async () => {
+    const e = env();
+    const { provider, calls } = fakeProvider(ok);
+    const logs: Record<string, unknown>[] = [];
+    const res = await run(upload(2), e, provider, logs);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown> & {
+      lines: unknown[];
+      header: Record<string, unknown>;
+      meta: Record<string, unknown>;
+    };
+    expect(body.kind).toBe('invoice');
+    expect(body.header.supplier).toBe('Sample Wholesale Ltd');
+    expect(body.lines).toHaveLength(4);
+    expect(body.meta).toMatchObject({
+      images: 2,
+      allowance: { entitled: false, used: 2, limit: 5, resetsOn: '2031-02-04' },
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.prompt).toContain('pharmaceutical supplier invoice');
+  });
+
+  it('logs counts, timings and tokens, never the photo, the answer or the address', async () => {
+    const logs: Record<string, unknown>[] = [];
+    await run(upload(1), env(), fakeProvider(ok).provider, logs);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      route: 'free-invoice',
+      status: 200,
+      pages: 1,
+      okPages: 1,
+      inputTokens: 1000,
+      outputTokens: 400,
+      provider: 'gemini',
+    });
+    const text = JSON.stringify(logs);
+    for (const secret of ['192.0.2.10', 'Examplomol', 'Sample Wholesale', 'TB1001', 'test-key']) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  it('is off when not turned on, and never calls the model', async () => {
+    const { provider, calls } = fakeProvider(ok);
+    const res = await run(upload(1), env({ FREE_CLOUD_READER: undefined }), provider);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: { code: 'not_enabled' } });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a request from another site or with no origin', async () => {
+    const { provider, calls } = fakeProvider(ok);
+    expect(
+      (await run(upload(1, { origin: 'https://other.example' }), env(), provider)).status,
+    ).toBe(403);
+    const noOrigin = new Request(`${SITE}${FREE_CLOUD_PATHS.invoice}`, {
+      method: 'POST',
+      body: new FormData(),
+    });
+    expect((await run(noOrigin, env(), provider)).status).toBe(403);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses what is not a JPEG upload, and too many pages', async () => {
+    const { provider } = fakeProvider(ok);
+    const png = new FormData();
+    png.append('image', new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0])]), 'x.png');
+    const bad = new Request(`${SITE}${FREE_CLOUD_PATHS.invoice}`, {
+      method: 'POST',
+      body: png,
+      headers: { origin: SITE },
+    });
+    expect((await run(bad, env(), provider)).status).toBe(400);
+    expect((await run(upload(0), env(), provider)).status).toBe(400);
+    expect((await run(upload(6), env(), provider)).status).toBe(400);
+    const get = new Request(`${SITE}${FREE_CLOUD_PATHS.invoice}`);
+    expect((await run(get, env(), provider)).status).toBe(405);
+  });
+});
+
+describe('free cloud reader: limits', () => {
+  it('stops a visitor at the daily allowance, before calling the model', async () => {
+    const e = env({ FREE_CLOUD_PAGES_PER_MINUTE: '100' });
+    const { provider, calls } = fakeProvider(ok);
+    expect((await run(upload(3), e, provider)).status).toBe(200);
+    const res = await run(upload(3), e, provider);
+    expect(res.status).toBe(429);
+    const body = (await res.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe('visitor_limit');
+    expect(body.error.message).toContain('Read on this device');
+    expect(calls).toHaveLength(3);
+    // Another visitor still has their own allowance.
+    expect((await run(upload(2, { 'cf-connecting-ip': '198.51.100.7' }), e, provider)).status).toBe(
+      200,
+    );
+  });
+
+  it('stops the whole site at its daily cap', async () => {
+    const e = env({ FREE_CLOUD_DAILY_PAGES: '3', FREE_CLOUD_PAGES_PER_MINUTE: '100' });
+    const { provider } = fakeProvider(ok);
+    expect((await run(upload(2), e, provider)).status).toBe(200);
+    const res = await run(upload(2, { 'cf-connecting-ip': '198.51.100.7' }), e, provider);
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ error: { code: 'daily_limit' } });
+  });
+
+  it('keeps under the per-minute rate, saying busy', async () => {
+    const e = env({ FREE_CLOUD_PAGES_PER_MINUTE: '2' });
+    const { provider } = fakeProvider(ok);
+    expect((await run(upload(2), e, provider)).status).toBe(200);
+    const res = await run(upload(1, { 'cf-connecting-ip': '198.51.100.7' }), e, provider);
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ error: { code: 'busy' } });
+  });
+
+  it('passes on Google being busy, once, and hands the pages back', async () => {
+    const e = env();
+    const { provider, calls } = fakeProvider(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'api_status',
+      status: 429,
+      message: 'busy',
+      latencyMs: 1,
+    }));
+    const logs: Record<string, unknown>[] = [];
+    const res = await run(upload(1), e, provider, logs);
+    expect(res.status).toBe(429);
+    const body = (await res.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe('busy');
+    expect(body.error.message).toContain('read on this device');
+    expect(calls).toHaveLength(1);
+    expect(logs[0]).toMatchObject({ status: 429, failed: [{ page: 1, reason: 'api_429' }] });
+    // The page was handed back: the visitor still has all five.
+    const visitor = [...e.READER_USAGE.data.entries()].find(([k]) => k.startsWith('free:visitor:'));
+    expect(visitor?.[1]).toBe('0');
+  });
+
+  it('keeps a page counted when the model ran but the answer was cut off', async () => {
+    const e = env();
+    const { provider } = fakeProvider(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'max_tokens',
+      message: 'cut',
+      latencyMs: 1,
+    }));
+    expect((await run(upload(1), e, provider)).status).toBe(502);
+    const visitor = [...e.READER_USAGE.data.entries()].find(([k]) => k.startsWith('free:visitor:'));
+    expect(visitor?.[1]).toBe('1');
+  });
+
+  it('returns the pages that worked when one page fails', async () => {
+    let n = 0;
+    const { provider } = fakeProvider(() =>
+      ++n === 2
+        ? { ok: false, kind: 'timeout', reason: 'timeout', message: 'slow', latencyMs: 1 }
+        : ok(),
+    );
+    const res = await run(upload(2), env(), provider);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { lines: unknown[]; failedPages: number[] };
+    expect(body.lines).toHaveLength(2);
+    // Pages are counted from 0, as the licensed reader answers.
+    expect(body.failedPages).toEqual([1]);
+  });
+
+  it('says so when the model declines to read', async () => {
+    const { provider } = fakeProvider(() => ({
+      ok: false,
+      kind: 'refusal',
+      reason: 'refusal',
+      message: 'no',
+      latencyMs: 1,
+    }));
+    const res = await run(upload(1), env(), provider);
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ error: { code: 'refused' } });
+  });
+});

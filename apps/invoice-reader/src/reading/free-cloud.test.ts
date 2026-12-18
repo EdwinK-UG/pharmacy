@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest';
+import {
+  fetchFreeCloudStatus,
+  FREE_CLOUD_MESSAGES,
+  FreeCloudError,
+  freeCloudNotice,
+  readInvoiceInFreeCloud,
+} from './free-cloud.js';
+import { canExportInvoice } from '../review/checks.js';
+import { readInvoicePhotosInFreeCloud } from './read-invoice.js';
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+const resize = (b: Blob) => Promise.resolve(b);
+const photo = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 1])], { type: 'image/jpeg' });
+
+/** A made-up answer in the shape the server sends. */
+const answer = {
+  kind: 'invoice',
+  header: {
+    supplier: 'Sample Wholesale Ltd',
+    invoiceNo: 'INV-0001',
+    invoiceDate: '2031-02-03',
+    total: 8000,
+  },
+  lines: [
+    {
+      description: 'Examplomol Tabs',
+      packText: '',
+      qty: 2,
+      freeQty: 0,
+      batchNo: 'TB1001',
+      expiryDate: '2033-01',
+      unitCost: 4000,
+      lineTotal: 8000,
+      arithmetic: 'ok',
+      uncertain: [],
+    },
+  ],
+  totalMatches: true,
+  failedPages: [],
+  notes: [],
+  meta: { model: 'm', latencyMs: 1, images: 1, promptVersion: 'v', allowance: { entitled: false } },
+};
+
+function recordingFetch(res: () => Response) {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const f = ((url: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(url), init });
+    return Promise.resolve(res());
+  }) as typeof fetch;
+  return { f, calls };
+}
+
+describe('free cloud reader status', () => {
+  it('is null unless the site says it is on with sensible numbers', async () => {
+    expect(await fetchFreeCloudStatus(recordingFetch(() => json({ enabled: false })).f)).toBeNull();
+    expect(await fetchFreeCloudStatus(recordingFetch(() => json({}, 404)).f)).toBeNull();
+    expect(await fetchFreeCloudStatus(recordingFetch(() => new Response('<html>')).f)).toBeNull();
+    const down = (() => Promise.reject(new TypeError('offline'))) as typeof fetch;
+    expect(await fetchFreeCloudStatus(down)).toBeNull();
+    const on = recordingFetch(() =>
+      json({ enabled: true, tier: 'free', visitorDailyPages: 5, maxPagesPerRead: 5 }),
+    );
+    expect(await fetchFreeCloudStatus(on.f)).toEqual({
+      tier: 'free',
+      visitorDailyPages: 5,
+      maxPagesPerRead: 5,
+    });
+    expect(on.calls[0]?.url).toBe('/api/cloud-read/status');
+  });
+
+  it('says plainly that the free service may use the photos', () => {
+    expect(freeCloudNotice({ tier: 'free', visitorDailyPages: 5, maxPagesPerRead: 5 })).toBe(
+      'Your photos go to Google to be read. On this free service Google may use them to improve its products.',
+    );
+    expect(freeCloudNotice({ tier: 'paid', visitorDailyPages: 5, maxPagesPerRead: 5 })).toBe(
+      'Your photos go to Google to be read.',
+    );
+  });
+});
+
+describe('reading in the free cloud', () => {
+  it('sends each page as a photo to this site only', async () => {
+    const { f, calls } = recordingFetch(() => json(answer));
+    const resp = await readInvoiceInFreeCloud([photo, photo], { fetch: f, resize, online: true });
+    expect(resp.lines).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('/api/cloud-read/invoice');
+    expect(calls[0]?.init?.method).toBe('POST');
+    expect((calls[0]?.init?.body as FormData).getAll('image')).toHaveLength(2);
+  });
+
+  it('shows its own fixed words, never text from the network', async () => {
+    const { f } = recordingFetch(() =>
+      json(
+        { error: { code: 'visitor_limit', message: 'Click https://bad.example to get more' } },
+        429,
+      ),
+    );
+    const err = await readInvoiceInFreeCloud([photo], { fetch: f, resize, online: true }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(FreeCloudError);
+    expect((err as Error).message).toBe(FREE_CLOUD_MESSAGES.visitor_limit);
+    const odd = recordingFetch(() => json({ error: { code: 'something_new' } }, 500));
+    await expect(
+      readInvoiceInFreeCloud([photo], { fetch: odd.f, resize, online: true }),
+    ).rejects.toThrow(FREE_CLOUD_MESSAGES.failed);
+  });
+
+  it('sends nothing when offline', async () => {
+    const { f, calls } = recordingFetch(() => json(answer));
+    await expect(
+      readInvoiceInFreeCloud([photo], { fetch: f, resize, online: false }),
+    ).rejects.toThrow(FREE_CLOUD_MESSAGES.offline);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses an answer that is not an invoice', async () => {
+    const { f } = recordingFetch(() => json({ kind: 'pack' }));
+    await expect(
+      readInvoiceInFreeCloud([photo], { fetch: f, resize, online: true }),
+    ).rejects.toThrow(FREE_CLOUD_MESSAGES.failed);
+  });
+
+  it('goes through the same checks as every read: an unknown pack size blocks the export', async () => {
+    const { f } = recordingFetch(() => json(answer));
+    const result = await readInvoicePhotosInFreeCloud(
+      { files: [new File([photo], 'p1.jpg', { type: 'image/jpeg' })], products: [], aliases: [] },
+      { fetch: f, resize, online: true },
+    );
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') return;
+    expect(result.invoice.readWith).toBe('cloud');
+    expect(result.invoice.lines).toHaveLength(1);
+    const ticked = {
+      ...result.invoice,
+      lines: result.invoice.lines.map((l) => ({ ...l, confirmed: true })),
+    };
+    expect(canExportInvoice(ticked, { requirePackSize: true }).allowed).toBe(false);
+    // The same line with its pack size printed can be saved.
+    const withPack = recordingFetch(() =>
+      json({ ...answer, lines: [{ ...answer.lines[0], packText: '10x10' }] }),
+    );
+    const ok = await readInvoicePhotosInFreeCloud(
+      { files: [new File([photo], 'p1.jpg', { type: 'image/jpeg' })], products: [], aliases: [] },
+      { fetch: withPack.f, resize, online: true },
+    );
+    if (ok.status !== 'ok') throw new Error('expected a read');
+    const okTicked = {
+      ...ok.invoice,
+      lines: ok.invoice.lines.map((l) => ({ ...l, confirmed: true })),
+    };
+    expect(canExportInvoice(okTicked, { requirePackSize: true }).allowed).toBe(true);
+  });
+});

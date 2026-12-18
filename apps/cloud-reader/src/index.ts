@@ -8,13 +8,11 @@ import {
   MAX_PRESCRIPTION_PHOTOS,
   type CloudErrorBody,
   type CloudErrorCode,
-  type CloudInvoiceResponse,
   type CloudMeta,
   type CloudPackResponse,
   type CloudPrescriptionResponse,
   type CloudReadKind,
   requestBinding,
-  toB64,
 } from '@dawa/cloud-reading';
 import { SYNC_PATHS } from '@dawa/sync';
 import { authorize, type Denied, type Granted } from './entitlement.js';
@@ -36,15 +34,10 @@ import {
   type VisionProvider,
   type VisionResult,
 } from './provider.js';
-import {
-  mergeInvoicePages,
-  mergePackReads,
-  normalizeInvoicePage,
-  normalizePackAnswer,
-  type InvoicePage,
-  type PackPhotoRead,
-} from './sanity.js';
+import { createGeminiProvider } from './gemini-provider.js';
+import { mergePackReads, normalizePackAnswer, type PackPhotoRead } from './sanity.js';
 import { CORS, json } from './http.js';
+import { invoiceBodyFrom, readAll } from './read-pages.js';
 import { handleLink } from './link/routes.js';
 import { handleSync } from './sync/routes.js';
 import { kvUsageStore, unboundUsageStore, type UsageStore } from './usage.js';
@@ -141,41 +134,6 @@ function metaOf(
     promptVersion,
     allowance: granted.allowance,
   };
-}
-
-/** Runs the model on each image (at most `parallel` at a time) and keeps the order. */
-async function readAll(
-  provider: VisionProvider,
-  images: Uint8Array[],
-  model: string,
-  prompt: string,
-  maxTokens: number,
-  timeoutMs: number,
-  parallel: number,
-  disableThinking: boolean,
-  system?: string,
-): Promise<VisionResult[]> {
-  const out: VisionResult[] = new Array<VisionResult>(images.length);
-  for (let i = 0; i < images.length; i += parallel) {
-    const slice = images.slice(i, i + parallel);
-    const results = await Promise.all(
-      slice.map((img) =>
-        provider.read({
-          model,
-          prompt,
-          imageBase64: toB64(img),
-          maxTokens,
-          timeoutMs,
-          disableThinking,
-          ...(system ? { system } : {}),
-        }),
-      ),
-    );
-    results.forEach((r, j) => {
-      out[i + j] = r;
-    });
-  }
-  return out;
 }
 
 /**
@@ -336,34 +294,8 @@ async function handleRead(
     return json(200, body);
   }
 
-  const failedPages: number[] = [];
-  const pages: InvoicePage[] = [];
-  answers.forEach((a, i) => {
-    if (a === null) failedPages.push(i);
-    else pages.push(normalizeInvoicePage(a, nowMs));
-  });
-  const merged = mergeInvoicePages(pages);
-  const notes = [...merged.notes];
-  if (failedPages.length > 0) {
-    notes.push(
-      `Page ${failedPages.map((p) => String(p + 1)).join(', ')} could not be read. Read it again or read it on this computer.`,
-    );
-  }
-  if (badRows > 0) {
-    notes.push(
-      `${String(badRows)} row${badRows === 1 ? '' : 's'} could not be read cleanly. Check the lines marked amber.`,
-    );
-  }
-  const body: CloudInvoiceResponse = {
-    kind: 'invoice',
-    header: merged.header,
-    lines: merged.lines,
-    totalMatches: merged.totalMatches,
-    failedPages,
-    notes,
-    meta,
-  };
-  log(200, { lines: merged.lines.length });
+  const body = invoiceBodyFrom(answers, badRows, nowMs, meta);
+  log(200, { lines: body.lines.length });
   return json(200, body);
 }
 
@@ -419,6 +351,9 @@ export function providerFor(
     } catch {
       return null;
     }
+  }
+  if (settings.provider === 'gemini') {
+    return env.GEMINI_API_KEY ? createGeminiProvider(env.GEMINI_API_KEY) : null;
   }
   return env.ANTHROPIC_API_KEY ? createAnthropicProvider(env.ANTHROPIC_API_KEY) : null;
 }

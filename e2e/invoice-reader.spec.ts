@@ -238,6 +238,87 @@ test('Invoice Reader MVP: offline reader reads a synthetic invoice photo with ze
   expect(externalRequests).toEqual([]);
 });
 
+test('Invoice Reader free cloud reader: hidden when off; when on, sends nothing until pressed', async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const sampleImagePath = resolve(
+    process.cwd(),
+    'fixtures/synthetic-invoices/images/syn-a-01-p1.jpg',
+  );
+
+  // Off (the default): the site's status says nothing useful, so there is no cloud button.
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Read an invoice' }).click();
+  await page.locator('input[type="file"][accept="image/*"]').setInputFiles(sampleImagePath);
+  await expect(page.getByRole('button', { name: 'Read invoice' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Read in the cloud' })).toHaveCount(0);
+
+  // On: the button shows with the notice, and the photo goes only when it is pressed.
+  let posts = 0;
+  await page.route('**/api/cloud-read/status', (route) =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        provider: 'google',
+        tier: 'free',
+        visitorDailyPages: 5,
+        maxPagesPerRead: 5,
+      },
+    }),
+  );
+  await page.route('**/api/cloud-read/invoice', (route) => {
+    posts += 1;
+    return route.fulfill({
+      json: {
+        kind: 'invoice',
+        header: {
+          supplier: 'Sample Wholesale Ltd',
+          invoiceNo: 'INV-0001',
+          invoiceDate: '2031-02-03',
+          total: 8000,
+        },
+        lines: [
+          {
+            description: 'Examplomol Tabs 10x10',
+            packText: '',
+            qty: 2,
+            freeQty: 0,
+            batchNo: 'TB1001',
+            expiryDate: '2033-01',
+            unitCost: 4000,
+            lineTotal: 8000,
+            arithmetic: 'ok',
+            uncertain: [],
+          },
+        ],
+        totalMatches: true,
+        failedPages: [],
+        notes: [],
+        meta: {
+          model: 'm',
+          latencyMs: 1,
+          images: 1,
+          promptVersion: 'v',
+          allowance: { entitled: false },
+        },
+      },
+    });
+  });
+  await page.reload();
+  await page.getByRole('button', { name: 'Read an invoice' }).click();
+  await page.locator('input[type="file"][accept="image/*"]').setInputFiles(sampleImagePath);
+  await expect(
+    page.getByText('On this free service Google may use them to improve its products.', {
+      exact: false,
+    }),
+  ).toBeVisible();
+  expect(posts).toBe(0);
+  await page.getByRole('button', { name: 'Read in the cloud' }).click();
+  await expect(page.getByRole('heading', { name: 'Check every line' })).toBeVisible();
+  expect(posts).toBe(1);
+});
+
 test('Invoice Reader installs in Chrome and, after one online visit and read, opens and reads offline', async ({
   page,
   context,

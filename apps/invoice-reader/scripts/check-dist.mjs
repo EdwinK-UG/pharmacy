@@ -48,13 +48,24 @@ const files = listFiles(distDir);
 const textFiles = [];
 const urlViolations = [];
 
+// The free cloud reader's server part (scripts/build-pages-worker.mjs) runs on Cloudflare, never in
+// the browser. It alone may name Google's model service, and no file may hold a key.
+const WORKER = '_worker.js';
+const workerAllowed = new Map(allowed);
+workerAllowed.set(
+  'generativelanguage.googleapis.com',
+  'Gemini API, free cloud reader server part only (apps/cloud-reader/src/gemini-provider.ts)',
+);
+const keyLike = [];
+
 for (const { path } of files) {
   if (!TEXT_EXTS.has(extname(path).toLowerCase())) continue;
   const text = readFileSync(join(distDir, path), 'utf8');
   textFiles.push({ path, text });
-  for (const v of findViolations(text, allowed)) {
+  for (const v of findViolations(text, path === WORKER ? workerAllowed : allowed)) {
     urlViolations.push({ path, ...v });
   }
+  if (/AIza[0-9A-Za-z_-]{20,}/.test(text)) keyLike.push(path);
 }
 
 const unusedOrt = findUnusedOrtRuntimes(files.map((f) => f.path));
@@ -62,6 +73,11 @@ const evalHits = findStringEvaluation(textFiles);
 const oversized = files.filter((f) => f.size > PAGES_MAX_FILE_BYTES);
 
 let failed = false;
+if (keyLike.length > 0) {
+  failed = true;
+  console.error('Text shaped like a Google API key found in apps/invoice-reader/dist:');
+  for (const p of keyLike) console.error(`  ${p}`);
+}
 if (urlViolations.length > 0) {
   failed = true;
   console.error('Disallowed external URLs found in apps/invoice-reader/dist:');
@@ -95,6 +111,19 @@ if (deploy) {
     info = null;
   }
   const problems = checkDeployment({ files, info, expectEnv });
+  for (const required of [WORKER, '_routes.json']) {
+    if (!files.some((f) => f.path === required)) {
+      problems.push(`missing ${required} (the free cloud reader's server part)`);
+    }
+  }
+  try {
+    const routes = JSON.parse(readFileSync(join(distDir, '_routes.json'), 'utf8'));
+    if (JSON.stringify(routes.include) !== JSON.stringify(['/api/cloud-read/*'])) {
+      problems.push('_routes.json must send only /api/cloud-read/* to the server part');
+    }
+  } catch {
+    // Reported as missing above.
+  }
   if (info?.env === 'production') {
     problems.push(
       'this is a production build, and the Invoice Reader has no live site yet: only its test address is deployed',
@@ -129,7 +158,7 @@ const OCR_PATTERNS = [
   /^assets\/worker-entry-/,
   /^assets\/ort/,
 ];
-const SERVER_ONLY = new Set(['_headers', '_redirects', 'dawa-build.json']);
+const SERVER_ONLY = new Set(['_headers', '_redirects', '_routes.json', WORKER, 'dawa-build.json']);
 const sum = { app: { raw: 0, gz: 0 }, ocr: { raw: 0, gz: 0 } };
 for (const { path, size } of files) {
   if (SERVER_ONLY.has(path)) continue;
