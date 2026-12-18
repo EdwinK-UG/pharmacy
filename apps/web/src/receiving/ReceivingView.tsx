@@ -1686,7 +1686,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               ? '(this supplier\u2019s remembered layout)'
               : photoSession.sources[0] === 'override'
                 ? '(set by you)'
-                : '(found in the table header)'}
+                : photoSession.sources[0] === 'data'
+                  ? '(worked out from the figures)'
+                  : '(found in the table header)'}
             {photoSession.pages.length > 1
               ? ` \u2022 ${String(photoSession.pages.length)} pages`
               : ''}
