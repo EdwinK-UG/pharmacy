@@ -859,6 +859,56 @@ const STRENGTH_TAIL = /^\d[\d.,]*\s*(?:mg|mcg|g|kg|ml|l|iu|%)$/i;
 /** A quantity ("5 Pkt", "10"), an amount ("12,500.00") or a date ("30-Sep-27"): what a figure cell holds. */
 const FIGURE_TEXT = /^\d[\d,./-]*(?:[A-Za-z]{3,4}[\d./-]*)?(?:\s+[A-Za-z]{1,5})?$/;
 
+/** A quantity, with free goods and a unit word or not: "2", "10+2 Pkt", "25 Sct". */
+/** A qty box with a unit word and one more token after it: "40 Unt 480317". */
+const QTY_WORD_TAIL = /^\s*(\d{1,4}(?:\s*\+\s*\d{1,3})?\s+[A-Za-z]{2,5}\.?)\s+(\S+)\s*$/;
+const QTY_LEAD = /^\d{1,4}(?:\s*\+\s*\d{1,3})?(?:\s+[A-Za-z]{2,5}\.?)?$/;
+
+/**
+ * Text that can stand as a batch in a batch cell: what `cleanBatchCell` keeps, never a date, a
+ * pack text or an amount. Digits alone are allowed ("5183"): only the box's position says so.
+ */
+function isBatchShaped(text: string): boolean {
+  const t = text.trim();
+  if (!t || /,\d{3}/.test(t) || /\.\d{2}$/.test(t.replace(/\s+/g, ''))) return false;
+  if (normalizeExpiry(t) !== null || looksLikePackText(t)) return false;
+  return cleanBatchCell(t).value !== '';
+}
+
+/**
+ * A qty box that runs on into the empty batch column ("7 Pkt 5183", "30 Sct 073"): split at the
+ * space nearest to where the box crosses into the batch column, only when the left part reads as a
+ * quantity and the right part as a batch. The position is the evidence that the right part is the
+ * batch, so a batch of digits only is kept ("2 Box 1000" inside the qty column stays as it is).
+ */
+function splitQtyIntoBatch(
+  tok: PositionedTextToken,
+  boundary: number,
+): PositionedTextToken[] | null {
+  const text = tok.text.trim();
+  const width = tok.width ?? 0;
+  // "5 PktKL2305A": the unit word glued to the batch is split later, in the cell (splitQtyBatch).
+  if (width <= 0 || /^\d{1,4}\s*\S+$/.test(text)) return null;
+  const cut = Math.round(((boundary - tok.x) / width) * text.length);
+  for (let i = 1; i < text.length - 1; i++) {
+    if (text[i] !== ' ' || Math.abs(i - cut) > 4) continue;
+    const leftText = text.slice(0, i).trim();
+    const rightText = text.slice(i + 1).trim();
+    if (!QTY_LEAD.test(leftText) || !isBatchShaped(rightText)) continue;
+    const share = i / text.length;
+    return [
+      { ...tok, text: leftText, width: Math.max(10, width * share) },
+      {
+        ...tok,
+        text: rightText,
+        x: tok.x + width * share,
+        width: Math.max(10, width * (1 - share)),
+      },
+    ];
+  }
+  return null;
+}
+
 /**
  * Splits a text box that overlaps two columns when the words in the right-hand column read as a
  * figure and the box is mostly (30 % or more) in that column. Everything is relative to the box.
@@ -879,11 +929,19 @@ function splitAcrossColumns(
     .sort((a, b) => b.o - a.o);
   const main = overlaps[0];
   const other = overlaps[1];
-  if (!main || !other || other.o < 0.3 * width) return [tok];
-  // Only a split to the right, into a figure column: the description keeps its own text.
-  if (other.col.xMin < main.col.xMin || !FIGURE_KEYS.has(other.col.key)) return [tok];
-  // A real merged box leaves the figure column EMPTY (its text is in the box). A column with a token
-  // of its own is a long description that merely reaches over the boundary: never split that.
+  // A qty box that reaches the batch column needs only its last two characters there: the columns
+  // drift down a photo, so the batch part often sits mostly over the qty column.
+  // Either column can hold most of the box; the batch column is the one on the right.
+  const pair = main && other ? [main, other].sort((a, b) => a.col.xMin - b.col.xMin) : [];
+  const qtyIntoBatch =
+    pair[0]?.col.key === 'invoicedQty' &&
+    pair[1]?.col.key === 'batchNo' &&
+    Math.min(pair[0].o, pair[1].o) >= (2 * width) / tok.text.trim().length;
+  if (!main || !other || (other.o < 0.3 * width && !qtyIntoBatch)) return [tok];
+  // Only a split to the right: the description keeps its own text.
+  if (other.col.xMin < main.col.xMin && !qtyIntoBatch) return [tok];
+  // A real merged box leaves the right-hand column EMPTY (its text is in the box). A column with a
+  // token of its own is a long description that merely reaches over the boundary: never split that.
   if (
     rowTokens.some(
       (o) =>
@@ -892,6 +950,11 @@ function splitAcrossColumns(
   ) {
     return [tok];
   }
+  // The qty box ran into the batch column ("7 Pkt 5183"): split where the box crosses into it.
+  if (qtyIntoBatch) {
+    return splitQtyIntoBatch(tok, pair[1]?.col.xMin ?? other.col.xMin) ?? [tok];
+  }
+  if (!FIGURE_KEYS.has(other.col.key)) return [tok];
   if (main.col.key !== 'description' && !FIGURE_KEYS.has(main.col.key)) return [tok];
   const boundary = other.col.xMin;
   const text = tok.text.trim();
@@ -956,7 +1019,8 @@ const QTY_HAS_UNIT = new RegExp(`\\d\\s*${QTY_UNIT_WORD}\\b`, 'i');
 
 /** A tail is taken as a batch only when it reads like one: letters with digits, or a long number. */
 function looksLikeBatch(t: string): boolean {
-  if (t.startsWith('-') || looksLikePackText(t)) return false;
+  // never a date ("30-Nov-29" beside the qty is the expiry, not the batch)
+  if (t.startsWith('-') || looksLikePackText(t) || normalizeExpiry(t) !== null) return false;
   return (/[A-Za-z]/.test(t) && /\d/.test(t)) || /^\d{5,7}$/.test(t);
 }
 
@@ -1702,6 +1766,51 @@ function parsePage(
         return parsedOk ? minConf : Math.min(minConf, 0.55);
       };
 
+      // The batch box sits inside the qty column (the columns drift down the photo) beside the qty
+      // box, and the batch column is empty: move it, only when the qty left over agrees with the
+      // rate and amount. Shown amber.
+      let batchFromQtyCell = false;
+      if (flags.cleanup && (buckets.get('batchNo') ?? []).length === 0) {
+        let inQty = [...(buckets.get('invoicedQty') ?? [])].sort((a, b) => a.x - b.x);
+        // One box "40 Unt 480317" wholly inside the qty column: the same check, but the tail must
+        // read as a batch on its own (letters with digits, or 5 to 7 digits) and the row needs an
+        // expiry, since nothing about the box's position says it reached the batch column.
+        const one = inQty.length === 1 ? QTY_WORD_TAIL.exec(inQty[0]?.text ?? '') : null;
+        if (one?.[1] && one[2] && inQty[0] && looksLikeBatch(one[2]) && textOf('expiryDate')) {
+          const t0 = inQty[0];
+          const share = one[1].length / t0.text.length;
+          const w = t0.width ?? 0;
+          inQty = [
+            { ...t0, text: one[1], width: Math.max(10, w * share) },
+            { ...t0, text: one[2], x: t0.x + w * share, width: Math.max(10, w * (1 - share)) },
+          ];
+        }
+        const last = inQty[inQty.length - 1];
+        const rest = inQty.slice(0, -1);
+        if (last && rest.length > 0) {
+          const lead = rest
+            .map((t) => t.text)
+            .join(' ')
+            .trim();
+          const q = parseQty(lead).qty;
+          const r = normalizeUgxCell(textOf('unitCostUgx')) ?? 0;
+          const a = normalizeUgxCell(textOf('lineTotalUgx')) ?? 0;
+          if (
+            QTY_LEAD.test(lead) &&
+            last.x >= Math.max(...rest.map((t) => tokenRight(t))) - 2 &&
+            isBatchShaped(last.text) &&
+            q > 0 &&
+            r > 0 &&
+            a > 0 &&
+            Math.abs(q * r - a) <= Math.max(1, a * 0.005)
+          ) {
+            buckets.set('invoicedQty', rest);
+            buckets.set('batchNo', [last]);
+            batchFromQtyCell = true;
+          }
+        }
+      }
+
       let description = textOf('description');
       const packRaw = textOf('pack');
       let batchRaw = textOf('batchNo');
@@ -1913,6 +2022,7 @@ function parsePage(
           confidence = Math.min(confidence, 0.6);
         }
         if (field === 'batchNo' && batchClean?.repaired) confidence = Math.min(confidence, 0.6);
+        if (field === 'batchNo' && batchFromQtyCell) confidence = Math.min(confidence, 0.6);
         if (field === 'invoicedQty' && qtyFromName) confidence = Math.min(confidence, 0.6);
         // a row the drift alignment put together (not by height) is a guess: amber
         if (row.moved) confidence = Math.min(confidence, 0.6);

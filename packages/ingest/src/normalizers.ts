@@ -516,8 +516,16 @@ function cleanBatchCellBase(raw: string): CleanBatchCell {
     .filter((t) => t.length > 0)
     // lone tick-like marks
     .filter((t) => !/^[|/\\IiVvlXx✓✔]$/.test(t));
+  // "RV 07.41": a short letter prefix printed apart from a dotted number is one batch. A dotted
+  // number alone ("07.41") stays out: it reads as a date.
+  const joined =
+    tokens.length === 2 &&
+    /^[A-Za-z]{1,3}$/.test(tokens[0] ?? '') &&
+    /^\d+(?:\.\d+)+$/.test(tokens[1] ?? '')
+      ? [`${tokens[0] ?? ''}${tokens[1] ?? ''}`]
+      : null;
   let didRepair = false;
-  const candidates = tokens
+  const candidates = (joined ?? tokens)
     .map((t) => {
       const fixed = repairBatchToken(t.toUpperCase().replace(/[^A-Z0-9/-]/g, ''));
       if (fixed.repaired) didRepair = true;
@@ -525,7 +533,8 @@ function cleanBatchCellBase(raw: string): CleanBatchCell {
     })
     .filter(
       (t) =>
-        /^[A-Z0-9][A-Z0-9/-]*$/.test(t) &&
+        (/^[A-Z0-9][A-Z0-9/-]*$/.test(t) ||
+          (joined !== null && /^[A-Z]{1,3}\d+(?:\.\d+)+$/.test(t))) &&
         /\d/.test(t) &&
         t.replace(/[^A-Z0-9]/g, '').length >= 3 &&
         !looksLikePackText(t),
