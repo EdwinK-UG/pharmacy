@@ -28,6 +28,22 @@ export const invoicePromptFor = (format: InvoiceFormat): string =>
 export const promptVersionFor = (kind: 'pack' | 'invoice', format: InvoiceFormat): string =>
   kind === 'invoice' && format === 'compact' ? `${PROMPT_VERSION}+compact2` : PROMPT_VERSION;
 
+/**
+ * Added to the free cloud reader's invoice prompt only (Gemini, DeepSeek): how pack sizes are
+ * written, so a "30's" reaches the pack checks as printed. DawaTill's own cloud reader keeps
+ * INVOICE_PROMPT unchanged, because its accuracy figures were measured on that wording.
+ */
+export const FREE_READER_PACK_NOTE =
+  "pack is the pack size exactly as printed (for example 10x10, 100's, 100ml). A number followed by 's, such as 30's, means 30 per pack.";
+
+/** The free cloud reader's invoice prompt: the shared one plus the pack note. */
+export const freeReaderPromptFor = (format: InvoiceFormat): string =>
+  `${invoicePromptFor(format)} ${FREE_READER_PACK_NOTE}`;
+
+/** The free reader's prompt version: the shared one, marked with the pack note. */
+export const freeReaderPromptVersion = (format: InvoiceFormat): string =>
+  `${promptVersionFor('invoice', format)}+pack1`;
+
 export interface InvoiceReply {
   /** What `normalizeInvoicePage` takes. */
   answer: Record<string, unknown>;
