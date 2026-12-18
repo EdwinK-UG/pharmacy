@@ -107,6 +107,8 @@ describe('free cloud reader settings', () => {
     expect(freeReaderThinkingLevel({ GEMINI_THINKING_LEVEL: 'high' })).toBe('HIGH');
     expect(freeReaderThinkingLevel({ GEMINI_THINKING_LEVEL: 'Default' })).toBeUndefined();
     expect(freeReaderThinkingLevel({ GEMINI_THINKING_LEVEL: 'lots' })).toBe('LOW');
+    // Only the levels Google documents.
+    expect(freeReaderThinkingLevel({ GEMINI_THINKING_LEVEL: 'xhigh' })).toBe('LOW');
   });
 
   it('is off unless the flag, the key and the counts store are all there', () => {
@@ -130,6 +132,7 @@ describe('free cloud reader settings', () => {
       tier: 'free',
       dailyPages: 50,
       visitorDailyPages: 5,
+      visitorDailyTries: 10,
       pagesPerMinute: 4,
     });
     const paid = readFreeReaderSettings(
@@ -145,9 +148,14 @@ describe('free cloud reader settings', () => {
       tier: 'paid',
       dailyPages: 500,
       visitorDailyPages: 20,
+      // Twice the daily pages unless set.
+      visitorDailyTries: 40,
       pagesPerMinute: 30,
       model: 'gemini-other',
     });
+    expect(
+      readFreeReaderSettings(env({ FREE_CLOUD_VISITOR_DAILY_TRIES: '7' })).visitorDailyTries,
+    ).toBe(7);
     expect(readFreeReaderSettings(env({ FREE_CLOUD_DAILY_PAGES: 'lots' })).dailyPages).toBe(50);
   });
 
@@ -314,6 +322,9 @@ describe('free cloud reader: limits', () => {
     expect(
       await statusWith({ FREE_CLOUD_VISITOR_DAILY_PAGES: '40', FREE_CLOUD_PAGES_PER_MINUTE: '30' }),
     ).toBe(8);
+    expect(
+      await statusWith({ FREE_CLOUD_VISITOR_DAILY_TRIES: '2', FREE_CLOUD_PAGES_PER_MINUTE: '30' }),
+    ).toBe(2);
   });
 
   it('stops a visitor at the daily allowance, before calling the model', async () => {
@@ -466,6 +477,63 @@ describe('free cloud reader: limits', () => {
       outputTokens: 16000,
       failed: [{ page: 1, reason: 'max_tokens', finish: 'MAX_TOKENS', outputTokens: 16000 }],
     });
+  });
+
+  it('stops one visitor whose pages keep failing at their pages tried, not at the site day', async () => {
+    const e = env();
+    const empty = (): VisionResult => ({
+      ok: false,
+      kind: 'error',
+      reason: 'no_text',
+      message: 'empty',
+      latencyMs: 1,
+    });
+    const { provider, calls } = fakeProvider(empty);
+    const statuses: number[] = [];
+    // 4 pages a minute (the site's per-minute limit) for 20 minutes, all from one address.
+    for (let minute = 0; minute < 20; minute++) {
+      const at = NOW + minute * 60_000;
+      const res = await handleFreeReader(upload(4), e, {
+        provider,
+        now: () => at,
+        log: () => undefined,
+      });
+      statuses.push(res.status);
+    }
+    // Two reads of 4 fit in the 10 pages tried; the third would pass it, and so does every later one.
+    expect(calls).toHaveLength(8);
+    expect(statuses.slice(0, 2)).toEqual([502, 502]);
+    expect(statuses.slice(2).every((s) => s === 429)).toBe(true);
+    expect(countsStartingWith(e.READER_DB, 'tried:')).toEqual([8]);
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([8]);
+    // The pages that gave nothing still cost the visitor none of their pages read.
+    expect(countsStartingWith(e.READER_DB, 'visitor:')).toEqual([0]);
+    // Another visitor can still read (a minute on, so the per-minute limit has room).
+    const other = fakeProvider(ok);
+    const later = NOW + 20 * 60_000;
+    expect(
+      (
+        await handleFreeReader(upload(1, { 'cf-connecting-ip': '198.51.100.20' }), e, {
+          provider: other.provider,
+          now: () => later,
+          log: () => undefined,
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it('hands pages tried back when Google never ran them', async () => {
+    const e = env();
+    const { provider } = fakeProvider(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'unreachable',
+      message: 'down',
+      latencyMs: 1,
+    }));
+    expect((await run(upload(2), e, provider)).status).toBe(502);
+    expect(countsStartingWith(e.READER_DB, 'tried:')).toEqual([0]);
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([0]);
   });
 
   it('logs the length of an answer it could not parse, never the answer', async () => {

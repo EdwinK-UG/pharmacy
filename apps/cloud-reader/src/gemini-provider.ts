@@ -29,8 +29,8 @@ export interface GeminiProviderOptions {
   thinkingLevel?: GeminiThinkingLevel;
 }
 
-/** The thinking levels Gemini 3 and later take. Older models answer 400 to any of them. */
-export const GEMINI_THINKING_LEVELS = ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH'] as const;
+/** The thinking levels Google documents for Gemini 3 and later. Older models answer 400 to any of them. */
+export const GEMINI_THINKING_LEVELS = ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH'] as const;
 export type GeminiThinkingLevel = (typeof GEMINI_THINKING_LEVELS)[number];
 
 /** A thinking level from a setting, or undefined for "use the model's default" (or anything unknown). */

@@ -818,22 +818,24 @@ the app shows no button.
    | Plain | `FREE_CLOUD_READER` | `on` to turn it on. Remove it (or anything else) to turn it off. |
    | Plain | `GEMINI_MODEL` | optional; default `gemini-4-hydrogen`. Must be a model the key can use. |
    | Plain | `GEMINI_TIER` | optional; default `free`. Set `paid` with a key on a billed project: the notice then no longer says Google may use the photos. |
-   | Plain | `GEMINI_THINKING_LEVEL` | optional; default `LOW`. How long the model thinks before it answers: `MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, `XHIGH`, or `default` to leave it to the model. A long think is slow and uses the output budget, and reading a table needs little of it. Not every model takes every level: Google then answers 400 and the log shows it. |
+   | Plain | `GEMINI_THINKING_LEVEL` | optional; default `LOW`. How long the model thinks before it answers: `MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `default` to leave it to the model. A long think is slow and uses the output budget, and reading a table needs little of it. Not every model takes every level: Google then answers 400 and the log shows it. |
    | Plain | `FREE_CLOUD_DAILY_PAGES` | optional; pages per day for the whole site. Default `50`, kept under the free tier's daily limit. |
    | Plain | `FREE_CLOUD_VISITOR_DAILY_PAGES` | optional; pages per day for one visitor. Default `5`. |
+   | Plain | `FREE_CLOUD_VISITOR_DAILY_TRIES` | optional; pages one visitor may send to the model per day, whether they worked or not. Default twice `FREE_CLOUD_VISITOR_DAILY_PAGES` (`10`). |
    | Plain | `FREE_CLOUD_PAGES_PER_MINUTE` | optional; pages per minute for the whole site. Default `4`, under the free tier's per-minute limit. |
 
-   The most pages in one read is the smallest of these two limits and 8, so a read the app offers
-   is never larger than a limit allows (with the defaults: 4 pages).
+   The most pages in one read is the smallest of the per-visitor limits, the per-minute limit and
+   8, so a read the app offers is never larger than a limit allows (with the defaults: 4 pages).
 
 3. **Deployments → Retry deployment** (variables and bindings take effect on the next build).
 
 **Free tier.** On Google's free tier, Google may use what is sent to improve its products, so the
 notice says so. The free tier allows only a few requests a minute and a day: the reader reads one page
 at a time, never retries, and when Google says "too many requests" it tells the person to try later or
-read on the device. A page that gave the visitor nothing is not counted against the visitor. It still
-counts for the whole site when the model ran on it (a cut-off, empty or late answer may have used the
-key's allowance at Google); a page Google refused does not count anywhere.
+read on the device. A page that gave the visitor nothing is not counted against the visitor's pages
+read. It still counts against the visitor's pages tried and the whole site when the model ran on it (a
+cut-off, empty or late answer may have used the key's allowance at Google), so one visitor whose pages
+keep failing stops at their pages tried. A page Google refused does not count anywhere.
 
 **Moving to a paid key** is a settings change only. **First**, in Google Cloud Console, open the
 billed project's **APIs & Services → Generative Language API → Quotas** and set a daily limit on

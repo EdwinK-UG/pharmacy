@@ -179,7 +179,8 @@ describe('Gemini provider (mocked; CI never calls the real API)', () => {
     expect(low.seen[0]?.body).toMatchObject({
       generationConfig: { maxOutputTokens: 300, thinkingConfig: { thinkingLevel: 'LOW' } },
     });
-    expect(parseGeminiThinkingLevel('xhigh')).toBe('XHIGH');
+    expect(parseGeminiThinkingLevel('high')).toBe('HIGH');
+    expect(parseGeminiThinkingLevel('xhigh')).toBeUndefined();
     expect(parseGeminiThinkingLevel('off')).toBeUndefined();
     expect(parseGeminiThinkingLevel(undefined)).toBeUndefined();
   });

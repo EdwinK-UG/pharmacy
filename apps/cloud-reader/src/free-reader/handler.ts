@@ -50,7 +50,7 @@ export interface FreeReaderEnv {
   /** The Gemini model (default DEFAULT_FREE_CLOUD_MODEL). */
   GEMINI_MODEL?: string;
   /**
-   * How hard the model thinks: MINIMAL, LOW (the default), MEDIUM, HIGH or XHIGH, or "default" to
+   * How hard the model thinks: MINIMAL, LOW (the default), MEDIUM or HIGH, or "default" to
    * leave it to the model. Not every model takes every level; a model that does not answers 400.
    */
   GEMINI_THINKING_LEVEL?: string;
@@ -60,6 +60,12 @@ export interface FreeReaderEnv {
   FREE_CLOUD_DAILY_PAGES?: string;
   /** Pages read per day by one visitor (default 5). */
   FREE_CLOUD_VISITOR_DAILY_PAGES?: string;
+  /**
+   * Pages one visitor may send to the model per day, whether they worked or not (default twice
+   * FREE_CLOUD_VISITOR_DAILY_PAGES). Never handed back for a page the model ran on, so one visitor
+   * whose pages keep failing cannot use up the site's day.
+   */
+  FREE_CLOUD_VISITOR_DAILY_TRIES?: string;
   /** Pages read per minute across the whole site (default 4, below the free tier's per-minute limit). */
   FREE_CLOUD_PAGES_PER_MINUTE?: string;
   /** "json" (default) or "compact", as INVOICE_FORMAT on the Worker. */
@@ -91,6 +97,7 @@ export interface FreeReaderSettings {
   tier: FreeCloudTier;
   dailyPages: number;
   visitorDailyPages: number;
+  visitorDailyTries: number;
   pagesPerMinute: number;
   format: ReturnType<typeof parseInvoiceFormat>;
   maxTokens: number;
@@ -102,6 +109,7 @@ function int(v: string | undefined, fallback: number, min = 0): number {
 }
 
 export function readFreeReaderSettings(env: FreeReaderEnv): FreeReaderSettings {
+  const visitorDailyPages = int(env.FREE_CLOUD_VISITOR_DAILY_PAGES, 5);
   return {
     enabled:
       env.FREE_CLOUD_READER?.trim().toLowerCase() === 'on' &&
@@ -110,7 +118,8 @@ export function readFreeReaderSettings(env: FreeReaderEnv): FreeReaderSettings {
     model: env.GEMINI_MODEL?.trim() || DEFAULT_FREE_CLOUD_MODEL,
     tier: env.GEMINI_TIER?.trim().toLowerCase() === 'paid' ? 'paid' : 'free',
     dailyPages: int(env.FREE_CLOUD_DAILY_PAGES, 50),
-    visitorDailyPages: int(env.FREE_CLOUD_VISITOR_DAILY_PAGES, 5),
+    visitorDailyPages,
+    visitorDailyTries: int(env.FREE_CLOUD_VISITOR_DAILY_TRIES, 2 * visitorDailyPages),
     pagesPerMinute: int(env.FREE_CLOUD_PAGES_PER_MINUTE, 4, 1),
     format: parseInvoiceFormat(env.FREE_CLOUD_FORMAT),
     maxTokens: int(env.FREE_CLOUD_MAX_TOKENS, 16_000, MAX_TOKENS.invoice),
@@ -247,7 +256,12 @@ function statusOf(settings: FreeReaderSettings): FreeCloudStatus {
     // No read may be larger than any limit it is counted against, or it could never go through.
     maxPagesPerRead: Math.max(
       1,
-      Math.min(MAX_INVOICE_PAGES, settings.visitorDailyPages, settings.pagesPerMinute),
+      Math.min(
+        MAX_INVOICE_PAGES,
+        settings.visitorDailyPages,
+        settings.visitorDailyTries,
+        settings.pagesPerMinute,
+      ),
     ),
   };
 }
@@ -375,10 +389,17 @@ export async function handleFreeReader(
   const minute = Math.floor(nowMs / 60_000);
   const address = request.headers.get('cf-connecting-ip') ?? 'unknown';
   const keepDay = nowSeconds + 2 * 24 * 3600;
+  const visitorHash = await visitorKey(day, address, secret);
   const limits = {
     visitor: {
-      key: `visitor:${day}:${await visitorKey(day, address, secret)}`,
+      key: `visitor:${day}:${visitorHash}`,
       cap: settings.visitorDailyPages,
+      expires: keepDay,
+    },
+    // Pages this visitor had the model run, worked or not: handed back only when it never ran.
+    tried: {
+      key: `tried:${day}:${visitorHash}`,
+      cap: settings.visitorDailyTries,
       expires: keepDay,
     },
     site: { key: `site:${day}`, cap: settings.dailyPages, expires: keepDay },
@@ -388,7 +409,7 @@ export async function handleFreeReader(
       expires: (minute + 2) * 60,
     },
   } satisfies Record<string, UsageLimit>;
-  const keys = [limits.visitor.key, limits.site.key, limits.minute.key];
+  const keys = [limits.visitor.key, limits.tried.key, limits.site.key, limits.minute.key];
   const pages = images.length;
   const refuse = (status: number, code: FreeCloudErrorCode, message: string): Response => {
     deps.log({ route: 'free-invoice', status, code, pages });
@@ -396,7 +417,12 @@ export async function handleFreeReader(
   };
   let taken;
   try {
-    taken = await takePages(db, [limits.visitor, limits.site, limits.minute], pages, nowSeconds);
+    taken = await takePages(
+      db,
+      [limits.visitor, limits.tried, limits.site, limits.minute],
+      pages,
+      nowSeconds,
+    );
   } catch (e) {
     deps.log({
       route: 'free-invoice',
@@ -412,6 +438,13 @@ export async function handleFreeReader(
         429,
         'visitor_limit',
         `You have used today's ${String(settings.visitorDailyPages)} free cloud pages. Read on this device, or try again tomorrow.`,
+      );
+    }
+    if (taken.over.includes(limits.tried.key)) {
+      return refuse(
+        429,
+        'visitor_limit',
+        'You have tried the free cloud reader enough for today. Read on this device, or try again tomorrow.',
       );
     }
     if (taken.over.includes(limits.site.key)) {
@@ -464,7 +497,8 @@ export async function handleFreeReader(
       return reply.answer;
     });
   } catch (e) {
-    // Not expected (a provider returns its failures), but a crash gives the visitor nothing.
+    // Not expected (a provider returns its failures), but a crash gives the visitor nothing. Pages
+    // tried stay counted: the model may have run.
     await giveBack([limits.visitor.key], pages);
     deps.log({
       route: 'free-invoice',
@@ -492,11 +526,12 @@ export async function handleFreeReader(
       ...extra,
     });
 
-  // A page that gave the visitor nothing is not counted against the visitor. The site's day and
-  // minute counts guard the key's own limits at Google, so they are handed back only for a page
-  // Google never ran: it refused the request (an HTTP error, "too many requests" included) or was
-  // not reached. A timeout, a cut-off, an empty or unreadable answer may have used the key's
-  // allowance, so those pages stay counted for the site.
+  // A page that gave the visitor nothing is not counted against the visitor's pages read. The
+  // visitor's pages tried and the site's day and minute counts guard the key's own limits at
+  // Google, so they are handed back only for a page Google never ran: it refused the request (an
+  // HTTP error, "too many requests" included) or was not reached. A timeout, a cut-off, an empty
+  // or unreadable answer may have used the key's allowance, so those pages stay counted there:
+  // one visitor whose pages keep failing stops at their pages tried, not at the site's day.
   const neverRan = results.filter(
     (r) => !r.ok && (r.reason === 'api_status' || r.reason === 'unreachable'),
   ).length;
