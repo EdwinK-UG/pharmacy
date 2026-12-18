@@ -112,6 +112,10 @@ import {
 // Experimental guided sale (docs/design/guided-sale/PLAN.md): loaded only when the owner has
 // switched it on and the person at the till has a guide, so the till pays nothing while it is off.
 const GuidedSalePanel = lazy(() => import('../guided-sale/GuidedSalePanel.js'));
+// Experimental voice sale (docs/design/voice-sale/PLAN.md): loaded only when enabled and opened.
+const VoiceSalePanel = lazy(() => import('../voice-sale/VoiceSalePanel.js'));
+import type { VoiceSaleCartAddition } from '../voice-sale/VoiceSalePanel.js';
+import { claimVoiceDraft, clearVoiceDraft, takeVoiceDraft } from '../voice-sale/draft-store.js';
 import { ACTIVE_DRAFT_CART_ID, loadDraftToRestore, writeActiveDraft } from './active-draft.js';
 import {
   clearSoldCart,
@@ -465,17 +469,32 @@ export function RetailPos({
     approvalOpen,
     service: authService,
     user: signedInUser,
+    locked,
+    can: canPermission,
     guidedSale,
+    voiceSale,
   } = useAuth();
   const guideMode = useMemo(
     () => guideModeFor(guidedSale, signedInUser?.id),
     [guidedSale, signedInUser?.id],
   );
-  // A different person at the till clears the guide notes, even when they have no guide
+  const voiceSaleEnabled = voiceSale?.enabled === true && canPermission('sale.create');
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  // A different person at the till clears the guide & voice notes, even when they have no guide
   // themselves (in-memory only: nothing runs on the sale path).
   useEffect(() => {
     if (signedInUser?.id) claimGuidedDraft(signedInUser.id);
+    claimVoiceDraft(signedInUser?.id ?? null);
   }, [signedInUser?.id]);
+  useEffect(() => {
+    if (locked || !voiceSaleEnabled) {
+      setVoiceOpen(false);
+      if (locked) clearVoiceDraft();
+    }
+  }, [locked, voiceSaleEnabled]);
+  useEffect(() => {
+    if (cart.length === 0) clearVoiceDraft();
+  }, [cart.length]);
   const cartApproverRef = useRef<string | null>(null);
   /**
    * Asks for approval, then runs the approved action. Whatever the action throws (the core refuses
@@ -809,6 +828,8 @@ export function RetailPos({
         focusSearch?: boolean;
         /** "Use new price": the request is rebuilt at today's price, not the one it was quoted at. */
         useCatalogPrice?: boolean;
+        /** Optional label dosage shorthand (e.g. from Voice sale spoken regimen "1x3x7"). */
+        dosageShorthand?: string;
       },
     ): void {
       if (cartChanging.current) {
@@ -865,7 +886,19 @@ export function RetailPos({
           setRescanRequired(true);
           return;
         }
-        updateCart((prev) => replaceGroups(prev, replaceKeys, newLines));
+        const rawShorthand = options?.dosageShorthand?.trim();
+        const finalLines = rawShorthand
+          ? newLines.map((l) => {
+              const parsedDose = parseDosageShorthand(rawShorthand, doseUnitWord(l.dosageForm));
+              return {
+                ...l,
+                dosageShorthand: rawShorthand,
+                labelInstructions: parsedDose?.instructions ?? l.labelInstructions,
+                suggestedBaseQty: parsedDose?.suggestedBaseQty ?? l.suggestedBaseQty,
+              };
+            })
+          : newLines;
+        updateCart((prev) => replaceGroups(prev, replaceKeys, finalLines));
         if (fromScan) {
           setQuery('');
           if (options?.focusSearch !== false) searchInputRef.current?.focus();
@@ -946,6 +979,18 @@ export function RetailPos({
   );
   const addGuidedProduct = useCallback(
     (productId: string) => addProductToCart(productId),
+    [addProductToCart],
+  );
+  const addVoiceLines = useCallback(
+    (lines: readonly VoiceSaleCartAddition[]) => {
+      for (const line of lines) {
+        addProductToCart(line.productId, line.qty, undefined, {
+          targetUnitLevel: line.targetUnitLevel,
+          focusSearch: false,
+          ...(line.dosageShorthand ? { dosageShorthand: line.dosageShorthand } : {}),
+        });
+      }
+    },
     [addProductToCart],
   );
 
@@ -1418,6 +1463,23 @@ export function RetailPos({
             .catch(() => undefined);
         }
 
+        if (voiceSale?.enabled === true) {
+          // Voice sale audit metadata goes into the ledger after the sale, off the checkout path;
+          // a failure here never touches the sale.
+          const voiceDraft = takeVoiceDraft(cashier.id);
+          if (voiceDraft) {
+            void import('../voice-sale/record-sale.js')
+              .then((m) =>
+                m.recordVoiceSale({
+                  draft: voiceDraft,
+                  saleId,
+                  actorUserId: cashier.id,
+                }),
+              )
+              .catch(() => undefined);
+          }
+        }
+
         updateCart(() => []);
         // The saved cart is cleared (one retry; a failure is harmless: the row names this sale).
         await clearSoldCart({ db, deviceId });
@@ -1507,6 +1569,7 @@ export function RetailPos({
       authService,
       ensureShiftOpen,
       guideMode,
+      voiceSale?.enabled,
     ],
   );
 
@@ -2440,6 +2503,17 @@ export function RetailPos({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-2xl font-bold text-fg-1">Sell</h2>
         <div className="flex flex-wrap items-center gap-1.5">
+          {voiceSaleEnabled && (
+            <Button
+              size="sm"
+              variant="secondary"
+              area="sales"
+              data-testid="pos-voice-sale-btn"
+              onClick={() => setVoiceOpen(true)}
+            >
+              Voice sale
+            </Button>
+          )}
           {lastSaleJobs && (
             <PrintStatusBar jobs={lastSaleJobs} queue={getPrintQueue()} onReprint={recordReprint} />
           )}
@@ -2638,6 +2712,24 @@ export function RetailPos({
             catalogVersion={catalogVersion}
             ruleLibraryJson={guidedSale?.ruleLibraryJson ?? ''}
             onAddProduct={addGuidedProduct}
+            requestApproval={requestApproval}
+          />
+        </Suspense>
+      )}
+      {voiceSaleEnabled && voiceOpen && signedInUser && (
+        <Suspense fallback={null}>
+          <VoiceSalePanel
+            open={voiceOpen}
+            userId={signedInUser.id}
+            userRole={signedInUser.role}
+            canDutySignIn={canPermission('duty.sign_in')}
+            locked={locked}
+            productsById={productsById}
+            catalogVersion={catalogVersion}
+            searchCatalogue={(q, limit) => catalogue.search(q, limit)}
+            defaultUnitChoice={saleUnitChoiceRef.current}
+            onAddLines={addVoiceLines}
+            onClose={() => setVoiceOpen(false)}
             requestApproval={requestApproval}
           />
         </Suspense>

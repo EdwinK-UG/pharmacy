@@ -1,4 +1,5 @@
 import { GuidedSaleRecordedPayloadSchema } from './guided-sale/record.js';
+import { VoiceSaleRecordedPayloadSchema } from './voice-sale/record.js';
 import { PUBLIC_KEY_FORMAT, SIGNATURE_FORMAT, WRAPPED_KEY_FORMAT } from './op-signing.js';
 import { z } from 'zod';
 import { HASH_FORMAT } from './credentials.js';
@@ -1333,6 +1334,8 @@ export const OP_PAYLOAD_SCHEMAS = {
   'duty.ended': DutyEndedPayloadSchema,
   /** Guided sale (experimental, docs/design/guided-sale/PLAN.md §6.2). No projection. */
   'guided_sale.recorded': GuidedSaleRecordedPayloadSchema,
+  /** Voice sale (experimental, ADR-038). No projection. */
+  'voice_sale.recorded': VoiceSaleRecordedPayloadSchema,
   /** A receipt printed again (ADR-034). No projection: the audit view reads the op. */
   'receipt.reprinted': ReceiptReprintedPayloadSchema,
 } as const;
