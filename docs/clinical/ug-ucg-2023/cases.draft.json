@@ -1,0 +1,86 @@
+[
+  {
+    "id": "al-table-band-15-24",
+    "state": "draft",
+    "regimenId": "artemether-lumefantrine.15-24",
+    "patient": {
+      "weightKg": 20
+    },
+    "confirmedContext": true,
+    "product": {
+      "generic": "Artemether + Lumefantrine",
+      "dosageForm": "tablet",
+      "form": "tablet",
+      "strength": {
+        "amounts": [
+          {
+            "ingredient": "Artemether",
+            "mg": 20
+          },
+          {
+            "ingredient": "Lumefantrine",
+            "mg": 120
+          }
+        ]
+      },
+      "units": [
+        {
+          "level": "tablet",
+          "name": "tablet",
+          "baseQty": 1,
+          "splittable": true
+        }
+      ]
+    },
+    "expectedQuantity": {
+      "value": 12,
+      "unit": "tablet",
+      "working": "2 tablets × 6 administrations in the cited row."
+    },
+    "expected": {
+      "kind": "unknown",
+      "missing": [
+        "regular reviewed schedule"
+      ]
+    },
+    "cite": {
+      "section": "2.5.2 Management of Malaria, artemether/lumefantrine table",
+      "page": 170,
+      "pdfPage": 236,
+      "quote": "15–24 2 tablets at 0 hours, then, 2 tablets at 8 hours 2 tab twice daily 2 tab twice daily"
+    }
+  },
+  {
+    "id": "ors-plan-b-8kg",
+    "state": "draft",
+    "regimenId": "oral-rehydration-salts.plan-b",
+    "patient": {
+      "ageMonths": 10,
+      "weightKg": 8
+    },
+    "confirmedContext": true,
+    "product": {
+      "generic": "Oral Rehydration Salts",
+      "dosageForm": "oral solution",
+      "form": "liquid",
+      "units": []
+    },
+    "expectedQuantity": {
+      "value": 600,
+      "unit": "ml",
+      "working": "8 kg × 75 ml/kg over 4 hours, within the 6–9.9 kg table row."
+    },
+    "expected": {
+      "kind": "unknown",
+      "missing": [
+        "regular reviewed schedule"
+      ]
+    },
+    "cite": {
+      "section": "1.1.3.1 Dehydration in Children under 5 years, Plan B",
+      "page": 10,
+      "pdfPage": 76,
+      "quote": "weight (kg) x 75 ml"
+    }
+  }
+]

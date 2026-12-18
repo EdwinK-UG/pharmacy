@@ -38,7 +38,9 @@
     "reader:eval": "node scripts/reader-eval.mjs",
     "reader:ab": "node scripts/reader-ab-eval.mjs",
     "fixtures:synthetic-invoices": "node scripts/generate-synthetic-invoices.mjs",
-    "test:lan": "playwright test -c playwright.lan.config.ts"
+    "test:lan": "playwright test -c playwright.lan.config.ts",
+    "rules:review-sheet": "pnpm exec turbo run build --concurrency=1 --filter=@dawa/core... --filter=@dawa/ingest... && node scripts/dispensing-review.mjs sheet",
+    "rules:apply-review": "pnpm exec turbo run build --concurrency=1 --filter=@dawa/core... --filter=@dawa/ingest... && node scripts/dispensing-review.mjs apply"
   },
   "devDependencies": {
     "@eslint/js": "9.39.2",

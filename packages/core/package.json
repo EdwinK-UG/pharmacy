@@ -19,6 +19,10 @@
     "./reference": {
       "types": "./dist/reference.d.ts",
       "import": "./dist/reference.js"
+    },
+    "./dispensing": {
+      "types": "./dist/dispensing/index.d.ts",
+      "import": "./dist/dispensing/index.js"
     }
   },
   "dependencies": {
