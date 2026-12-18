@@ -53,14 +53,28 @@ export function invoiceBodyFrom(
   nowMs: number,
   meta: CloudMeta,
 ): CloudInvoiceResponse {
+  return invoiceBodyFromPages(
+    answers.map((a) => (a === null ? null : normalizeInvoicePage(a, nowMs))),
+    badRows,
+    meta,
+  );
+}
+
+/** As `invoiceBodyFrom`, from pages already normalized (cloud reading Max checks them first). */
+export function invoiceBodyFromPages(
+  pageReads: readonly (InvoicePage | null)[],
+  badRows: number,
+  meta: CloudMeta,
+  extraNotes: readonly string[] = [],
+): CloudInvoiceResponse {
   const failedPages: number[] = [];
   const pages: InvoicePage[] = [];
-  answers.forEach((a, i) => {
-    if (a === null) failedPages.push(i);
-    else pages.push(normalizeInvoicePage(a, nowMs));
+  pageReads.forEach((p, i) => {
+    if (p === null) failedPages.push(i);
+    else pages.push(p);
   });
   const merged = mergeInvoicePages(pages);
-  const notes = [...merged.notes];
+  const notes = [...merged.notes, ...extraNotes];
   if (failedPages.length > 0) {
     notes.push(
       `Page ${failedPages.map((p) => String(p + 1)).join(', ')} could not be read. Read it again or read it on this computer.`,

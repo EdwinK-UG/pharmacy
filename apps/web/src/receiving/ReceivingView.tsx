@@ -87,7 +87,9 @@ import { PackPhotoButton, PackPhotoPanel } from '../packscan/PackPhoto.js';
 import { usePackPhoto } from '../packscan/use-pack-photo.js';
 import type { CloudInvoiceResponse } from '@dawa/cloud-reading';
 import { ReadingToggle } from '../reading/ReadingToggle.js';
-import { readInvoiceInCloud } from '../reading/cloud-client.js';
+import { matchInvoiceInCloud, readInvoiceInCloud } from '../reading/cloud-client.js';
+import { getDeviceCloudMax } from '../reading/mode.js';
+import { applyCloudPicks, planCloudMatch } from './cloud-match.js';
 import { loadCloudIdentity } from '../reading/identity.js';
 import { CloudReadError } from '../reading/policy.js';
 import { newReadSessionId } from '../reading/session-id.js';
@@ -790,10 +792,15 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     try {
       const outcome = await readingFlow.read<CloudInvoiceResponse, undefined>({
         cloud: async () => {
-          setBusyMessage('Reading the invoice with cloud reading...');
+          const max = getDeviceCloudMax();
+          setBusyMessage(
+            max
+              ? 'Reading the invoice with cloud reading Max (read, then checked)...'
+              : 'Reading the invoice with cloud reading...',
+          );
           const identity = await loadCloudIdentity();
           if (!identity) throw new CloudReadError('licence_invalid', 'No licence on this computer');
-          return readInvoiceInCloud([file], sessionId, identity);
+          return readInvoiceInCloud([file], sessionId, identity, max ? { max: true } : {});
         },
         offline: async () => {
           await (append ? runOfflineNextPage(file) : runOfflinePhoto(file, false));
@@ -802,7 +809,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       });
       if (outcome.source === 'cancelled') return;
       if (outcome.source === 'cloud') {
-        await applyCloudInvoice(file, outcome.value, sessionId, append);
+        const added = await applyCloudInvoice(file, outcome.value, sessionId, append);
+        if (outcome.value.meta.mode === 'max') await runCloudMatch(added, sessionId);
       } else if (outcome.fellBack) {
         const note = outcome.fellBack.message;
         setStatusBanner((prev) => (prev ? `${note} ${prev}` : note));
@@ -865,13 +873,50 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     });
   }
 
-  /** Puts a cloud-read invoice (or its next page) into the grid; amber cells need confirming. */
+  /**
+   * Cloud reading Max, step 3 (ADR-040): for the lines just added that this pharmacy's own product
+   * search did not settle, the cloud picks one of the search's own top five products, or none. Only
+   * product names, strength, form and pack sizes are sent. The pick fills the product cell; staff
+   * still check and tick every line. If matching fails, the lines stay as the search left them.
+   */
+  async function runCloudMatch(added: readonly DraftInvoiceLine[], sessionId: string) {
+    const plan = planCloudMatch({
+      lines: added,
+      fromIndex: 0,
+      catalogue,
+      aliases,
+      supplierId: selectedSupplierId || null,
+    });
+    if (plan.lines.length === 0) return;
+    setBusyMessage('Matching the lines to your products...');
+    try {
+      const identity = await loadCloudIdentity();
+      if (!identity) return;
+      const resp = await matchInvoiceInCloud(plan.lines, sessionId, identity);
+      setDraft((prev) => ({ ...prev, lines: applyCloudPicks(prev.lines, plan, resp.picks).lines }));
+      const asked = resp.picks.filter((p) => plan.byLine.has(p.line));
+      const picked = asked.filter((p) => p.pick !== null).length;
+      const none = asked.length - picked;
+      const note = `Cloud check picked a product for ${String(picked)} line(s)${
+        none > 0 ? ` and found none of your products fits ${String(none)}` : ''
+      }. Check each product before you tick the line.`;
+      setStatusBanner((prev) => (prev ? `${prev} ${note}` : note));
+    } catch (err) {
+      const note = `Product matching did not run (${errorText(err)}). Match those lines by hand.`;
+      setStatusBanner((prev) => (prev ? `${prev} ${note}` : note));
+    }
+  }
+
+  /**
+   * Puts a cloud-read invoice (or its next page) into the grid; amber cells need confirming.
+   * Returns the lines it added, after the product search.
+   */
   async function applyCloudInvoice(
     file: File,
     resp: CloudInvoiceResponse,
     sessionId: string,
     append: boolean,
-  ) {
+  ): Promise<DraftInvoiceLine[]> {
     const extracted = draftFromCloudInvoice(resp);
     const matched = applyAutoMatchingRef.current(extracted, selectedSupplierId);
     const notes = resp.notes.length > 0 ? ` ${resp.notes.join(' ')}` : '';
@@ -887,7 +932,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setStatusBanner(
         `Cloud reading: page ${String((cloudSession?.pages ?? 0) + 1)} added ${String(matched.lines.length)} line(s). Check amber cells and tick each line.${notes}`,
       );
-      return;
+      return matched.lines;
     }
     await attachInvoicePhoto(file);
     setPhotoSession(null);
@@ -898,6 +943,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     setStatusBanner(
       `Cloud reading found ${String(matched.lines.length)} line(s). Amber cells need checking; tick each line when the goods are counted.${notes}`,
     );
+    return matched.lines;
   }
 
   /** The next page of a cloud-read invoice, read on this computer (cloud unavailable or declined). */
@@ -2065,6 +2111,16 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             lowConf={isLowConf(idx, 'description')}
                             onChange={(v) => updateLine(idx, { description: v })}
                           />
+                          {line.reviewNotes && line.reviewNotes.length > 0 && (
+                            <ul
+                              data-testid={`grn-line-review-${String(idx)}`}
+                              className="text-[11px] text-amber-800 list-disc pl-4"
+                            >
+                              {line.reviewNotes.map((n) => (
+                                <li key={n}>Cloud check: {n}</li>
+                              ))}
+                            </ul>
+                          )}
                           {was !== null && (
                             <div
                               data-testid={`grn-line-was-${String(idx)}`}
@@ -2188,7 +2244,17 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                           )}
                           {line.matchSource && (
                             <div className="text-[10px] text-teal-700">
-                              Matched via {line.matchSource}
+                              {line.matchSource === 'cloud'
+                                ? 'Matched by the cloud check: confirm it is the right product'
+                                : `Matched via ${line.matchSource}`}
+                            </div>
+                          )}
+                          {line.matchNote && (
+                            <div
+                              data-testid={`grn-line-match-note-${String(idx)}`}
+                              className="text-[10px] text-slate-600"
+                            >
+                              {line.matchNote}
                             </div>
                           )}
                         </td>

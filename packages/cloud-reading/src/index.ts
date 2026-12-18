@@ -24,6 +24,10 @@ export const CLOUD_READ_PATHS = {
 
 /** How long the app waits before it gives up and reads on this computer (ADR-022). */
 export const CLOUD_TIMEOUT_MS = { pack: 15_000, invoice: 45_000, prescription: 45_000 } as const;
+/** Cloud reading Max reads each page, then checks it (ADR-040): the app waits longer for it. */
+export const CLOUD_MAX_TIMEOUT_MS = 100_000;
+/** The product match of cloud reading Max is text only, so it is quicker. */
+export const CLOUD_MATCH_TIMEOUT_MS = 35_000;
 
 export const MAX_PACK_PHOTOS = 3;
 export const MAX_INVOICE_PAGES = 8;
@@ -81,6 +85,74 @@ export interface CloudMeta {
   images: number;
   promptVersion: string;
   allowance: CloudAllowance;
+  /** "max" when the read was checked by a second pass (cloud reading Max). */
+  mode?: CloudReadMode;
+}
+
+/** Cloud reading: "normal" reads each page once; "max" adds a check of each page (ADR-040). */
+export const CLOUD_READ_MODES = ['normal', 'max'] as const;
+export type CloudReadMode = (typeof CLOUD_READ_MODES)[number];
+
+/**
+ * Cloud reading Max, step 3 (ADR-040): the app sends, for each invoice line its own product search
+ * could not settle, the line as read and at most five of the pharmacy's own products; the model
+ * picks one of those or none. No price, stock level, customer or patient is ever sent.
+ */
+export const CLOUD_MATCH_PATH = '/v1/match/invoice';
+export const MAX_MATCH_LINES = 80;
+export const MAX_MATCH_CANDIDATES = 5;
+/** Longest text the Worker accepts in any one field of a match request. */
+export const MAX_MATCH_TEXT = 160;
+/** Largest match request body, in bytes. */
+export const MAX_MATCH_BODY_BYTES = 64_000;
+
+export interface CloudMatchCandidate {
+  /** The app's own product id; the model answers with it, never with a name. */
+  id: string;
+  name: string;
+  strength?: string | null;
+  form?: string | null;
+  /** Pack sizes the product is kept in, as the app shows them (for example "Box of 100"). */
+  packs?: string[];
+}
+
+export interface CloudMatchLine {
+  /** The line's number on the receiving screen (the app's own, 1-based). */
+  line: number;
+  description: string;
+  packText: string;
+  candidates: CloudMatchCandidate[];
+}
+
+export interface CloudMatchRequest {
+  licence: string;
+  /** The read session of the Max read this match belongs to. */
+  session: string;
+  provider?: CloudReaderProvider;
+  lines: CloudMatchLine[];
+}
+
+export interface CloudMatchPick {
+  line: number;
+  /** A candidate id from that line, or null for "none of these". */
+  pick: string | null;
+  reason: string;
+}
+
+export interface CloudMatchResponse {
+  kind: 'match';
+  picks: CloudMatchPick[];
+  meta: { model: string; provider: CloudReaderProvider; latencyMs: number; promptVersion: string };
+}
+
+/** What a device proof for a match request is bound to: a SHA-256 over the exact body sent. */
+export async function matchBinding(body: Uint8Array): Promise<string> {
+  const head = new TextEncoder().encode(`dawa-cloud-match-v1\n${String(body.length)}\n`);
+  const all = new Uint8Array(head.length + body.length);
+  all.set(head, 0);
+  all.set(body, head.length);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', all));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 /** One value read from a pack: `uncertain` is true when staff must check it against the pack. */
@@ -129,6 +201,8 @@ export interface CloudInvoiceLine {
   arithmetic: 'ok' | 'mismatch';
   /** Cells staff must confirm (shown amber). */
   uncertain: CloudLineField[];
+  /** Cloud reading Max: why the check changed this line (absent when it changed nothing). */
+  reviewNotes?: string[];
 }
 
 export interface CloudInvoiceHeader {

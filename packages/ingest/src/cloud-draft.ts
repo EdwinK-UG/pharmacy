@@ -69,6 +69,7 @@ export function draftFromCloudInvoice(
       unitCostUgx: l.unitCost,
       lineTotalUgx: l.lineTotal,
       arithmetic: l.arithmetic,
+      ...(l.reviewNotes && l.reviewNotes.length > 0 ? { reviewNotes: [...l.reviewNotes] } : {}),
       verified: false,
     };
   });

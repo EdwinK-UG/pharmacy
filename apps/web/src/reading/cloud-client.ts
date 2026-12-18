@@ -1,6 +1,7 @@
 import {
   cloudReaderBaseUrl as kitCloudReaderBaseUrl,
   configureCloudReader,
+  matchInvoiceInCloud as kitMatchInvoiceInCloud,
   readInvoiceInCloud as kitReadInvoiceInCloud,
   readPackInCloud as kitReadPackInCloud,
   readPrescriptionInCloud as kitReadPrescriptionInCloud,
@@ -9,6 +10,7 @@ import {
   type CloudReaderConfig,
   type PrescriptionReadGate,
 } from '@dawa/reader-kit';
+import type { CloudMatchLine } from '@dawa/cloud-reading';
 
 function appCloudConfig(overrides?: CloudReaderConfig): CloudReaderConfig {
   const configured = (import.meta.env as Record<string, string | undefined>)[
@@ -45,6 +47,19 @@ export function readInvoiceInCloud(
   opts: CloudClientOptions = {},
 ) {
   return kitReadInvoiceInCloud(pages, sessionId, identity, {
+    ...opts,
+    baseUrl: opts.baseUrl ?? cloudReaderBaseUrl(),
+  });
+}
+
+/** Cloud reading Max, step 3: the product match (text only; see @dawa/reader-kit). */
+export function matchInvoiceInCloud(
+  lines: readonly CloudMatchLine[],
+  sessionId: string,
+  identity: CloudIdentity,
+  opts: CloudClientOptions = {},
+) {
+  return kitMatchInvoiceInCloud(lines, sessionId, identity, {
     ...opts,
     baseUrl: opts.baseUrl ?? cloudReaderBaseUrl(),
   });

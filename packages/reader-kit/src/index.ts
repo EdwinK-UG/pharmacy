@@ -18,6 +18,7 @@ export {
 export {
   cloudReaderBaseUrl,
   configureCloudReader,
+  matchInvoiceInCloud,
   readInvoiceInCloud,
   readPackInCloud,
   readPrescriptionInCloud,
@@ -29,13 +30,16 @@ export {
 } from './reading/cloud-client.js';
 export {
   effectiveReadingMode,
+  getDeviceCloudMax,
   getDeviceCloudProvider,
   getDeviceReadingOverride,
   markReadingNoticeSeen,
   READING_DEVICE_KEY,
   READING_NOTICE_KEY,
+  READING_MAX_KEY,
   READING_PROVIDER_KEY,
   readingNoticeSeen,
+  setDeviceCloudMax,
   setDeviceCloudProvider,
   setDeviceReadingOverride,
 } from './reading/mode.js';

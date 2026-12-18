@@ -79,7 +79,14 @@ export function buildDeepSeekBody(
       {
         role: 'user',
         content: [
-          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${req.imageBase64}` } },
+          ...(req.imageBase64
+            ? [
+                {
+                  type: 'image_url',
+                  image_url: { url: `data:image/jpeg;base64,${req.imageBase64}` },
+                },
+              ]
+            : []),
           { type: 'text', text: req.prompt },
         ],
       },

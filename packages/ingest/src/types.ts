@@ -68,7 +68,10 @@ export interface DraftInvoiceLine {
   amountIssue?: MoneyReadIssue | null;
   matchedProductId?: string | null;
   matchedUnitLevel?: string | null;
-  matchSource?: 'alias' | 'gtin' | 'fuzzy' | 'manual' | null;
+  /** `cloud`: picked by cloud reading Max from this pharmacy's own products (ADR-040). */
+  matchSource?: 'alias' | 'gtin' | 'fuzzy' | 'manual' | 'cloud' | null;
+  /** Why cloud reading Max picked this product, or why it picked none (shown under the line). */
+  matchNote?: string | null;
   matchScore?: number;
   discrepancyReason?: 'short' | 'damaged' | 'wrong_item' | 'over' | null;
   /**
@@ -83,6 +86,11 @@ export interface DraftInvoiceLine {
    * Suggestions only: the clerk picks one (or none); nothing is created from them automatically.
    */
   referenceSuggestions?: ReferenceSuggestion[];
+  /**
+   * Cloud reading Max only: what its check of the photo changed on this line, and why. The changed
+   * cells are amber too; staff confirm them like any other.
+   */
+  reviewNotes?: string[];
   verified: boolean;
 }
 

@@ -1,18 +1,26 @@
 import {
+  CLOUD_MATCH_PATH,
   CLOUD_READER_DEFAULT_URL,
   CLOUD_READER_STAGING_URL,
+  matchBinding,
   requestBinding,
 } from '@dawa/cloud-reading';
 import { generateDeviceKeyPair, verifyDeviceProof } from '@dawa/licensing';
 import { describe, expect, it, vi } from 'vitest';
 import {
   cloudReaderBaseUrl,
+  matchInvoiceInCloud,
   readInvoiceInCloud,
   readPackInCloud,
   readPrescriptionInCloud,
   type CloudIdentity,
 } from './cloud-client.js';
-import { getDeviceCloudProvider, setDeviceCloudProvider } from './mode.js';
+import {
+  getDeviceCloudMax,
+  getDeviceCloudProvider,
+  setDeviceCloudMax,
+  setDeviceCloudProvider,
+} from './mode.js';
 import { CloudReadError } from './policy.js';
 
 const device = generateDeviceKeyPair();
@@ -144,6 +152,123 @@ describe('cloud client (ADR-022)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('asks for cloud reading Max on invoices only when asked, and never on packs', async () => {
+    const f = vi.fn((_u: RequestInfo | URL, _i?: RequestInit) =>
+      Promise.resolve(
+        json(200, {
+          kind: 'invoice',
+          header: {},
+          lines: [],
+          notes: [],
+          failedPages: [],
+          totalMatches: null,
+          meta: {},
+        }),
+      ),
+    );
+    await readInvoiceInCloud([blob], 'rd-abc123456789', identity, {
+      ...base,
+      fetch: f as typeof fetch,
+      max: true,
+      reviewer: 'other',
+    });
+    await readInvoiceInCloud([blob], 'rd-abc123456789', identity, {
+      ...base,
+      fetch: f as typeof fetch,
+    });
+    const forms = f.mock.calls.map((c) => (c[1] as RequestInit).body as FormData);
+    expect(forms.map((x) => [x.get('mode'), x.get('reviewer')])).toEqual([
+      ['max', 'other'],
+      [null, null],
+    ]);
+    const p = vi.fn((_u: RequestInfo | URL, _i?: RequestInit) =>
+      Promise.resolve(json(200, packOk)),
+    );
+    await readPackInCloud([blob], identity, { ...base, fetch: p as typeof fetch, max: true });
+    expect(((p.mock.calls[0]?.[1] as RequestInit).body as FormData).get('mode')).toBeNull();
+  });
+
+  it('keeps the Max choice per computer, off by default', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    try {
+      expect(getDeviceCloudMax()).toBe(false);
+      setDeviceCloudMax(true);
+      expect(getDeviceCloudMax()).toBe(true);
+      setDeviceCloudMax(false);
+      expect(store.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('sends the product match as signed JSON with no photo, and reads the picks', async () => {
+    const f = vi.fn((_u: RequestInfo | URL, _i?: RequestInit) =>
+      Promise.resolve(
+        json(200, {
+          kind: 'match',
+          picks: [{ line: 1, pick: 'p1', reason: 'same' }],
+          meta: { model: 'm', provider: 'gemini', latencyMs: 1, promptVersion: 'match1' },
+        }),
+      ),
+    );
+    const now = Date.UTC(2026, 11, 18, 10);
+    const lines = [
+      {
+        line: 1,
+        description: 'AMOXIL 500MG',
+        packText: '10x10',
+        candidates: [{ id: 'p1', name: 'Amoxicillin', strength: '500 mg' }],
+      },
+    ];
+    const out = await matchInvoiceInCloud(lines, 'rd-abc123456789', identity, {
+      ...base,
+      now: () => now,
+      provider: null,
+      fetch: f as typeof fetch,
+    });
+    expect(out.picks[0]?.pick).toBe('p1');
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`https://reader.test${CLOUD_MATCH_PATH}`);
+    const bytes = init.body as Uint8Array;
+    const sent = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+    expect(sent).toEqual({ licence: identity.licenceJson, session: 'rd-abc123456789', lines });
+    const proof = (init.headers as Record<string, string>)['x-dawa-device'] as string;
+    expect(
+      verifyDeviceProof(
+        proof,
+        {
+          licenceId: identity.licenceId,
+          devices: [
+            {
+              deviceId: 'dev-1',
+              pubKey: device.publicKeyHex,
+              fingerprintHash: 'a'.repeat(64),
+              activatedAt: '2026-12-01T00:00:00Z',
+            },
+          ],
+        },
+        'cloud-read',
+        now,
+        await matchBinding(bytes),
+      ),
+    ).toMatchObject({ ok: true });
+
+    const refused = vi.fn(() =>
+      Promise.resolve(json(429, { error: { code: 'rate_limited', message: 'already ran' } })),
+    );
+    await expect(
+      matchInvoiceInCloud(lines, 'rd-abc123456789', identity, {
+        ...base,
+        fetch: refused as unknown as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'rate_limited' });
   });
 
   it('turns an allowance answer into a typed error with the allowance', async () => {

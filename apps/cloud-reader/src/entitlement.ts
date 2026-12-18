@@ -36,7 +36,7 @@ export interface Granted {
 
 const MONTH_TTL = 40 * 24 * 3600;
 const DAY_TTL = 2 * 24 * 3600;
-const SESSION_TTL = 3 * 3600;
+export const SESSION_TTL = 3 * 3600;
 export const MAX_PAGES_PER_SESSION = 12;
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -56,8 +56,14 @@ export interface AuthorizeInput {
   kind: CloudReadKind;
   /** Pages of one invoice share this id, so the whole invoice counts once against the allowance. */
   sessionId: string | null;
-  /** Model calls this request will make (one per image): what the cost limits count. */
+  /** Images in this request: what the per-invoice page cap counts. */
   pages: number;
+  /**
+   * Model calls per image (default 1). Cloud reading Max is 3: the read, its check and its share of
+   * the product match. The daily ceiling and the global cap count pages x weight, and a new invoice
+   * takes `weight` from the monthly free allowance.
+   */
+  weight?: number;
   /** `requestBinding` over the images actually received. */
   bind: string;
   nowMs: number;
@@ -173,6 +179,8 @@ export async function authenticate(input: AuthenticateInput): Promise<Authentica
  */
 export async function authorize(input: AuthorizeInput): Promise<Granted | Denied> {
   const { settings, usage, nowMs, kind, pages } = input;
+  const weight = Math.max(1, Math.trunc(input.weight ?? 1));
+  const units = pages * weight;
   const who = await authenticate({
     licenceJson: input.licenceJson,
     deviceProof: input.deviceProof,
@@ -197,7 +205,7 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
       message: 'Too many reads at once. Wait a minute.',
     };
   }
-  const dayCount = await usage.incr(`day:${id}:${dayKey(nowMs)}`, DAY_TTL, pages);
+  const dayCount = await usage.incr(`day:${id}:${dayKey(nowMs)}`, DAY_TTL, units);
   if (dayCount > settings.dailyCeiling) {
     return {
       ok: false,
@@ -245,9 +253,9 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
     const sofar = await usage.get(sessionKey);
     if (sofar > 0) {
       if (sofar + pages > MAX_PAGES_PER_SESSION) return denied(await usage.get(countKey));
-      if ((await usage.get(globalKey)) + pages > settings.trialGlobalDaily) return busy;
+      if ((await usage.get(globalKey)) + units > settings.trialGlobalDaily) return busy;
       await usage.incr(sessionKey, SESSION_TTL, pages);
-      await usage.incr(globalKey, DAY_TTL, pages);
+      await usage.incr(globalKey, DAY_TTL, units);
       const used = await usage.get(countKey);
       return {
         ok: true,
@@ -255,18 +263,18 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
         allowance: { entitled: false, used, limit, resetsOn },
         refund: async () => {
           await usage.decr(sessionKey, SESSION_TTL, pages);
-          await usage.decr(globalKey, DAY_TTL, pages);
+          await usage.decr(globalKey, DAY_TTL, units);
         },
       };
     }
   }
 
   const used = await usage.get(countKey);
-  if (used >= limit) return denied(used);
+  if (used + weight > limit) return denied(used);
   if (multiPage && pages > MAX_PAGES_PER_SESSION) return denied(used);
-  if ((await usage.get(globalKey)) + pages > settings.trialGlobalDaily) return busy;
-  const nowUsed = await usage.incr(countKey, MONTH_TTL);
-  await usage.incr(globalKey, DAY_TTL, pages);
+  if ((await usage.get(globalKey)) + units > settings.trialGlobalDaily) return busy;
+  const nowUsed = await usage.incr(countKey, MONTH_TTL, weight);
+  await usage.incr(globalKey, DAY_TTL, units);
   const sessionKey = multiPage && input.sessionId ? `sess:${id}:${input.sessionId}` : null;
   if (sessionKey) await usage.incr(sessionKey, SESSION_TTL, pages);
   return {
@@ -274,8 +282,8 @@ export async function authorize(input: AuthorizeInput): Promise<Granted | Denied
     licence,
     allowance: { entitled: false, used: nowUsed, limit, resetsOn },
     refund: async () => {
-      await usage.decr(countKey, MONTH_TTL);
-      await usage.decr(globalKey, DAY_TTL, pages);
+      await usage.decr(countKey, MONTH_TTL, weight);
+      await usage.decr(globalKey, DAY_TTL, units);
       if (sessionKey) await usage.decr(sessionKey, SESSION_TTL, pages);
     },
   };

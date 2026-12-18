@@ -40,6 +40,13 @@ export interface Env extends ProviderEnv {
    * up" and the pharmacist types it in.
    */
   RX_PROVIDER?: string;
+  /**
+   * Cloud reading Max (ADR-040): "on" lets the app ask for a checked read of an invoice and a
+   * product match. Anything else (the default): Max is refused and only the normal read runs.
+   */
+  MAX_READING?: string;
+  /** Who checks a Max read: "same" (default, the reader that read it) or "other" (the other one). */
+  MAX_REVIEWER?: string;
   /** Output tokens per invoice page (default 16000: Gemini counts its thinking against it). */
   INVOICE_MAX_TOKENS?: string;
   /** Invoice pages read at the same time (default 2; a free-tier key allows only a few a minute). */
@@ -87,6 +94,12 @@ import { parseInvoiceFormat, type InvoiceFormat } from './invoice-read.js';
 
 export const DEFAULT_PROVIDER: CloudProviderId = 'gemini';
 
+export type MaxReviewer = 'same' | 'other';
+export const parseMaxReviewer = (v: string | null | undefined): MaxReviewer | undefined => {
+  const t = v?.trim().toLowerCase();
+  return t === 'same' || t === 'other' ? t : undefined;
+};
+
 export interface Settings {
   /** The cloud reader used unless the app's pick or the licence says otherwise (MODEL_PROVIDER). */
   defaultProvider: CloudProviderId;
@@ -94,6 +107,10 @@ export interface Settings {
   providerChoice: boolean;
   /** Prescriptions' provider, or null: prescriptions are not read in the cloud (RX_PROVIDER). */
   rxProvider: CloudProviderId | null;
+  /** True when cloud reading Max may run (MAX_READING = "on"). */
+  maxReading: boolean;
+  /** Who checks a Max read by default; the app may ask for "other" when PROVIDER_CHOICE is on. */
+  maxReviewer: MaxReviewer;
   /** The model each provider uses (GEMINI_MODEL, DEEPSEEK_MODEL). */
   models: Record<CloudProviderId, string>;
   invoiceMaxTokens: number;
@@ -118,6 +135,8 @@ export function readSettings(env: Env): Settings {
     defaultProvider: parseCloudProviderId(env.MODEL_PROVIDER) ?? DEFAULT_PROVIDER,
     providerChoice: env.PROVIDER_CHOICE?.trim().toLowerCase() === 'on',
     rxProvider: parseCloudProviderId(env.RX_PROVIDER) ?? null,
+    maxReading: env.MAX_READING?.trim().toLowerCase() === 'on',
+    maxReviewer: parseMaxReviewer(env.MAX_REVIEWER) ?? 'same',
     models: providerModels(env),
     invoiceMaxTokens: int(env.INVOICE_MAX_TOKENS, 16_000, MAX_TOKENS.invoice),
     invoiceParallel: Math.min(8, int(env.INVOICE_PARALLEL, 2, 1)),

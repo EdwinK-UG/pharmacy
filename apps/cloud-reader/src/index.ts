@@ -12,11 +12,13 @@ import {
   type CloudPackResponse,
   type CloudPrescriptionResponse,
   type CloudReadKind,
+  CLOUD_MATCH_PATH,
   requestBinding,
 } from '@dawa/cloud-reading';
 import { SYNC_PATHS } from '@dawa/sync';
-import { authorize, type Denied, type Granted } from './entitlement.js';
-import { readSettings, type Env, type Settings } from './env.js';
+import { authorize, SESSION_TTL, type Denied, type Granted } from './entitlement.js';
+import { parseMaxReviewer, readSettings, type Env, type Settings } from './env.js';
+import { handleMatch, MAX_WEIGHT, reviewPages } from './max-routes.js';
 import {
   MAX_TOKENS,
   PACK_PROMPT,
@@ -38,7 +40,7 @@ import {
 } from './providers.js';
 import { mergePackReads, normalizePackAnswer, type PackPhotoRead } from './sanity.js';
 import { CORS, json } from './http.js';
-import { invoiceBodyFrom, readAll } from './read-pages.js';
+import { invoiceBodyFrom, invoiceBodyFromPages, readAll } from './read-pages.js';
 import { handleLink } from './link/routes.js';
 import { handleSync } from './sync/routes.js';
 import { kvUsageStore, unboundUsageStore, type UsageStore } from './usage.js';
@@ -77,6 +79,10 @@ interface ParsedRequest {
   images: Uint8Array[];
   /** The cloud reader the app asked for (form field `provider`), when it named one. */
   asked: string | null;
+  /** Cloud reading Max asked for (form field `mode` = "max"). */
+  max: boolean;
+  /** Who should check a Max read (form field `reviewer`: "same" or "other"), when named. */
+  reviewer: string | null;
 }
 
 function maxImages(kind: CloudReadKind): number {
@@ -104,6 +110,8 @@ async function parse(request: Request, kind: CloudReadKind): Promise<ParsedReque
   const licence = form.get('licence');
   const session = form.get('session');
   const provider = form.get('provider');
+  const mode = form.get('mode');
+  const reviewer = form.get('reviewer');
   const images: Uint8Array[] = [];
   for (const part of form.getAll('image')) {
     if (typeof part === 'string') return fail(400, 'invalid_request', 'An image is not a file');
@@ -128,6 +136,8 @@ async function parse(request: Request, kind: CloudReadKind): Promise<ParsedReque
     sessionId,
     images,
     asked: typeof provider === 'string' && provider.trim() !== '' ? provider : null,
+    max: typeof mode === 'string' && mode.trim().toLowerCase() === 'max',
+    reviewer: typeof reviewer === 'string' && reviewer.trim() !== '' ? reviewer : null,
   };
 }
 
@@ -256,6 +266,15 @@ async function handleRead(
       );
     }
   }
+  if (parsed.max) {
+    // Refused before anything is counted: Max is off, or not for this kind of photo.
+    if (kind !== 'invoice' || !settings.maxReading) {
+      return fail(400, 'invalid_request', 'Cloud reading Max is turned off. Use cloud reading.');
+    }
+    if (!parsed.sessionId) {
+      return fail(400, 'invalid_request', 'Cloud reading Max needs a read session');
+    }
+  }
   const nowMs = deps.now();
   const granted = await authorize({
     licenceJson: parsed.licence,
@@ -263,6 +282,7 @@ async function handleRead(
     kind,
     sessionId: parsed.sessionId,
     pages: parsed.images.length,
+    ...(parsed.max ? { weight: MAX_WEIGHT } : {}),
     bind: await requestBinding(kind, parsed.images),
     nowMs,
     settings,
@@ -399,9 +419,66 @@ async function handleRead(
     return json(200, body);
   }
 
+  if (parsed.max && parsed.sessionId) {
+    const reviewerId = reviewerFor(
+      providerId,
+      settings.providerChoice
+        ? (parseMaxReviewer(parsed.reviewer) ?? settings.maxReviewer)
+        : settings.maxReviewer,
+      deps,
+    );
+    const review = await reviewPages({
+      provider: deps.providers[reviewerId] ?? provider,
+      model: settings.models[reviewerId],
+      images: parsed.images,
+      answers,
+      nowMs,
+      maxTokens: maxTokensFor('invoice', settings),
+      parallel: settings.invoiceParallel,
+    });
+    const body = invoiceBodyFromPages(
+      review.pages,
+      badRows,
+      { ...meta, mode: 'max', promptVersion: `${meta.promptVersion}+${review.promptVersion}` },
+      review.notes,
+    );
+    // The product match that follows may run once per page read with Max in this session.
+    await deps.usage.incr(
+      `maxs:${granted.licence.licenceId}:${parsed.sessionId}`,
+      SESSION_TTL,
+      parsed.images.length,
+    );
+    log(200, {
+      lines: body.lines.length,
+      mode: 'max',
+      reviewer: reviewerId,
+      read: tokensOf(results),
+      review: { ...tokensOf(review.results), changed: review.changed, failed: review.failed },
+      ...addTokens(tokensOf(results), tokensOf(review.results)),
+    });
+    return json(200, body);
+  }
+
   const body = invoiceBodyFrom(answers, badRows, nowMs, meta);
   log(200, { lines: body.lines.length });
   return json(200, body);
+}
+
+/** The reader that checks a Max read: the same one, or the other when asked and its key is set. */
+function reviewerFor(read: CloudProviderId, who: 'same' | 'other', deps: Deps): CloudProviderId {
+  if (who === 'same') return read;
+  const other: CloudProviderId = read === 'gemini' ? 'deepseek' : 'gemini';
+  return deps.providers[other] ? other : read;
+}
+
+function addTokens(
+  a: { inputTokens: number; outputTokens: number },
+  b: { inputTokens: number; outputTokens: number },
+): { inputTokens: number; outputTokens: number } {
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+  };
 }
 
 export async function handleRequest(request: Request, env: Env, deps: Deps): Promise<Response> {
@@ -426,6 +503,11 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
     }
     if (request.method === 'POST' && url.pathname === CLOUD_READ_PATHS.prescription) {
       return await handleRead(request, 'prescription', settings, deps);
+    }
+    if (request.method === 'POST' && url.pathname === CLOUD_MATCH_PATH) {
+      return await handleMatch(request, settings, deps, (asked, features) =>
+        pickProvider('invoice', settings, asked, features),
+      );
     }
   } catch (err) {
     // The error's class name only (TypeError, RangeError...), never its message.
