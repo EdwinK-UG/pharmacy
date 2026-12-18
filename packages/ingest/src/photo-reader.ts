@@ -38,6 +38,7 @@ export const READER_FLAGS_NONE: ReaderFlags = {
   hdrExpiry: false,
   hdrQty: false,
   hdrRate: false,
+  dataColumns: false,
 };
 
 export const READER_FLAGS_ALL: ReaderFlags = {
@@ -51,6 +52,7 @@ export const READER_FLAGS_ALL: ReaderFlags = {
   hdrExpiry: true,
   hdrQty: true,
   hdrRate: true,
+  dataColumns: true,
 };
 
 /**
@@ -64,6 +66,7 @@ export const DEFAULT_READER_FLAGS: ReaderFlags = {
   layoutMemory: true,
   rowCheck: true,
   cleanup: true,
+  dataColumns: true,
 };
 
 export const READER_FLAG_NAMES = {
@@ -78,6 +81,8 @@ export const READER_FLAG_NAMES = {
   'hdr-expiry': 'hdrExpiry',
   'hdr-qty': 'hdrQty',
   'hdr-rate': 'hdrRate',
+  // a page with no header row: columns worked out from the rows whose qty x rate = amount
+  'data-columns': 'dataColumns',
 } as const satisfies Record<string, keyof ReaderFlags>;
 
 /**
