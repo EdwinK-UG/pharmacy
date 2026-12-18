@@ -17,7 +17,13 @@
  * with licence and device proof, explicit patient consent, zero server-side storage,
  * daily limits set by Edwin, and API keys held strictly as Cloudflare secrets.
  */
-export type SpeechSource = 'typed' | 'on_device' | 'cloud';
+export type SpeechSource = 'typed' | 'on_device' | 'on_device_whisper' | 'cloud';
+
+/** Desktop transcription using the verified model file installed on this computer. */
+export interface OnDeviceWhisperEngine {
+  /** Transcribes mono 16 kHz PCM in English. The prompt contains stock names. */
+  transcribe(pcm: Float32Array, prompt: string): Promise<string>;
+}
 
 export type OnDeviceSpeechAvailability =
   | 'available'
