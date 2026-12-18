@@ -112,8 +112,8 @@ export function apiErrorDetail(err: InstanceType<typeof Anthropic.APIError>): Ap
   return { type, message, ...(code ? { code } : {}), ...(requestId ? { requestId } : {}) };
 }
 
-/** Which service runs the model: Anthropic's own API, Claude on Amazon Bedrock, or Google's Gemini API. */
-export type ProviderName = 'anthropic' | 'bedrock' | 'gemini';
+/** Which service runs the model: Anthropic's own API, Claude on Amazon Bedrock, Google's Gemini API, or DeepSeek's API. */
+export type ProviderName = 'anthropic' | 'bedrock' | 'gemini' | 'deepseek';
 
 export interface VisionProvider {
   /** Which service this provider calls, for the Worker log. Test fakes may leave it out. */

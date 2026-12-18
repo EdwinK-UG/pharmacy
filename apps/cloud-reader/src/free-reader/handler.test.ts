@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import type { VisionProvider, VisionRequest, VisionResult } from '../provider.js';
 import {
   FREE_CLOUD_PATHS,
+  freeReaderDeepSeekReasoning,
   freeReaderThinkingLevel,
   handleFreeReader,
   kampalaDay,
   readFreeReaderSettings,
   visitorAddress,
   visitorKey,
+  type FreeReaderDeps,
   type FreeReaderEnv,
 } from './handler.js';
 import { countsStartingWith, sqliteD1 } from './d1-sqlite.test-support.js';
@@ -97,7 +99,11 @@ function run(
   provider: VisionProvider | null,
   logs: Record<string, unknown>[] = [],
 ) {
-  return handleFreeReader(request, e, { provider, now: () => NOW, log: (x) => logs.push(x) });
+  return handleFreeReader(request, e, {
+    providers: provider ? { gemini: provider } : {},
+    now: () => NOW,
+    log: (x) => logs.push(x),
+  });
 }
 
 describe('free cloud reader settings', () => {
@@ -151,7 +157,7 @@ describe('free cloud reader settings', () => {
       // Twice the daily pages unless set.
       visitorDailyTries: 40,
       pagesPerMinute: 30,
-      model: 'gemini-other',
+      models: { gemini: 'gemini-other', deepseek: 'deepseek-flash' },
     });
     expect(
       readFreeReaderSettings(env({ FREE_CLOUD_VISITOR_DAILY_TRIES: '7' })).visitorDailyTries,
@@ -201,10 +207,169 @@ describe('free cloud reader status', () => {
       enabled: true,
       provider: 'google',
       tier: 'free',
+      providers: [{ id: 'gemini', tier: 'free' }],
       visitorDailyPages: 5,
       // The smaller of the visitor's day (5) and the site's minute (4).
       maxPagesPerRead: 4,
     });
+  });
+
+  it('lists each cloud reader whose key is set, and only those', async () => {
+    const status = async (over: Partial<FreeReaderEnv>, providers: FreeReaderDeps['providers']) =>
+      (await (
+        await handleFreeReader(new Request(`${SITE}${FREE_CLOUD_PATHS.status}`), env(over), {
+          providers,
+          now: () => NOW,
+          log: () => undefined,
+        })
+      ).json()) as Record<string, unknown>;
+    const gem = fakeProvider(ok).provider;
+    const ds = fakeProvider(ok).provider;
+    expect(
+      await status({ DEEPSEEK_API_KEY: 'ds-key' }, { gemini: gem, deepseek: ds }),
+    ).toMatchObject({
+      enabled: true,
+      providers: [{ id: 'gemini', tier: 'free' }, { id: 'deepseek' }],
+    });
+    // DeepSeek alone.
+    expect(
+      await status({ GEMINI_API_KEY: undefined, DEEPSEEK_API_KEY: 'ds-key' }, { deepseek: ds }),
+    ).toMatchObject({ enabled: true, provider: 'deepseek', providers: [{ id: 'deepseek' }] });
+    // Its key not set: not offered, even if a provider was built.
+    expect(await status({}, { gemini: gem, deepseek: ds })).toMatchObject({
+      providers: [{ id: 'gemini', tier: 'free' }],
+    });
+    expect(
+      readFreeReaderSettings(env({ DEEPSEEK_API_KEY: 'k', DEEPSEEK_MODEL: ' other-model ' })).models
+        .deepseek,
+    ).toBe('other-model');
+    expect(freeReaderDeepSeekReasoning({})).toBe('none');
+    expect(freeReaderDeepSeekReasoning({ DEEPSEEK_REASONING: 'HIGH' })).toBe('high');
+    expect(freeReaderDeepSeekReasoning({ DEEPSEEK_REASONING: 'default' })).toBeUndefined();
+  });
+});
+
+describe('free cloud reader: choosing a provider', () => {
+  function uploadWith(provider: string | null, pages = 1, ip = '192.0.2.10') {
+    const form = new FormData();
+    for (let i = 0; i < pages; i++)
+      form.append('image', new Blob([JPEG], { type: 'image/jpeg' }), `p${String(i)}.jpg`);
+    if (provider !== null) form.append('provider', provider);
+    return new Request(`${SITE}${FREE_CLOUD_PATHS.invoice}`, {
+      method: 'POST',
+      body: form,
+      headers: { origin: SITE, 'cf-connecting-ip': ip },
+    });
+  }
+  function both() {
+    const gem = fakeProvider(ok);
+    const ds = fakeProvider(ok);
+    const e = env({ DEEPSEEK_API_KEY: 'ds-key', FREE_CLOUD_PAGES_PER_MINUTE: '100' });
+    const logs: Record<string, unknown>[] = [];
+    const go = (req: Request) =>
+      handleFreeReader(req, e, {
+        providers: { gemini: gem.provider, deepseek: ds.provider },
+        now: () => NOW,
+        log: (x) => logs.push(x),
+      });
+    return { gem, ds, e, logs, go };
+  }
+
+  it('reads with the provider the person picked, and its own model', async () => {
+    const { gem, ds, logs, go } = both();
+    const res = await go(uploadWith('deepseek'));
+    expect(res.status).toBe(200);
+    expect(ds.calls).toHaveLength(1);
+    expect(gem.calls).toHaveLength(0);
+    expect(ds.calls[0]?.model).toBe('deepseek-flash');
+    expect(((await res.json()) as { meta: { model: string } }).meta.model).toBe('deepseek-flash');
+    expect(logs[0]).toMatchObject({
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      thinking: 'none',
+    });
+  });
+
+  it('uses the first provider on when none is picked', async () => {
+    const { gem, ds, go } = both();
+    expect((await go(uploadWith(null))).status).toBe(200);
+    expect(gem.calls).toHaveLength(1);
+    expect(ds.calls).toHaveLength(0);
+  });
+
+  it('refuses a provider that is not on, before counting anything', async () => {
+    const gem = fakeProvider(ok);
+    const e = env();
+    const res = await handleFreeReader(uploadWith('deepseek'), e, {
+      providers: { gemini: gem.provider },
+      now: () => NOW,
+      log: () => undefined,
+    });
+    expect(res.status).toBe(400);
+    expect(gem.calls).toHaveLength(0);
+    // Nothing was counted: the next page read is the visitor's first.
+    const next = await handleFreeReader(uploadWith('gemini'), e, {
+      providers: { gemini: gem.provider },
+      now: () => NOW,
+      log: () => undefined,
+    });
+    expect(next.status).toBe(200);
+    expect(countsStartingWith(e.READER_DB, 'visitor:')).toEqual([1]);
+  });
+
+  it('counts both providers against the same limits', async () => {
+    const { gem, ds, e, go } = both();
+    expect((await go(uploadWith('gemini', 3))).status).toBe(200);
+    expect((await go(uploadWith('deepseek', 2))).status).toBe(200);
+    // The visitor's 5 pages a day are used, whichever provider is asked next.
+    const next = await go(uploadWith('deepseek', 1));
+    expect(next.status).toBe(429);
+    expect(await next.json()).toMatchObject({ error: { code: 'visitor_limit' } });
+    expect(gem.calls).toHaveLength(3);
+    expect(ds.calls).toHaveLength(2);
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([5]);
+  });
+
+  it('names DeepSeek when its account has no credit, and hands the page back', async () => {
+    const ds = fakeProvider(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'api_status',
+      status: 402,
+      apiError: { type: 'unknown', message: 'Insufficient Balance' },
+      message: 'no money',
+      latencyMs: 1,
+    }));
+    const e = env({ GEMINI_API_KEY: undefined, DEEPSEEK_API_KEY: 'ds-key' });
+    const res = await handleFreeReader(uploadWith(null), e, {
+      providers: { deepseek: ds.provider },
+      now: () => NOW,
+      log: () => undefined,
+    });
+    expect(res.status).toBe(502);
+    const body = (await res.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe('no_credit');
+    expect(body.error.message).toContain('DeepSeek');
+    expect(countsStartingWith(e.READER_DB, 'site:')).toEqual([0]);
+  });
+
+  it('treats DeepSeek\'s "Model Not Exist" as a model it does not know', async () => {
+    const ds = fakeProvider(() => ({
+      ok: false,
+      kind: 'error',
+      reason: 'api_status',
+      status: 400,
+      apiError: { type: 'invalid_request_error', message: 'Model Not Exist' },
+      message: 'bad',
+      latencyMs: 1,
+    }));
+    const e = env({ GEMINI_API_KEY: undefined, DEEPSEEK_API_KEY: 'ds-key' });
+    const res = await handleFreeReader(uploadWith('deepseek'), e, {
+      providers: { deepseek: ds.provider },
+      now: () => NOW,
+      log: () => undefined,
+    });
+    expect(await res.json()).toMatchObject({ error: { code: 'model_not_found' } });
   });
 });
 
@@ -494,7 +659,7 @@ describe('free cloud reader: limits', () => {
     for (let minute = 0; minute < 20; minute++) {
       const at = NOW + minute * 60_000;
       const res = await handleFreeReader(upload(4), e, {
-        provider,
+        providers: { gemini: provider },
         now: () => at,
         log: () => undefined,
       });
@@ -514,7 +679,7 @@ describe('free cloud reader: limits', () => {
     expect(
       (
         await handleFreeReader(upload(1, { 'cf-connecting-ip': '198.51.100.20' }), e, {
-          provider: other.provider,
+          providers: { gemini: other.provider },
           now: () => later,
           log: () => undefined,
         })

@@ -10,6 +10,7 @@ import {
   parseInvoiceReply,
   promptVersionFor,
 } from '../invoice-read.js';
+import { parseDeepSeekReasoning, type DeepSeekReasoning } from '../deepseek-provider.js';
 import { parseGeminiThinkingLevel, type GeminiThinkingLevel } from '../gemini-provider.js';
 import { MAX_TOKENS } from '../prompts.js';
 import type { VisionProvider, VisionResult } from '../provider.js';
@@ -19,10 +20,11 @@ import { givePagesBack, readCounts, takePages, type D1Like, type UsageLimit } fr
 /**
  * The free cloud reader of the standalone Invoice Reader (ADR-036): a Pages Function on the
  * reader's own site, with no licence. It reads invoice photos with the same prompt, the same
- * parsing and the same reply as the licensed Worker, through any VisionProvider (Gemini today).
+ * parsing and the same reply as the licensed Worker, through any VisionProvider: Google's Gemini
+ * and DeepSeek today, each on only when its key is set. The person picks one when both are on.
  *
- * Off unless FREE_CLOUD_READER is "on", the provider's key is set and the READER_DB database is
- * bound. Pages are counted before the model is called, each limit checked and counted in one step
+ * Off unless FREE_CLOUD_READER is "on", at least one provider's key is set and the READER_DB
+ * database is bound. All limits count pages across the providers together. Pages are counted before the model is called, each limit checked and counted in one step
  * (usage-db.ts): a site-wide cap per day, a cap per visitor per day and a site-wide cap per minute
  * (sized for a free-tier key). A page that gave the visitor nothing is handed back to the visitor,
  * and to the site's counts too when the model never ran on it. The model service saying "too many
@@ -47,6 +49,16 @@ export interface FreeReaderEnv {
    * one-way visitor hash. Never logged or sent anywhere but to Google.
    */
   GEMINI_API_KEY?: string;
+  /**
+   * SECRET (Pages dashboard, encrypted). Turns DeepSeek on. Read only to build the provider (and
+   * as the visitor hash's key when no Gemini key is set). Never logged or sent anywhere but to
+   * DeepSeek.
+   */
+  DEEPSEEK_API_KEY?: string;
+  /** The DeepSeek model (default DEFAULT_DEEPSEEK_MODEL). */
+  DEEPSEEK_MODEL?: string;
+  /** DeepSeek's reasoning: none (the default: thinking off), low, high, max, or "default". */
+  DEEPSEEK_REASONING?: string;
   /** The Gemini model (default DEFAULT_FREE_CLOUD_MODEL). */
   GEMINI_MODEL?: string;
   /**
@@ -77,7 +89,24 @@ export interface FreeReaderEnv {
 }
 
 export const DEFAULT_FREE_CLOUD_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_DEEPSEEK_MODEL = 'deepseek-flash';
 
+/** The cloud readers this site can offer, in the order the app lists them. */
+export const FREE_CLOUD_PROVIDERS = ['gemini', 'deepseek'] as const;
+export type FreeCloudProviderId = (typeof FREE_CLOUD_PROVIDERS)[number];
+
+/**
+ * DeepSeek thinks hard unless told not to. "none" unless set: reading a table off a clear photo
+ * needs no long think. "default" leaves it to the service.
+ */
+export const DEFAULT_DEEPSEEK_REASONING: DeepSeekReasoning = 'none';
+
+export function freeReaderDeepSeekReasoning(env: FreeReaderEnv): DeepSeekReasoning | undefined {
+  const text = env.DEEPSEEK_REASONING?.trim();
+  if (!text) return DEFAULT_DEEPSEEK_REASONING;
+  if (text.toLowerCase() === 'default') return undefined;
+  return parseDeepSeekReasoning(text) ?? DEFAULT_DEEPSEEK_REASONING;
+}
 /**
  * LOW unless set: reading a table off a photo needs little reasoning, and a long think made a
  * one-page read run out of time or out of output tokens. "default" leaves it to the model.
@@ -93,7 +122,10 @@ export function freeReaderThinkingLevel(env: FreeReaderEnv): GeminiThinkingLevel
 
 export interface FreeReaderSettings {
   enabled: boolean;
-  model: string;
+  /** The providers whose key is set, in FREE_CLOUD_PROVIDERS order. */
+  providers: FreeCloudProviderId[];
+  models: Record<FreeCloudProviderId, string>;
+  /** Gemini's tier (which notice the app shows for Gemini). */
   tier: FreeCloudTier;
   dailyPages: number;
   visitorDailyPages: number;
@@ -110,12 +142,21 @@ function int(v: string | undefined, fallback: number, min = 0): number {
 
 export function readFreeReaderSettings(env: FreeReaderEnv): FreeReaderSettings {
   const visitorDailyPages = int(env.FREE_CLOUD_VISITOR_DAILY_PAGES, 5);
+  const keys: Record<FreeCloudProviderId, string | undefined> = {
+    gemini: env.GEMINI_API_KEY,
+    deepseek: env.DEEPSEEK_API_KEY,
+  };
+  const providers = FREE_CLOUD_PROVIDERS.filter((id) => Boolean(keys[id]?.trim()));
   return {
     enabled:
       env.FREE_CLOUD_READER?.trim().toLowerCase() === 'on' &&
-      Boolean(env.GEMINI_API_KEY) &&
+      providers.length > 0 &&
       Boolean(env.READER_DB),
-    model: env.GEMINI_MODEL?.trim() || DEFAULT_FREE_CLOUD_MODEL,
+    providers,
+    models: {
+      gemini: env.GEMINI_MODEL?.trim() || DEFAULT_FREE_CLOUD_MODEL,
+      deepseek: env.DEEPSEEK_MODEL?.trim() || DEFAULT_DEEPSEEK_MODEL,
+    },
     tier: env.GEMINI_TIER?.trim().toLowerCase() === 'paid' ? 'paid' : 'free',
     dailyPages: int(env.FREE_CLOUD_DAILY_PAGES, 50),
     visitorDailyPages,
@@ -137,6 +178,7 @@ export type FreeCloudErrorCode =
   | 'refused'
   | 'slow'
   | 'key_invalid'
+  | 'no_credit'
   | 'model_not_found'
   | 'provider_error'
   | 'server';
@@ -145,17 +187,27 @@ export interface FreeCloudErrorBody {
   error: { code: FreeCloudErrorCode; message: string };
 }
 
+/** One cloud reader the site offers. `tier` only for Gemini (the notice depends on it). */
+export interface FreeCloudProviderStatus {
+  id: FreeCloudProviderId;
+  tier?: FreeCloudTier;
+}
+
 export interface FreeCloudStatus {
   enabled: boolean;
-  provider: 'google';
+  /** The first provider on, for apps from before the choice (they read only `tier`). */
+  provider: 'google' | 'deepseek';
   tier: FreeCloudTier;
-  /** Pages one visitor may read per day. */
+  /** Every provider that is on, in the order the app lists them. */
+  providers: FreeCloudProviderStatus[];
+  /** Pages one visitor may read per day, across all providers. */
   visitorDailyPages: number;
   maxPagesPerRead: number;
 }
 
 export interface FreeReaderDeps {
-  provider: VisionProvider | null;
+  /** The providers that could be built (a key set); only those also in the settings are offered. */
+  providers: Partial<Record<FreeCloudProviderId, VisionProvider>>;
   now: () => number;
   log: (entry: Record<string, unknown>) => void;
 }
@@ -247,11 +299,12 @@ export async function visitorKey(day: string, address: string, secret: string): 
     .join('');
 }
 
-function statusOf(settings: FreeReaderSettings): FreeCloudStatus {
+function statusOf(settings: FreeReaderSettings, on: FreeCloudProviderId[]): FreeCloudStatus {
   return {
-    enabled: settings.enabled,
-    provider: 'google',
+    enabled: settings.enabled && on.length > 0,
+    provider: on[0] === 'deepseek' ? 'deepseek' : 'google',
     tier: settings.tier,
+    providers: on.map((id) => (id === 'gemini' ? { id, tier: settings.tier } : { id })),
     visitorDailyPages: settings.visitorDailyPages,
     // No read may be larger than any limit it is counted against, or it could never go through.
     maxPagesPerRead: Math.max(
@@ -329,6 +382,16 @@ const apiStatus = (r: VisionResult, ...statuses: number[]): boolean =>
 const keyRefused = (r: VisionResult): boolean =>
   apiStatus(r, 401, 403) || (apiStatus(r, 400) && !r.ok && /API_KEY/i.test(r.apiError?.code ?? ''));
 
+/** The model is unknown: 404, or a 400 or 422 saying so (DeepSeek answers "Model Not Exist"). */
+const modelMissing = (r: VisionResult): boolean =>
+  apiStatus(r, 404) ||
+  (apiStatus(r, 400, 422) &&
+    !r.ok &&
+    /model.{0,20}not.{0,5}(exist|found)/i.test(r.apiError?.message ?? ''));
+
+/** The name the log and the reply use for the vendor. */
+const VENDOR: Record<FreeCloudProviderId, string> = { gemini: 'Google', deepseek: 'DeepSeek' };
+
 export async function handleFreeReader(
   request: Request,
   env: FreeReaderEnv,
@@ -336,20 +399,19 @@ export async function handleFreeReader(
 ): Promise<Response> {
   const url = new URL(request.url);
   const settings = readFreeReaderSettings(env);
+  const on = settings.providers.filter((id) => deps.providers[id] !== undefined);
   if (url.pathname === FREE_CLOUD_PATHS.status) {
     if (request.method !== 'GET') return fail(405, 'invalid_request', 'Use GET');
-    return json(
-      200,
-      statusOf({ ...settings, enabled: settings.enabled && deps.provider !== null }),
-    );
+    return json(200, statusOf(settings, on));
   }
   if (url.pathname !== FREE_CLOUD_PATHS.invoice) {
     return fail(404, 'invalid_request', 'Unknown address');
   }
   if (request.method !== 'POST') return fail(405, 'invalid_request', 'Use POST');
   const db = env.READER_DB;
-  const secret = env.GEMINI_API_KEY;
-  if (!settings.enabled || !db || !secret || !deps.provider) {
+  // The visitor hash's key: the Gemini key when set (so adding DeepSeek keeps today's counts).
+  const secret = env.GEMINI_API_KEY?.trim() || env.DEEPSEEK_API_KEY?.trim();
+  if (!settings.enabled || !db || !secret || on.length === 0) {
     return fail(503, 'not_enabled', 'Reading in the cloud is not available. Read on this device.');
   }
   if (!sameOrigin(request)) return fail(403, 'forbidden', 'Not allowed from this page');
@@ -376,7 +438,16 @@ export async function handleFreeReader(
     if (!isJpeg(bytes)) return fail(400, 'invalid_request', 'Photos must be JPEG');
     images.push(bytes);
   }
-  const maxPages = statusOf(settings).maxPagesPerRead;
+  // Which cloud reader: the one the person picked, or the first one on.
+  const asked = form.get('provider');
+  const providerId: FreeCloudProviderId | undefined =
+    asked === null ? on[0] : on.find((id) => id === asked);
+  const provider = providerId ? deps.providers[providerId] : undefined;
+  if (!providerId || !provider) {
+    return fail(400, 'invalid_request', 'That cloud reader is not available. Read on this device.');
+  }
+  const model = settings.models[providerId];
+  const maxPages = statusOf(settings, on).maxPagesPerRead;
   if (images.length === 0) return fail(400, 'invalid_request', 'Send at least one photo');
   if (images.length > maxPages) {
     return fail(400, 'invalid_request', `At most ${String(maxPages)} pages at a time`);
@@ -479,9 +550,9 @@ export async function handleFreeReader(
   let badRows = 0;
   try {
     results = await readAll(
-      deps.provider,
+      provider,
       images,
-      settings.model,
+      model,
       invoicePromptFor(settings.format),
       settings.maxTokens,
       CLOUD_TIMEOUT_MS.invoice - 3000,
@@ -518,17 +589,20 @@ export async function handleFreeReader(
       pages,
       okPages,
       ms: deps.now() - started,
-      model: settings.model,
-      thinking: freeReaderThinkingLevel(env) ?? 'default',
-      provider: deps.provider?.name ?? 'unknown',
+      provider: providerId,
+      model,
+      thinking:
+        (providerId === 'gemini'
+          ? freeReaderThinkingLevel(env)
+          : freeReaderDeepSeekReasoning(env)) ?? 'default',
       ...tokensOf(results),
       ...(failed.length > 0 ? { failed } : {}),
       ...extra,
     });
 
   // A page that gave the visitor nothing is not counted against the visitor's pages read. The
-  // visitor's pages tried and the site's day and minute counts guard the key's own limits at
-  // Google, so they are handed back only for a page Google never ran: it refused the request (an
+  // visitor's pages tried and the site's day and minute counts guard the keys' own limits at the
+  // provider, so they are handed back only for a page the provider never ran: it refused it (an
   // HTTP error, "too many requests" included) or was not reached. A timeout, a cut-off, an empty
   // or unreadable answer may have used the key's allowance, so those pages stay counted there:
   // one visitor whose pages keep failing stops at their pages tried, not at the site's day.
@@ -540,20 +614,29 @@ export async function handleFreeReader(
   if (nothingBack > neverRan) await giveBack([limits.visitor.key], nothingBack - neverRan);
 
   if (okPages === 0) {
+    const vendor = VENDOR[providerId];
     if (results.some(keyRefused)) {
       log(502, { code: 'key_invalid' });
       return fail(
         502,
         'key_invalid',
-        'The cloud reader is not set up right: Google did not accept its key. Read on this device for now.',
+        `The cloud reader is not set up right: ${vendor} did not accept its key. Read on this device for now.`,
       );
     }
-    if (results.some((r) => apiStatus(r, 404))) {
+    if (results.some((r) => apiStatus(r, 402))) {
+      log(502, { code: 'no_credit' });
+      return fail(
+        502,
+        'no_credit',
+        `The cloud reader is not set up right: its ${vendor} account has no credit left. Read on this device for now.`,
+      );
+    }
+    if (results.some(modelMissing)) {
       log(502, { code: 'model_not_found' });
       return fail(
         502,
         'model_not_found',
-        'The cloud reader is not set up right: Google does not know the model it asked for. Read on this device for now.',
+        `The cloud reader is not set up right: ${vendor} does not know the model it asked for. Read on this device for now.`,
       );
     }
     if (results.some((r) => apiStatus(r, 429))) {
@@ -561,7 +644,7 @@ export async function handleFreeReader(
       return fail(
         429,
         'busy',
-        'Google is busy right now. Try again later, or read on this device.',
+        `${vendor} is busy right now. Try again later, or read on this device.`,
       );
     }
     if (results.some((r) => !r.ok && r.kind === 'refusal')) {
@@ -598,7 +681,7 @@ export async function handleFreeReader(
     // The count is only shown to the visitor; the read itself succeeded.
   }
   const body: CloudInvoiceResponse = invoiceBodyFrom(answers, badRows, nowMs, {
-    model: settings.model,
+    model,
     latencyMs: Math.max(0, deps.now() - started),
     images: pages,
     promptVersion: promptVersionFor('invoice', settings.format),

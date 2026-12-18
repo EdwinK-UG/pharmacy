@@ -787,18 +787,20 @@ Nothing more is needed for the reader to work: without a licence it reads photos
 with a TEST licence it sends cloud reads to the staging cloud reader (C5), which already accepts any
 web address. The free cloud reader below is optional and **off** until it is set up.
 
-### Free cloud reader (Gemini), off by default
+### Free cloud reader (Gemini, DeepSeek), off by default
 
 The build also puts a small server part on the site (`_worker.js`, from
 `apps/cloud-reader/src/free-reader/`, with a `_routes.json` that sends only `/api/cloud-read/*` to it;
 every other file is served as before). When it is turned on, the Photos screen shows **Read in the
-cloud** with a notice that the photos go to Google. Nothing is sent until the person presses it. The
+cloud** with a notice saying who the photos go to. When both Gemini and DeepSeek are set up, the
+person picks one (**Read with: Gemini / DeepSeek**); the pick is remembered on that device, and the
+notice follows it. Nothing is sent until the person presses the button. The
 answer goes through the same checks as a read on the device (an unknown pack size still blocks the
 export). Reading on the device stays free and is always offered. The reader inside DawaTill before
 activation never shows the button.
 
-Until **all three** of the flag, the key and the D1 database are set, it answers "not available" and
-the app shows no button.
+Until **all three** of the flag, at least one key and the D1 database are set, it answers "not
+available" and the app shows no button. Each reader is offered only while its own key is set.
 
 **What to create** (in the `dawatill-invoice-staging` project; names only, no value goes in the repo):
 
@@ -819,6 +821,9 @@ the app shows no button.
    | Plain | `GEMINI_MODEL` | optional; default `gemini-4-hydrogen`. Must be a model the key can use. |
    | Plain | `GEMINI_TIER` | optional; default `free`. Set `paid` with a key on a billed project: the notice then no longer says Google may use the photos. |
    | Plain | `GEMINI_THINKING_LEVEL` | optional; default `LOW`. How long the model thinks before it answers: `MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `default` to leave it to the model. A long think is slow and uses the output budget, and reading a table needs little of it. Not every model takes every level: Google then answers 400 and the log shows it. |
+   | **Secret** | `DEEPSEEK_API_KEY` | optional; the DeepSeek API key (platform.deepseek.com → API keys). **Type Secret**. Set it to offer DeepSeek beside Gemini; remove it to stop offering DeepSeek. DeepSeek is paid from the account's balance: when it runs out, the person sees "its account has no credit left". |
+   | Plain | `DEEPSEEK_MODEL` | optional; default `deepseek-flash` (DeepSeek's model that reads images). |
+   | Plain | `DEEPSEEK_REASONING` | optional; default `none` (thinking off: DeepSeek thinks hard by default, and reading a table needs little of it). `low`, `high`, `max`, or `default` to leave it to DeepSeek. |
    | Plain | `FREE_CLOUD_DAILY_PAGES` | optional; pages per day for the whole site. Default `50`, kept under the free tier's daily limit. |
    | Plain | `FREE_CLOUD_VISITOR_DAILY_PAGES` | optional; pages per day for one visitor. Default `5`. |
    | Plain | `FREE_CLOUD_VISITOR_DAILY_TRIES` | optional; pages one visitor may send to the model per day, whether they worked or not. Default twice `FREE_CLOUD_VISITOR_DAILY_PAGES` (`10`). |
@@ -826,8 +831,14 @@ the app shows no button.
 
    The most pages in one read is the smallest of the per-visitor limits, the per-minute limit and
    8, so a read the app offers is never larger than a limit allows (with the defaults: 4 pages).
+   Every limit counts Gemini and DeepSeek pages together: a visitor's 5 pages a day are 5 pages in
+   all, whichever reader they pick.
 
 3. **Deployments → Retry deployment** (variables and bindings take effect on the next build).
+
+**DeepSeek.** The notice says only that the photos go to DeepSeek to be read: DeepSeek's API
+documents say nothing either way about what it does with them, so the app claims nothing. Each image
+is billed as up to 1024 tokens of input, with the text.
 
 **Free tier.** On Google's free tier, Google may use what is sent to improve its products, so the
 notice says so. The free tier allows only a few requests a minute and a day: the reader reads one page
@@ -843,25 +854,28 @@ requests per day (for example a little above `FREE_CLOUD_DAILY_PAGES`). That is 
 on Google's side, so a mistake in these settings can never run up a large bill. Then replace the
 `GEMINI_API_KEY` secret with a key from that project, set `GEMINI_TIER` = `paid`, raise the page
 limits if wanted, and retry the deployment. Changing the key also starts every visitor's count for
-the day again (the key is part of the visitor hash).
+the day again (the key is part of the visitor hash; the DeepSeek key is used instead only when there
+is no Gemini key).
 
 **Logs** (Pages project → Functions → Real-time logs, or `npx wrangler pages deployment tail
---project-name dawatill-invoice-staging`) show one line per read: pages, pages read, seconds, model,
+--project-name dawatill-invoice-staging`) show one line per read: pages, pages read, seconds, reader (`gemini` or `deepseek`), model,
 thinking level, tokens in and out, and for each failed page why (`failed`). Never a photo, a word of
 the invoice, an address or the key.
 
 | `failed[].reason` | What it means | What to do |
 |---|---|---|
-| `api_400` with `apiError.code` `API_KEY_INVALID`, `api_401`, `api_403` | Google did not accept the key (the person sees "Google did not accept its key"). | Make a new key in Google AI Studio and replace the `GEMINI_API_KEY` secret, then retry the deployment. |
-| `api_404` | Google does not know the model (the person sees "does not know the model"). | Check `GEMINI_MODEL` against Google's model list. |
+| `api_400` with `apiError.code` `API_KEY_INVALID`, `api_401`, `api_403` | The service did not accept the key (the person sees "its key was not accepted"). | Make a new key (Google AI Studio, or DeepSeek's platform) and replace `GEMINI_API_KEY` or `DEEPSEEK_API_KEY`, then retry the deployment. |
+| `api_402` (DeepSeek) | The DeepSeek account has no balance left (the person sees "its account has no credit left"). | Top up the balance on DeepSeek's platform, or remove `DEEPSEEK_API_KEY`. |
+| `api_404`, or `api_400` with `apiError.message` "Model Not Exist" | The service does not know the model (the person sees "the model it asked for is not known"). | Check `GEMINI_MODEL` or `DEEPSEEK_MODEL` against the service's model list. |
 | `api_400` otherwise | Google refused the request; `apiError.message` says why (for example a thinking level the model does not take, or a country Google does not serve). | Act on the message; for a thinking level, set `GEMINI_THINKING_LEVEL` to `default`. |
 | `api_429` | Google's own per-minute or per-day limit for the key. | Wait, or lower the page limits. |
-| `timeout` | No answer within about 42 seconds. | Lower `GEMINI_THINKING_LEVEL`, or try a faster model. |
-| `max_tokens` (`finish` `MAX_TOKENS`) | The answer was cut off; `outputTokens` shows how many were used, thinking included. | Lower `GEMINI_THINKING_LEVEL`, or raise `FREE_CLOUD_MAX_TOKENS`. |
-| `no_text`, `unparsable` (`chars` = length of the answer) | Google answered, but not with an invoice the reader can use. | Try once more; if it repeats, note the model and the `finish` word. |
+| `timeout` | No answer within about 42 seconds. | Lower `GEMINI_THINKING_LEVEL` or `DEEPSEEK_REASONING`, or try a faster model. |
+| `max_tokens` (`finish` `MAX_TOKENS`, or `length` for DeepSeek) | The answer was cut off; `outputTokens` shows how many were used, thinking included. | Lower `GEMINI_THINKING_LEVEL`, or raise `FREE_CLOUD_MAX_TOKENS`. |
+| `no_text`, `unparsable` (`chars` = length of the answer) | The service answered, but not with an invoice the reader can use. | Try once more; if it repeats, note the model and the `finish` word. |
 
 **Check it:** open `https://invoice-staging.dawatill.app/api/cloud-read/status`. Off: `"enabled":false`.
-On: `"enabled":true`, then the Photos screen shows **Read in the cloud**.
+On: `"enabled":true`, then the Photos screen shows **Read in the cloud**. `"providers"` lists the
+readers that are set up, for example `[{"id":"gemini","tier":"free"},{"id":"deepseek"}]`.
 
 **Check it, once, in Chrome (computer or Android phone):**
 
