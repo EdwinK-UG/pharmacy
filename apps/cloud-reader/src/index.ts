@@ -172,7 +172,7 @@ function providerFailure(results: VisionResult[]): Response {
 }
 
 /** The licence feature that ties a licence (an account type) to one cloud reader. */
-export const PROVIDER_FEATURE_PREFIX = 'cloud-provider:';
+const PROVIDER_FEATURE_PREFIX = 'cloud-provider:';
 
 /** The provider a licence is tied to by a `cloud-provider:<id>` feature, if any. */
 export function licenceProvider(features: readonly string[]): CloudProviderId | undefined {
