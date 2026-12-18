@@ -819,8 +819,11 @@ the app shows no button.
    | Plain | `GEMINI_MODEL` | optional; default `gemini-4-hydrogen`. Must be a model the key can use. |
    | Plain | `GEMINI_TIER` | optional; default `free`. Set `paid` with a key on a billed project: the notice then no longer says Google may use the photos. |
    | Plain | `FREE_CLOUD_DAILY_PAGES` | optional; pages per day for the whole site. Default `50`, kept under the free tier's daily limit. |
-   | Plain | `FREE_CLOUD_VISITOR_DAILY_PAGES` | optional; pages per day for one visitor. Default `5`. Also the most pages in one read. |
+   | Plain | `FREE_CLOUD_VISITOR_DAILY_PAGES` | optional; pages per day for one visitor. Default `5`. |
    | Plain | `FREE_CLOUD_PAGES_PER_MINUTE` | optional; pages per minute for the whole site. Default `4`, under the free tier's per-minute limit. |
+
+   The most pages in one read is the smallest of these two limits and 8, so a read the app offers
+   is never larger than a limit allows (with the defaults: 4 pages).
 
 3. **Deployments → Retry deployment** (variables and bindings take effect on the next build).
 

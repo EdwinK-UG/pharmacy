@@ -220,7 +220,11 @@ function statusOf(settings: FreeReaderSettings): FreeCloudStatus {
     provider: 'google',
     tier: settings.tier,
     visitorDailyPages: settings.visitorDailyPages,
-    maxPagesPerRead: Math.min(MAX_INVOICE_PAGES, Math.max(1, settings.visitorDailyPages)),
+    // No read may be larger than any limit it is counted against, or it could never go through.
+    maxPagesPerRead: Math.max(
+      1,
+      Math.min(MAX_INVOICE_PAGES, settings.visitorDailyPages, settings.pagesPerMinute),
+    ),
   };
 }
 

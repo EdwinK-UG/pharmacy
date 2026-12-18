@@ -185,7 +185,8 @@ describe('free cloud reader status', () => {
       provider: 'google',
       tier: 'free',
       visitorDailyPages: 5,
-      maxPagesPerRead: 5,
+      // The smaller of the visitor's day (5) and the site's minute (4).
+      maxPagesPerRead: 4,
     });
   });
 });
@@ -271,6 +272,41 @@ describe('free cloud reader: reading', () => {
 });
 
 describe('free cloud reader: limits', () => {
+  it('with the default settings, a read of the most pages offered goes through', async () => {
+    const e = env();
+    const { provider, calls } = fakeProvider(ok);
+    const status = (await (
+      await run(new Request(`${SITE}${FREE_CLOUD_PATHS.status}`), e, provider)
+    ).json()) as { maxPagesPerRead: number };
+    const res = await run(upload(status.maxPagesPerRead), e, provider);
+    expect(res.status).toBe(200);
+    expect(calls).toHaveLength(status.maxPagesPerRead);
+    // One page more than offered is refused before anything is counted or sent.
+    const more = await run(
+      upload(status.maxPagesPerRead + 1, { 'cf-connecting-ip': '198.51.100.9' }),
+      e,
+      provider,
+    );
+    expect(more.status).toBe(400);
+    expect(calls).toHaveLength(status.maxPagesPerRead);
+  });
+
+  it('never offers more pages in one read than the per-minute or daily limits allow', async () => {
+    const statusWith = async (over: Partial<FreeReaderEnv>) =>
+      (
+        (await (
+          await run(new Request(`${SITE}${FREE_CLOUD_PATHS.status}`), env(over), null)
+        ).json()) as { maxPagesPerRead: number }
+      ).maxPagesPerRead;
+    expect(await statusWith({ FREE_CLOUD_PAGES_PER_MINUTE: '2' })).toBe(2);
+    expect(
+      await statusWith({ FREE_CLOUD_VISITOR_DAILY_PAGES: '3', FREE_CLOUD_PAGES_PER_MINUTE: '30' }),
+    ).toBe(3);
+    expect(
+      await statusWith({ FREE_CLOUD_VISITOR_DAILY_PAGES: '40', FREE_CLOUD_PAGES_PER_MINUTE: '30' }),
+    ).toBe(8);
+  });
+
   it('stops a visitor at the daily allowance, before calling the model', async () => {
     const e = env({ FREE_CLOUD_PAGES_PER_MINUTE: '100' });
     const { provider, calls } = fakeProvider(ok);
