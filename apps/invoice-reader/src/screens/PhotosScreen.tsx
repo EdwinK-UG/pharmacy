@@ -1,6 +1,11 @@
 import { useEffect, useMemo, type ChangeEvent } from 'react';
 import { INVOICE_READER_CONFIG } from '../config.js';
-import { freeCloudNotice, type FreeCloudStatus } from '../reading/free-cloud.js';
+import {
+  FREE_CLOUD_PROVIDER_NAMES,
+  freeCloudNotice,
+  type FreeCloudProviderId,
+  type FreeCloudStatus,
+} from '../reading/free-cloud.js';
 
 export interface ActivePrompt {
   kind: 'offline' | 'upgrade' | 'firstUse';
@@ -20,6 +25,9 @@ interface PhotosScreenProps {
   onReadInvoice: () => void;
   /** The site's free cloud reader when it is on; null hides the button. */
   freeCloud?: FreeCloudStatus | null;
+  /** The cloud reader picked; a choice is shown when more than one is set up. */
+  cloudProvider?: FreeCloudProviderId;
+  onCloudProviderChange?: (id: FreeCloudProviderId) => void;
   onReadInCloud?: () => void;
   onBack: () => void;
 }
@@ -36,6 +44,8 @@ export function PhotosScreen(props: PhotosScreenProps) {
     onRemoveFile,
     onReadInvoice,
     freeCloud = null,
+    cloudProvider,
+    onCloudProviderChange,
     onReadInCloud,
     onBack,
   } = props;
@@ -107,7 +117,39 @@ export function PhotosScreen(props: PhotosScreenProps) {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-1">
               <p className="text-sm font-semibold text-slate-900">Or read in the cloud</p>
-              <p className="text-sm text-slate-700">{freeCloudNotice(freeCloud)}</p>
+              {freeCloud.providers.length > 1 && (
+                <fieldset className="flex flex-wrap items-center gap-2 py-1">
+                  <legend className="sr-only">Read with</legend>
+                  <span aria-hidden="true" className="text-xs text-slate-600">
+                    Read with
+                  </span>
+                  {freeCloud.providers.map((p) => {
+                    const picked = p.id === (cloudProvider ?? freeCloud.providers[0]?.id);
+                    return (
+                      <label
+                        key={p.id}
+                        className={`cursor-pointer rounded-lg border px-3 py-1.5 text-sm focus-within:ring-2 focus-within:ring-teal-600 ${
+                          picked
+                            ? 'border-teal-700 bg-teal-50 font-semibold text-teal-900'
+                            : 'border-slate-300 bg-white text-slate-700'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="cloud-reader"
+                          value={p.id}
+                          checked={picked}
+                          disabled={busy}
+                          onChange={() => onCloudProviderChange?.(p.id)}
+                          className="sr-only"
+                        />
+                        {FREE_CLOUD_PROVIDER_NAMES[p.id]}
+                      </label>
+                    );
+                  })}
+                </fieldset>
+              )}
+              <p className="text-sm text-slate-700">{freeCloudNotice(freeCloud, cloudProvider)}</p>
               <p className="text-xs text-slate-500">
                 Up to {freeCloud.visitorDailyPages} pages a day. Nothing is sent until you press the
                 button.

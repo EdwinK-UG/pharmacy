@@ -135,7 +135,7 @@ export async function readInvoicePhotosForApp(
 }
 
 /**
- * Reads the photos with the site's free cloud reader (Gemini), only after the person pressed
+ * Reads the photos with the site's free cloud reader (Gemini or DeepSeek, as picked), only after the person pressed
  * "Read in the cloud". The answer goes through the same checks as every other read: an unknown pack
  * size still blocks the export. Throws FreeCloudError with plain words when it cannot read.
  */

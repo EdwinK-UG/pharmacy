@@ -18,7 +18,14 @@ import type {
   ReaderInvoice,
   SaveExportFile,
 } from './model/types.js';
-import { fetchFreeCloudStatus, type FreeCloudStatus } from './reading/free-cloud.js';
+import {
+  fetchFreeCloudStatus,
+  loadCloudProviderChoice,
+  pickCloudProvider,
+  saveCloudProviderChoice,
+  type FreeCloudProviderId,
+  type FreeCloudStatus,
+} from './reading/free-cloud.js';
 import { readInvoicePhotosForApp, readInvoicePhotosInFreeCloud } from './reading/read-invoice.js';
 import { CheckScreen } from './screens/CheckScreen.js';
 import { PhotosScreen, type ActivePrompt } from './screens/PhotosScreen.js';
@@ -66,6 +73,9 @@ export function App({ deviceOnly = false, saveExportFile, onClose }: AppProps = 
   const [invoice, setInvoice] = useState<ReaderInvoice | null>(null);
   const [openMapperOnSave, setOpenMapperOnSave] = useState(false);
   const [freeCloud, setFreeCloud] = useState<FreeCloudStatus | null>(null);
+  const [savedCloudProvider, setSavedCloudProvider] = useState<FreeCloudProviderId | null>(
+    loadCloudProviderChoice,
+  );
 
   useEffect(() => {
     void loadAppState().then(setState);
@@ -245,18 +255,28 @@ export function App({ deviceOnly = false, saveExportFile, onClose }: AppProps = 
     }
   }
 
+  const cloudProvider = freeCloud ? pickCloudProvider(freeCloud, savedCloudProvider) : undefined;
+
+  function handleCloudProviderChange(id: FreeCloudProviderId) {
+    setSavedCloudProvider(id);
+    saveCloudProviderChoice(id);
+  }
+
   async function handleReadInFreeCloud() {
     if (!state || files.length === 0 || deviceOnly || !freeCloud) return;
     setBusy(true);
     setReadError(null);
     setReadNotice(null);
     try {
-      const result = await readInvoicePhotosInFreeCloud({
-        files,
-        products: state.products,
-        aliases: state.aliases,
-        onProgress: setProgress,
-      });
+      const result = await readInvoicePhotosInFreeCloud(
+        {
+          files,
+          products: state.products,
+          aliases: state.aliases,
+          onProgress: setProgress,
+        },
+        { provider: cloudProvider },
+      );
       if (result.status === 'cancelled') return;
       const nextUsage = await bumpMonthlyUsage(state.usageByMonth, 'cloudReads');
       setState((prev) => (prev ? { ...prev, usageByMonth: nextUsage } : prev));
@@ -329,6 +349,8 @@ export function App({ deviceOnly = false, saveExportFile, onClose }: AppProps = 
         onRemoveFile={(idx) => setFiles((prev) => prev.filter((_, i) => i !== idx))}
         onReadInvoice={() => void handleReadInvoice()}
         freeCloud={deviceOnly ? null : freeCloud}
+        cloudProvider={cloudProvider}
+        onCloudProviderChange={handleCloudProviderChange}
         onReadInCloud={() => void handleReadInFreeCloud()}
         onBack={() => setScreen('start')}
       />
