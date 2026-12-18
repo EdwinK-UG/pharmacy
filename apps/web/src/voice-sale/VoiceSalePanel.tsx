@@ -21,6 +21,7 @@ import {
   buildWorkingText,
   formatBaseUnitBreakdown,
   parseVoiceOrder,
+  buildSpeechHints,
   resolveSpokenQuantity,
   resolveVoiceLineMatch,
   type ParsedVoiceLine,
@@ -37,10 +38,11 @@ import { Banner, Button, Input, Modal, Pill } from '../ui/components.js';
 import { recordPendingVoiceDraft } from './draft-store.js';
 import {
   VOICE_UNAVAILABLE_MESSAGE,
-  checkOnDeviceSpeechAvailability,
+  chooseSpeechEngine,
   installOnDeviceSpeechPack,
   startOnDeviceSpeech,
   type OnDeviceSpeechAvailability,
+  type SpeechEngine,
   type SpeechSessionHandle,
 } from './speech.js';
 
@@ -287,10 +289,15 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
   const [text, setText] = useState('');
   const [inputMode, setInputMode] = useState<VoiceSaleInput>('typed');
   const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [speechError, setSpeechError] = useState<string | null>(null);
-  const [availability, setAvailability] = useState<OnDeviceSpeechAvailability>(
-    speechAvailabilityOverride ?? 'unavailable',
-  );
+  const [engine, setEngine] = useState<SpeechEngine>({
+    source: speechAvailabilityOverride === 'available' ? 'on_device' : 'typed',
+    browser: speechAvailabilityOverride ?? 'unavailable',
+    model: { state: 'unavailable' },
+  });
+  const canSpeak = engine.source !== 'typed';
+  const browserAvailability = engine.source === 'on_device_whisper' ? null : engine.browser;
   const [installingPack, setInstallingPack] = useState(false);
   const [showNotice, setShowNotice] = useState(() => !noticeAlreadySeen());
   const [ndaIds, setNdaIds] = useState<ReadonlySet<string> | null>(ndaRegisteredOverride ?? null);
@@ -302,6 +309,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
 
   const sessionRef = useRef<SpeechSessionHandle | null>(null);
   const prevUserIdRef = useRef<string | null>(userId);
+  const understandSeqRef = useRef(0);
 
   const stopListening = useCallback(() => {
     if (sessionRef.current) {
@@ -309,11 +317,17 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
       sessionRef.current = null;
     }
     setListening(false);
+    setTranscribing(false);
+  }, []);
+
+  const finishListening = useCallback(() => {
+    sessionRef.current?.finish();
   }, []);
 
   /** Stops any active microphone session and wipes all transcript & confirm state from memory. */
   const wipeMemory = useCallback(() => {
     stopListening();
+    understandSeqRef.current += 1;
     setText('');
     setInputMode('typed');
     setSpeechError(null);
@@ -340,21 +354,16 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
   // Cleanup on unmount
   useEffect(() => () => stopListening(), [stopListening]);
 
-  // Check on-device speech availability when panel opens
   useEffect(() => {
-    if (!open) return;
-    if (speechAvailabilityOverride !== undefined) {
-      setAvailability(speechAvailabilityOverride);
-      return;
-    }
+    if (!open || locked || !userId) return;
     let live = true;
-    void checkOnDeviceSpeechAvailability('en-US', speechGlobalOverride).then((st) => {
-      if (live) setAvailability(st);
+    void chooseSpeechEngine(speechGlobalOverride, speechAvailabilityOverride).then((choice) => {
+      if (live) setEngine(choice);
     });
     return () => {
       live = false;
     };
-  }, [open, speechAvailabilityOverride, speechGlobalOverride]);
+  }, [open, locked, userId, speechAvailabilityOverride, speechGlobalOverride]);
 
   // Load NDA-registered product IDs once per catalogue version
   useEffect(() => {
@@ -380,36 +389,91 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     return map;
   }, [productsById]);
 
+  const usingWhisper = engine.source === 'on_device_whisper';
+  const [salesHistory, setSalesHistory] = useState<ReadonlyMap<string, number>>();
+  useEffect(() => {
+    if (!usingWhisper || !open || locked || !userId) return;
+    let live = true;
+    const until = new Date();
+    const since = new Date(until.getTime() - 90 * 24 * 60 * 60 * 1000);
+    void getAppLedger()
+      .then(({ db }) =>
+        db
+          .selectFrom('sales as s')
+          .innerJoin('sale_lines as sl', 'sl.sale_id', 's.id')
+          .select(({ fn }) => ['sl.product_id', fn.sum<number>('sl.qty_base').as('units')])
+          .where('s.status', '=', 'completed')
+          .where('s.created_at', '>=', since.toISOString())
+          .where('s.created_at', '<=', until.toISOString())
+          .groupBy('sl.product_id')
+          .execute(),
+      )
+      .then((sales) => {
+        if (live)
+          setSalesHistory(new Map(sales.map(({ product_id, units }) => [product_id, units])));
+      })
+      .catch(() => {
+        if (live) setSalesHistory(undefined);
+      });
+    return () => {
+      live = false;
+    };
+  }, [usingWhisper, open, locked, userId, catalogVersion, productsById]);
+
+  const hints = useMemo(
+    () =>
+      usingWhisper && open && !locked && userId && ndaIds
+        ? buildSpeechHints(
+            [...matchProductsById.values()].map((product) => ({
+              ...product,
+              ndaRegistered: ndaIds.has(product.id),
+            })),
+            salesHistory,
+          )
+        : '',
+    [usingWhisper, open, locked, userId, ndaIds, matchProductsById, salesHistory],
+  );
+
   const startPushToTalk = useCallback(() => {
-    if (listening || availability !== 'available') return;
+    if (sessionRef.current || !open || locked || !userId || engine.source === 'typed') return;
     setSpeechError(null);
     const baseText = text.trim();
-    const handle = startOnDeviceSpeech({
-      lang: 'en-US',
-      globalObj: speechGlobalOverride,
-      onTranscript: (spoken) => {
-        setInputMode('on_device_speech');
-        setText(baseText ? `${baseText}, ${spoken}` : spoken);
-      },
-      onEnd: () => {
-        sessionRef.current = null;
-        setListening(false);
-      },
-      onError: (message) => {
-        setSpeechError(message);
-        sessionRef.current = null;
-        setListening(false);
-      },
-    });
+    const onTranscript = (spoken: string) => {
+      setInputMode('on_device_speech');
+      setText(baseText ? `${baseText}, ${spoken}` : spoken);
+    };
+    const onEnd = () => {
+      sessionRef.current = null;
+      setListening(false);
+      setTranscribing(false);
+    };
+    const handle =
+      engine.source === 'on_device_whisper'
+        ? engine.start({
+            prompt: hints,
+            onTranscript,
+            onEnd,
+            onError: setSpeechError,
+            onProcessing: () => {
+              setListening(false);
+              setTranscribing(true);
+            },
+          })
+        : startOnDeviceSpeech({
+            lang: 'en-US',
+            globalObj: speechGlobalOverride,
+            onTranscript,
+            onEnd,
+            onError: setSpeechError,
+          });
     if (handle) {
       sessionRef.current = handle;
       setListening(true);
     }
-  }, [availability, listening, speechGlobalOverride, text]);
+  }, [engine, hints, locked, open, speechGlobalOverride, text, userId]);
 
-  // Hold-to-talk key (F6): hold down to listen, release to stop.
   useEffect(() => {
-    if (!open || availability !== 'available') return;
+    if (!open || locked || !userId || !canSpeak) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === VOICE_HOLD_TO_TALK_KEY && !e.repeat) {
         e.preventDefault();
@@ -419,33 +483,31 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === VOICE_HOLD_TO_TALK_KEY) {
         e.preventDefault();
-        stopListening();
+        finishListening();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', stopListening);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', stopListening);
     };
-  }, [open, availability, startPushToTalk, stopListening]);
+  }, [open, locked, userId, canSpeak, startPushToTalk, finishListening, stopListening]);
 
   const handleInstallPack = async () => {
     setInstallingPack(true);
     setSpeechError(null);
     try {
       const ok = await installOnDeviceSpeechPack('en-US', speechGlobalOverride);
-      if (!ok) {
-        setSpeechError('Could not download the on-device English speech pack.');
-      }
-      const next = await checkOnDeviceSpeechAvailability('en-US', speechGlobalOverride);
-      setAvailability(next);
+      if (!ok) setSpeechError('Could not download the on-device English speech pack.');
+      setEngine(await chooseSpeechEngine(speechGlobalOverride));
     } finally {
       setInstallingPack(false);
     }
   };
 
-  const understandSeqRef = useRef(0);
   const handleUnderstand = useCallback(async () => {
     stopListening();
     setAddError(null);
@@ -700,32 +762,33 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
           </label>
 
           <div className="flex flex-wrap items-center gap-2">
-            {availability === 'available' && (
+            {canSpeak && (
               <Button
                 variant={listening ? 'danger' : 'secondary'}
-                onMouseDown={() => startPushToTalk()}
-                onMouseUp={() => stopListening()}
-                onMouseLeave={() => {
-                  if (listening) stopListening();
-                }}
-                onTouchStart={(e) => {
-                  e.preventDefault();
+                disabled={transcribing || locked}
+                onPointerDown={(event) => {
+                  if (event.button !== 0) return;
+                  event.currentTarget.setPointerCapture?.(event.pointerId);
                   startPushToTalk();
                 }}
-                onTouchEnd={() => stopListening()}
-                onClick={() => {
-                  if (listening) stopListening();
+                onPointerUp={finishListening}
+                onPointerCancel={stopListening}
+                onClick={(event) => {
+                  if (event.detail !== 0) return;
+                  if (sessionRef.current) finishListening();
                   else startPushToTalk();
                 }}
                 data-testid="voice-sale-mic-btn"
               >
-                {listening
-                  ? 'Listening on this computer… (release or click to stop)'
-                  : `Hold to talk (${VOICE_HOLD_TO_TALK_KEY})`}
+                {transcribing
+                  ? 'Transcribing on this computer…'
+                  : listening
+                    ? 'Listening on this computer…'
+                    : `Hold to talk (${VOICE_HOLD_TO_TALK_KEY})`}
               </Button>
             )}
 
-            {availability === 'downloadable' && (
+            {browserAvailability === 'downloadable' && (
               <Button
                 size="sm"
                 onClick={() => void handleInstallPack()}
@@ -739,7 +802,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
             <Button
               variant="primary"
               onClick={() => void handleUnderstand()}
-              disabled={!text.trim()}
+              disabled={!text.trim() || listening || transcribing}
               data-testid="voice-sale-understand-btn"
             >
               Check order
@@ -750,10 +813,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
                 size="sm"
                 variant="ghost"
                 onClick={() => {
-                  stopListening();
-                  setText('');
-                  setRows([]);
-                  setConfirmActive(false);
+                  wipeMemory();
                 }}
                 data-testid="voice-sale-clear-btn"
               >
@@ -762,7 +822,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
             )}
           </div>
 
-          {availability === 'unavailable' && (
+          {browserAvailability === 'unavailable' && (
             <p className="text-xs text-fg-3" data-testid="voice-sale-unavailable-msg">
               {VOICE_UNAVAILABLE_MESSAGE}
             </p>

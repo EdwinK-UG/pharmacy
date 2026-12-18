@@ -5,13 +5,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
-import { Banner, Button, GlassPanel, Pill } from '../ui/components.js';
+import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
+import { isTauriRuntime } from '../pwa.js';
 import {
   VOICE_UNAVAILABLE_MESSAGE,
-  checkOnDeviceSpeechAvailability,
+  chooseSpeechEngine,
   installOnDeviceSpeechPack,
-  type OnDeviceSpeechAvailability,
+  type SpeechEngine,
 } from './speech.js';
+import type { ModelProgress } from './desktop-speech.js';
+
+const formatSize = (bytes: number) => `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
 
 export function VoiceSaleView() {
   const auth = useAuth();
@@ -20,26 +24,69 @@ export function VoiceSaleView() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
-  const [speechStatus, setSpeechStatus] = useState<OnDeviceSpeechAvailability | 'checking'>(
-    'checking',
-  );
+  const [speech, setSpeech] = useState<SpeechEngine>();
   const [installingPack, setInstallingPack] = useState(false);
+  const [modelUrl, setModelUrl] = useState('');
+  const [modelSha256, setModelSha256] = useState('');
+  const [modelAction, setModelAction] = useState<'install' | 'remove'>();
+  const [progress, setProgress] = useState<ModelProgress | null>(null);
+  const desktop = isTauriRuntime();
+  const browser = speech?.source === 'on_device_whisper' ? null : speech?.browser;
 
   useEffect(() => {
     setEnabled(auth.voiceSale?.enabled ?? false);
   }, [auth.voiceSale?.enabled]);
 
-  const checkSpeech = useCallback(async () => {
-    setSpeechStatus('checking');
-    const st = await checkOnDeviceSpeechAvailability('en-US');
-    setSpeechStatus(st);
-  }, []);
+  const checkSpeech = useCallback(async () => setSpeech(await chooseSpeechEngine()), []);
 
   useEffect(() => {
-    void checkSpeech();
-  }, [checkSpeech]);
+    if (canSettings) void checkSpeech();
+  }, [canSettings, checkSpeech]);
+
+  useEffect(() => {
+    if (modelAction !== 'install') return;
+    let live = true;
+    const poll = () => {
+      void import('./desktop-speech.js')
+        .then((bridge) => bridge.desktopModelProgress())
+        .then((value) => {
+          if (live) setProgress(value);
+        })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = window.setInterval(poll, 350);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, [modelAction]);
+
+  const changeModel = async (action: 'install' | 'remove') => {
+    if (!desktop || !canSettings || modelAction) return;
+    setError(null);
+    setOk(null);
+    setProgress(null);
+    setModelAction(action);
+    try {
+      const bridge = await import('./desktop-speech.js');
+      if (action === 'install') {
+        await bridge.installDesktopModel(modelUrl.trim(), modelSha256.trim());
+        setOk('Speech model installed and verified.');
+      } else {
+        await bridge.removeDesktopModel();
+        setOk('Speech model removed from this computer.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      await checkSpeech();
+      setModelAction(undefined);
+    }
+  };
 
   const save = async () => {
+    if (!canSettings) return;
     setError(null);
     setOk(null);
     setSaving(true);
@@ -59,6 +106,7 @@ export function VoiceSaleView() {
   };
 
   const installPack = async () => {
+    if (!canSettings) return;
     setInstallingPack(true);
     setError(null);
     try {
@@ -120,11 +168,12 @@ export function VoiceSaleView() {
           <p className="font-medium text-fg-1">Privacy and on-device speech</p>
           <p>
             On-device speech stays on this computer. Audio is never uploaded to a server, stored, or
-            logged, and the spoken text is cleared as soon as items are added or the panel closes.
+            logged. The spoken text is cleared when items are added, the panel closes, or the till
+            is locked or signed out.
           </p>
           <p>
-            Version 1 understands English medicine names, quantities, units, and regimens (such as
-            1x3x7) using deterministic rules only — no AI model decides anything.
+            Check the products, quantities, units and any spoken regimen on the confirmation screen
+            before adding items.
           </p>
         </div>
 
@@ -142,50 +191,109 @@ export function VoiceSaleView() {
 
       <GlassPanel className="space-y-3 p-4 text-sm" data-testid="voice-sale-speech-status">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-medium">On-device speech on this computer</span>
-          <Pill
-            tone={
-              speechStatus === 'available'
-                ? 'ok'
-                : speechStatus === 'downloadable' || speechStatus === 'downloading'
-                  ? 'low'
-                  : 'neutral'
-            }
-          >
-            {speechStatus === 'checking'
+          <span className="font-medium">Speech engine on this computer</span>
+          <Pill tone={speech && speech.source !== 'typed' ? 'ok' : 'neutral'}>
+            {!speech
               ? 'Checking…'
-              : speechStatus === 'available'
-                ? 'Ready on this computer'
-                : speechStatus === 'downloadable'
-                  ? 'Language pack available'
-                  : speechStatus === 'downloading'
-                    ? 'Downloading…'
-                    : 'Not available'}
+              : speech.source === 'on_device_whisper'
+                ? 'Whisper'
+                : speech.source === 'on_device'
+                  ? 'Browser speech on this device'
+                  : 'Typing'}
           </Pill>
         </div>
-        {speechStatus === 'available' && (
+        {speech?.model.state === 'ready' && (
           <p className="text-fg-2">
-            On-device English speech recognition is ready on this computer. Speech is processed
-            locally and never leaves the device.
+            Verified Whisper model installed · {formatSize(speech.model.bytes)}
           </p>
         )}
-        {speechStatus === 'downloadable' && (
-          <div className="space-y-2">
-            <p className="text-fg-2">
-              This browser supports on-device English speech after downloading the local language
-              pack once.
-            </p>
-            <Button
-              size="sm"
-              onClick={() => void installPack()}
-              disabled={installingPack}
-              data-testid="voice-sale-install-pack"
-            >
-              {installingPack ? 'Downloading pack…' : 'Download on-device English voice pack'}
-            </Button>
-          </div>
+        {desktop && speech?.model.state === 'missing' && (
+          <p className="text-fg-2">Model not installed.</p>
         )}
-        {speechStatus === 'unavailable' && <p className="text-fg-2">{VOICE_UNAVAILABLE_MESSAGE}</p>}
+        {desktop && speech?.model.state === 'invalid' && (
+          <p className="text-fg-2">The model could not be verified or loaded. Reinstall it here.</p>
+        )}
+        {desktop && speech?.model.state === 'unavailable' && (
+          <p className="text-fg-2">The desktop speech engine is unavailable.</p>
+        )}
+        {desktop && speech?.model.state === 'unsupportedCpu' && (
+          <p className="text-fg-2">This computer’s CPU cannot run the desktop Whisper engine.</p>
+        )}
+        {browser === 'downloadable' && (
+          <Button
+            size="sm"
+            onClick={() => void installPack()}
+            disabled={installingPack}
+            data-testid="voice-sale-install-pack"
+          >
+            {installingPack ? 'Downloading pack…' : 'Download on-device English voice pack'}
+          </Button>
+        )}
+        {browser === 'downloading' && <p className="text-fg-2">English voice pack downloading.</p>}
+        {browser === 'unavailable' && <p className="text-fg-2">{VOICE_UNAVAILABLE_MESSAGE}</p>}
+
+        {desktop && speech && ['missing', 'invalid', 'ready'].includes(speech.model.state) && (
+          <form
+            className="space-y-3 border-t border-slate-200 pt-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void changeModel('install');
+            }}
+          >
+            <label className="block space-y-1">
+              <span>Model URL</span>
+              <Input
+                type="url"
+                placeholder="https://"
+                value={modelUrl}
+                onChange={(event) => setModelUrl(event.target.value)}
+                disabled={Boolean(modelAction)}
+                required
+              />
+            </label>
+            <label className="block space-y-1">
+              <span>Expected SHA-256</span>
+              <Input
+                value={modelSha256}
+                pattern="[0-9A-Fa-f]{64}"
+                maxLength={64}
+                onChange={(event) => setModelSha256(event.target.value)}
+                disabled={Boolean(modelAction)}
+                required
+              />
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" variant="primary" disabled={Boolean(modelAction)}>
+                Install speech model
+              </Button>
+              {(speech.model.state === 'ready' || speech.model.state === 'invalid') && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={Boolean(modelAction)}
+                  onClick={() => void changeModel('remove')}
+                >
+                  Remove model
+                </Button>
+              )}
+            </div>
+            {modelAction === 'install' && (
+              <div role="status" className="space-y-1">
+                <progress
+                  aria-label="Speech model download"
+                  className="w-full"
+                  max={progress?.totalBytes ?? undefined}
+                  value={progress?.totalBytes ? progress.bytes : undefined}
+                />
+                <p>
+                  {progress
+                    ? `${formatSize(progress.bytes)}${progress.totalBytes ? ` of ${formatSize(progress.totalBytes)}` : ''}`
+                    : 'Connecting to the model host…'}
+                </p>
+              </div>
+            )}
+          </form>
+        )}
       </GlassPanel>
     </div>
   );

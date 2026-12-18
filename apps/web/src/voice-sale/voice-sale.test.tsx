@@ -9,6 +9,7 @@ import { peekVoiceDraft, resetVoiceDraftForTests, takeVoiceDraft } from './draft
 import {
   VOICE_UNAVAILABLE_MESSAGE,
   checkOnDeviceSpeechAvailability,
+  chooseSpeechEngine,
   startOnDeviceSpeech,
   type BrowserSpeechRecognitionInstance,
 } from './speech.js';
@@ -270,6 +271,167 @@ describe('voice sale: strictly on-device speech wrapper', () => {
     expect(started[0]?.processLocally).toBe(true);
     expect(started[0]?.lang).toBe('en-US');
     handle?.stop();
+  });
+});
+
+describe('desktop Whisper selection and capture', () => {
+  function desktopEnvironment(model: 'ready' | 'missing' | 'invalid' = 'ready') {
+    let receive: ((event: { data: unknown }) => void) | null = null;
+    let pending: ((text: string) => void) | undefined;
+    const audio: Uint8Array[] = [];
+    const stopTrack = vi.fn();
+    const disconnect = vi.fn();
+    const close = vi.fn(async () => {});
+    const invoke = vi.fn(
+      (command: string, body?: Uint8Array, request?: { headers: Record<string, string> }) => {
+        void request;
+        if (command === 'plugin:voice|voice_model_status') {
+          return Promise.resolve({ state: model, bytes: 10, sha256: 'a'.repeat(64) });
+        }
+        if (command === 'plugin:voice|voice_transcribe' && body) {
+          audio.push(body);
+          return new Promise<string>((resolve) => {
+            pending = resolve;
+          });
+        }
+        return Promise.resolve();
+      },
+    );
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: { invoke } });
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        audioWorklet = { addModule: vi.fn(async () => {}) };
+        destination = {};
+        createMediaStreamSource() {
+          return { connect: (node: unknown) => node, disconnect };
+        }
+        close = close;
+        resume = vi.fn(async () => {});
+      },
+    );
+    vi.stubGlobal(
+      'AudioWorkletNode',
+      class {
+        port = {
+          set onmessage(fn: (event: { data: unknown }) => void) {
+            receive = fn;
+          },
+          postMessage(message: string) {
+            if (message === 'finish') receive?.({ data: { done: true } });
+          },
+          close: vi.fn(),
+        };
+        connect() {}
+        disconnect = disconnect;
+      },
+    );
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: stopTrack }] })) },
+    });
+    return {
+      invoke,
+      audio,
+      stopTrack,
+      complete: (text: string) => pending?.(text),
+      emit: (pcm: Float32Array) => receive?.({ data: { pcm, used: pcm.length } }),
+    };
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
+    Reflect.deleteProperty(navigator, 'mediaDevices');
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('chooses desktop Whisper before checking the browser, and types when no local engine exists', async () => {
+    const browser = vi.fn(() => 'available');
+    const globalObj = { SpeechRecognition: { available: browser } };
+    expect((await chooseSpeechEngine(globalObj)).source).toBe('on_device');
+    const env = desktopEnvironment();
+    browser.mockClear();
+    expect((await chooseSpeechEngine(globalObj)).source).toBe('on_device_whisper');
+    expect(browser).not.toHaveBeenCalled();
+    expect(env.invoke).toHaveBeenCalledWith(
+      'plugin:voice|voice_model_status',
+      undefined,
+      undefined,
+    );
+    env.invoke.mockResolvedValue({ state: 'missing', bytes: 0, sha256: '' });
+    expect((await chooseSpeechEngine(globalObj)).source).toBe('on_device');
+    expect((await chooseSpeechEngine({})).source).toBe('typed');
+  });
+
+  it.each(['close', 'lock', 'sign-out'] as const)(
+    'stops and clears pending PCM on %s',
+    async (action) => {
+      const env = desktopEnvironment();
+      const panel = renderPanel();
+      await act(async () => {
+        await chooseSpeechEngine();
+      });
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' }));
+      });
+      const pcm = new Float32Array([0.5, 0.25]);
+      await act(async () => {
+        env.emit(pcm);
+        window.dispatchEvent(new KeyboardEvent('keyup', { key: 'F6' }));
+      });
+      expect([...pcm]).toEqual([0, 0]);
+      expect(env.stopTrack).toHaveBeenCalledOnce();
+      expect(env.audio[0]?.some(Boolean)).toBe(true);
+
+      if (action === 'close') {
+        act(() =>
+          container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-close"]')?.click(),
+        );
+      } else panel.rerender(action === 'lock' ? { locked: true } : { userId: null });
+      expect(env.audio[0]?.some(Boolean)).toBe(false);
+      expect(env.invoke).toHaveBeenCalledWith(
+        'plugin:voice|voice_cancel',
+        expect.any(Object),
+        undefined,
+      );
+      await act(async () => env.complete('Panadol one strip'));
+      expect(
+        container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]')?.value,
+      ).toBe('');
+    },
+  );
+
+  it('feeds Whisper text through the existing confirmation and clears the draft input on Add', async () => {
+    const env = desktopEnvironment();
+    const { onAddLines } = renderPanel();
+    await act(async () => {
+      await chooseSpeechEngine();
+    });
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' })));
+    await act(async () => {
+      env.emit(new Float32Array([0.5]));
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'F6' }));
+      env.complete('Panadol 1 strip');
+    });
+    expect(env.audio[0]?.some(Boolean)).toBe(false);
+    const request = env.invoke.mock.calls.find(([cmd]) => cmd === 'plugin:voice|voice_transcribe');
+    expect(atob(request?.[2]?.headers['x-voice-prompt'] ?? '')).toContain('Panadol');
+    const input = container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]');
+    expect(input?.value).toBe('Panadol 1 strip');
+    expect(onAddLines).not.toHaveBeenCalled();
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="voice-sale-understand-btn"]')
+        ?.click(),
+    );
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-add-btn"]')?.click(),
+    );
+    expect(onAddLines).toHaveBeenCalledWith([
+      { productId: PANADOL.id, qty: 1, targetUnitLevel: 'strip' },
+    ]);
+    expect(input?.value).toBe('');
   });
 });
 

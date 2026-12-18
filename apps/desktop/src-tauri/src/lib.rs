@@ -10,6 +10,7 @@ mod secrets;
 mod smtp;
 mod smtp_core;
 mod update;
+mod voice;
 mod wipe;
 
 use serde::Serialize;
@@ -139,6 +140,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         // Only the shell itself shows these windows (wipe.rs): the page is given no dialog commands.
         .plugin(tauri_plugin_dialog::init())
+        .plugin(voice::plugin())
         .manage(db::DbState(Mutex::new(None)))
         .manage(db::LedgerLock(Mutex::new(None)))
         .manage(update::UpdateState::default())
