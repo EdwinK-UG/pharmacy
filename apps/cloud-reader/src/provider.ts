@@ -15,7 +15,13 @@ export interface VisionRequest {
 }
 
 export type VisionResult =
-  | { ok: true; text: string; latencyMs: number }
+  | {
+      ok: true;
+      text: string;
+      latencyMs: number;
+      /** Tokens billed for this call, when the service reports them (for the log and the cost). */
+      usage?: TokenUsage;
+    }
   | {
       ok: false;
       /** `refusal`: the model declined. `timeout`: no answer in time. `error`: anything else. */
@@ -29,6 +35,12 @@ export type VisionResult =
       message: string;
       latencyMs: number;
     };
+
+/** Input and output tokens of one call (output includes any thinking the service bills). */
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
 
 /**
  * Why a read failed, for the log: declined, no answer in time, answer cut off at max_tokens, an
@@ -96,8 +108,8 @@ export function apiErrorDetail(err: InstanceType<typeof Anthropic.APIError>): Ap
   return { type, message, ...(code ? { code } : {}), ...(requestId ? { requestId } : {}) };
 }
 
-/** Which service runs the model: Anthropic's own API, or Claude on Amazon Bedrock. */
-export type ProviderName = 'anthropic' | 'bedrock';
+/** Which service runs the model: Anthropic's own API, Claude on Amazon Bedrock, or Google's Gemini API. */
+export type ProviderName = 'anthropic' | 'bedrock' | 'gemini';
 
 export interface VisionProvider {
   /** Which service this provider calls, for the Worker log. Test fakes may leave it out. */
@@ -297,17 +309,4 @@ export function createBedrockProvider(
   return messagesProvider('bedrock', client, (model) => bedrockModelId(model, modelPrefix));
 }
 
-/** The first `{ ... }` object in a model answer (it may arrive in a code fence). Null if none. */
-export function extractJsonObject(text: string): Record<string, unknown> | null {
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed: unknown = JSON.parse(text.slice(start, end + 1));
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
+export { extractJsonObject } from './json-object.js';

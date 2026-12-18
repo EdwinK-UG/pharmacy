@@ -1,5 +1,6 @@
 import { useEffect, useMemo, type ChangeEvent } from 'react';
 import { INVOICE_READER_CONFIG } from '../config.js';
+import { freeCloudNotice, type FreeCloudStatus } from '../reading/free-cloud.js';
 
 export interface ActivePrompt {
   kind: 'offline' | 'upgrade' | 'firstUse';
@@ -17,6 +18,9 @@ interface PhotosScreenProps {
   onMoveFile: (index: number, delta: -1 | 1) => void;
   onRemoveFile: (index: number) => void;
   onReadInvoice: () => void;
+  /** The site's free cloud reader when it is on; null hides the button. */
+  freeCloud?: FreeCloudStatus | null;
+  onReadInCloud?: () => void;
   onBack: () => void;
 }
 
@@ -31,8 +35,11 @@ export function PhotosScreen(props: PhotosScreenProps) {
     onMoveFile,
     onRemoveFile,
     onReadInvoice,
+    freeCloud = null,
+    onReadInCloud,
     onBack,
   } = props;
+  const tooManyForCloud = freeCloud !== null && files.length > freeCloud.maxPagesPerRead;
 
   const previews = useMemo(
     () => files.map((file) => ({ file, url: URL.createObjectURL(file) })),
@@ -94,6 +101,35 @@ export function PhotosScreen(props: PhotosScreenProps) {
           />
         </label>
       </div>
+
+      {freeCloud && onReadInCloud && (
+        <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-slate-900">Or read in the cloud</p>
+              <p className="text-sm text-slate-700">{freeCloudNotice(freeCloud)}</p>
+              <p className="text-xs text-slate-500">
+                Up to {freeCloud.visitorDailyPages} pages a day. Nothing is sent until you press the
+                button.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onReadInCloud}
+              disabled={files.length === 0 || busy || tooManyForCloud}
+              className="rounded-lg border border-teal-700 bg-white px-4 py-2 text-sm font-semibold text-teal-800 hover:bg-teal-50 disabled:cursor-not-allowed disabled:border-slate-300 disabled:text-slate-400"
+            >
+              Read in the cloud
+            </button>
+          </div>
+          {tooManyForCloud && (
+            <p className="text-xs text-amber-800">
+              The cloud reader takes up to {freeCloud.maxPagesPerRead} pages at a time. Remove some
+              pages, or read on this device.
+            </p>
+          )}
+        </div>
+      )}
 
       {progress && (
         <div className="rounded-lg border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-900">

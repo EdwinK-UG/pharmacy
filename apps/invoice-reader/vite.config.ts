@@ -147,6 +147,8 @@ export default defineConfig({
         skipWaiting: false,
         globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,webmanifest}'],
         globIgnores: [
+          // The free cloud reader's server part runs on Cloudflare, never in the browser.
+          '_worker.js',
           '**/assets/ocr-extractor*.js',
           '**/assets/ocr.worker*.js',
           '**/assets/ocr-opencv-*.js',
@@ -159,6 +161,7 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         navigateFallback: 'index.html',
         navigateFallbackDenylist: [
+          /^\/api\//,
           /^\/assets\//,
           /^\/ocr-models\//,
           /^\/ort\//,

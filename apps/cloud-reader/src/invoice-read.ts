@@ -1,6 +1,6 @@
 import { parseCompactInvoice } from './invoice-compact.js';
 import { INVOICE_PROMPT, INVOICE_PROMPT_COMPACT, PROMPT_VERSION } from './prompts.js';
-import { extractJsonObject } from './provider.js';
+import { extractJsonObject } from './json-object.js';
 
 /**
  * How an invoice page is asked for and read back. ONE module for the Worker and for the A/B eval

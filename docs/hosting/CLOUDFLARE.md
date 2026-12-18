@@ -783,9 +783,69 @@ the main `pharmacy` and `dawatill-staging` projects are not touched.
 5. Optional: keep it private with **Zero Trust → Access → Applications → Self-hosted**, domain
    `invoice-staging.dawatill.app`, policy **Allow → Emails**, as for staging.
 
-No Worker, KV store or other secret is needed: without a licence the reader reads photos on the
-device; with a TEST licence it sends cloud reads to the staging cloud reader (C5), which already
-accepts any web address.
+Nothing more is needed for the reader to work: without a licence it reads photos on the device;
+with a TEST licence it sends cloud reads to the staging cloud reader (C5), which already accepts any
+web address. The free cloud reader below is optional and **off** until it is set up.
+
+### Free cloud reader (Gemini), off by default
+
+The build also puts a small server part on the site (`_worker.js`, from
+`apps/cloud-reader/src/free-reader/`, with a `_routes.json` that sends only `/api/cloud-read/*` to it;
+every other file is served as before). When it is turned on, the Photos screen shows **Read in the
+cloud** with a notice that the photos go to Google. Nothing is sent until the person presses it. The
+answer goes through the same checks as a read on the device (an unknown pack size still blocks the
+export). Reading on the device stays free and is always offered. The reader inside DawaTill before
+activation never shows the button.
+
+Until **all three** of the flag, the key and the D1 database are set, it answers "not available" and
+the app shows no button.
+
+**What to create** (in the `dawatill-invoice-staging` project; names only, no value goes in the repo):
+
+1. **Storage & Databases → D1 → Create database**, name `dawatill-invoice-reader-usage`. Then in the
+   Pages project **Settings → Bindings → Add → D1 database**: variable name `READER_DB`, that
+   database. Nothing needs to be typed into it: the reader makes its one table
+   (`free_reader_usage`) itself on first use. It holds page counts only (per day for the site, per
+   day for each visitor, per minute for the site), each removed after 2 days at most. A visitor is
+   counted under a keyed one-way hash of the day and the address, never the address itself; an IPv6
+   visitor by the /64 block of the address (one home or office network). Each limit is checked and
+   counted in one step, so reads sent at the same moment cannot pass a limit between them.
+2. **Settings → Variables and Secrets**, production list:
+
+   | Type | Name | Value |
+   |---|---|---|
+   | **Secret** | `GEMINI_API_KEY` | the Gemini API key from Google AI Studio. **Type Secret** (encrypted, cannot be read back). Never in the repo, a chat or a build variable. |
+   | Plain | `FREE_CLOUD_READER` | `on` to turn it on. Remove it (or anything else) to turn it off. |
+   | Plain | `GEMINI_MODEL` | optional; default `gemini-4-hydrogen`. Must be a model the key can use. |
+   | Plain | `GEMINI_TIER` | optional; default `free`. Set `paid` with a key on a billed project: the notice then no longer says Google may use the photos. |
+   | Plain | `FREE_CLOUD_DAILY_PAGES` | optional; pages per day for the whole site. Default `50`, kept under the free tier's daily limit. |
+   | Plain | `FREE_CLOUD_VISITOR_DAILY_PAGES` | optional; pages per day for one visitor. Default `5`. |
+   | Plain | `FREE_CLOUD_PAGES_PER_MINUTE` | optional; pages per minute for the whole site. Default `4`, under the free tier's per-minute limit. |
+
+   The most pages in one read is the smallest of these two limits and 8, so a read the app offers
+   is never larger than a limit allows (with the defaults: 4 pages).
+
+3. **Deployments → Retry deployment** (variables and bindings take effect on the next build).
+
+**Free tier.** On Google's free tier, Google may use what is sent to improve its products, so the
+notice says so. The free tier allows only a few requests a minute and a day: the reader reads one page
+at a time, never retries, and when Google says "too many requests" it tells the person to try later or
+read on the device. Pages Google refused are not counted against the visitor.
+
+**Moving to a paid key** is a settings change only. **First**, in Google Cloud Console, open the
+billed project's **APIs & Services → Generative Language API → Quotas** and set a daily limit on
+requests per day (for example a little above `FREE_CLOUD_DAILY_PAGES`). That is a second limit,
+on Google's side, so a mistake in these settings can never run up a large bill. Then replace the
+`GEMINI_API_KEY` secret with a key from that project, set `GEMINI_TIER` = `paid`, raise the page
+limits if wanted, and retry the deployment. Changing the key also starts every visitor's count for
+the day again (the key is part of the visitor hash).
+
+**Logs** (Pages project → Functions → Real-time logs) show one line per read: pages, pages read,
+seconds, model, tokens in and out, and failure codes. Never a photo, a word of the invoice, an address
+or the key.
+
+**Check it:** open `https://invoice-staging.dawatill.app/api/cloud-read/status`. Off: `"enabled":false`.
+On: `"enabled":true`, then the Photos screen shows **Read in the cloud**.
 
 **Check it, once, in Chrome (computer or Android phone):**
 
@@ -941,6 +1001,7 @@ Open the Worker → **Settings** → **Variables and Secrets** → **Add**:
 | **Secret** | `ANTHROPIC_API_KEY` | your Anthropic API key. **Type Secret**, so it is encrypted and cannot be read back. Used when `MODEL_PROVIDER` is `anthropic`. |
 | **Secret** | `AWS_BEARER_TOKEN_BEDROCK` | only when `MODEL_PROVIDER` is `bedrock`: an Amazon Bedrock API key (C3a). **Type Secret**. |
 | (in `wrangler.toml`) | `MODEL_PROVIDER`, `BEDROCK_REGION`, `BEDROCK_MODEL_PREFIX` | who runs the model: `anthropic` (Anthropic's API) or `bedrock` (Claude on Amazon Bedrock, C3a). Production is `anthropic`; staging is `bedrock` in `eu-west-1` with the `global.anthropic.` inference profiles. |
+| **Secret** | `GEMINI_API_KEY` | only when `MODEL_PROVIDER` is `gemini` (Google's Gemini API; the model variables must then name Gemini models). **Type Secret**. Not used by production or staging today. |
 | **Secret** (or Text) | `LICENCE_PUBLIC_KEYS` | the vendor **public** key (the same 64 characters as the GitHub variable `LICENCE_PUBLIC_KEYS`; several separated by commas). Never the secret signing key. It is not secret, but adding it as Secret guarantees a deploy never removes it. |
 | (in `wrangler.toml`) | `PACK_MODEL`, `INVOICE_MODEL`, `RX_MODEL` | leave unset: the defaults are `claude-haiku-5-5` for packs and `claude-sonnet-5-5` for invoices and prescriptions (ADR-024). Never use an older model. |
 | (in `wrangler.toml`) | `INVOICE_FORMAT`, `INVOICE_THINKING` | `compact` and `adaptive` (chosen after the A/B exam, ADR-022 "Invoice reply format"). `json` is the old reply and can be set back at any time. Leave `INVOICE_THINKING` at `adaptive`: `disabled` saved nothing and read expiry dates worse. Re-run `node scripts/reader-ab-eval.mjs` (header: usage) before changing either. |

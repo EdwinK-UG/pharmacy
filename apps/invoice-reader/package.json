@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/sync-ocr-assets.mjs && vite --port 5175 --strictPort",
-    "build": "node scripts/sync-ocr-assets.mjs && vite build",
+    "build": "node scripts/sync-ocr-assets.mjs && vite build && node scripts/build-pages-worker.mjs",
     "preview": "vite preview --port 4175 --strictPort",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run src",
@@ -26,6 +26,7 @@
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "5.1.4",
+    "happy-dom": "21.0.4",
     "tailwindcss": "4.2.1",
     "vite": "6.4.1",
     "vite-plugin-pwa": "2.0.0",
