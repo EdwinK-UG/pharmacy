@@ -1,3 +1,5 @@
+import { straightenApostrophes } from './normalizers.js';
+
 /**
  * Strict pack-size reading for screens that must never guess a pack size.
  *
@@ -27,7 +29,8 @@ function validCount(n: number): PackSizeParseResult {
  * - Plain positive integer: "100" -> 100
  * - Multiplication grids: "1x100" -> 100, "10x10" -> 100, "2 x 14" -> 28, "10x10x1" -> 100
  * - Volume-only liquids: "100ml", "60 ml", "Bottle 100ml" -> 1 (1 sealed bottle in base units)
- * - Trailing s/'s or concrete unit words: "100s", "100's", "30 tabs", "24 caps", "12 sachets"
+ * - Trailing s/'s or concrete unit words: "100s", "100's", "30’s", "30 's", "30 tabs", "24 caps",
+ *   "12 sachets" (a number followed by 's is that many per pack; any apostrophe)
  * - Container + concrete count: "Box of 30", "Box/100", "Pack 24", "Strip 10", "Tin 100"
  *
  * Rejects strip-only / pack-only counts ("10 strips", "3 packs", "Box of 10 strips") because they
@@ -36,7 +39,7 @@ function validCount(n: number): PackSizeParseResult {
  */
 export function parsePackBaseQty(raw: string | null | undefined): PackSizeParseResult {
   if (raw === null || raw === undefined) return { value: null, invalid: false };
-  const trimmed = raw.trim();
+  const trimmed = straightenApostrophes(raw).trim();
   if (trimmed === '') return { value: null, invalid: false };
 
   // 1. Plain positive integer: "100"
@@ -135,7 +138,7 @@ const VOLUME_RE = /(?<![\w./]|\/\s*)\d+(?:\.\d+)?\s*ml(?![a-z])(?!\s*\/)/gi;
  */
 export function packSizeFromName(name: string | null | undefined): PackSizeFromName {
   if (!name) return NONE;
-  let rest = name;
+  let rest = straightenApostrophes(name);
   if (PACKS_ONLY_RE.test(rest) || JOINED_RE.test(rest)) return NONE;
 
   const counts: string[] = [];

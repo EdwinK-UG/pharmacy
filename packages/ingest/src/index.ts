@@ -38,6 +38,7 @@ export {
   normalizeExpiry,
   normalizeInvoiceDate,
   normalizePack,
+  straightenApostrophes,
   normalizeStrength,
   normalizeUgx,
   rowNumberRemovedFrom,

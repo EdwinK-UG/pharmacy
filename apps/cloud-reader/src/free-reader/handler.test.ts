@@ -1,3 +1,4 @@
+import { INVOICE_PROMPT, PROMPT_VERSION } from '../prompts.js';
 import { describe, expect, it } from 'vitest';
 import type { VisionProvider, VisionRequest, VisionResult } from '../provider.js';
 import {
@@ -229,6 +230,10 @@ describe('free cloud reader: reading', () => {
     });
     expect(calls).toHaveLength(2);
     expect(calls[0]?.prompt).toContain('pharmaceutical supplier invoice');
+    // The free reader says how pack sizes are written; DawaTill's own prompt is left as measured.
+    expect(calls[0]?.prompt).toContain("A number followed by 's, such as 30's, means 30 per pack.");
+    expect(INVOICE_PROMPT).not.toContain('30 per pack');
+    expect(body.meta.promptVersion).toBe(`${PROMPT_VERSION}+pack1`);
   });
 
   it('logs counts, timings and tokens, never the photo, the answer or the address', async () => {

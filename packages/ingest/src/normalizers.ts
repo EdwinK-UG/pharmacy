@@ -274,8 +274,16 @@ export interface NormalizedPack {
  * Normalises Ugandan wholesale pack notation: `10x10`, `100's`, `1x100`, `30ML`, `Bottle 100ml`,
  * `BOX/100`, `STRIP 10`, `24'S` into integer base-unit count + unit hint (PLAN §5.2).
  */
+/**
+ * Turns the apostrophes that invoices, phones and word processors print (’ ‘ ` ´ ′ ʼ) into ', so
+ * "30’s" reads as "30's": a number followed by 's is that many per pack.
+ */
+export function straightenApostrophes(text: string): string {
+  return text.replace(/[\u2018\u2019\u201B\u2032\u02BC`\u00B4]/g, "'");
+}
+
 export function normalizePack(raw: string): NormalizedPack {
-  const s = raw.trim().toUpperCase();
+  const s = straightenApostrophes(raw).trim().toUpperCase();
   if (!s) return { baseQty: 1, unitHint: 'unit', raw };
 
   // 10x10, 1x100, 10 X 10
@@ -456,7 +464,8 @@ export interface CleanBatchCell {
  * Pack text ("10x10", "100ml", "15gm", "1000s", "10TAB", "30CAP", "1x10x10", "60mlx1") is not a batch.
  * Only numbers of up to 4 digits: "230045T" is a batch, no pack holds that many units.
  */
-export function looksLikePackText(t: string): boolean {
+export function looksLikePackText(text: string): boolean {
+  const t = straightenApostrophes(text);
   return (
     /^\d{1,3}(?:\.\d+)?\s*[xX×*]\s*\d+/.test(t) ||
     /^\d{1,4}(?:\.\d+)?\s*(?:ml|mls|mg|mcg|gm|gms|kg|lt|ltr|ltrs|iu|s|'s|%|tab|tabs|cap|caps|amp|amps|vial|vials)(?:\s*[xX×*]\s*\d+)?$/i.test(

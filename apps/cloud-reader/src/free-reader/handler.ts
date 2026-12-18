@@ -5,10 +5,10 @@ import {
   type CloudInvoiceResponse,
 } from '@dawa/cloud-reading';
 import {
-  invoicePromptFor,
+  freeReaderPromptFor,
+  freeReaderPromptVersion,
   parseInvoiceFormat,
   parseInvoiceReply,
-  promptVersionFor,
 } from '../invoice-read.js';
 import { parseGeminiThinkingLevel, type GeminiThinkingLevel } from '../gemini-provider.js';
 import { MAX_TOKENS } from '../prompts.js';
@@ -482,7 +482,7 @@ export async function handleFreeReader(
       deps.provider,
       images,
       settings.model,
-      invoicePromptFor(settings.format),
+      freeReaderPromptFor(settings.format),
       settings.maxTokens,
       CLOUD_TIMEOUT_MS.invoice - 3000,
       // One page at a time: a free-tier key allows only a few requests a minute.
@@ -601,7 +601,7 @@ export async function handleFreeReader(
     model: settings.model,
     latencyMs: Math.max(0, deps.now() - started),
     images: pages,
-    promptVersion: promptVersionFor('invoice', settings.format),
+    promptVersion: freeReaderPromptVersion(settings.format),
     allowance: {
       entitled: false,
       used,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizePack } from './normalizers.js';
+import { looksLikePackText, normalizePack } from './normalizers.js';
 import { packSizeFromName, parsePackBaseQty } from './pack-size.js';
 
 describe('packSizeFromName', () => {
@@ -91,5 +91,42 @@ describe('parsePackBaseQty and normalizePack', () => {
       expect(normalizePack(text).baseQty, text).toBe(1);
       expect(parsePackBaseQty(text).value, text).toBeNull();
     }
+  });
+});
+
+describe("a number followed by 's is that many per pack", () => {
+  // Invoices and phones print the apostrophe in more than one way.
+  const forms = ["30's", '30’s', '30‘s', '30`s', '30´s', "30 's", '30 ’s', '30S', '30s'];
+
+  it('in the pack cell, whichever apostrophe is printed', () => {
+    for (const text of forms) {
+      expect(parsePackBaseQty(text), text).toEqual({ value: 30, invalid: false });
+      expect(normalizePack(text).baseQty, text).toBe(30);
+    }
+    expect(parsePackBaseQty('10x10’s').value).toBe(100);
+    expect(normalizePack('10x10’s').baseQty).toBe(100);
+    expect(looksLikePackText('30’s')).toBe(true);
+  });
+
+  it('in the product name', () => {
+    for (const text of forms) {
+      expect(packSizeFromName(`Examplomol 500mg Tab ${text}`).value, text).toBe(30);
+    }
+    expect(packSizeFromName('Samplozole Caps 1x10’s')).toEqual({ value: 10, text: "1x10's" });
+  });
+
+  it("leaves Ed's other pack rules as they were", () => {
+    // Strips or packs only: unknown, so the person is asked.
+    expect(parsePackBaseQty('10 strips').value).toBeNull();
+    expect(packSizeFromName('Examplomol Tab 30’s 10 strips').value).toBeNull();
+    // A volume on its own: one bottle.
+    expect(parsePackBaseQty('100ml').value).toBe(1);
+    // Mixed forms are refused.
+    expect(parsePackBaseQty('100ml/5ml').value).toBeNull();
+    expect(packSizeFromName('Demosyrup 100ml 30’s').value).toBeNull();
+    // Two different counts in one name: asked.
+    expect(packSizeFromName('Examplomol Tab 30’s 100s').value).toBeNull();
+    // "30's x 3" is a grid of more parts: asked.
+    expect(packSizeFromName('Examplomol Tab 30’s x 3').value).toBeNull();
   });
 });
