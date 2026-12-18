@@ -12,12 +12,13 @@ const item = (brandName: string, extra: Partial<SpeechHintProduct> = {}): Speech
 
 describe('buildSpeechHints', () => {
   it('ranks by recent sales then name, deduplicates names, and strips strength and packaging', () => {
+    const panadol = item('Panadol 500mg 20 tablets', { genericName: 'Paracetamol' });
     const items = [
-      item('Panadol 500mg 20 tablets', { genericName: 'Paracetamol' }),
+      panadol,
       item('Medex 250mg/5ml Pack of 30', { genericName: 'paracetamol' }),
       item('Bandage', { kind: 'device', ndaRegistered: false }),
     ];
-    const sales = new Map([[items[0]!.id, 10]]);
+    const sales = new Map([[panadol.id, 10]]);
     expect(buildSpeechHints(items, sales)).toBe('Panadol, Paracetamol, Bandage, Medex.');
     expect(buildSpeechHints([...items].reverse(), sales)).toBe(buildSpeechHints(items, sales));
   });
