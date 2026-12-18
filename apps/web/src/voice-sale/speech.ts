@@ -1,5 +1,7 @@
+import { isTauriRuntime } from '../pwa.js';
+
 /**
- * On-device speech input for Voice Sale Version 1 (ADR-038).
+ * On-device speech input for Voice Sale (ADR-038).
  *
  * STRICT PRIVACY RULE:
  * - Uses browser `SpeechRecognition` ONLY with `processLocally = true`, after checking
@@ -17,7 +19,13 @@
  * with licence and device proof, explicit patient consent, zero server-side storage,
  * daily limits set by Edwin, and API keys held strictly as Cloudflare secrets.
  */
-export type SpeechSource = 'typed' | 'on_device' | 'cloud';
+export type SpeechSource = 'typed' | 'on_device' | 'on_device_whisper' | 'cloud';
+
+/** Desktop transcription using the verified model file installed on this computer. */
+export interface OnDeviceWhisperEngine {
+  /** Transcribes mono 16 kHz PCM in English. The prompt contains stock names. */
+  transcribe(pcm: Float32Array, prompt: string, signal: AbortSignal): Promise<string>;
+}
 
 export type OnDeviceSpeechAvailability =
   | 'available'
@@ -26,7 +34,7 @@ export type OnDeviceSpeechAvailability =
   | 'unavailable';
 
 export const VOICE_UNAVAILABLE_MESSAGE =
-  "Voice on this computer is not available yet. Type, or use your keyboard's voice typing.";
+  'Voice on this computer is unavailable. Type the order instead.';
 
 export const VOICE_MAX_LISTEN_MS = 30_000;
 
@@ -129,7 +137,46 @@ export async function installOnDeviceSpeechPack(
 }
 
 export interface SpeechSessionHandle {
+  /** Release push-to-talk and deliver the final transcript. */
+  finish: () => void;
+  /** Cancel capture and suppress any result still in flight. */
   stop: () => void;
+}
+
+export type DesktopModelStatus =
+  | { state: 'missing' | 'invalid' | 'unavailable' | 'unsupportedCpu' }
+  | { state: 'ready'; bytes: number; sha256: string };
+
+export type SpeechEngine =
+  | {
+      source: 'on_device_whisper';
+      model: Extract<DesktopModelStatus, { state: 'ready' }>;
+      start: typeof import('./desktop-speech.js').startWhisperSpeech;
+    }
+  | {
+      source: 'on_device' | 'typed';
+      browser: OnDeviceSpeechAvailability;
+      model: DesktopModelStatus;
+    };
+
+export async function chooseSpeechEngine(
+  globalObj?: unknown,
+  browserOverride?: OnDeviceSpeechAvailability,
+): Promise<SpeechEngine> {
+  let model: DesktopModelStatus = { state: 'unavailable' };
+  if (isTauriRuntime()) {
+    try {
+      const desktop = await import('./desktop-speech.js');
+      model = await desktop.desktopModelStatus();
+      if (model.state === 'ready') {
+        return { source: 'on_device_whisper', model, start: desktop.startWhisperSpeech };
+      }
+    } catch {
+      // An older or unavailable desktop engine leaves local browser speech and typing available.
+    }
+  }
+  const browser = browserOverride ?? (await checkOnDeviceSpeechAvailability('en-US', globalObj));
+  return { source: browser === 'available' ? 'on_device' : 'typed', browser, model };
 }
 
 export interface StartOnDeviceSpeechOptions {
@@ -164,8 +211,17 @@ export function startOnDeviceSpeech(
   }
 
   // Strictly require on-device recognition. Never fall back to online recognition.
-  rec.processLocally = true;
-  if (rec.processLocally !== true) {
+  try {
+    if (!('processLocally' in rec)) {
+      options.onError(VOICE_UNAVAILABLE_MESSAGE);
+      return null;
+    }
+    rec.processLocally = true;
+    if (rec.processLocally !== true) {
+      options.onError(VOICE_UNAVAILABLE_MESSAGE);
+      return null;
+    }
+  } catch {
     options.onError(VOICE_UNAVAILABLE_MESSAGE);
     return null;
   }
@@ -176,20 +232,40 @@ export function startOnDeviceSpeech(
   rec.maxAlternatives = 1;
 
   let stopped = false;
-  const timer = setTimeout(() => {
-    if (!stopped) {
-      stopped = true;
-      try {
-        rec.stop();
-      } catch {
-        // ignore
-      }
-    }
-  }, options.maxListenMs ?? VOICE_MAX_LISTEN_MS);
-
-  const cleanupTimer = () => {
+  let finishing = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const detach = () => {
     clearTimeout(timer);
+    rec.onresult = null;
+    rec.onerror = null;
+    rec.onend = null;
   };
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    detach();
+    try {
+      rec.abort();
+    } catch {
+      // The recognizer may already have ended.
+    }
+  };
+  const finish = () => {
+    if (stopped || finishing) return;
+    finishing = true;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      stop();
+      options.onEnd();
+    }, 3000);
+    try {
+      rec.stop();
+    } catch {
+      stop();
+      options.onEnd();
+    }
+  };
+  timer = setTimeout(finish, options.maxListenMs ?? VOICE_MAX_LISTEN_MS);
 
   rec.onresult = (ev) => {
     if (stopped) return;
@@ -210,9 +286,9 @@ export function startOnDeviceSpeech(
   };
 
   rec.onerror = (ev) => {
-    cleanupTimer();
     if (stopped) return;
     stopped = true;
+    detach();
     if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
       options.onError('Microphone permission was denied. Allow the microphone or type instead.');
     } else if (ev.error === 'no-speech') {
@@ -226,38 +302,19 @@ export function startOnDeviceSpeech(
   };
 
   rec.onend = () => {
-    cleanupTimer();
-    if (!stopped) {
-      stopped = true;
-    }
+    if (stopped) return;
+    stopped = true;
+    detach();
     options.onEnd();
   };
 
   try {
     rec.start();
   } catch {
-    cleanupTimer();
-    stopped = true;
+    stop();
     options.onError(VOICE_UNAVAILABLE_MESSAGE);
     return null;
   }
 
-  return {
-    stop() {
-      cleanupTimer();
-      if (stopped) return;
-      stopped = true;
-      rec.onresult = null;
-      rec.onerror = null;
-      try {
-        rec.stop();
-      } catch {
-        try {
-          rec.abort();
-        } catch {
-          // ignore
-        }
-      }
-    },
-  };
+  return { finish, stop };
 }

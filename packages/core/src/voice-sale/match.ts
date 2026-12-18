@@ -77,17 +77,16 @@ export interface VoiceMatchedLine {
 /** Relative score gap below which the top two matches are considered too close to auto-pick. */
 export const CLOSE_MATCH_RATIO = 0.88;
 
-function isMedicine(p: VoiceMatchProduct): boolean {
-  return (p.kind ?? 'medicine') === 'medicine';
-}
+type VoiceStockProduct = Pick<VoiceMatchProduct, 'id' | 'kind' | 'active' | 'totalSellableBase'>;
 
-function isEligibleProduct(
-  p: VoiceMatchProduct,
+export function isEligibleVoiceProduct(
+  p: VoiceStockProduct,
   ndaRegistered: ReadonlySet<string> | null,
 ): boolean {
   if (p.active === false) return false;
   if (p.totalSellableBase <= 0) return false;
-  if (ndaRegistered !== null && isMedicine(p) && !ndaRegistered.has(p.id)) return false;
+  if (ndaRegistered !== null && (p.kind ?? 'medicine') === 'medicine' && !ndaRegistered.has(p.id))
+    return false;
   return true;
 }
 
@@ -410,7 +409,7 @@ export function resolveVoiceLineMatch(params: {
   for (const hit of hits) {
     if (seen.has(hit.productId)) continue;
     const prod = productsById.get(hit.productId);
-    if (!prod || !isEligibleProduct(prod, ndaRegistered)) continue;
+    if (!prod || !isEligibleVoiceProduct(prod, ndaRegistered)) continue;
     seen.add(hit.productId);
     const rank = (eligible.length + 1) as 1 | 2 | 3;
     eligible.push({

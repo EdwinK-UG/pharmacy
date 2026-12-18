@@ -1,0 +1,9 @@
+[env]
+# Installer runners may have newer instruction sets than a till. Whisper detects
+# whether the till supports this fixed x86 baseline before loading any model.
+GGML_NATIVE = "OFF"
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_BMI2 = "ON"
+GGML_AVX512 = "OFF"
+GGML_SSE42 = "ON"

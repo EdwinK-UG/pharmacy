@@ -28,6 +28,8 @@ serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled", "limits"] }
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 sha2 = "0.10"
+dawa-voice-whisper = { path = "../voice-whisper" }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 base64 = "0.22"
 # The local-network hub (ADR-027): WebRTC data channels and its own store, in its own crate.
 dawa-lan-hub = { path = "../lan-hub" }

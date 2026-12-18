@@ -1,0 +1,16 @@
+[package]
+name = "dawa-voice-whisper"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+whisper-rs = "=0.16.0"
+zeroize = "1"
+
+[[bin]]
+name = "dawa-voice-eval"
+path = "src/bin/eval.rs"
+
+[dependencies.serde_json]
+version = "1"
