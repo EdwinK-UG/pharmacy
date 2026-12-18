@@ -32,6 +32,10 @@ export type VisionResult =
       status?: number;
       /** The model service's own error type and message, cleaned by apiErrorDetail (no key). */
       apiError?: ApiErrorDetail;
+      /** The service's own finish reason (e.g. `MAX_TOKENS`), when it answered, for the log. */
+      finishReason?: string;
+      /** Tokens billed for this call even though it failed, when the service reports them. */
+      usage?: TokenUsage;
       message: string;
       latencyMs: number;
     };

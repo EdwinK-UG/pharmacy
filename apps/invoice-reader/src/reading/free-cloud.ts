@@ -30,6 +30,9 @@ export type FreeCloudFailure =
   | 'visitor_limit'
   | 'busy'
   | 'refused'
+  | 'slow'
+  | 'key_invalid'
+  | 'model_not_found'
   | 'too_large'
   | 'offline'
   | 'failed';
@@ -42,6 +45,11 @@ export const FREE_CLOUD_MESSAGES: Record<FreeCloudFailure, string> = {
     "You have used today's free cloud pages. Read on this device, or try again tomorrow.",
   busy: 'The cloud reader is busy. Try again in a few minutes, or read on this device.',
   refused: 'The cloud reader would not read these photos. Read on this device instead.',
+  slow: 'The cloud reader took too long on this page. Try again, or read on this device.',
+  key_invalid:
+    'The cloud reader is not set up right: Google did not accept its key. Read on this device for now.',
+  model_not_found:
+    'The cloud reader is not set up right: Google does not know the model it asked for. Read on this device for now.',
   too_large: 'These photos are too large to send. Read on this device instead.',
   offline: 'Reading in the cloud needs internet. Read on this device instead.',
   failed: 'The cloud reader could not read these photos. Try again later, or read on this device.',
@@ -62,6 +70,9 @@ const KNOWN = new Set<string>([
   'visitor_limit',
   'busy',
   'refused',
+  'slow',
+  'key_invalid',
+  'model_not_found',
   'too_large',
 ]);
 

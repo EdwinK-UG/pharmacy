@@ -110,6 +110,21 @@ describe('reading in the free cloud', () => {
     ).rejects.toThrow(FREE_CLOUD_MESSAGES.failed);
   });
 
+  it.each([
+    ['key_invalid', 502],
+    ['model_not_found', 502],
+    ['slow', 504],
+  ] as const)('says plainly when the server answers %s', async (code, status) => {
+    const { f } = recordingFetch(() => json({ error: { code, message: 'ignored' } }, status));
+    const err = await readInvoiceInFreeCloud([photo], { fetch: f, resize, online: true }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(FreeCloudError);
+    expect((err as FreeCloudError).code).toBe(code);
+    expect((err as Error).message).toBe(FREE_CLOUD_MESSAGES[code]);
+    expect((err as Error).message).toContain('this device');
+  });
+
   it('sends nothing when offline', async () => {
     const { f, calls } = recordingFetch(() => json(answer));
     await expect(

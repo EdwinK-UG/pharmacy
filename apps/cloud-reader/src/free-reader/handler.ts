@@ -10,6 +10,7 @@ import {
   parseInvoiceReply,
   promptVersionFor,
 } from '../invoice-read.js';
+import { parseGeminiThinkingLevel, type GeminiThinkingLevel } from '../gemini-provider.js';
 import { MAX_TOKENS } from '../prompts.js';
 import type { VisionProvider, VisionResult } from '../provider.js';
 import { invoiceBodyFrom, readAll } from '../read-pages.js';
@@ -23,7 +24,9 @@ import { givePagesBack, readCounts, takePages, type D1Like, type UsageLimit } fr
  * Off unless FREE_CLOUD_READER is "on", the provider's key is set and the READER_DB database is
  * bound. Pages are counted before the model is called, each limit checked and counted in one step
  * (usage-db.ts): a site-wide cap per day, a cap per visitor per day and a site-wide cap per minute
- * (sized for a free-tier key). A page the model never ran on is handed back. The model service saying "too many requests" is passed on as `busy`, never
+ * (sized for a free-tier key). A page that gave the visitor nothing is handed back to the visitor,
+ * and to the site's counts too when the model never ran on it. The model service saying "too many
+ * requests" is passed on as `busy`, never
  * retried. Logs hold counts, timings, token use and failure codes only: never a photo, a word of an
  * answer, an address or the key.
  */
@@ -46,6 +49,11 @@ export interface FreeReaderEnv {
   GEMINI_API_KEY?: string;
   /** The Gemini model (default DEFAULT_FREE_CLOUD_MODEL). */
   GEMINI_MODEL?: string;
+  /**
+   * How hard the model thinks: MINIMAL, LOW (the default), MEDIUM, HIGH or XHIGH, or "default" to
+   * leave it to the model. Not every model takes every level; a model that does not answers 400.
+   */
+  GEMINI_THINKING_LEVEL?: string;
   /** "free" (default) or "paid": which notice the app shows. Set "paid" with a paid key. */
   GEMINI_TIER?: string;
   /** Pages read per day across the whole site (default 50, kept below the free tier's daily limit). */
@@ -63,6 +71,19 @@ export interface FreeReaderEnv {
 }
 
 export const DEFAULT_FREE_CLOUD_MODEL = 'gemini-4-hydrogen';
+
+/**
+ * LOW unless set: reading a table off a photo needs little reasoning, and a long think made a
+ * one-page read run out of time or out of output tokens. "default" leaves it to the model.
+ */
+export const DEFAULT_FREE_CLOUD_THINKING: GeminiThinkingLevel = 'LOW';
+
+export function freeReaderThinkingLevel(env: FreeReaderEnv): GeminiThinkingLevel | undefined {
+  const text = env.GEMINI_THINKING_LEVEL?.trim();
+  if (!text) return DEFAULT_FREE_CLOUD_THINKING;
+  if (text.toLowerCase() === 'default') return undefined;
+  return parseGeminiThinkingLevel(text) ?? DEFAULT_FREE_CLOUD_THINKING;
+}
 
 export interface FreeReaderSettings {
   enabled: boolean;
@@ -105,6 +126,9 @@ export type FreeCloudErrorCode =
   | 'visitor_limit'
   | 'busy'
   | 'refused'
+  | 'slow'
+  | 'key_invalid'
+  | 'model_not_found'
   | 'provider_error'
   | 'server';
 
@@ -243,7 +267,8 @@ function tokensOf(results: VisionResult[]): { inputTokens: number; outputTokens:
   let inputTokens = 0;
   let outputTokens = 0;
   for (const r of results) {
-    if (r.ok && r.usage) {
+    // Failed answers are counted too: Google bills (and limits) them the same.
+    if (r.usage) {
       inputTokens += r.usage.inputTokens;
       outputTokens += r.usage.outputTokens;
     }
@@ -256,6 +281,39 @@ function reasonOf(r: VisionResult): string {
   if (r.reason === 'api_status' && r.status) return `api_${String(r.status)}`;
   return r.reason ?? r.kind;
 }
+
+/**
+ * One failed page for the log: why, how long, Google's HTTP status, its error type, message and
+ * reason code (cleaned, no key), its finish word and the tokens used. Never a word of the answer:
+ * for an answer that could not be parsed, only its length.
+ */
+function failureOf(r: VisionResult, page: number): Record<string, unknown> {
+  if (r.ok) {
+    return {
+      page,
+      reason: 'unparsable',
+      ms: r.latencyMs,
+      chars: r.text.length,
+      ...(r.usage ? { outputTokens: r.usage.outputTokens } : {}),
+    };
+  }
+  return {
+    page,
+    reason: reasonOf(r),
+    ms: r.latencyMs,
+    ...(r.status ? { httpStatus: r.status } : {}),
+    ...(r.apiError ? { apiError: r.apiError } : {}),
+    ...(r.finishReason ? { finish: r.finishReason } : {}),
+    ...(r.usage ? { outputTokens: r.usage.outputTokens } : {}),
+  };
+}
+
+const apiStatus = (r: VisionResult, ...statuses: number[]): boolean =>
+  !r.ok && r.reason === 'api_status' && statuses.includes(r.status ?? 0);
+
+/** Google turned the key down: 401, 403, or a 400 whose reason names the key. */
+const keyRefused = (r: VisionResult): boolean =>
+  apiStatus(r, 401, 403) || (apiStatus(r, 400) && !r.ok && /API_KEY/i.test(r.apiError?.code ?? ''));
 
 export async function handleFreeReader(
   request: Request,
@@ -371,38 +429,54 @@ export async function handleFreeReader(
   }
 
   const started = deps.now();
-  const results = await readAll(
-    deps.provider,
-    images,
-    settings.model,
-    invoicePromptFor(settings.format),
-    settings.maxTokens,
-    CLOUD_TIMEOUT_MS.invoice - 3000,
-    // One page at a time: a free-tier key allows only a few requests a minute.
-    1,
-    false,
-  );
+  // Hands pages back; a failure here only costs the visitor some of today's allowance.
+  const giveBack = async (backKeys: string[], n: number): Promise<void> => {
+    try {
+      await givePagesBack(db, backKeys, n);
+    } catch (e) {
+      deps.log({
+        route: 'free-invoice',
+        code: 'give_back_failed',
+        error: e instanceof Error ? e.name : 'unknown',
+      });
+    }
+  };
+  let results: VisionResult[];
+  let answers: (Record<string, unknown> | null)[];
   let badRows = 0;
-  const answers = results.map((r) => {
-    if (!r.ok) return null;
-    const reply = parseInvoiceReply(r.text, settings.format);
-    if (!reply) return null;
-    badRows += reply.badRows;
-    return reply.answer;
-  });
+  try {
+    results = await readAll(
+      deps.provider,
+      images,
+      settings.model,
+      invoicePromptFor(settings.format),
+      settings.maxTokens,
+      CLOUD_TIMEOUT_MS.invoice - 3000,
+      // One page at a time: a free-tier key allows only a few requests a minute.
+      1,
+      false,
+    );
+    answers = results.map((r) => {
+      if (!r.ok) return null;
+      const reply = parseInvoiceReply(r.text, settings.format);
+      if (!reply) return null;
+      badRows += reply.badRows;
+      return reply.answer;
+    });
+  } catch (e) {
+    // Not expected (a provider returns its failures), but a crash gives the visitor nothing.
+    await giveBack([limits.visitor.key], pages);
+    deps.log({
+      route: 'free-invoice',
+      status: 500,
+      code: 'server',
+      pages,
+      error: e instanceof Error ? e.name : 'unknown',
+    });
+    return fail(500, 'server', 'The cloud reader failed. Read on this device.');
+  }
   const okPages = answers.filter((a) => a !== null).length;
-  const failed = results.flatMap((r, i) =>
-    answers[i] === null
-      ? [
-          {
-            page: i + 1,
-            reason: reasonOf(r),
-            ms: r.latencyMs,
-            ...(!r.ok && r.apiError ? { apiError: r.apiError } : {}),
-          },
-        ]
-      : [],
-  );
+  const failed = results.flatMap((r, i) => (answers[i] === null ? [failureOf(r, i + 1)] : []));
   const log = (status: number, extra: Record<string, unknown> = {}) =>
     deps.log({
       route: 'free-invoice',
@@ -411,33 +485,43 @@ export async function handleFreeReader(
       okPages,
       ms: deps.now() - started,
       model: settings.model,
+      thinking: freeReaderThinkingLevel(env) ?? 'default',
       provider: deps.provider?.name ?? 'unknown',
       ...tokensOf(results),
       ...(failed.length > 0 ? { failed } : {}),
       ...extra,
     });
 
-  // Hand back the pages the model never ran on: the service refused the request (an HTTP error,
-  // "too many requests" included) or was not reached. A timeout, a cut-off or an empty answer may
-  // have been billed, so those pages stay counted.
+  // A page that gave the visitor nothing is not counted against the visitor. The site's day and
+  // minute counts guard the key's own limits at Google, so they are handed back only for a page
+  // Google never ran: it refused the request (an HTTP error, "too many requests" included) or was
+  // not reached. A timeout, a cut-off, an empty or unreadable answer may have used the key's
+  // allowance, so those pages stay counted for the site.
   const neverRan = results.filter(
     (r) => !r.ok && (r.reason === 'api_status' || r.reason === 'unreachable'),
   ).length;
-  if (neverRan > 0) {
-    try {
-      await givePagesBack(db, keys, neverRan);
-    } catch (e) {
-      // Pages not handed back only cost the visitor some of today's allowance.
-      deps.log({
-        route: 'free-invoice',
-        code: 'give_back_failed',
-        error: e instanceof Error ? e.name : 'unknown',
-      });
-    }
-  }
+  const nothingBack = pages - okPages;
+  if (neverRan > 0) await giveBack(keys, neverRan);
+  if (nothingBack > neverRan) await giveBack([limits.visitor.key], nothingBack - neverRan);
 
   if (okPages === 0) {
-    if (results.some((r) => !r.ok && r.reason === 'api_status' && r.status === 429)) {
+    if (results.some(keyRefused)) {
+      log(502, { code: 'key_invalid' });
+      return fail(
+        502,
+        'key_invalid',
+        'The cloud reader is not set up right: Google did not accept its key. Read on this device for now.',
+      );
+    }
+    if (results.some((r) => apiStatus(r, 404))) {
+      log(502, { code: 'model_not_found' });
+      return fail(
+        502,
+        'model_not_found',
+        'The cloud reader is not set up right: Google does not know the model it asked for. Read on this device for now.',
+      );
+    }
+    if (results.some((r) => apiStatus(r, 429))) {
       log(429, { code: 'busy' });
       return fail(
         429,
@@ -453,6 +537,14 @@ export async function handleFreeReader(
         'The cloud reader declined to read this photo. Read on this device.',
       );
     }
+    if (results.every((r) => !r.ok && r.kind === 'timeout')) {
+      log(504, { code: 'slow' });
+      return fail(
+        504,
+        'slow',
+        'The cloud reader took too long on this page. Try again, or read on this device.',
+      );
+    }
     log(502, { code: 'provider_error' });
     return fail(
       502,
@@ -461,7 +553,7 @@ export async function handleFreeReader(
     );
   }
 
-  let used = Math.min(settings.visitorDailyPages, pages - neverRan);
+  let used = Math.min(settings.visitorDailyPages, okPages);
   try {
     used = Math.min(
       settings.visitorDailyPages,
