@@ -7,21 +7,71 @@ import {
 import { resizeToJpeg } from '@dawa/reader-kit';
 
 /**
- * The free cloud reader on this site (ADR-036): Gemini, through the site's own server part at
- * /api/cloud-read/* (apps/cloud-reader/src/free-reader). No licence. The key stays on the server.
+ * The free cloud reader on this site (ADR-036): Gemini or DeepSeek, through the site's own server
+ * part at /api/cloud-read/* (apps/cloud-reader/src/free-reader). No licence. The keys stay on the
+ * server. When both are set up the person picks one, and the pick is remembered on this device.
  *
- * Nothing is sent unless the person presses "Read in the cloud" next to a notice saying the photos
- * go to Google. When the server says it is off, unreachable or this is the reader inside DawaTill
+ * Nothing is sent unless the person presses "Read in the cloud" next to a notice saying who the
+ * photos go to. When the server says it is off, unreachable or this is the reader inside DawaTill
  * before activation, the button is not shown and reading stays on this device.
  */
 
 const STATUS_PATH = '/api/cloud-read/status';
 const INVOICE_PATH = '/api/cloud-read/invoice';
 
+export const FREE_CLOUD_PROVIDER_IDS = ['gemini', 'deepseek'] as const;
+export type FreeCloudProviderId = (typeof FREE_CLOUD_PROVIDER_IDS)[number];
+
+/** The name shown on the choice. */
+export const FREE_CLOUD_PROVIDER_NAMES: Record<FreeCloudProviderId, string> = {
+  gemini: 'Gemini',
+  deepseek: 'DeepSeek',
+};
+
+export interface FreeCloudProvider {
+  id: FreeCloudProviderId;
+  /** Gemini only: whether the site uses Google's free tier, which changes the notice. */
+  tier?: 'free' | 'paid';
+}
+
 export interface FreeCloudStatus {
   tier: 'free' | 'paid';
+  /** The cloud readers that are set up, in the server's order. Never empty. */
+  providers: FreeCloudProvider[];
   visitorDailyPages: number;
   maxPagesPerRead: number;
+}
+
+const isProviderId = (v: unknown): v is FreeCloudProviderId =>
+  typeof v === 'string' && (FREE_CLOUD_PROVIDER_IDS as readonly string[]).includes(v);
+
+/** Where the person's last pick is kept on this device (cleared with the rest of dawa.*). */
+export const CLOUD_PROVIDER_KEY = 'dawa.reader.cloudProvider';
+
+/** The last cloud reader picked on this device, or null. Never throws. */
+export function loadCloudProviderChoice(): FreeCloudProviderId | null {
+  try {
+    const v = typeof localStorage === 'undefined' ? null : localStorage.getItem(CLOUD_PROVIDER_KEY);
+    return isProviderId(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCloudProviderChoice(id: FreeCloudProviderId): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(CLOUD_PROVIDER_KEY, id);
+  } catch {
+    // A pick that cannot be kept is asked again next time.
+  }
+}
+
+/** The reader to use: the saved pick when it is still set up, otherwise the server's first. */
+export function pickCloudProvider(
+  status: FreeCloudStatus,
+  saved: FreeCloudProviderId | null,
+): FreeCloudProviderId {
+  return status.providers.find((p) => p.id === saved)?.id ?? status.providers[0]?.id ?? 'gemini';
 }
 
 export type FreeCloudFailure =
@@ -32,6 +82,7 @@ export type FreeCloudFailure =
   | 'refused'
   | 'slow'
   | 'key_invalid'
+  | 'no_credit'
   | 'model_not_found'
   | 'too_large'
   | 'offline'
@@ -47,9 +98,11 @@ export const FREE_CLOUD_MESSAGES: Record<FreeCloudFailure, string> = {
   refused: 'The cloud reader would not read these photos. Read on this device instead.',
   slow: 'The cloud reader took too long on this page. Try again, or read on this device.',
   key_invalid:
-    'The cloud reader is not set up right: Google did not accept its key. Read on this device for now.',
+    'The cloud reader is not set up right: its key was not accepted. Read on this device for now.',
+  no_credit:
+    'The cloud reader is not set up right: its account has no credit left. Read on this device for now.',
   model_not_found:
-    'The cloud reader is not set up right: Google does not know the model it asked for. Read on this device for now.',
+    'The cloud reader is not set up right: the model it asked for is not known. Read on this device for now.',
   too_large: 'These photos are too large to send. Read on this device instead.',
   offline: 'Reading in the cloud needs internet. Read on this device instead.',
   failed: 'The cloud reader could not read these photos. Try again later, or read on this device.',
@@ -72,13 +125,20 @@ const KNOWN = new Set<string>([
   'refused',
   'slow',
   'key_invalid',
+  'no_credit',
   'model_not_found',
   'too_large',
 ]);
 
-/** The notice shown beside the button. */
-export function freeCloudNotice(status: FreeCloudStatus): string {
-  return status.tier === 'free'
+/**
+ * The notice shown beside the button, for the reader picked. For DeepSeek it says only where the
+ * photos go: its documents say nothing either way about what it does with them.
+ */
+export function freeCloudNotice(status: FreeCloudStatus, provider?: FreeCloudProviderId): string {
+  const chosen = status.providers.find((p) => p.id === provider) ??
+    status.providers[0] ?? { id: 'gemini' as const };
+  if (chosen.id === 'deepseek') return 'Your photos go to DeepSeek to be read.';
+  return (chosen.tier ?? status.tier) === 'free'
     ? 'Your photos go to Google to be read. On this free service Google may use them to improve its products.'
     : 'Your photos go to Google to be read.';
 }
@@ -107,8 +167,29 @@ export async function fetchFreeCloudStatus(
     if (!Number.isInteger(perDay) || perDay < 1 || !Number.isInteger(perRead) || perRead < 1) {
       return null;
     }
+    const tier = body.tier === 'paid' ? 'paid' : 'free';
+    let providers: FreeCloudProvider[];
+    if (Array.isArray(body.providers)) {
+      // Only readers this app knows how to describe; each once.
+      providers = [];
+      for (const p of body.providers as unknown[]) {
+        const id = (p as { id?: unknown } | null)?.id;
+        if (!isProviderId(id) || providers.some((q) => q.id === id)) continue;
+        const pTier = (p as { tier?: unknown }).tier;
+        providers.push(
+          id === 'gemini'
+            ? { id, tier: pTier === 'paid' ? 'paid' : pTier === 'free' ? 'free' : tier }
+            : { id },
+        );
+      }
+      if (providers.length === 0) return null;
+    } else {
+      // A server from before the choice: Gemini only.
+      providers = [{ id: 'gemini', tier }];
+    }
     return {
-      tier: body.tier === 'paid' ? 'paid' : 'free',
+      tier,
+      providers,
       visitorDailyPages: perDay,
       maxPagesPerRead: Math.min(perRead, MAX_INVOICE_PAGES),
     };
@@ -120,6 +201,8 @@ export async function fetchFreeCloudStatus(
 }
 
 export interface FreeCloudReadOptions {
+  /** The reader picked. Left out, the server uses its first. */
+  provider?: FreeCloudProviderId;
   fetch?: typeof fetch;
   resize?: (blob: Blob, longEdge: number) => Promise<Blob>;
   online?: boolean;
@@ -142,6 +225,7 @@ export async function readInvoiceInFreeCloud(
       `page-${String(i + 1)}.jpg`,
     );
   }
+  if (opts.provider) form.append('provider', opts.provider);
   const controller = new AbortController();
   // The server reads one page at a time.
   const timer = setTimeout(

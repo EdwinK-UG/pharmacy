@@ -65,6 +65,8 @@ describe('free cloud reader status', () => {
     );
     expect(await fetchFreeCloudStatus(on.f)).toEqual({
       tier: 'free',
+      // A server from before the choice offers Gemini only.
+      providers: [{ id: 'gemini', tier: 'free' }],
       visitorDailyPages: 5,
       maxPagesPerRead: 5,
     });
@@ -72,12 +74,69 @@ describe('free cloud reader status', () => {
   });
 
   it('says plainly that the free service may use the photos', () => {
-    expect(freeCloudNotice({ tier: 'free', visitorDailyPages: 5, maxPagesPerRead: 5 })).toBe(
+    const gemini = (tier: 'free' | 'paid') => ({
+      tier,
+      providers: [{ id: 'gemini' as const, tier }],
+      visitorDailyPages: 5,
+      maxPagesPerRead: 5,
+    });
+    expect(freeCloudNotice(gemini('free'))).toBe(
       'Your photos go to Google to be read. On this free service Google may use them to improve its products.',
     );
-    expect(freeCloudNotice({ tier: 'paid', visitorDailyPages: 5, maxPagesPerRead: 5 })).toBe(
-      'Your photos go to Google to be read.',
+    expect(freeCloudNotice(gemini('paid'))).toBe('Your photos go to Google to be read.');
+  });
+});
+
+describe('choosing a cloud reader', () => {
+  const both = {
+    tier: 'free' as const,
+    providers: [{ id: 'gemini' as const, tier: 'free' as const }, { id: 'deepseek' as const }],
+    visitorDailyPages: 5,
+    maxPagesPerRead: 4,
+  };
+
+  it('lists the readers the site has set up, and only ones this app knows', async () => {
+    const on = recordingFetch(() =>
+      json({
+        enabled: true,
+        tier: 'free',
+        providers: [
+          { id: 'gemini', tier: 'free' },
+          { id: 'deepseek' },
+          { id: 'other' },
+          { id: 'deepseek' },
+        ],
+        visitorDailyPages: 5,
+        maxPagesPerRead: 4,
+      }),
     );
+    expect((await fetchFreeCloudStatus(on.f))?.providers).toEqual(both.providers);
+    // Nothing this app knows: no cloud button.
+    const odd = recordingFetch(() =>
+      json({
+        enabled: true,
+        tier: 'free',
+        providers: [{ id: 'other' }],
+        visitorDailyPages: 5,
+        maxPagesPerRead: 4,
+      }),
+    );
+    expect(await fetchFreeCloudStatus(odd.f)).toBeNull();
+  });
+
+  it('says where the photos go for the reader picked, and nothing DeepSeek has not said', () => {
+    expect(freeCloudNotice(both, 'deepseek')).toBe('Your photos go to DeepSeek to be read.');
+    expect(freeCloudNotice(both, 'gemini')).toContain('Google may use them');
+    expect(freeCloudNotice(both)).toContain('Google');
+  });
+
+  it('tells the server which reader was picked', async () => {
+    const { f, calls } = recordingFetch(() => json(answer));
+    await readInvoiceInFreeCloud([photo], { fetch: f, resize, online: true, provider: 'deepseek' });
+    expect((calls[0]?.init?.body as FormData).get('provider')).toBe('deepseek');
+    const plain = recordingFetch(() => json(answer));
+    await readInvoiceInFreeCloud([photo], { fetch: plain.f, resize, online: true });
+    expect((plain.calls[0]?.init?.body as FormData).get('provider')).toBeNull();
   });
 });
 
@@ -112,6 +171,7 @@ describe('reading in the free cloud', () => {
 
   it.each([
     ['key_invalid', 502],
+    ['no_credit', 502],
     ['model_not_found', 502],
     ['slow', 504],
   ] as const)('says plainly when the server answers %s', async (code, status) => {
@@ -123,6 +183,8 @@ describe('reading in the free cloud', () => {
     expect((err as FreeCloudError).code).toBe(code);
     expect((err as Error).message).toBe(FREE_CLOUD_MESSAGES[code]);
     expect((err as Error).message).toContain('this device');
+    // The same words whichever reader was picked.
+    expect((err as Error).message).not.toMatch(/Google|DeepSeek/);
   });
 
   it('sends nothing when offline', async () => {

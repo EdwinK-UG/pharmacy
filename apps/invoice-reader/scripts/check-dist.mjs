@@ -49,12 +49,16 @@ const textFiles = [];
 const urlViolations = [];
 
 // The free cloud reader's server part (scripts/build-pages-worker.mjs) runs on Cloudflare, never in
-// the browser. It alone may name Google's model service, and no file may hold a key.
+// the browser. It alone may name Google's and DeepSeek's model services, and no file may hold a key.
 const WORKER = '_worker.js';
 const workerAllowed = new Map(allowed);
 workerAllowed.set(
   'generativelanguage.googleapis.com',
   'Gemini API, free cloud reader server part only (apps/cloud-reader/src/gemini-provider.ts)',
+);
+workerAllowed.set(
+  'api.deepseek.com',
+  'DeepSeek API, free cloud reader server part only (apps/cloud-reader/src/deepseek-provider.ts)',
 );
 const keyLike = [];
 
@@ -65,7 +69,7 @@ for (const { path } of files) {
   for (const v of findViolations(text, path === WORKER ? workerAllowed : allowed)) {
     urlViolations.push({ path, ...v });
   }
-  if (/AIza[0-9A-Za-z_-]{20,}/.test(text)) keyLike.push(path);
+  if (/AIza[0-9A-Za-z_-]{20,}/.test(text) || /\bsk-[0-9A-Za-z]{24,}/.test(text)) keyLike.push(path);
 }
 
 const unusedOrt = findUnusedOrtRuntimes(files.map((f) => f.path));
