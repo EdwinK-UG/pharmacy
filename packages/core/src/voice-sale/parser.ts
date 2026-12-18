@@ -1,0 +1,831 @@
+import { parseDosageShorthand, type ParsedDosageShorthand } from '../dosage-shorthand.js';
+import type { VoiceSaleFlag } from './record.js';
+import {
+  BARE_STRENGTH_NUMBERS,
+  CONTEXT_WORD_MAP,
+  FRACTION_WORDS,
+  FREQUENCY_WORDS,
+  NUMBER_TENS,
+  NUMBER_UNITS,
+  PHARMACIST_CHECK_CONTEXT_WORDS,
+  STRENGTH_UNITS,
+  UNIT_WORDS,
+  type SpokenUnitKind,
+  type VoiceContextKind,
+} from './words.js';
+
+export type VoiceTokenRole =
+  | 'product'
+  | 'strength'
+  | 'quantity'
+  | 'unit'
+  | 'regimen'
+  | 'duration'
+  | 'context'
+  | 'fraction'
+  | 'ignored';
+
+export interface VoiceTokenAnnotation {
+  text: string;
+  role: VoiceTokenRole;
+  note?: string;
+}
+
+/**
+ * Placeholder slot for Version 2 (approved UCG rules from packages/core/src/dispensing/).
+ * Always null in Version 1.
+ */
+export interface VoiceRuleSuggestionSlot {
+  ruleId: string;
+  citation: string;
+  working: string;
+}
+
+export interface ParsedVoiceLine {
+  index: number;
+  rawText: string;
+  /** Product phrase with quantities, units, regimens, durations, and context words stripped. */
+  productPhrase: string;
+  /** Combined search query sent to PharmacySearchIndex (productPhrase + strengthHint). */
+  searchQuery: string;
+  /** Strength hint kept for search ranking, never used as a quantity (e.g. "500mg", "20/120"). */
+  strengthHint: string | null;
+  /** Whole positive quantity understood, or null when missing / refused / regimen needed. */
+  qty: number | null;
+  /** Spoken unit word normalised to canonical kind, or null when omitted (uses default sale unit). */
+  unitKind: SpokenUnitKind | null;
+  /** Parsed regimen from AxBxC or spoken regimen via parseDosageShorthand, if any. */
+  regimen: ParsedDosageShorthand | null;
+  /** Context flags detected on this line (never alter quantity). */
+  contextKinds: VoiceContextKind[];
+  /** True when a context word from PHARMACIST_CHECK_CONTEXT_WORDS appeared on this line. */
+  triggersPharmacistContextCheck: boolean;
+  /** Fixed-enum flags explaining why this line may need the dispenser's attention. */
+  flags: VoiceSaleFlag[];
+  /** Plain-language prompt when the line needs the dispenser's input (e.g. duration without regimen). */
+  promptNote: string | null;
+  /** Word-by-word explanation of what the parser understood. */
+  tokens: VoiceTokenAnnotation[];
+  /** Reserved for Version 2 approved clinical rules; always null in Version 1. */
+  suggestedByRule: VoiceRuleSuggestionSlot | null;
+}
+
+export interface ParsedVoiceOrder {
+  rawText: string;
+  lines: ParsedVoiceLine[];
+  contextKinds: VoiceContextKind[];
+  /**
+   * TEST ONLY (confirm with Edwin): true when "pregnant", "breastfeeding", "child", "baby", or
+   * "infant" was heard anywhere in the order, requiring pharmacist approval before adding to cart.
+   */
+  needsPharmacistContextCheck: boolean;
+}
+
+export const DURATION_PROMPT_TEXT = 'How many a day? Say or type the regimen, for example 1x3x7';
+
+const COMBINATION_SECOND_WORDS = new Set([
+  'lumefantrine',
+  'clavulanate',
+  'clavulanic',
+  'trimethoprim',
+  'sulfamethoxazole',
+  'caffeine',
+  'codeine',
+  'hydrochlorothiazide',
+  'amlodipine',
+  'losartan',
+  'diclofenac',
+  'ibuprofen',
+  'paracetamol',
+  'chlorpheniramine',
+  'phenylephrine',
+  'dextromethorphan',
+  'guaifenesin',
+  'zinc',
+]);
+
+const FILLER_WORDS = new Set([
+  'of',
+  'for',
+  'a',
+  'an',
+  'the',
+  'my',
+  'her',
+  'his',
+  'their',
+  'our',
+  'please',
+  'give',
+  'me',
+  'need',
+  'needs',
+  'want',
+  'wants',
+  'with',
+  'patient',
+  'person',
+  'woman',
+  'man',
+  'boy',
+  'girl',
+  'mother',
+  'mom',
+  'mum',
+  'lady',
+  'is',
+  'who',
+  'year',
+  'years',
+  'yr',
+  'yrs',
+  'month',
+  'months',
+  'mo',
+  'mos',
+  'age',
+  'aged',
+  'enough',
+]);
+
+/** Parses a contiguous English number expression (digits or words) starting at `start`. */
+export function parseEnglishNumberAt(
+  words: readonly string[],
+  start: number,
+  allowArticleA = false,
+): { value: number; consumed: number } | null {
+  const first = words[start];
+  if (!first) return null;
+
+  if (/^\d+$/.test(first)) {
+    const val = Number.parseInt(first, 10);
+    if (!Number.isSafeInteger(val)) return null;
+    // Handle "1 hundred" / "2 hundred"
+    if (words[start + 1] === 'hundred' && val > 0 && val < 10) {
+      let total = val * 100;
+      let consumed = 2;
+      if (words[start + consumed] === 'and') consumed += 1;
+      const tail = parseUnderHundred(words, start + consumed);
+      if (tail) {
+        total += tail.value;
+        consumed += tail.consumed;
+      }
+      return { value: total, consumed };
+    }
+    return { value: val, consumed: 1 };
+  }
+
+  if (allowArticleA && (first === 'a' || first === 'an')) {
+    if (words[start + 1] === 'hundred') {
+      let total = 100;
+      let consumed = 2;
+      if (words[start + consumed] === 'and') consumed += 1;
+      const tail = parseUnderHundred(words, start + consumed);
+      if (tail) {
+        total += tail.value;
+        consumed += tail.consumed;
+      }
+      return { value: total, consumed };
+    }
+    return { value: 1, consumed: 1 };
+  }
+
+  if (first === 'hundred') {
+    return { value: 100, consumed: 1 };
+  }
+
+  const head = parseUnderHundred(words, start);
+  if (!head) return null;
+
+  let total = head.value;
+  let consumed = head.consumed;
+  if (words[start + consumed] === 'hundred' && total > 0 && total < 10) {
+    total *= 100;
+    consumed += 1;
+    let nextIdx = start + consumed;
+    if (words[nextIdx] === 'and') {
+      nextIdx += 1;
+    }
+    const tail = parseUnderHundred(words, nextIdx);
+    if (tail) {
+      total += tail.value;
+      consumed = nextIdx - start + tail.consumed;
+    }
+  }
+  return { value: total, consumed };
+}
+
+function parseUnderHundred(
+  words: readonly string[],
+  start: number,
+): { value: number; consumed: number } | null {
+  const w = words[start];
+  if (!w) return null;
+  if (w in NUMBER_TENS) {
+    const tens = NUMBER_TENS[w] ?? 0;
+    const next = words[start + 1];
+    if (
+      next &&
+      next in NUMBER_UNITS &&
+      (NUMBER_UNITS[next] ?? 0) > 0 &&
+      (NUMBER_UNITS[next] ?? 0) < 10
+    ) {
+      return { value: tens + (NUMBER_UNITS[next] ?? 0), consumed: 2 };
+    }
+    return { value: tens, consumed: 1 };
+  }
+  if (w in NUMBER_UNITS) {
+    return { value: NUMBER_UNITS[w] ?? 0, consumed: 1 };
+  }
+  return null;
+}
+
+/**
+ * Splits a multi-item voice order into individual line segments without breaking:
+ * - "one and a half" / "two and a quarter" (so fraction refusal catches them)
+ * - "one hundred and twenty" (compound numbers)
+ * - common fixed combination drug names ("artemether and lumefantrine", "amoxicillin and clavulanic acid")
+ */
+export function splitVoiceSegments(raw: string): string[] {
+  const normalised = raw.replace(/\r\n?/g, '\n').replace(/[;•]+/g, '\n').replace(/,/g, '\n');
+
+  const chunks: string[] = [];
+  for (const line of normalised.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    // Split on standalone words: plus, also, then, and (with guards for "and")
+    const parts = trimmed.split(/\s+/);
+    let current: string[] = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const rawTok = parts[i] ?? '';
+      const low = rawTok.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+      const next1 = (parts[i + 1] ?? '').toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+      const next2 = (parts[i + 2] ?? '').toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+      const prev1 = (parts[i - 1] ?? '').toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+
+      const isHardSep = low === 'plus' || low === 'also' || low === 'then';
+      let isAndSep = false;
+      if (low === 'and') {
+        const isFractionAnd =
+          FRACTION_WORDS.has(next1) ||
+          ((next1 === 'a' || next1 === 'an') && FRACTION_WORDS.has(next2));
+        const isHundredAnd = prev1 === 'hundred' && (next1 in NUMBER_UNITS || next1 in NUMBER_TENS);
+        const isPrevQtyOrUnit =
+          prev1 in UNIT_WORDS ||
+          /^\d+$/.test(prev1) ||
+          prev1 in NUMBER_UNITS ||
+          prev1 in NUMBER_TENS;
+        const isComboAnd = !isPrevQtyOrUnit && COMBINATION_SECOND_WORDS.has(next1);
+        isAndSep = !isFractionAnd && !isHundredAnd && !isComboAnd;
+      }
+
+      if ((isHardSep || isAndSep) && current.length > 0) {
+        chunks.push(current.join(' ').trim());
+        current = [];
+      } else {
+        current.push(rawTok);
+      }
+    }
+    if (current.length > 0) {
+      chunks.push(current.join(' ').trim());
+    }
+  }
+
+  return chunks.filter((c) => c.length > 0);
+}
+
+interface RawToken {
+  raw: string;
+  low: string;
+  role: VoiceTokenRole | null;
+  note?: string;
+}
+
+function tokenizeSegment(segment: string): RawToken[] {
+  // Keep hyphenated number words ("twenty-one") split into two tokens, while keeping
+  // ratios like "20/120" and shorthands like "1x3x7" intact.
+  const pre = segment
+    .replace(/\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-([a-z]+)\b/gi, '$1 $2')
+    .replace(/[()]/g, ' ');
+  return pre
+    .split(/\s+/)
+    .map((raw) => raw.replace(/^[.,:!?]+|[.,:!?]+$/g, ''))
+    .filter((raw) => raw.length > 0)
+    .map((raw) => ({
+      raw,
+      low: raw.toLowerCase(),
+      role: null,
+    }));
+}
+
+function markRange(
+  tokens: RawToken[],
+  start: number,
+  len: number,
+  role: VoiceTokenRole,
+  note?: string,
+) {
+  for (let i = start; i < start + len && i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok) {
+      tok.role = role;
+      if (note && i === start) tok.note = note;
+    }
+  }
+}
+
+function daysFromPeriod(count: number, unitWord: string): number | null {
+  if (count <= 0) return null;
+  if (unitWord === 'day' || unitWord === 'days') return count;
+  if (unitWord === 'week' || unitWord === 'weeks') return count * 7;
+  if (unitWord === 'month' || unitWord === 'months') return count * 30;
+  return null;
+}
+
+function parseFrequencyAt(
+  lows: readonly string[],
+  start: number,
+): { timesPerDay: number; consumed: number } | null {
+  const w0 = lows[start];
+  if (!w0) return null;
+
+  // "once daily" / "once a day" / "twice daily" / "twice a day" / "thrice daily"
+  if (w0 in FREQUENCY_WORDS) {
+    const freq = FREQUENCY_WORDS[w0] ?? 1;
+    let c = 1;
+    if (lows[start + c] === 'daily') c += 1;
+    else if (
+      (lows[start + c] === 'a' || lows[start + c] === 'per') &&
+      lows[start + c + 1] === 'day'
+    ) {
+      c += 2;
+    } else if (lows[start + c] === 'day') {
+      c += 1;
+    } else {
+      // Bare "once" / "twice" only counts as a frequency if followed by "for <duration>" or daily/a day
+      if (lows[start + c] !== 'for') return null;
+    }
+    return { timesPerDay: freq, consumed: c };
+  }
+
+  // "every 8 hours" / "every eight hours" / "every 12 hrs"
+  if (w0 === 'every') {
+    const num = parseEnglishNumberAt(lows, start + 1, false);
+    if (num && num.value > 0 && 24 % num.value === 0) {
+      const unit = lows[start + 1 + num.consumed];
+      if (unit === 'hour' || unit === 'hours' || unit === 'hr' || unit === 'hrs') {
+        return { timesPerDay: 24 / num.value, consumed: 1 + num.consumed + 1 };
+      }
+    }
+  }
+
+  // "three times a day" / "3 times daily" / "3 times per day" / "3x a day"
+  const num = parseEnglishNumberAt(lows, start, false);
+  if (num && num.value > 0 && num.value <= 12) {
+    const afterNum = start + num.consumed;
+    if (lows[afterNum] === 'times' || lows[afterNum] === 'time') {
+      let c = num.consumed + 1;
+      if (lows[start + c] === 'daily') c += 1;
+      else if (
+        (lows[start + c] === 'a' || lows[start + c] === 'per') &&
+        lows[start + c + 1] === 'day'
+      ) {
+        c += 2;
+      } else if (lows[start + c] === 'day') {
+        c += 1;
+      } else if (lows[start + c] !== 'for') {
+        return null;
+      }
+      return { timesPerDay: num.value, consumed: c };
+    }
+  }
+
+  return null;
+}
+
+function parseForDurationAt(
+  lows: readonly string[],
+  start: number,
+): { days: number; consumed: number } | null {
+  let idx = start;
+  let extra = 0;
+  if (lows[idx] === 'enough' && lows[idx + 1] === 'for') {
+    idx += 2;
+    extra = 2;
+  } else if (lows[idx] === 'for') {
+    idx += 1;
+    extra = 1;
+  } else {
+    return null;
+  }
+
+  const num = parseEnglishNumberAt(lows, idx, true);
+  if (!num) return null;
+  const periodWord = lows[idx + num.consumed];
+  if (!periodWord) return null;
+  const days = daysFromPeriod(num.value, periodWord);
+  if (days === null) return null;
+  return { days, consumed: extra + num.consumed + 1 };
+}
+
+function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
+  const tokens = tokenizeSegment(segment);
+  const lows = tokens.map((t) => t.low);
+  const flags = new Set<VoiceSaleFlag>();
+  const contextSet = new Set<VoiceContextKind>();
+  let triggersPharmacistContextCheck = false;
+  let promptNote: string | null = null;
+
+  // 1. Detect context words and age expressions (NEVER change quantity)
+  for (let i = 0; i < tokens.length; i += 1) {
+    const low = lows[i] ?? '';
+    if (PHARMACIST_CHECK_CONTEXT_WORDS.has(low)) {
+      triggersPharmacistContextCheck = true;
+    }
+    if (low in CONTEXT_WORD_MAP) {
+      const kind = CONTEXT_WORD_MAP[low];
+      if (kind) {
+        contextSet.add(kind);
+        markRange(tokens, i, 1, 'context', kind);
+      }
+      continue;
+    }
+    // Age patterns: "4 years old", "five years", "8 months old", "14 months"
+    const num = parseEnglishNumberAt(lows, i, false);
+    if (num) {
+      const u = lows[i + num.consumed] ?? '';
+      const isAgeUnit =
+        u === 'year' ||
+        u === 'years' ||
+        u === 'yr' ||
+        u === 'yrs' ||
+        u === 'month' ||
+        u === 'months' ||
+        u === 'mo' ||
+        u === 'mos';
+      const nextAfterUnit = lows[i + num.consumed + 1] ?? '';
+      const prevWord = lows[i - 1] ?? '';
+      // Distinguish "for 5 months" (duration) from "5 months old" / "age 5 months" / "4 years old"
+      const isAgeContext =
+        nextAfterUnit === 'old' ||
+        prevWord === 'age' ||
+        prevWord === 'aged' ||
+        ((u === 'year' || u === 'years' || u === 'yr' || u === 'yrs') && prevWord !== 'for');
+      if (isAgeUnit && isAgeContext) {
+        const len = num.consumed + 1 + (nextAfterUnit === 'old' ? 1 : 0);
+        if ((u.startsWith('year') || u.startsWith('yr')) && num.value >= 65) {
+          contextSet.add('elderly');
+          markRange(tokens, i, len, 'context', 'elderly');
+        } else if (u.startsWith('month') || u.startsWith('mo') || num.value < 18) {
+          contextSet.add('child');
+          markRange(tokens, i, len, 'context', 'child');
+        } else {
+          markRange(tokens, i, len, 'context', 'age');
+        }
+        i += len - 1;
+      }
+    }
+  }
+
+  for (const kind of contextSet) {
+    if (kind === 'child') flags.add('context_child');
+    else if (kind === 'pregnant') flags.add('context_pregnant');
+    else if (kind === 'breastfeeding') flags.add('context_breastfeeding');
+    else if (kind === 'elderly') flags.add('context_elderly');
+  }
+
+  // 2. Detect explicit strength tokens ("500mg", "500 mg", "250 milligrams", "20/120", "125mg/5ml", "1g", "0.5%")
+  const strengthParts: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i]?.role !== null) continue;
+    const low = lows[i] ?? '';
+    const raw = tokens[i]?.raw ?? '';
+
+    // Combined token: "500mg", "125mg/5ml", "20/120mg", "20/120", "1g", "0.5%"
+    const slashBareMatch = /^(\d+)\/(\d+)$/.exec(low);
+    const isBareComboStrength =
+      slashBareMatch !== null &&
+      (Number(slashBareMatch[1]) >= 5 || Number(slashBareMatch[2]) >= 10);
+    if (
+      /^\d+(?:\.\d+)?(?:mg|mcg|ug|g|gm|ml|iu|%)$/i.test(low) ||
+      /^\d+(?:\.\d+)?(?:mg|mcg|ug|g)\/\d+(?:\.\d+)?(?:mg|mcg|ug|ml|g)?$/i.test(low) ||
+      /^\d+(?:\.\d+)?\/\d+(?:\.\d+)?(?:mg|mcg|ug|ml|g)$/i.test(low) ||
+      isBareComboStrength
+    ) {
+      strengthParts.push(raw);
+      markRange(tokens, i, 1, 'strength', 'strength hint');
+      continue;
+    }
+
+    // Two-token strength: "500 mg", "250 milligrams", "1 gram", "100 ml"
+    if (/^\d+(?:\.\d+)?$/.test(low)) {
+      const nextLow = lows[i + 1] ?? '';
+      if (STRENGTH_UNITS.has(nextLow)) {
+        const compactUnit =
+          nextLow === 'milligram' || nextLow === 'milligrams'
+            ? 'mg'
+            : nextLow === 'gram' || nextLow === 'grams' || nextLow === 'gm'
+              ? 'g'
+              : nextLow;
+        strengthParts.push(`${raw}${compactUnit}`);
+        markRange(tokens, i, 2, 'strength', 'strength hint');
+        i += 1;
+      }
+    }
+  }
+
+  // 3. Detect regimen (AxBxC shorthand OR spoken regimen) -> pass to parseDosageShorthand
+  let regimen: ParsedDosageShorthand | null = null;
+  let qty: number | null = null;
+  let unitKind: SpokenUnitKind | null = null;
+
+  // 3a. Direct shorthand token ("1x3x7", "2*2*5", "1×3×5")
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i]?.role !== null) continue;
+    const parsed = parseDosageShorthand(tokens[i]?.raw ?? '');
+    if (parsed) {
+      regimen = parsed;
+      qty = parsed.suggestedBaseQty;
+      unitKind = 'tablet';
+      flags.add('regimen_parsed');
+      markRange(
+        tokens,
+        i,
+        1,
+        'regimen',
+        `${parsed.shorthand} = ${String(parsed.suggestedBaseQty)}`,
+      );
+      break;
+    }
+  }
+
+  // 3b. Spoken regimen: "<dose> [tablet(s)/capsule(s)] <frequency> for <duration>"
+  if (!regimen) {
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (tokens[i]?.role !== null) continue;
+      const doseNum = parseEnglishNumberAt(lows, i, true);
+      if (!doseNum || doseNum.value <= 0 || doseNum.value > 20) continue;
+
+      let cursor = i + doseNum.consumed;
+      let doseUnit: SpokenUnitKind | null = null;
+      const maybeUnit = lows[cursor];
+      if (maybeUnit && maybeUnit in UNIT_WORDS) {
+        const mapped = UNIT_WORDS[maybeUnit];
+        if (mapped === 'tablet' || mapped === 'capsule' || mapped === 'sachet') {
+          doseUnit = mapped;
+          cursor += 1;
+        }
+      }
+
+      const freq = parseFrequencyAt(lows, cursor);
+      if (!freq) continue;
+      cursor += freq.consumed;
+
+      const dur = parseForDurationAt(lows, cursor);
+      if (!dur) continue;
+      cursor += dur.consumed;
+
+      const shorthand = `${String(doseNum.value)}x${String(freq.timesPerDay)}x${String(dur.days)}`;
+      const parsed = parseDosageShorthand(shorthand, doseUnit ?? 'tablet');
+      if (parsed) {
+        regimen = parsed;
+        qty = parsed.suggestedBaseQty;
+        unitKind = doseUnit ?? 'tablet';
+        flags.add('regimen_parsed');
+        markRange(
+          tokens,
+          i,
+          cursor - i,
+          'regimen',
+          `${parsed.shorthand} = ${String(parsed.suggestedBaseQty)}`,
+        );
+        break;
+      }
+    }
+  }
+
+  // 4. Detect standalone duration without a regimen ("for a week", "for five days", "enough for a month")
+  let hasDurationWithoutRegimen = false;
+  if (!regimen) {
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (tokens[i]?.role !== null) continue;
+      const dur = parseForDurationAt(lows, i);
+      if (dur) {
+        hasDurationWithoutRegimen = true;
+        flags.add('duration_without_regimen');
+        promptNote = DURATION_PROMPT_TEXT;
+        markRange(tokens, i, dur.consumed, 'duration', 'needs regimen');
+        i += dur.consumed - 1;
+      }
+    }
+  }
+
+  // 5. Detect fractions ("half", "one and a half", "1/2", "1.5") — refused in Version 1
+  let hasFraction = false;
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i]?.role !== null) continue;
+    const low = lows[i] ?? '';
+
+    // Decimal or slash fraction token ("1.5", "0.5", "1/2", "3/4")
+    if (/^\d+\.\d+$/.test(low) || /^\d+\/\d+$/.test(low)) {
+      hasFraction = true;
+      flags.add('fraction_not_allowed');
+      markRange(tokens, i, 1, 'fraction', 'whole units only');
+      // Consume trailing unit word if present so it doesn't pollute product search
+      const nextU = lows[i + 1];
+      if (nextU && nextU in UNIT_WORDS && tokens[i + 1]?.role === null) {
+        markRange(tokens, i + 1, 1, 'unit');
+      }
+      continue;
+    }
+
+    // "<number> and [a] half/quarter/third"
+    const num = parseEnglishNumberAt(lows, i, false);
+    if (num && lows[i + num.consumed] === 'and') {
+      const a1 = lows[i + num.consumed + 1] ?? '';
+      const a2 = lows[i + num.consumed + 2] ?? '';
+      if (FRACTION_WORDS.has(a1)) {
+        hasFraction = true;
+        flags.add('fraction_not_allowed');
+        markRange(tokens, i, num.consumed + 2, 'fraction', 'whole units only');
+        continue;
+      }
+      if ((a1 === 'a' || a1 === 'an') && FRACTION_WORDS.has(a2)) {
+        hasFraction = true;
+        flags.add('fraction_not_allowed');
+        markRange(tokens, i, num.consumed + 3, 'fraction', 'whole units only');
+        continue;
+      }
+    }
+
+    // "half", "a half", "quarter", "half a strip"
+    if (FRACTION_WORDS.has(low)) {
+      hasFraction = true;
+      flags.add('fraction_not_allowed');
+      markRange(tokens, i, 1, 'fraction', 'whole units only');
+      continue;
+    }
+    if ((low === 'a' || low === 'an') && FRACTION_WORDS.has(lows[i + 1] ?? '')) {
+      hasFraction = true;
+      flags.add('fraction_not_allowed');
+      markRange(tokens, i, 2, 'fraction', 'whole units only');
+    }
+  }
+
+  // 6. Quantity + unit extraction (when no regimen, no fraction, no duration-without-regimen)
+  if (!regimen && !hasFraction && !hasDurationWithoutRegimen) {
+    // First pass: look for explicit "<number> <unit>" (highest priority, unambiguous)
+    interface QtyMatch {
+      start: number;
+      numLen: number;
+      value: number;
+      unit: SpokenUnitKind | null;
+      hasUnit: boolean;
+    }
+    const candidates: QtyMatch[] = [];
+
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (tokens[i]?.role !== null) continue;
+      // Allow "a" / "an" ONLY when immediately followed by a unit word ("a strip", "a pack")
+      const nextWord = lows[i + 1] ?? '';
+      const allowA = (lows[i] === 'a' || lows[i] === 'an') && nextWord in UNIT_WORDS;
+      const num = parseEnglishNumberAt(lows, i, allowA);
+      if (!num || num.value <= 0) continue;
+
+      const afterIdx = i + num.consumed;
+      const unitTok = tokens[afterIdx];
+      const unitWord = unitTok && unitTok.role === null ? unitTok.low : '';
+      const mappedUnit = unitWord in UNIT_WORDS ? (UNIT_WORDS[unitWord] ?? null) : null;
+
+      candidates.push({
+        start: i,
+        numLen: num.consumed,
+        value: num.value,
+        unit: mappedUnit,
+        hasUnit: mappedUnit !== null,
+      });
+      i += num.consumed + (mappedUnit ? 1 : 0) - 1;
+    }
+
+    // Choose explicit number+unit first; otherwise choose a bare number that isn't a bare strength
+    const withUnit = candidates.find((c) => c.hasUnit);
+    let chosen: QtyMatch | undefined = withUnit;
+
+    if (!chosen) {
+      // Bare number without unit: treat >= 100 common strengths ("Panadol 500", "Amoxicillin 250")
+      // as strength hints rather than quantities!
+      chosen = candidates.find((c) => !(c.value >= 100 && BARE_STRENGTH_NUMBERS.has(c.value)));
+    }
+
+    // Any OTHER bare number that looks like a strength (e.g. "Panadol 500 two strips" or "Omeprazole 20 one strip")
+    for (const c of candidates) {
+      if (c === chosen) continue;
+      if (!c.hasUnit && BARE_STRENGTH_NUMBERS.has(c.value)) {
+        strengthParts.push(String(c.value));
+        markRange(tokens, c.start, c.numLen, 'strength', 'strength hint');
+      }
+    }
+
+    if (chosen) {
+      qty = chosen.value;
+      unitKind = chosen.unit;
+      markRange(tokens, chosen.start, chosen.numLen, 'quantity', String(chosen.value));
+      if (chosen.hasUnit) {
+        markRange(tokens, chosen.start + chosen.numLen, 1, 'unit', chosen.unit ?? undefined);
+      }
+    }
+  } else {
+    // Even with a regimen/fraction/duration, keep bare strength numbers (e.g. "Amoxicillin 500 1x3x5")
+    // as strength hints, not product words or quantities.
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (tokens[i]?.role !== null) continue;
+      const low = lows[i] ?? '';
+      if (/^\d+$/.test(low)) {
+        const v = Number.parseInt(low, 10);
+        if (BARE_STRENGTH_NUMBERS.has(v)) {
+          strengthParts.push(String(v));
+          markRange(tokens, i, 1, 'strength', 'strength hint');
+        }
+      }
+    }
+  }
+
+  // Also strip dangling unit words when fraction/duration left them behind
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (!tok || tok.role !== null) continue;
+    if (FILLER_WORDS.has(tok.low)) {
+      tok.role = 'ignored';
+    } else if ((hasFraction || hasDurationWithoutRegimen) && tok.low in UNIT_WORDS) {
+      tok.role = 'unit';
+    } else {
+      tok.role = 'product';
+    }
+  }
+
+  if (qty === null && !hasFraction && !hasDurationWithoutRegimen) {
+    flags.add('no_quantity');
+  }
+
+  const productWords = tokens.filter((t) => t.role === 'product').map((t) => t.raw);
+  const productPhrase = productWords.join(' ').trim();
+  const strengthHint = strengthParts.length > 0 ? strengthParts.join(' ') : null;
+  // Strip trailing generic unit letters (e.g. "500mg" -> "500") in the search query: PharmacySearchIndex
+  // splits "500mg" into ["500mg", "500", "mg"] and scanning the ubiquitous "mg" posting list adds
+  // ~15 ms per query on a 20,000-product catalogue without improving ranking.
+  const searchStrength = strengthParts
+    .map((s) => s.replace(/(?:mg|mcg|ug|gm|g|ml|iu)$/i, ''))
+    .filter(Boolean)
+    .join(' ');
+  const searchQuery = [productPhrase, searchStrength].filter(Boolean).join(' ').trim();
+
+  return {
+    index,
+    rawText: segment,
+    productPhrase,
+    searchQuery,
+    strengthHint,
+    qty,
+    unitKind,
+    regimen,
+    contextKinds: [...contextSet],
+    triggersPharmacistContextCheck,
+    flags: [...flags],
+    promptNote,
+    tokens: tokens.map((t) => ({
+      text: t.raw,
+      role: t.role ?? 'ignored',
+      ...(t.note ? { note: t.note } : {}),
+    })),
+    suggestedByRule: null,
+  };
+}
+
+/**
+ * Pure, deterministic parser for spoken or typed counter orders (ADR-038).
+ * Zero AI, zero network calls; identical text always yields identical output.
+ */
+export function parseVoiceOrder(text: string): ParsedVoiceOrder {
+  const segments = splitVoiceSegments(text);
+  const lines = segments
+    .map((seg, i) => parseVoiceSegment(seg, i))
+    .filter(
+      (line) =>
+        line.productPhrase.length > 0 || line.searchQuery.length > 0 || line.flags.length > 0,
+    );
+
+  const allContexts = new Set<VoiceContextKind>();
+  let needsPharmacistContextCheck = false;
+  for (const line of lines) {
+    for (const c of line.contextKinds) allContexts.add(c);
+    if (line.triggersPharmacistContextCheck) needsPharmacistContextCheck = true;
+  }
+
+  return {
+    rawText: text,
+    lines,
+    contextKinds: [...allContexts],
+    needsPharmacistContextCheck,
+  };
+}

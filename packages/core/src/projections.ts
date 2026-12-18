@@ -2800,6 +2800,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'voice_sale.recorded': {
+      // Audit op only (ADR-038). No projection.
+      validateOpPayload('voice_sale.recorded', op.payload);
+      return;
+    }
+
     case 'patient.contacted': {
       const p = validateOpPayload('patient.contacted', op.payload);
       // A contact from another device that sorts after the erase is not linked to the record.

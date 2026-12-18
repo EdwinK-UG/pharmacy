@@ -1,4 +1,5 @@
 import { guardGuidedSaleRecorded } from './guided-sale/guard.js';
+import { guardVoiceSaleRecorded } from './voice-sale/guard.js';
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import {
@@ -504,6 +505,12 @@ export class CommandBus {
         await guardGuidedSaleRecorded(
           trx,
           validatedPayload as LedgerOpPayloadMap['guided_sale.recorded'],
+          ctx.actorUserId,
+        );
+      } else if (cmd.type === 'voice_sale.recorded') {
+        await guardVoiceSaleRecorded(
+          trx,
+          validatedPayload as LedgerOpPayloadMap['voice_sale.recorded'],
           ctx.actorUserId,
         );
       } else if (cmd.type === 'shift.closed') {

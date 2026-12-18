@@ -16,6 +16,10 @@
       "types": "./dist/guided-sale/index.d.ts",
       "import": "./dist/guided-sale/index.js"
     },
+    "./voice-sale": {
+      "types": "./dist/voice-sale/index.d.ts",
+      "import": "./dist/voice-sale/index.js"
+    },
     "./reference": {
       "types": "./dist/reference.d.ts",
       "import": "./dist/reference.js"
@@ -29,6 +33,9 @@
     "@noble/hashes": "2.2.0",
     "kysely": "0.29.9",
     "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@dawa/search": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
