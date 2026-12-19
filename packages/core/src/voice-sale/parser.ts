@@ -293,7 +293,7 @@ function tokenizeSegment(segment: string): RawToken[] {
     .replace(/(\d)\s*([x×*])\s*(?=\d)/gi, '$1$2')
     .replace(/(\d)\s*\/\s*(?=\d)/g, '$1/')
     .replace(/(^|\s)\.(?=\d)/g, '$10.')
-    .replace(/(\d+)-(year|month|week)s?-old\b/gi, '$1 $2 old')
+    .replace(/([a-z]+|\d+)-(year|month|week)s?-old\b/gi, '$1 $2 old')
     .replace(/\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-([a-z]+)\b/gi, '$1 $2')
     .replace(/[()]/g, ' ');
   return pre
@@ -683,8 +683,13 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
     }
   }
 
-  // 6. Quantity + unit extraction (when no regimen, no fraction, no duration-without-regimen)
-  if (!regimen && !hasFraction && !hasDurationWithoutRegimen) {
+  // A separate duration can never multiply an explicit sale count.
+  // A partial regimen still needs manual entry.
+  const partialFrequency = tokens.some(
+    (t) =>
+      t.role === null && /^(?:once|twice|thrice|times|daily|every|[x×*]|\d+[x×*].*)$/.test(t.low),
+  );
+  if (!regimen && !hasFraction && !partialFrequency) {
     // First pass: look for explicit "<number> <unit>" (highest priority, unambiguous)
     interface QtyMatch {
       start: number;
@@ -722,7 +727,7 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
     const withUnit = candidates.find((c) => c.hasUnit);
     let chosen: QtyMatch | undefined = withUnit;
 
-    if (!chosen) {
+    if (!chosen && !hasDurationWithoutRegimen) {
       // Bare number without unit: treat common strengths ("Panadol 500", "Amoxicillin 250")
       // as strength hints rather than quantities!
       chosen = candidates.find((c) => !BARE_STRENGTH_NUMBERS.has(c.value));
@@ -745,6 +750,8 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
       promptNote = 'Multiple numbers heard. Check each quantity and unit.';
     }
     if (chosen) {
+      if (hasDurationWithoutRegimen)
+        promptNote = 'Confirm the stated quantity. No dosage instructions will be added.';
       qty = chosen.value;
       unitKind = chosen.unit;
       markRange(tokens, chosen.start, chosen.numLen, 'quantity', String(chosen.value));
@@ -753,7 +760,7 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
       }
     }
   } else {
-    // Even with a regimen/fraction/duration, keep bare strength numbers (e.g. "Amoxicillin 500 1x3x5")
+    // Even with a regimen or fraction, keep bare strength numbers (e.g. "Amoxicillin 500 1x3x5")
     // as strength hints, not product words or quantities.
     for (let i = 0; i < tokens.length; i += 1) {
       if (tokens[i]?.role !== null) continue;

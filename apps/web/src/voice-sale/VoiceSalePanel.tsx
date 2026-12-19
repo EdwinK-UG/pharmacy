@@ -162,7 +162,10 @@ function rowSelectedUnit(row: ConfirmRowState, prod: VoiceMatchProduct | null) {
 }
 
 function rowNeedsContextTick(parsed: ParsedVoiceLine): boolean {
-  return parsed.contextKinds.length > 0;
+  return (
+    parsed.contextKinds.length > 0 ||
+    (parsed.flags.includes('duration_without_regimen') && parsed.qty !== null)
+  );
 }
 
 /** True when this confirm row is still amber and blocks "Add N items to cart". */
@@ -1272,8 +1275,11 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
                         data-testid={`voice-context-check-${String(row.matched.parsed.index)}`}
                       />
                       <span>
-                        Patient context noted ({row.matched.parsed.contextKinds.join(', ')}) —
-                        quantity verified manually
+                        {row.matched.parsed.contextKinds.length > 0
+                          ? 'Patient context noted (' +
+                            row.matched.parsed.contextKinds.join(', ') +
+                            ') — quantity verified manually'
+                          : 'Duration noted. I checked the quantity.'}
                       </span>
                     </label>
                   )}

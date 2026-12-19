@@ -206,7 +206,7 @@ export function resolveSpokenQuantity(
 
   // Duration without regimen or fraction refused: keep quantity empty so dispenser enters it
   if (
-    parsed.flags.includes('duration_without_regimen') ||
+    (parsed.flags.includes('duration_without_regimen') && parsed.qty === null) ||
     parsed.flags.includes('fraction_not_allowed') ||
     parsed.flags.includes('quantity_unclear')
   ) {

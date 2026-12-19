@@ -245,6 +245,73 @@ describe('voice sale: strictly on-device speech wrapper', () => {
     expect(onError2).toHaveBeenCalledWith(VOICE_UNAVAILABLE_MESSAGE);
   });
 
+  it('requires the local property even when the browser reports available', () => {
+    const start = vi.fn();
+    class MissingLocal {
+      static available = () => 'available';
+      start = start;
+    }
+    const session = startOnDeviceSpeech({
+      globalObj: { SpeechRecognition: MissingLocal },
+      onEnd: vi.fn(),
+      onTranscript: vi.fn(),
+      onError: vi.fn(),
+    });
+    expect(session).toBeNull();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('releases browser speech once, accepts the final result and ignores a synthetic click', async () => {
+    const start = vi.fn(),
+      stop = vi.fn(),
+      abort = vi.fn();
+    const sessions: BrowserSpeechRecognitionInstance[] = [];
+    class Local implements BrowserSpeechRecognitionInstance {
+      static available = () => 'available';
+      processLocally = false;
+      lang = '';
+      continuous = false;
+      interimResults = false;
+      maxAlternatives = 1;
+      onresult = null;
+      onend = null;
+      onerror = null;
+      start() {
+        sessions.push(this);
+        start();
+      }
+      stop = stop;
+      abort = abort;
+    }
+    await act(async () => {
+      renderPanel({
+        speechGlobalOverride: { SpeechRecognition: Local },
+        speechAvailabilityOverride: 'available',
+      });
+    });
+    const mic = container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-mic-btn"]');
+    if (!mic) throw new Error('Missing microphone');
+    act(() => {
+      mic.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    act(() => {
+      mic.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+      mic.click();
+    });
+    expect(start).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(abort).not.toHaveBeenCalled();
+    act(() => {
+      sessions[0]?.onresult?.({
+        resultIndex: 0,
+        results: [{ length: 1, isFinal: true, 0: { transcript: 'Panadol one strip' } }],
+      });
+      sessions[0]?.onend?.();
+    });
+    expect(container.querySelector('textarea')?.value).toBe('Panadol one strip');
+    expect(addButton()).toBeNull();
+  });
+
   it('calls available({ langs: [en-US], processLocally: true }) and starts with processLocally = true', async () => {
     const started: BrowserSpeechRecognitionInstance[] = [];
     const availableSpy = vi.fn(async () => 'available');
@@ -514,6 +581,63 @@ async function checkOrder(text: string) {
 }
 
 describe('voice sale: VoiceSalePanel UI and safety gates', () => {
+  it('confirms the explicit quantity once without deriving a dose from duration', async () => {
+    const { onAddLines } = renderPanel();
+    await checkOrder('Panadol two strips for a week');
+    expect(addButton()?.disabled).toBe(true);
+    act(() =>
+      container.querySelector<HTMLInputElement>('[data-testid="voice-context-check-0"]')?.click(),
+    );
+    await act(async () => addButton()?.click());
+    expect(onAddLines).toHaveBeenCalledWith([
+      { productId: PANADOL.id, qty: 2, targetUnitLevel: 'strip' },
+    ]);
+  });
+  it('requires a fresh unit and count after switching to a product without strips', async () => {
+    const alt = makePosProduct({
+      id: 'alt',
+      brandName: 'Other',
+      genericName: 'Paracetamol',
+      units: PANADOL.units.filter((u) => u.level !== 'strip'),
+    });
+    renderPanel({
+      productsById: new Map([
+        [PANADOL.id, PANADOL],
+        [alt.id, alt],
+      ]),
+      ndaRegisteredOverride: new Set([PANADOL.id, alt.id]),
+      searchCatalogue: () => [
+        { productId: PANADOL.id, score: 100 },
+        { productId: alt.id, score: 50 },
+      ],
+    });
+    await checkOrder('Panadol two strips');
+    expect(addButton()?.disabled).toBe(false);
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-testid="voice-cand-0-2"]')?.click(),
+    );
+    expect(addButton()?.disabled).toBe(true);
+    expect(container.querySelector<HTMLInputElement>('[data-testid="voice-qty-0"]')?.value).toBe(
+      '',
+    );
+    expect(container.querySelector('select')?.value).toBe('');
+  });
+  it('drops an approval returned after a catalogue change', async () => {
+    let approve: ((approval: ApprovalOutcome) => void) | undefined;
+    const panel = renderPanel({
+      requestApproval: () =>
+        new Promise((resolve) => {
+          approve = resolve;
+        }),
+    });
+    await checkOrder('Amoxil one strip');
+    act(() => addButton()?.click());
+    expect(approve).toBeDefined();
+    panel.rerender({ catalogVersion: 2 });
+    await act(async () => approve?.({ approverUserId: 'usr-pharm', reason: '' }));
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+    expect(peekVoiceDraft()).toBeNull();
+  });
   it('invalidates rows on edits, registration and stock changes', async () => {
     const panel = renderPanel();
     await checkOrder('Panadol one strip');
@@ -602,8 +726,10 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
     expect(container.querySelector('[data-testid="voice-sale-panel"]')).toBeNull();
   });
 
-  it('hides the microphone button when on-device speech is unavailable and shows fallback note', () => {
-    renderPanel({ speechAvailabilityOverride: 'unavailable' });
+  it('hides the microphone button when on-device speech is unavailable and shows fallback note', async () => {
+    await act(async () => {
+      renderPanel({ speechAvailabilityOverride: 'unavailable' });
+    });
     expect(container.querySelector('[data-testid="voice-sale-mic-btn"]')).toBeNull();
     expect(container.querySelector('[data-testid="voice-sale-unavailable-msg"]')?.textContent).toBe(
       VOICE_UNAVAILABLE_MESSAGE,
@@ -795,7 +921,7 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
     expect(onAddLines).not.toHaveBeenCalled();
   });
 
-  it('clears transcript in memory on close, sign-out (user change), and lock', () => {
+  it('clears transcript in memory on close, sign-out (user change), and lock', async () => {
     const { rerender, onClose } = renderPanel();
     const input = container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]');
     if (!input) return;
@@ -828,6 +954,7 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(input.value).toBe('');
+    await act(async () => {});
   });
 });
 

@@ -218,6 +218,13 @@ describe('voice sale: parser', () => {
     }
   });
 
+  it('keeps an explicit quantity separate from duration and identifies word ages', () => {
+    const line = parseVoiceOrder('Panadol two strips for a week').lines[0];
+    expect(line).toMatchObject({ qty: 2, unitKind: 'strip', regimen: null });
+    expect(line?.flags).toContain('duration_without_regimen');
+    expect(parseVoiceOrder('Panadol for a five-year-old').contextKinds).toContain('child');
+    expect(parseVoiceOrder('Panadol one tablet daily for a month').lines[0]?.qty).toBeNull();
+  });
   it('flags context words without ever altering a spoken quantity', () => {
     const childOrder = parseVoiceOrder('paracetamol 20 tablets for a 4 year old child');
     expect(childOrder.lines).toHaveLength(1);
