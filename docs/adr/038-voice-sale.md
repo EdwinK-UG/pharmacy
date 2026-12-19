@@ -47,7 +47,7 @@ Dispensers at retail counters frequently receive multi-item requests verbally or
 - **Sync compatibility caveat:** A till running an older app version that does not know `voice_sale.recorded` or the `voiceSale.enabled` setting key will stop syncing when it encounters either op. **Every till in a pharmacy must be updated to this version (or newer) before the first Voice sale setting change.** This warning is shown directly on the Voice sale owner settings screen.
 
 ### 2.5 CSP, External Hosts & Tauri WebView2 Microphone Permissions
-- **CSP & external hosts:** No changes to `apps/web/public/_headers`, `apps/desktop/src-tauri/tauri.conf.json`, or `scripts/check-dist-no-external-urls.mjs`. Zero external URLs or network hosts are introduced.
+- **CSP & external hosts:** No changes to `apps/web/public/_headers`, `apps/desktop/src-tauri/tauri.conf.json`, or `scripts/check-dist-no-external-urls.mjs`. The browser contacts no new hosts. In the owner-only browser experiment, a same-origin Pages function fetches seven pinned public files from Hugging Face on explicit download. Only fixed model paths are forwarded. See [the browser test](../design/voice-sale/WHISPER.md#browser-test).
 - Desktop capture uses the microphone only on a user gesture. Model installation reuses the packaged HTTPS update host. The desktop validates an active owner signature for install and removal. The native voice plugin exposes only its dedicated commands. No per-till host list is read.
 
 ### 2.6 Regulatory Question on Dose Software (PLAN §9.8) — Deferred to Version 2

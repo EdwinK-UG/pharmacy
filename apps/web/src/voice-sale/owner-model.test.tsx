@@ -39,6 +39,29 @@ afterEach(() => {
 });
 
 describe('owner speech-model installation', () => {
+  it('offers the verified model size only on the owner test URL', async () => {
+    auth.can.mockReturnValue(true);
+    const browser = await import('./browser-whisper.js');
+    const probe = vi.spyOn(browser, 'openBrowserWhisper').mockResolvedValue('missing');
+    try {
+      await act(async () => root.render(<VoiceSaleView />));
+      expect(probe).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain('Download Whisper');
+      window.history.replaceState({}, '', '/?experiments=whisper-browser');
+      await act(async () => root.render(<VoiceSaleView />));
+      await act(async () => {
+        await vi.dynamicImportSettled();
+      });
+      expect(container.textContent).toContain('Download Whisper speech model (about 955 MB)');
+      auth.locked = true;
+      await act(async () => root.render(<VoiceSaleView />));
+      expect(container.textContent).not.toContain('Download Whisper');
+    } finally {
+      window.history.replaceState({}, '', '/');
+      probe.mockRestore();
+    }
+  });
+
   it('refuses a lock during authorization and skips unchanged saves', async () => {
     auth.can.mockReturnValue(true);
     const invoke = vi.fn(async (command: string) => {

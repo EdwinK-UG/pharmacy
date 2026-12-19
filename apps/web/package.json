@@ -22,6 +22,8 @@
     "@dawa/reader-kit": "workspace:*",
     "@dawa/search": "workspace:*",
     "@dawa/sync": "workspace:*",
+    "@huggingface/transformers": "4.3.2",
+    "@noble/hashes": "2.2.0",
     "@paddleocr/paddleocr-js": "0.4.2",
     "@sqlite.org/sqlite-wasm": "3.54.1-build1",
     "fflate": "0.8.3",

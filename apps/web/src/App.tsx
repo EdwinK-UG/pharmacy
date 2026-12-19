@@ -128,7 +128,11 @@ import { refreshContested } from './sync/contested.js';
 import { setDeskActive } from './sync/activity.js';
 import { getSyncService, onRemoteChanges } from './sync/service.js';
 import { getLanService } from './sync/lan/lan-service.js';
-import { guidedSaleExperimentOn, voiceSaleExperimentOn } from './guided-sale/flag.js';
+import {
+  browserWhisperOn,
+  guidedSaleExperimentOn,
+  voiceSaleExperimentOn,
+} from './guided-sale/flag.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
@@ -1350,7 +1354,8 @@ function AppShell() {
   const showGuidedSale =
     auth.can('settings.manage') && (auth.guidedSale?.enabled === true || guidedSaleExperiment);
   const showVoiceSale =
-    auth.can('settings.manage') && (auth.voiceSale?.enabled === true || voiceSaleExperiment);
+    auth.can('settings.manage') &&
+    (auth.voiceSale?.enabled === true || voiceSaleExperiment || browserWhisperOn(auth.user?.role));
   const moreNav: NavItem[] = [
     { id: 'users', label: 'Users', testId: 'nav-users', area: 'admin', icon: 'users' },
     ...(auth.can('backup.manage')

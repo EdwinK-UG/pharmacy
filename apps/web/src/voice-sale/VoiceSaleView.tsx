@@ -2,7 +2,8 @@
  * Owner screen for experimental Voice Sale (docs/design/voice-sale/PLAN.md, ADR-038).
  * Loaded on demand from the shell behind OwnerConfirm (`settings.manage`).
  */
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { browserWhisperOn } from '../guided-sale/flag.js';
 import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
 import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
@@ -12,6 +13,7 @@ import type { ModelProgress } from './desktop-speech.js';
 import { SpeechPackPrompt } from './SpeechPackPrompt.js';
 import { TalkKeySetting } from './TalkKeySetting.js';
 
+const WhisperDownload = lazy(() => import('./WhisperDownload.js'));
 const formatSize = (bytes: number) => `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
 
 export function VoiceSaleView() {
@@ -29,17 +31,27 @@ export function VoiceSaleView() {
   const [modelAction, setModelAction] = useState<'install' | 'remove'>();
   const [progress, setProgress] = useState<ModelProgress | null>(null);
   const desktop = isTauriRuntime();
+  const browserTest = !!owner && browserWhisperOn(auth.user?.role);
   const browser = speech?.source === 'on_device_whisper' ? null : speech?.browser;
 
   useEffect(() => {
     setEnabled(auth.voiceSale?.enabled ?? false);
   }, [auth.voiceSale?.enabled]);
 
-  const checkSpeech = useCallback(async () => setSpeech(await chooseSpeechEngine()), []);
+  const [check, setCheck] = useState(0);
+  const checkSpeech = useCallback(() => setCheck((n) => n + 1), []);
 
   useEffect(() => {
-    if (canSettings) void checkSpeech();
-  }, [canSettings, checkSpeech]);
+    if (!canSettings) return;
+    const lifetime = new AbortController();
+    setSpeech(undefined);
+    void chooseSpeechEngine(undefined, undefined, {
+      browserTest: browserTest ? lifetime.signal : undefined,
+    }).then((choice) => {
+      if (!lifetime.signal.aborted) setSpeech(choice);
+    });
+    return () => lifetime.abort();
+  }, [canSettings, browserTest, check, owner]);
 
   useEffect(() => {
     if (modelAction !== 'install') return;
@@ -78,7 +90,7 @@ export function VoiceSaleView() {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      await checkSpeech();
+      checkSpeech();
       setModelAction(undefined);
     }
   };
@@ -190,6 +202,18 @@ export function VoiceSaleView() {
             Verified Whisper model installed · {formatSize(speech.model.bytes)}
           </p>
         )}
+        {browserTest && speech && speech.source !== 'on_device_whisper' && (
+          <>
+            <p role="status" className="text-fg-2">
+              {speech.notice}
+            </p>
+            {(speech.whisperIssue === 'missing' || speech.whisperIssue === 'load') && (
+              <Suspense fallback={null}>
+                <WhisperDownload repair={speech.whisperIssue === 'load'} onChanged={checkSpeech} />
+              </Suspense>
+            )}
+          </>
+        )}
         {desktop && speech?.model.state === 'missing' && (
           <p className="text-fg-2">Model not installed.</p>
         )}
@@ -207,7 +231,9 @@ export function VoiceSaleView() {
             <SpeechPackPrompt status={browser} onChanged={() => void checkSpeech()} />
           </p>
         )}
-        {browser === 'unavailable' && <p className="text-fg-2">{VOICE_UNAVAILABLE_MESSAGE}</p>}
+        {!browserTest && browser === 'unavailable' && (
+          <p className="text-fg-2">{VOICE_UNAVAILABLE_MESSAGE}</p>
+        )}
         {speech && <TalkKeySetting />}
 
         {desktop &&

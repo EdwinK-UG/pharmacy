@@ -4,6 +4,7 @@
  * Everything else (the counter panel, the owner screen, the recorder) is loaded on demand, only
  * when the owner has switched the feature on. This file stays tiny so the till pays nothing for it.
  */
+import { isTauriRuntime } from '../pwa.js';
 import { resolveGuidedSaleMode, type GuidedSaleMode, type GuidedSaleSettings } from '@dawa/core';
 
 /** Today's date in Kampala (UTC+3, no daylight saving), as YYYY-MM-DD. */
@@ -19,6 +20,20 @@ export function guideModeFor(
 ): GuidedSaleMode {
   if (!settings?.enabled || !userId) return 'off';
   return resolveGuidedSaleMode(settings, userId, todayIso);
+}
+
+const BROWSER_WHISPER = 'whisper-browser';
+
+// This owner test lasts only for the URL that requested it, even on a shared till.
+export function browserWhisperOn(role?: string | null) {
+  return (
+    role === 'owner' &&
+    !isTauriRuntime() &&
+    typeof window !== 'undefined' &&
+    parseExperimentList(new URLSearchParams(window.location.search).get('experiments')).includes(
+      BROWSER_WHISPER,
+    )
+  );
 }
 
 const EXPERIMENTS_KEY = 'dawa.experiments';
@@ -45,10 +60,10 @@ export function experimentOn(name: string): boolean {
       const incoming = parseExperimentList(param);
       if (incoming.length === 0) {
         window.localStorage.removeItem(EXPERIMENTS_KEY);
-      } else {
+      } else if (incoming.some((item) => item !== BROWSER_WHISPER)) {
         const merged = new Set([
           ...parseExperimentList(window.localStorage.getItem(EXPERIMENTS_KEY)),
-          ...incoming,
+          ...incoming.filter((item) => item !== BROWSER_WHISPER),
         ]);
         window.localStorage.setItem(EXPERIMENTS_KEY, [...merged].join(','));
       }
