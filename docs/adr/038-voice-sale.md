@@ -20,7 +20,7 @@ Dispensers at retail counters frequently receive multi-item requests verbally or
 ## 2. Decisions
 
 ### 2.1 Strictly On-Device Speech Only (`processLocally = true`)
-- Use a verified [desktop Whisper model](../design/voice-sale/WHISPER.md) first, then local English browser recognition, then typing. The browser must report available with `processLocally: true` and its recognition instance must support and retain that setting. No online fallback or in-app language pack installation.
+- Use a verified [desktop Whisper model](../design/voice-sale/WHISPER.md) first, then local English browser recognition, then typing. The browser must report available with `processLocally: true` and its recognition instance must support and retain that setting. No online fallback. When the browser reports its local English pack as downloadable, a person may press Download English speech pack: the click asks the browser to download its own pack (`SpeechRecognition.install` with `processLocally: true`). No audio or order text is sent, and typing stays available.
 - **Push-to-talk only:** Never listens in the background. Automatically stops after 30 seconds, or immediately on panel close, sign-out, or screen lock.
 - A failed transcription discards the clip. Use the next available local engine on a new press.
 

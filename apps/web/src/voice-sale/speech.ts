@@ -80,6 +80,8 @@ export interface BrowserSpeechRecognitionInstance {
 export interface BrowserSpeechRecognitionConstructor {
   new (): BrowserSpeechRecognitionInstance;
   available?: (options: { langs: string[]; processLocally: boolean }) => Promise<string> | string;
+  /** Asks the browser to download its own on-device language pack. Needs a click. */
+  install?: (options: { langs: string[]; processLocally: boolean }) => Promise<boolean> | boolean;
 }
 
 function getSpeechRecognitionCtor(
@@ -115,6 +117,37 @@ export async function checkOnDeviceSpeechAvailability(
   } catch {
     return 'unavailable';
   }
+}
+
+/** True when this browser can download its own local language pack on request. */
+export function canInstallOnDeviceSpeechPack(globalObj?: unknown): boolean {
+  const Ctor = getSpeechRecognitionCtor(globalObj);
+  return !!Ctor && typeof Ctor.install === 'function' && typeof Ctor.available === 'function';
+}
+
+/**
+ * Asks the browser to download its local English speech pack, then checks availability again.
+ * Call it straight from a click: the browser needs that gesture. Only the browser's own pack is
+ * downloaded. No audio or order text is sent, and recognition stays `processLocally: true`.
+ */
+export function installOnDeviceSpeechPack(
+  lang = 'en-US',
+  globalObj?: unknown,
+): Promise<OnDeviceSpeechAvailability | 'unsupported'> {
+  const Ctor = getSpeechRecognitionCtor(globalObj);
+  if (!Ctor || typeof Ctor.install !== 'function' || typeof Ctor.available !== 'function') {
+    return Promise.resolve('unsupported');
+  }
+  let started: Promise<boolean> | boolean;
+  try {
+    // Called synchronously so the click still counts as the user's gesture.
+    started = Ctor.install({ langs: [lang], processLocally: true });
+  } catch {
+    return Promise.resolve('unavailable');
+  }
+  return Promise.resolve(started)
+    .catch(() => false)
+    .then(() => checkOnDeviceSpeechAvailability(lang, globalObj));
 }
 
 export interface SpeechSessionHandle {

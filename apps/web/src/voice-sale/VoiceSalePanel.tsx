@@ -40,6 +40,7 @@ import { getAppLedger } from '../db/client.js';
 import type { PosProductRecord } from '../pos/RetailPos.js';
 import { Banner, Button, Input, Modal, Pill } from '../ui/components.js';
 import { peekVoiceDraft, recordPendingVoiceDraft } from './draft-store.js';
+import { SpeechPackPrompt } from './SpeechPackPrompt.js';
 import {
   VOICE_UNAVAILABLE_MESSAGE,
   chooseSpeechEngine,
@@ -400,6 +401,8 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     stopListening,
   ]);
 
+  const [speechCheck, setSpeechCheck] = useState(0);
+  const recheckSpeech = useCallback(() => setSpeechCheck((n) => n + 1), []);
   useEffect(() => {
     if (!open || locked || !userId) return;
     let live = true;
@@ -409,7 +412,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     return () => {
       live = false;
     };
-  }, [open, locked, userId, speechAvailabilityOverride, speechGlobalOverride]);
+  }, [open, locked, userId, speechAvailabilityOverride, speechGlobalOverride, speechCheck]);
 
   // Load NDA-registered product IDs once per catalogue version
   useEffect(() => {
@@ -972,8 +975,12 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
             )}
 
             {!ndaIds && <span>Checking stock registration…</span>}
-            {browserAvailability === 'downloadable' && (
-              <span>Local English speech pack missing. Type the order.</span>
+            {(browserAvailability === 'downloadable' || browserAvailability === 'downloading') && (
+              <SpeechPackPrompt
+                status={browserAvailability}
+                globalObj={speechGlobalOverride}
+                onChanged={recheckSpeech}
+              />
             )}
             <Button
               variant="primary"

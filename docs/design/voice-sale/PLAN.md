@@ -57,7 +57,7 @@ Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
   - Toggle checkbox: *"Switch Voice sale on for this pharmacy"*.
   - Sync compatibility notice: update every till before switching on.
   - Plain-language privacy explanation (on-device speech stays on the computer; no audio stored or uploaded; transcript cleared on close/add/sign-out/lock).
-  - The owner can install or remove the desktop model. The app never requests browser pack downloads. Update every till before the first setting change. Saving an unchanged setting is disabled.
+  - The owner can install or remove the desktop model. The app asks the browser for its local English pack only when someone presses Download English speech pack. Update every till before the first setting change. Saving an unchanged setting is disabled.
 
 ### B. Sell Screen Entry + Voice Sale Panel
 - A **"Voice sale"** button appears in the Sell header **only** when `voiceSale.enabled === true` and the signed-in user has `sale.create`.

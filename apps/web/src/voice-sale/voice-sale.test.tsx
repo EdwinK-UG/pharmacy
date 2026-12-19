@@ -18,6 +18,7 @@ import {
   VOICE_UNAVAILABLE_MESSAGE,
   checkOnDeviceSpeechAvailability,
   chooseSpeechEngine,
+  installOnDeviceSpeechPack,
   startOnDeviceSpeech,
   type BrowserSpeechRecognitionInstance,
 } from './speech.js';
@@ -1188,5 +1189,90 @@ describe('voice sale: post-sale recording is best-effort and never blocks the sa
       });
     }
     expect(swallowed).toBe(true);
+  });
+});
+
+describe('voice sale: downloading the local English speech pack', () => {
+  const browserWith = (states: string[], install?: (o: unknown) => unknown) => {
+    let i = 0;
+    const available = vi.fn(() => states[Math.min(i++, states.length - 1)] ?? 'unavailable');
+    class Local {
+      static available = available;
+      static install = install;
+      processLocally = false;
+    }
+    if (!install) Reflect.deleteProperty(Local, 'install');
+    return { globalObj: { SpeechRecognition: Local }, available };
+  };
+  const q = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  it('asks only for the local pack, from the click, then checks again', async () => {
+    const install = vi.fn(() => Promise.resolve(true));
+    const { globalObj } = browserWith(['available'], install);
+    const pending = installOnDeviceSpeechPack('en-US', globalObj);
+    expect(install).toHaveBeenCalledWith({ langs: ['en-US'], processLocally: true });
+    expect(await pending).toBe('available');
+    expect(await installOnDeviceSpeechPack('en-US', browserWith(['downloadable']).globalObj)).toBe(
+      'unsupported',
+    );
+    const throwing = browserWith(['downloadable'], () => {
+      throw new Error('no gesture');
+    });
+    expect(await installOnDeviceSpeechPack('en-US', throwing.globalObj)).toBe('unavailable');
+    const rejecting = browserWith(['downloadable'], () => Promise.reject(new Error('offline')));
+    expect(await installOnDeviceSpeechPack('en-US', rejecting.globalObj)).toBe('downloadable');
+  });
+
+  it('offers the download in Sell and turns on the microphone once the pack is ready', async () => {
+    const install = vi.fn(() => Promise.resolve(true));
+    const { globalObj } = browserWith(['downloadable', 'available'], install);
+    renderPanel({ speechGlobalOverride: globalObj, speechAvailabilityOverride: undefined });
+    await act(async () => {});
+    expect(q('voice-sale-mic-btn')).toBeNull();
+    const button = q('voice-sale-pack-install-btn');
+    expect(button?.textContent).toBe('Download English speech pack');
+    await act(async () => {
+      button?.click();
+    });
+    await act(async () => {});
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(install).toHaveBeenCalledWith({ langs: ['en-US'], processLocally: true });
+    expect(q('voice-sale-pack-install-btn')).toBeNull();
+    expect(q('voice-sale-mic-btn')).not.toBeNull();
+    expect(q('voice-sale-input')).not.toBeNull();
+  });
+
+  it('keeps typing and offers another try when the download does not finish', async () => {
+    const install = vi.fn(() => Promise.resolve(false));
+    const { globalObj } = browserWith(['downloadable'], install);
+    renderPanel({ speechGlobalOverride: globalObj, speechAvailabilityOverride: undefined });
+    await act(async () => {});
+    await act(async () => {
+      q('voice-sale-pack-install-btn')?.click();
+    });
+    await act(async () => {});
+    expect(q('voice-sale-pack-failed')).not.toBeNull();
+    expect(q('voice-sale-pack-install-btn')).not.toBeNull();
+    expect(q('voice-sale-mic-btn')).toBeNull();
+  });
+
+  it('says plainly when the browser cannot download the pack, and shows a download in progress', async () => {
+    const { globalObj } = browserWith(['downloadable']);
+    renderPanel({ speechGlobalOverride: globalObj, speechAvailabilityOverride: undefined });
+    await act(async () => {});
+    expect(q('voice-sale-pack-install-btn')).toBeNull();
+    expect(q('voice-sale-pack-unsupported')?.textContent).toContain('can’t download it');
+    act(() => {
+      root?.unmount();
+    });
+    root = null;
+    const downloading = browserWith(['downloading'], vi.fn());
+    renderPanel({
+      speechGlobalOverride: downloading.globalObj,
+      speechAvailabilityOverride: undefined,
+    });
+    await act(async () => {});
+    expect(q('voice-sale-pack-downloading')).not.toBeNull();
+    expect(q('voice-sale-pack-install-btn')).toBeNull();
   });
 });

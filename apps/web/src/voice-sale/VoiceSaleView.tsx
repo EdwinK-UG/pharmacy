@@ -9,6 +9,7 @@ import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { isTauriRuntime } from '../pwa.js';
 import { VOICE_UNAVAILABLE_MESSAGE, chooseSpeechEngine, type SpeechEngine } from './speech.js';
 import type { ModelProgress } from './desktop-speech.js';
+import { SpeechPackPrompt } from './SpeechPackPrompt.js';
 
 const formatSize = (bytes: number) => `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
 
@@ -200,8 +201,11 @@ export function VoiceSaleView() {
         {desktop && speech?.model.state === 'unsupportedCpu' && (
           <p className="text-fg-2">This computer’s CPU cannot run the desktop Whisper engine.</p>
         )}
-        {browser === 'downloadable' && <p>Local English speech pack missing. Type the order.</p>}
-        {browser === 'downloading' && <p className="text-fg-2">English voice pack downloading.</p>}
+        {(browser === 'downloadable' || browser === 'downloading') && (
+          <p>
+            <SpeechPackPrompt status={browser} onChanged={() => void checkSpeech()} />
+          </p>
+        )}
         {browser === 'unavailable' && <p className="text-fg-2">{VOICE_UNAVAILABLE_MESSAGE}</p>}
 
         {desktop &&
