@@ -58,6 +58,7 @@ const NOTHING_FOR_THE_TILL = new RegExp(
       'supplier',
       'sync',
       'user',
+      'voice_sale',
     ].join('|') +
     ')\\.|^(prescription\\.(recorded|items_matched|dispensed)|wholesale\\.(payment_received|signed_order_received))$',
 );

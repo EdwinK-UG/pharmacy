@@ -80,13 +80,17 @@ describe('remoteCatalogueEffect (R3-M4)', () => {
           'prescription.dispensed',
           // the guided sale's coaching notes: read only by its report, no projection (#188)
           'guided_sale.recorded',
+          // voice sale audit record: no projection (ADR-038)
+          'voice_sale.recorded',
           // a reprint record: audit only (ADR-034)
           'receipt.reprinted',
         ]),
       ),
     ).toBe('none');
-    expect(remoteCatalogueEffect(change(['sale.completed', 'guided_sale.recorded'], ['p1']))).toBe(
-      'stock',
-    );
+    expect(
+      remoteCatalogueEffect(
+        change(['sale.completed', 'guided_sale.recorded', 'voice_sale.recorded'], ['p1']),
+      ),
+    ).toBe('stock');
   });
 });

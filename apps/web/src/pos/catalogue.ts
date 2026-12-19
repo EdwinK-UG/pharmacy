@@ -8,7 +8,7 @@ import {
   type BatchCandidate,
   type BatchStatus,
 } from '@dawa/core';
-import type { IndexedProduct, SearchHit } from '@dawa/search';
+import { indexSaleProduct, salesFreqOf, type IndexedProduct, type SearchHit } from '@dawa/search';
 import { perfMark } from '../perf-marks.js';
 import type { DawaLedgerDb } from '../db/client.js';
 import type { PosProductRecord, PosUnitOption } from './RetailPos.js';
@@ -159,15 +159,7 @@ async function salesPerProduct(
   return new Map(rows.map((r) => [r.product_id, Number(r.n)]));
 }
 
-/**
- * The frequency the search index is given: the count rounded down to a power of two (0, 1, 2, 4,
- * 8...). The ranking already reads it on a log scale, and the saved index (whose fingerprint
- * includes it) stays reusable from one start to the next until a product moves a whole step.
- */
-export function salesFreqOf(sales: number): number {
-  return sales < 1 ? 0 : 2 ** Math.floor(Math.log2(sales));
-}
-
+export { salesFreqOf } from '@dawa/search';
 /** Everything the POS shows and searches, from the database, for ALL products. */
 export async function loadWholeCatalogue(
   db: Db,
@@ -251,7 +243,7 @@ export async function loadWholeCatalogue(
     const pBarcodes = barcodesByProduct.get(p.id) ?? [];
     const pBatches = batchesByProduct.get(p.id) ?? [];
     const totalSellableBase = sellableBase(pBatches, todayIso);
-    productsById.set(p.id, {
+    const product: PosProductRecord = {
       id: p.id,
       brandName: p.brand_name,
       genericId: p.generic_id,
@@ -266,18 +258,9 @@ export async function loadWholeCatalogue(
       barcodes: pBarcodes,
       batches: pBatches,
       totalSellableBase,
-    });
-    searchable.push({
-      id: p.id,
-      brandName: p.brand_name,
-      genericName: gen?.inn_name ?? p.brand_name,
-      synonyms,
-      strength: p.strength_value ? `${p.strength_value}${p.strength_unit ?? ''}` : '',
-      dosageForm: p.dosage_form ?? (isNonMedicine(p.kind) ? '' : 'tablet'),
-      barcodes: pBarcodes,
-      inStock: totalSellableBase > 0,
-      salesFreq: salesFreqOf(sales.get(p.id) ?? 0),
-    });
+    };
+    productsById.set(p.id, product);
+    searchable.push(indexSaleProduct(product, sales.get(p.id) ?? 0));
   }
   return {
     catalogue: { productsById, barcodeToProductId: bcMap, discontinuedBarcodes },

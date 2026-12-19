@@ -251,6 +251,7 @@ export {
   type SettingChange,
   type SettingKey,
   type SettingValue,
+  type VoiceSaleSettings,
 } from './settings.js';
 export {
   checkBatchSellable,
@@ -642,6 +643,10 @@ export * from './guided-sale/step-ids.js';
 export * from './guided-sale/mode.js';
 export * from './guided-sale/record.js';
 export * from './guided-sale/guard.js';
+// Experimental voice sale (ADR-038): only the op schema and guard stay in the main bundle.
+// The parser, sound-alike table, and matcher are imported lazily from '@dawa/core/voice-sale'.
+export * from './voice-sale/record.js';
+export * from './voice-sale/guard.js';
 export {
   NOT_PERMITTED_CONFLICT,
   opPermittedHere,

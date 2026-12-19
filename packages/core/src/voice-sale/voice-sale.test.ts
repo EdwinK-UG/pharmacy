@@ -1,0 +1,871 @@
+import { rebuildProjections, rowToOp } from '../projections.js';
+import {
+  DEFAULT_PHARMACY_SYNONYMS,
+  PharmacySearchIndex,
+  generateSyntheticProducts,
+} from '@dawa/search';
+import { describe, expect, it } from 'vitest';
+import { auditCategoryOf, describeOp } from '../audit.js';
+import { requiredPermissions } from '../permissions.js';
+import { DEFAULT_APP_SETTINGS, parseSettingValue, settingsFromRows } from '../settings.js';
+import { addProduct, setupHarness, type TestHarness } from '../test-harness.js';
+import {
+  buildWorkingText,
+  formatBaseUnitBreakdown,
+  resolveSpokenQuantity,
+  resolveVoiceLineMatch,
+  type VoiceMatchProduct,
+} from './match.js';
+import { DURATION_PROMPT_TEXT, parseVoiceOrder, splitVoiceSegments } from './parser.js';
+import {
+  VOICE_SALE_FLAGS,
+  VoiceSaleRecordedPayloadSchema,
+  buildVoiceSaleRecord,
+} from './record.js';
+import { SOUND_ALIKE_GROUPS, detectSoundAlike } from './sound-alike.js';
+
+function makeProduct(
+  over: Partial<VoiceMatchProduct> & { id: string; brandName: string; genericName: string },
+): VoiceMatchProduct {
+  return {
+    strengthValue: '500',
+    strengthUnit: 'mg',
+    dosageForm: 'tablet',
+    kind: 'medicine',
+    regClass: 'OTC',
+    active: true,
+    totalSellableBase: 200,
+    units: [
+      { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 200, splittable: true },
+      { level: 'strip', name: 'Strip of 10', baseQty: 10, sellPriceUgx: 2000, splittable: true },
+      { level: 'pack', name: 'Box of 100', baseQty: 100, sellPriceUgx: 18000, splittable: true },
+    ],
+    ...over,
+  };
+}
+
+describe('voice sale: settings', () => {
+  it('defaults voiceSale.enabled to false and parses booleans only', () => {
+    expect(DEFAULT_APP_SETTINGS.voiceSale).toEqual({ enabled: false });
+    const rows = settingsFromRows([{ key: 'voiceSale.enabled', value_json: 'true' }]);
+    expect(rows.voiceSale.enabled).toBe(true);
+    expect(parseSettingValue('voiceSale.enabled', true)).toBe(true);
+    expect(() => parseSettingValue('voiceSale.enabled', 'yes')).toThrow();
+  });
+});
+
+describe('voice sale: parser', () => {
+  it.each([
+    '.5 tablets',
+    '½ tablet',
+    'half a tablet twice daily for five days',
+    '1 / 2 tablet',
+    'one and a half tablets twice a day for seven days',
+    '1/10 tablet',
+  ])('refuses %s before parsing a dose', (expression) => {
+    const line = parseVoiceOrder('Panadol ' + expression).lines[0];
+    expect(line).toMatchObject({ qty: null, regimen: null });
+    expect(line?.flags).toContain('fraction_not_allowed');
+  });
+  it.each([
+    'for a child aged 5',
+    'baby 8 months',
+    'pregnant 24 weeks',
+    'five milligrams',
+    '20',
+    'two pieces',
+    'two cards',
+    'one tablet twice daily for a month',
+    '0',
+    'two strips three tablets',
+  ])('does not supply a count from %s', (text) => {
+    expect(parseVoiceOrder('Panadol ' + text).lines[0]).toMatchObject({ qty: null, regimen: null });
+  });
+  it('keeps unresolved segments and matches only compatible units', () => {
+    const p = makeProduct({ id: 'p', brandName: 'Panadol', genericName: 'paracetamol' });
+    expect(parseVoiceOrder('Panadol 500 mg and ibuprofen two strips').lines).toHaveLength(2);
+    expect(parseVoiceOrder('Panadol one strip and two tablets').lines.map((l) => l.qty)).toEqual([
+      1, 2,
+    ]);
+    expect(parseVoiceOrder('Panadol 1 x 3 x 7').lines[0]?.qty).toBe(21);
+    for (const text of ['two sachets', 'two capsules', 'one capsule twice daily for five days']) {
+      const line = parseVoiceOrder('Panadol ' + text).lines[0];
+      if (!line) throw new Error('Missing row');
+      expect(resolveSpokenQuantity(line, p).qtyBase).toBeNull();
+    }
+  });
+  it('requires explicit selection for registered brand candidates even with only one hit', () => {
+    for (const name of [
+      'Alarid',
+      'Alerid',
+      'Vermor',
+      'Vermox',
+      'Brumax',
+      'Brumox',
+      'NovoRapid',
+      'Agopen',
+      'Lasix',
+    ]) {
+      const p = makeProduct({ id: 'p', brandName: name, genericName: 'ingredient' });
+      const parsed = parseVoiceOrder(name + ' one strip').lines[0];
+      if (!parsed) throw new Error('Missing row');
+      const opts = {
+        parsed,
+        hits: [{ productId: 'p', score: 100 }],
+        productsById: new Map([['p', p]]),
+      };
+      expect(resolveVoiceLineMatch({ ...opts, ndaRegistered: null }).candidates).toEqual([]);
+      const match = resolveVoiceLineMatch({ ...opts, ndaRegistered: new Set(['p']) });
+      expect(match.selectedProduct).toBeNull();
+      expect(match.flags).toContain('sound_alike');
+    }
+  });
+  it('parses spoken example order with digits, number words, and units', () => {
+    const order = parseVoiceOrder(
+      'Panadol 30 tablets, cetirizine one strip and hydrochlorothiazide two strips',
+    );
+    expect(order.lines).toHaveLength(3);
+    expect(order.needsPharmacistContextCheck).toBe(false);
+
+    expect(order.lines[0]).toMatchObject({
+      productPhrase: 'Panadol',
+      qty: 30,
+      unitKind: 'tablet',
+      regimen: null,
+      flags: [],
+    });
+    expect(order.lines[1]).toMatchObject({
+      productPhrase: 'cetirizine',
+      qty: 1,
+      unitKind: 'strip',
+      regimen: null,
+      flags: [],
+    });
+    expect(order.lines[2]).toMatchObject({
+      productPhrase: 'hydrochlorothiazide',
+      qty: 2,
+      unitKind: 'strip',
+      regimen: null,
+      flags: [],
+    });
+  });
+
+  it('handles English number words (a/an, teens, compound numbers) and all unit words', () => {
+    const cases: [string, number, string][] = [
+      ['amoxicillin a pack', 1, 'pack'],
+      ['omeprazole a strip', 1, 'strip'],
+      ['paracetamol twenty four tablets', 24, 'tablet'],
+      ['ibuprofen twelve caps', 12, 'capsule'],
+      ['vitamin c three boxes', 3, 'box'],
+      ['cough syrup two bottles', 2, 'bottle'],
+      ['clotrimazole cream one tube', 1, 'tube'],
+      ['ORS five sachets', 5, 'sachet'],
+    ];
+    for (const [text, expectedQty, expectedUnit] of cases) {
+      const res = parseVoiceOrder(text);
+      expect(res.lines, text).toHaveLength(1);
+      expect(res.lines[0]?.qty, text).toBe(expectedQty);
+      expect(res.lines[0]?.unitKind, text).toBe(expectedUnit);
+    }
+  });
+
+  it('parses spoken regimens into AxBxC via parseDosageShorthand', () => {
+    const spoken = parseVoiceOrder('amoxicillin one tablet three times a day for seven days');
+    expect(spoken.lines).toHaveLength(1);
+    expect(spoken.lines[0]?.productPhrase).toBe('amoxicillin');
+    expect(spoken.lines[0]?.qty).toBe(21);
+    expect(spoken.lines[0]?.regimen?.shorthand).toBe('1x3x7');
+    expect(spoken.lines[0]?.regimen?.suggestedBaseQty).toBe(21);
+    expect(spoken.lines[0]?.regimen?.instructions).toBe('Take 1 tablet 3 times a day for 7 days');
+    expect(spoken.lines[0]?.flags).not.toContain('duration_without_regimen');
+
+    const twice = parseVoiceOrder('ciprofloxacin two twice daily for five days');
+    expect(twice.lines[0]?.qty).toBe(20);
+    expect(twice.lines[0]?.regimen?.shorthand).toBe('2x2x5');
+
+    const shorthand = parseVoiceOrder('metronidazole 1x3x5');
+    expect(shorthand.lines[0]?.productPhrase).toBe('metronidazole');
+    expect(shorthand.lines[0]?.qty).toBe(15);
+    expect(shorthand.lines[0]?.regimen?.shorthand).toBe('1x3x5');
+  });
+
+  it('refuses fractions and leaves quantity empty for the dispenser', () => {
+    for (const text of [
+      'panadol half strip',
+      'cetirizine one and a half strips',
+      'amoxicillin 1.5 strips',
+      'paracetamol 1/2 pack',
+    ]) {
+      const res = parseVoiceOrder(text);
+      expect(res.lines, text).toHaveLength(1);
+      expect(res.lines[0]?.qty, text).toBeNull();
+      expect(res.lines[0]?.flags, text).toContain('fraction_not_allowed');
+    }
+  });
+
+  it('leaves quantity empty on duration without a regimen and gives the required prompt', () => {
+    for (const text of [
+      'amoxicillin for a week',
+      'ciprofloxacin for five days',
+      'amlodipine enough for a month',
+    ]) {
+      const res = parseVoiceOrder(text);
+      expect(res.lines, text).toHaveLength(1);
+      expect(res.lines[0]?.qty, text).toBeNull();
+      expect(res.lines[0]?.regimen, text).toBeNull();
+      expect(res.lines[0]?.flags, text).toContain('duration_without_regimen');
+      expect(res.lines[0]?.promptNote, text).toBe(DURATION_PROMPT_TEXT);
+    }
+  });
+
+  it('keeps an explicit quantity separate from duration and identifies word ages', () => {
+    const line = parseVoiceOrder('Panadol two strips for a week').lines[0];
+    expect(line).toMatchObject({ qty: 2, unitKind: 'strip', regimen: null });
+    expect(line?.flags).toContain('duration_without_regimen');
+    expect(parseVoiceOrder('Panadol for a five-year-old').contextKinds).toContain('child');
+    expect(parseVoiceOrder('Panadol one tablet daily for a month').lines[0]?.qty).toBeNull();
+  });
+  it('flags context words without ever altering a spoken quantity', () => {
+    const childOrder = parseVoiceOrder('paracetamol 20 tablets for a 4 year old child');
+    expect(childOrder.lines).toHaveLength(1);
+    expect(childOrder.lines[0]?.qty).toBe(20);
+    expect(childOrder.lines[0]?.unitKind).toBe('tablet');
+    expect(childOrder.lines[0]?.contextKinds).toContain('child');
+    expect(childOrder.lines[0]?.flags).toContain('context_child');
+    expect(childOrder.needsPharmacistContextCheck).toBe(true);
+
+    const pregnantOrder = parseVoiceOrder('folic acid 30 tablets pregnant');
+    expect(pregnantOrder.lines[0]?.qty).toBe(30);
+    expect(pregnantOrder.lines[0]?.contextKinds).toContain('pregnant');
+    expect(pregnantOrder.lines[0]?.flags).toContain('context_pregnant');
+    expect(pregnantOrder.needsPharmacistContextCheck).toBe(true);
+
+    const breastfeedingOrder = parseVoiceOrder('paracetamol 10 tablets breastfeeding');
+    expect(breastfeedingOrder.lines[0]?.qty).toBe(10);
+    expect(breastfeedingOrder.lines[0]?.contextKinds).toContain('breastfeeding');
+    expect(breastfeedingOrder.lines[0]?.flags).toContain('context_breastfeeding');
+    expect(breastfeedingOrder.needsPharmacistContextCheck).toBe(true);
+
+    const babyOrder = parseVoiceOrder('ORS 2 sachets for baby');
+    expect(babyOrder.lines[0]?.qty).toBe(2);
+    expect(babyOrder.lines[0]?.contextKinds).toContain('child');
+    expect(babyOrder.needsPharmacistContextCheck).toBe(true);
+
+    const infantOrder = parseVoiceOrder('zinc 10 tablets infant 8 months');
+    expect(infantOrder.lines[0]?.qty).toBe(10);
+    expect(infantOrder.lines[0]?.contextKinds).toContain('child');
+    expect(infantOrder.needsPharmacistContextCheck).toBe(true);
+
+    const elderlyOrder = parseVoiceOrder('amlodipine 30 tablets elderly');
+    expect(elderlyOrder.lines[0]?.qty).toBe(30);
+    expect(elderlyOrder.lines[0]?.contextKinds).toContain('elderly');
+    expect(elderlyOrder.lines[0]?.flags).toContain('context_elderly');
+    // Elderly flags context_elderly but does not trigger the child/pregnancy pharmacist check.
+    expect(elderlyOrder.needsPharmacistContextCheck).toBe(false);
+
+    const kidOrder = parseVoiceOrder('cetirizine 1 strip for my daughter');
+    expect(kidOrder.lines[0]?.qty).toBe(1);
+    expect(kidOrder.lines[0]?.flags).toContain('context_child');
+  });
+
+  it('keeps strength words as search hints and never mistakes them for quantities', () => {
+    const withMg = parseVoiceOrder('paracetamol 500 mg two strips');
+    expect(withMg.lines[0]?.strengthHint).toBe('500mg');
+    expect(withMg.lines[0]?.qty).toBe(2);
+    expect(withMg.lines[0]?.unitKind).toBe('strip');
+    expect(withMg.lines[0]?.searchQuery).toContain('500');
+
+    const withBareStrength = parseVoiceOrder('amoxicillin 500 1x3x7');
+    expect(withBareStrength.lines[0]?.strengthHint).toBe('500');
+    expect(withBareStrength.lines[0]?.qty).toBe(21);
+    expect(withBareStrength.lines[0]?.regimen?.shorthand).toBe('1x3x7');
+
+    const withMilligrams = parseVoiceOrder('amoxicillin 250 milligrams');
+    expect(withMilligrams.lines[0]?.strengthHint).toBe('250mg');
+    expect(withMilligrams.lines[0]?.qty).toBeNull();
+    expect(withMilligrams.lines[0]?.flags).toContain('no_quantity');
+
+    const withSlash = parseVoiceOrder('coartem 20/120 one pack');
+    expect(withSlash.lines[0]?.strengthHint).toBe('20/120');
+    expect(withSlash.lines[0]?.qty).toBe(1);
+    expect(withSlash.lines[0]?.unitKind).toBe('pack');
+  });
+
+  it('splits long multi-item orders on commas, and, plus, also, then, and newlines', () => {
+    const raw = [
+      'Panadol 500 mg 2 strips, cetirizine 1 strip and ibuprofen 400 mg 10 tablets',
+      'omeprazole 20 mg 14 capsules plus vitamin c 1 pack',
+      'also artemether and lumefantrine 1 pack then ORS 3 sachets',
+    ].join('\n');
+    const segments = splitVoiceSegments(raw);
+    expect(segments).toHaveLength(7);
+    const parsed = parseVoiceOrder(raw);
+    expect(parsed.lines).toHaveLength(7);
+    // "artemether and lumefantrine" stays intact as one combination medicine
+    expect(parsed.lines[5]?.productPhrase.toLowerCase()).toContain('artemether');
+    expect(parsed.lines[5]?.productPhrase.toLowerCase()).toContain('lumefantrine');
+    expect(parsed.lines[5]?.qty).toBe(1);
+    expect(parsed.lines[6]?.qty).toBe(3);
+  });
+
+  it('is strictly deterministic and produces word-by-word tokens with null v2 rule slot', () => {
+    const input = 'Panadol 500 mg one tablet three times a day for seven days, cetirizine 2 strips';
+    const a = parseVoiceOrder(input);
+    const b = parseVoiceOrder(input);
+    expect(a).toEqual(b);
+    expect(a.lines[0]?.tokens.length).toBeGreaterThan(0);
+    expect(a.lines[0]?.suggestedByRule).toBeNull();
+  });
+});
+
+describe('voice sale: sound-alike and stock matching', () => {
+  it('flags sound-alike medicines and forces a manual choice', () => {
+    expect(SOUND_ALIKE_GROUPS.length).toBeGreaterThanOrEqual(4);
+    expect(detectSoundAlike('hydralazine', ['Hydralazine 25mg'])).not.toBeNull();
+    expect(detectSoundAlike('cetirizine', ['Cetirizine 10mg'])).not.toBeNull();
+    expect(detectSoundAlike('chlorpromazine', ['Chlorpromazine'])).not.toBeNull();
+    expect(detectSoundAlike('clonidine', ['Clonidine'])).not.toBeNull();
+    expect(detectSoundAlike('paracetamol', ['Panadol', 'Paracetamol'])).toBeNull();
+
+    const cetirizine = makeProduct({
+      id: 'p-cet',
+      brandName: 'Zyrtec',
+      genericName: 'Cetirizine',
+      strengthValue: '10',
+    });
+    const parsed = parseVoiceOrder('cetirizine 1 strip').lines[0];
+    expect(parsed).toBeDefined();
+    if (!parsed) return;
+    const matched = resolveVoiceLineMatch({
+      parsed,
+      hits: [{ productId: 'p-cet', score: 100 }],
+      productsById: new Map([[cetirizine.id, cetirizine]]),
+      ndaRegistered: new Set(['p-cet']),
+    });
+    expect(matched.flags).toContain('sound_alike');
+    expect(matched.selectedProduct).toBeNull();
+    expect(matched.needsAttention).toBe(true);
+    expect(matched.candidates).toHaveLength(1);
+  });
+
+  it('filters to active, in-stock, NDA-registered medicines and blocks auto-pick on close scores', () => {
+    const p1 = makeProduct({ id: 'p1', brandName: 'Panadol Extra', genericName: 'Paracetamol' });
+    const p2 = makeProduct({ id: 'p2', brandName: 'Panadol Advance', genericName: 'Paracetamol' });
+    const pOos = makeProduct({
+      id: 'p3',
+      brandName: 'Panadol OOS',
+      genericName: 'Paracetamol',
+      totalSellableBase: 0,
+    });
+    const pNoNda = makeProduct({
+      id: 'p4',
+      brandName: 'Panadol Unreg',
+      genericName: 'Paracetamol',
+    });
+    const pInactive = makeProduct({
+      id: 'p5',
+      brandName: 'Panadol Old',
+      genericName: 'Paracetamol',
+      active: false,
+    });
+
+    const parsed = parseVoiceOrder('panadol 2 strips').lines[0];
+    expect(parsed).toBeDefined();
+    if (!parsed) return;
+
+    const map = new Map([p1, p2, pOos, pNoNda, pInactive].map((p) => [p.id, p]));
+    const nda = new Set(['p1', 'p2', 'p3', 'p5']);
+    const matched = resolveVoiceLineMatch({
+      parsed,
+      hits: [
+        { productId: 'p3', score: 120 },
+        { productId: 'p4', score: 115 },
+        { productId: 'p5', score: 110 },
+        { productId: 'p1', score: 100 },
+        { productId: 'p2', score: 95 },
+      ],
+      productsById: map,
+      ndaRegistered: nda,
+    });
+
+    expect(matched.candidates.map((c) => c.product.id)).toEqual(['p1', 'p2']);
+    expect(matched.flags).toContain('close_match');
+    expect(matched.selectedProduct).toBeNull();
+    expect(matched.needsAttention).toBe(true);
+  });
+
+  it('resolves spoken units, defaults to strip (ADR-032), and flags unavailable or non-splittable units', () => {
+    const tabs = makeProduct({ id: 'p-tab', brandName: 'Panadol', genericName: 'Paracetamol' });
+    const syrup = makeProduct({
+      id: 'p-syr',
+      brandName: 'Calpol',
+      genericName: 'Paracetamol',
+      dosageForm: 'syrup',
+      units: [
+        {
+          level: 'bottle',
+          name: 'Bottle 100ml',
+          baseQty: 1,
+          sellPriceUgx: 8000,
+          splittable: false,
+        },
+      ],
+    });
+    const sealedBox = makeProduct({
+      id: 'p-seal',
+      brandName: 'Coartem',
+      genericName: 'Artemether Lumefantrine',
+      units: [
+        { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 500, splittable: true },
+        { level: 'pack', name: 'Pack of 24', baseQty: 24, sellPriceUgx: 12000, splittable: false },
+      ],
+    });
+
+    // No unit spoken -> product's default sale unit (strip of 10)
+    const noUnitLine = parseVoiceOrder('panadol 2').lines[0];
+    expect(noUnitLine).toBeDefined();
+    if (!noUnitLine) return;
+    const noUnitQty = resolveSpokenQuantity(noUnitLine, tabs);
+    expect(noUnitQty).toMatchObject({
+      unitLevel: 'strip',
+      qtyInUnit: 2,
+      qtyBase: 20,
+      usedDefaultQty: false,
+      flags: [],
+    });
+
+    // No qty at all -> default 1 strip in amber
+    const bareLine = parseVoiceOrder('panadol').lines[0];
+    expect(bareLine).toBeDefined();
+    if (!bareLine) return;
+    const bareQty = resolveSpokenQuantity(bareLine, tabs);
+    expect(bareQty).toMatchObject({
+      unitLevel: 'strip',
+      qtyInUnit: 1,
+      qtyBase: 10,
+      usedDefaultQty: true,
+    });
+    expect(bareQty.flags).toContain('no_quantity');
+
+    // Unit the product does not have (strip on a syrup bottle)
+    const badUnitLine = parseVoiceOrder('calpol 2 strips').lines[0];
+    expect(badUnitLine).toBeDefined();
+    if (!badUnitLine) return;
+    const badUnitQty = resolveSpokenQuantity(badUnitLine, syrup);
+    expect(badUnitQty.flags).toContain('unit_unavailable');
+    expect(badUnitQty.qtyBase).toBeNull();
+
+    // Non-splittable pack when tablets requested
+    const splitLine = parseVoiceOrder('coartem 6 tablets').lines[0];
+    expect(splitLine).toBeDefined();
+    if (!splitLine) return;
+    const splitQty = resolveSpokenQuantity(splitLine, sealedBox);
+    expect(splitQty.flags).toContain('non_splittable');
+    expect(splitQty.qtyBase).toBeNull();
+
+    // Regimen working breakdown: 1x3x7 = 21 tablets = 2 strips + 1 tablet
+    const regLine = parseVoiceOrder('panadol 1x3x7').lines[0];
+    expect(regLine).toBeDefined();
+    if (!regLine) return;
+    const regQty = resolveSpokenQuantity(regLine, tabs);
+    expect(formatBaseUnitBreakdown(21, tabs.units)).toBe('2 strips + 1 tablet');
+    expect(buildWorkingText(regLine, tabs, regQty)).toBe(
+      '1 x 3 x 7 = 21 tablets = 2 strips + 1 tablet',
+    );
+  });
+
+  it('marks ClassA, ClassB, and Controlled products as rx_only', () => {
+    const amox = makeProduct({
+      id: 'p-amox',
+      brandName: 'Amoxil',
+      genericName: 'Amoxicillin',
+      regClass: 'ClassB',
+    });
+    const parsed = parseVoiceOrder('amoxil 1 strip').lines[0];
+    expect(parsed).toBeDefined();
+    if (!parsed) return;
+    const matched = resolveVoiceLineMatch({
+      parsed,
+      hits: [{ productId: 'p-amox', score: 100 }],
+      productsById: new Map([[amox.id, amox]]),
+      ndaRegistered: new Set(['p-amox']),
+    });
+    expect(matched.candidates[0]?.rxOnly).toBe(true);
+    expect(matched.flags).toContain('rx_only');
+    expect(matched.selectedProduct?.id).toBe('p-amox');
+    // rx_only asks for pharmacist approval at Add time rather than making the row unresolvable
+    expect(matched.needsAttention).toBe(false);
+  });
+});
+
+describe('voice sale: record builder, op validation, permissions, audit and guards', () => {
+  it('builds a clean record, drops unknown fields, and holds no free text', () => {
+    const draftWithExtra = {
+      input: 'on_device_speech' as const,
+      transcript: 'SHOULD BE DROPPED',
+      patientName: 'SHOULD BE DROPPED',
+      audioBlob: 'SHOULD BE DROPPED',
+      lines: [
+        {
+          productId: 'p1',
+          heardQtyBase: 20,
+          finalQtyBase: 30,
+          finalUnitLevel: 'tablet',
+          productChanged: false,
+          qtyChanged: true,
+          matchRank: 1 as const,
+          flags: [
+            'rx_only',
+            'context_child',
+            'not_a_valid_flag',
+          ] as unknown as (typeof VOICE_SALE_FLAGS)[number][],
+          approverUserId: 'usr-pharm',
+          rawWords: 'SHOULD BE DROPPED',
+          priceUgx: 9999,
+        },
+      ],
+    };
+    const built = buildVoiceSaleRecord({
+      saleId: 'sale-1',
+      at: '2026-12-18T10:00:00.000Z',
+      draft: draftWithExtra,
+    });
+    const parsed = VoiceSaleRecordedPayloadSchema.parse(built);
+    for (const invalid of [
+      { ...built, audio: 'raw' },
+      { ...built, at: 'free text' },
+      { ...built, lines: [{ ...built.lines[0], words: 'raw' }] },
+      { ...built, lines: [{ ...built.lines[0], finalUnitLevel: 'free text' }] },
+    ]) {
+      expect(VoiceSaleRecordedPayloadSchema.safeParse(invalid).success).toBe(false);
+    }
+    expect(parsed).toEqual({
+      saleId: 'sale-1',
+      at: '2026-12-18T10:00:00.000Z',
+      input: 'on_device_speech',
+      lines: [
+        {
+          productId: 'p1',
+          heardQtyBase: 20,
+          finalQtyBase: 30,
+          finalUnitLevel: 'tablet',
+          productChanged: false,
+          qtyChanged: true,
+          matchRank: 1,
+          flags: ['rx_only'],
+          approverUserId: 'usr-pharm',
+        },
+      ],
+    });
+    expect(JSON.stringify(parsed)).not.toContain('SHOULD BE DROPPED');
+    expect(JSON.stringify(parsed)).not.toContain('priceUgx');
+
+    // Permissions & audit metadata
+    expect(requiredPermissions('voice_sale.recorded', parsed)).toEqual([
+      { permission: 'sale.create', reason: 'Record a voice sale' },
+    ]);
+    expect(auditCategoryOf('voice_sale.recorded')).toBe('sales');
+    expect(describeOp('voice_sale.recorded', parsed)).toContain('on-device speech');
+  });
+
+  it('rejects oversized line lists (> 40) and invalid flag enums in schema', () => {
+    const line = {
+      productId: 'p1',
+      heardQtyBase: 10,
+      finalQtyBase: 10,
+      finalUnitLevel: 'strip',
+      productChanged: false,
+      qtyChanged: false,
+      matchRank: 1 as const,
+      flags: [],
+      approverUserId: null,
+    };
+    expect(
+      VoiceSaleRecordedPayloadSchema.safeParse({
+        saleId: 'sale-1',
+        at: '2026-12-18T10:00:00.000Z',
+        input: 'typed',
+        lines: Array.from({ length: 41 }, () => line),
+      }).success,
+    ).toBe(false);
+    expect(
+      VoiceSaleRecordedPayloadSchema.safeParse({
+        saleId: 'sale-1',
+        at: '2026-12-18T10:00:00.000Z',
+        input: 'typed',
+        lines: [{ ...line, flags: ['free text'] }],
+      }).success,
+    ).toBe(false);
+  });
+
+  async function seedForSale(h: TestHarness) {
+    await addProduct(h, 'p-pcm', { brandName: 'Panadol', regClass: 'OTC' });
+    await h.bus.dispatch(
+      {
+        type: 'batch.received',
+        payload: {
+          batchId: 'b-pcm',
+          productId: 'p-pcm',
+          batchNo: 'B-1',
+          expiryDate: '2029-12-31',
+          costPerBaseUnit: 100,
+          receivedAt: '2026-12-01T08:00:00Z',
+          qtyBase: 500,
+          movementId: 'mov-rcv-1',
+        },
+      },
+      h.ctx({ nowMs: Date.parse('2026-12-01T08:00:00Z') }),
+    );
+    await h.bus.dispatch(
+      {
+        type: 'shift.opened',
+        payload: {
+          shiftId: 'sh-1',
+          userId: 'usr-a',
+          openingFloatUgx: 0,
+          openedAt: '2026-12-01T08:00:00Z',
+        },
+      },
+      h.ctx({ nowMs: Date.parse('2026-12-01T08:00:01Z'), actorUserId: 'usr-a' }),
+    );
+    await h.bus.dispatch(
+      {
+        type: 'sale.completed',
+        payload: {
+          saleId: 'sale-v1',
+          number: 'RCP-V1',
+          channel: 'retail',
+          cashierId: 'usr-a',
+          shiftId: 'sh-1',
+          subtotalUgx: 2000,
+          discountUgx: 0,
+          taxUgx: 0,
+          totalUgx: 2000,
+          roundingUgx: 0,
+          createdAt: '2026-12-18T09:00:00Z',
+          lines: [
+            {
+              lineId: 'ln-1',
+              movementId: 'mov-s1',
+              productId: 'p-pcm',
+              batchId: 'b-pcm',
+              unitLevel: 'tablet',
+              qty: 10,
+              qtyBase: 10,
+              unitPriceUgx: 200,
+              discountUgx: 0,
+              costBaseUgx: 100,
+            },
+          ],
+          payments: [{ paymentId: 'pay-1', method: 'cash', amountUgx: 2000 }],
+        },
+      },
+      h.ctx({ nowMs: Date.parse('2026-12-18T09:00:00Z'), actorUserId: 'usr-a' }),
+    );
+  }
+
+  it('enforces command-bus guards: feature on, sale exists & completed, actor made sale, max 1 record', async () => {
+    const h = await setupHarness();
+    try {
+      await seedForSale(h);
+      const makeCmd = (saleId: string) => ({
+        type: 'voice_sale.recorded' as const,
+        payload: buildVoiceSaleRecord({
+          saleId,
+          at: '2026-12-18T09:00:02Z',
+          draft: {
+            input: 'typed',
+            lines: [
+              {
+                productId: 'p-pcm',
+                heardQtyBase: 10,
+                finalQtyBase: 10,
+                finalUnitLevel: 'strip',
+                productChanged: false,
+                qtyChanged: false,
+                matchRank: 1,
+                flags: [],
+                approverUserId: null,
+              },
+            ],
+          },
+        }),
+      });
+
+      // Off by default
+      await expect(
+        h.bus.dispatch(makeCmd('sale-v1'), h.ctx({ actorUserId: 'usr-a' })),
+      ).rejects.toThrow(/switched off/);
+
+      await h.bus.dispatch(
+        { type: 'setting.changed', payload: { key: 'voiceSale.enabled', value: true } },
+        h.ctx(),
+      );
+
+      // Missing sale
+      await expect(
+        h.bus.dispatch(makeCmd('sale-missing'), h.ctx({ actorUserId: 'usr-a' })),
+      ).rejects.toThrow(/not found/);
+
+      // Wrong actor
+      await expect(
+        h.bus.dispatch(makeCmd('sale-v1'), h.ctx({ actorUserId: 'usr-other' })),
+      ).rejects.toThrow(/person who made the sale/);
+
+      const excessive = makeCmd('sale-v1');
+      excessive.payload.lines.push(...excessive.payload.lines);
+      await expect(h.bus.dispatch(excessive, h.ctx({ actorUserId: 'usr-a' }))).rejects.toThrow(
+        /present/,
+      );
+      // Valid record succeeds
+      await h.bus.dispatch(makeCmd('sale-v1'), h.ctx({ actorUserId: 'usr-a' }));
+
+      const peer = await setupHarness('peer');
+      try {
+        const ops = await h.db.selectFrom('ops').selectAll().execute();
+        await peer.bus.ingestRemoteOps(
+          ops.map(rowToOp).reverse(),
+          Date.parse('2026-12-19T00:00:00Z'),
+        );
+        await rebuildProjections(peer.db);
+        const record = await peer.db
+          .selectFrom('ops')
+          .select('payload')
+          .where('type', '=', 'voice_sale.recorded')
+          .executeTakeFirstOrThrow();
+        expect(JSON.parse(record.payload)).toEqual(makeCmd('sale-v1').payload);
+      } finally {
+        peer.close();
+      }
+      // Duplicate record refused
+      await expect(
+        h.bus.dispatch(makeCmd('sale-v1'), h.ctx({ actorUserId: 'usr-a' })),
+      ).rejects.toThrow(/already has a voice sale recorded/);
+
+      // Voided sale cannot receive a voice-sale record
+      await h.bus.dispatch(
+        {
+          type: 'sale.completed',
+          payload: {
+            saleId: 'sale-voided',
+            number: 'RCP-V2',
+            channel: 'retail',
+            cashierId: 'usr-a',
+            shiftId: 'sh-1',
+            subtotalUgx: 2000,
+            discountUgx: 0,
+            taxUgx: 0,
+            totalUgx: 2000,
+            roundingUgx: 0,
+            createdAt: '2026-12-18T09:05:00Z',
+            lines: [
+              {
+                lineId: 'ln-2',
+                movementId: 'mov-s2',
+                productId: 'p-pcm',
+                batchId: 'b-pcm',
+                unitLevel: 'tablet',
+                qty: 10,
+                qtyBase: 10,
+                unitPriceUgx: 200,
+                discountUgx: 0,
+                costBaseUgx: 100,
+              },
+            ],
+            payments: [{ paymentId: 'pay-2', method: 'cash', amountUgx: 2000 }],
+          },
+        },
+        h.ctx({ nowMs: Date.parse('2026-12-18T09:05:00Z'), actorUserId: 'usr-a' }),
+      );
+      await h.bus.dispatch(
+        {
+          type: 'sale.voided',
+          payload: {
+            voidId: 'void-2',
+            originalSaleId: 'sale-voided',
+            reason: 'Wrong item',
+            voidedAt: '2026-12-18T09:06:00Z',
+            lines: [
+              {
+                movementId: 'mov-void-2',
+                productId: 'p-pcm',
+                batchId: 'b-pcm',
+                qtyBase: 10,
+              },
+            ],
+          },
+        },
+        h.ctx({ nowMs: Date.parse('2026-12-18T09:06:00Z'), actorUserId: 'usr-a' }),
+      );
+      await expect(
+        h.bus.dispatch(makeCmd('sale-voided'), h.ctx({ actorUserId: 'usr-a' })),
+      ).rejects.toThrow(/completed sale/);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('voice sale: performance gate', () => {
+  // Skipped in parallel `pnpm test`; run serially by `pnpm test:perf` (DAWA_PERF_CORE=1).
+  it.skipIf(process.env['DAWA_PERF_CORE'] !== '1')(
+    'perf: parses and matches a 5-line voice order on 20,000 products under 30 ms (median of 7 runs)',
+    () => {
+      const synthetic = generateSyntheticProducts(20_000, 42);
+      const index = new PharmacySearchIndex(synthetic, DEFAULT_PHARMACY_SYNONYMS);
+
+      const productsById = new Map<string, VoiceMatchProduct>();
+      const ndaIds = new Set<string>();
+      for (const p of synthetic) {
+        if (!p.inStock) continue;
+        ndaIds.add(p.id);
+        productsById.set(p.id, {
+          id: p.id,
+          brandName: p.brandName,
+          genericName: p.genericName,
+          strengthValue: p.strength,
+          strengthUnit: '',
+          dosageForm: p.dosageForm,
+          kind: 'medicine',
+          regClass: 'OTC',
+          active: true,
+          totalSellableBase: 100,
+          units: [
+            { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 200, splittable: true },
+            { level: 'strip', name: 'Strip', baseQty: 10, sellPriceUgx: 2000, splittable: true },
+            { level: 'pack', name: 'Pack', baseQty: 100, sellPriceUgx: 18000, splittable: true },
+          ],
+        });
+      }
+
+      const orderText =
+        'Panadol 500 mg 30 tablets, amoxicillin 500 1x3x7, cetirizine 10 mg one strip, ibuprofen 400 mg two strips and coartem 80/480 one pack';
+
+      const runOnce = () => {
+        const parsed = parseVoiceOrder(orderText);
+        return parsed.lines.map((line) => {
+          const hits = index.search(line.searchQuery, 12);
+          return resolveVoiceLineMatch({
+            parsed: line,
+            hits,
+            productsById,
+            ndaRegistered: ndaIds,
+          });
+        });
+      };
+
+      const warm = runOnce();
+      expect(warm).toHaveLength(5);
+
+      const samples: number[] = [];
+      for (let i = 0; i < 7; i += 1) {
+        const t0 = performance.now();
+        runOnce();
+        samples.push(performance.now() - t0);
+      }
+      const median = [...samples].sort((a, b) => a - b)[3] ?? Infinity;
+      console.log('voice-sale 5-line 20k parse+match median ms', median.toFixed(2));
+      expect(median).toBeLessThan(30);
+    },
+  );
+});

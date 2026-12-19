@@ -114,6 +114,8 @@ export const SETTING_SCHEMAS = {
   'guidedSale.userModes': z.string().max(GUIDED_SALE_USER_MODES_MAX),
   /** JSON text of the pharmacy's rule library state, checked by `parseRuleLibrary`. */
   'guidedSale.ruleLibrary': z.string().max(GUIDED_SALE_RULE_LIBRARY_MAX),
+  /** Voice sale (experimental, ADR-038). Off by default: nothing shows and nothing is recorded. */
+  'voiceSale.enabled': z.boolean(),
   /** ADR-032: the unit the till sells by default. Strip unless the owner chooses otherwise. */
   'pos.defaultSaleUnit': DefaultSaleUnitSchema,
 } as const;
@@ -182,6 +184,8 @@ export interface AppSettings {
   };
   /** Guided sale (experimental). JSON settings are kept as text; the guided-sale module parses them. */
   guidedSale: GuidedSaleSettings;
+  /** Voice sale (experimental, ADR-038). Off by default. */
+  voiceSale: VoiceSaleSettings;
   pos: {
     /** ADR-032: the unit a search or pick adds. Default the strip. */
     defaultSaleUnit: DefaultSaleUnit;
@@ -194,6 +198,10 @@ export interface GuidedSaleSettings {
   taperDays: number;
   userModesJson: string;
   ruleLibraryJson: string;
+}
+
+export interface VoiceSaleSettings {
+  enabled: boolean;
 }
 
 /** Defaults: every compliance check is off (REVIEW_GUIDE §2); Q07 for the business guards. */
@@ -227,6 +235,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     userModesJson: '',
     ruleLibraryJson: '',
   },
+  voiceSale: {
+    enabled: false,
+  },
   pos: { defaultSaleUnit: 'strip' },
 };
 
@@ -246,6 +257,7 @@ export function cloneDefaultSettings(): AppSettings {
       drive: { ...DEFAULT_APP_SETTINGS.backup.drive },
     },
     guidedSale: { ...DEFAULT_APP_SETTINGS.guidedSale },
+    voiceSale: { ...DEFAULT_APP_SETTINGS.voiceSale },
     pos: { ...DEFAULT_APP_SETTINGS.pos },
   };
 }
@@ -348,6 +360,9 @@ export function applySettingValue(
       return;
     case 'guidedSale.ruleLibrary':
       settings.guidedSale.ruleLibraryJson = value as string;
+      return;
+    case 'voiceSale.enabled':
+      settings.voiceSale.enabled = value as boolean;
       return;
     case 'pos.defaultSaleUnit':
       settings.pos.defaultSaleUnit = value as DefaultSaleUnit;
