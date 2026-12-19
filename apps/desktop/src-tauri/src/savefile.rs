@@ -14,6 +14,21 @@ use std::path::{Path, PathBuf};
 /// A backup of two years of trading is tens of megabytes; this only stops a runaway.
 pub const MAX_FILE_BYTES: usize = 1024 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 120;
+/// The kinds of file the app makes (reports, exports, backups, templates, pictures). Anything else,
+/// a program or a script above all, is never written to the Downloads folder.
+pub const SAVED_EXTENSIONS: [&str; 9] =
+    ["pdf", "csv", "xlsx", "xls", "json", "dawabak", "txt", "png", "jpg"];
+
+/// Whether a (sanitized) file name ends in one of `SAVED_EXTENSIONS`, in any letter case.
+pub fn is_saved_kind(file_name: &str) -> bool {
+    match file_name.rfind('.') {
+        Some(i) if i > 0 => {
+            let ext = file_name[i + 1..].to_ascii_lowercase();
+            SAVED_EXTENSIONS.contains(&ext.as_str())
+        }
+        _ => false,
+    }
+}
 const FALLBACK_NAME: &str = "download";
 
 const RESERVED: [&str; 22] = [
@@ -85,8 +100,12 @@ pub fn write_download(dir: &Path, file_name: &str, bytes: &[u8]) -> Result<PathB
     if bytes.len() > MAX_FILE_BYTES {
         return Err("The file is too large to save".to_string());
     }
+    let safe_name = sanitize_file_name(file_name);
+    if !is_saved_kind(&safe_name) {
+        return Err("DawaTill does not save this kind of file".to_string());
+    }
     fs::create_dir_all(dir).map_err(|e| format!("Could not create the folder {}: {e}", dir.display()))?;
-    let target = unique_path(dir, &sanitize_file_name(file_name));
+    let target = unique_path(dir, &safe_name);
     let part = target.with_extension(match target.extension() {
         Some(ext) => format!("{}.part", ext.to_string_lossy()),
         None => "part".to_string(),
@@ -235,11 +254,29 @@ mod tests {
 
     #[test]
     fn works_without_an_extension() {
+        // Unique names still work for a name without an extension (write_download now refuses
+        // such a name, below; unique_path is what named it).
         let dir = temp("noext");
-        let a = write_download(&dir, "README", b"a").unwrap();
-        let b = write_download(&dir, "README", b"b").unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let a = unique_path(&dir, "README");
+        fs::write(&a, b"a").unwrap();
+        let b = unique_path(&dir, "README");
         assert_eq!(a.file_name().unwrap(), "README");
         assert_eq!(b.file_name().unwrap(), "README (2)");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saves_only_the_kinds_of_file_the_app_makes() {
+        let dir = temp("kinds");
+        for name in ["report.xlsx", "Report.PDF", "backup.dawabak", "count.dawapack.json", "a.csv"] {
+            assert!(write_download(&dir, name, b"x").is_ok(), "{name}");
+        }
+        for name in ["setup.exe", "run.bat", "x.hta", "y.lnk", "z.cmd", "page.html", "a.js", "README", "x.pdf.exe"] {
+            assert!(write_download(&dir, name, b"x").is_err(), "{name}");
+        }
+        let left: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left.len(), 5);
         let _ = fs::remove_dir_all(&dir);
     }
 }

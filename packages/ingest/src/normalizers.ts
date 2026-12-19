@@ -274,8 +274,16 @@ export interface NormalizedPack {
  * Normalises Ugandan wholesale pack notation: `10x10`, `100's`, `1x100`, `30ML`, `Bottle 100ml`,
  * `BOX/100`, `STRIP 10`, `24'S` into integer base-unit count + unit hint (PLAN §5.2).
  */
+/**
+ * Turns the apostrophes that invoices, phones and word processors print (’ ‘ ` ´ ′ ʼ) into ', so
+ * "30’s" reads as "30's": a number followed by 's is that many per pack.
+ */
+export function straightenApostrophes(text: string): string {
+  return text.replace(/[\u2018\u2019\u201B\u2032\u02BC`\u00B4]/g, "'");
+}
+
 export function normalizePack(raw: string): NormalizedPack {
-  const s = raw.trim().toUpperCase();
+  const s = straightenApostrophes(raw).trim().toUpperCase();
   if (!s) return { baseQty: 1, unitHint: 'unit', raw };
 
   // 10x10, 1x100, 10 X 10
@@ -400,8 +408,8 @@ export function normalizeUgx(raw: string | number): number | null {
     .trim()
     .toUpperCase()
     .replace(/^(?:UGX|USH|SHS?\.?)\s*/g, '')
-    .replace(/\/=-?$/g, '')
-    .replace(/\/=$/g, '')
+    // "/=", "/-" and "/=-" after a price all mean "shillings, no cents" (review R5-S2).
+    .replace(/\/[=-]+$/, '')
     .replace(/,/g, '')
     .replace(/\s+/g, '');
   if (!cleaned) return null;
@@ -456,7 +464,8 @@ export interface CleanBatchCell {
  * Pack text ("10x10", "100ml", "15gm", "1000s", "10TAB", "30CAP", "1x10x10", "60mlx1") is not a batch.
  * Only numbers of up to 4 digits: "230045T" is a batch, no pack holds that many units.
  */
-export function looksLikePackText(t: string): boolean {
+export function looksLikePackText(text: string): boolean {
+  const t = straightenApostrophes(text);
   return (
     /^\d{1,3}(?:\.\d+)?\s*[xX×*]\s*\d+/.test(t) ||
     /^\d{1,4}(?:\.\d+)?\s*(?:ml|mls|mg|mcg|gm|gms|kg|lt|ltr|ltrs|iu|s|'s|%|tab|tabs|cap|caps|amp|amps|vial|vials)(?:\s*[xX×*]\s*\d+)?$/i.test(
@@ -516,8 +525,16 @@ function cleanBatchCellBase(raw: string): CleanBatchCell {
     .filter((t) => t.length > 0)
     // lone tick-like marks
     .filter((t) => !/^[|/\\IiVvlXx✓✔]$/.test(t));
+  // "RV 07.41": a short letter prefix printed apart from a dotted number is one batch. A dotted
+  // number alone ("07.41") stays out: it reads as a date.
+  const joined =
+    tokens.length === 2 &&
+    /^[A-Za-z]{1,3}$/.test(tokens[0] ?? '') &&
+    /^\d+(?:\.\d+)+$/.test(tokens[1] ?? '')
+      ? [`${tokens[0] ?? ''}${tokens[1] ?? ''}`]
+      : null;
   let didRepair = false;
-  const candidates = tokens
+  const candidates = (joined ?? tokens)
     .map((t) => {
       const fixed = repairBatchToken(t.toUpperCase().replace(/[^A-Z0-9/-]/g, ''));
       if (fixed.repaired) didRepair = true;
@@ -525,7 +542,8 @@ function cleanBatchCellBase(raw: string): CleanBatchCell {
     })
     .filter(
       (t) =>
-        /^[A-Z0-9][A-Z0-9/-]*$/.test(t) &&
+        (/^[A-Z0-9][A-Z0-9/-]*$/.test(t) ||
+          (joined !== null && /^[A-Z]{1,3}\d+(?:\.\d+)+$/.test(t))) &&
         /\d/.test(t) &&
         t.replace(/[^A-Z0-9]/g, '').length >= 3 &&
         !looksLikePackText(t),
@@ -545,7 +563,8 @@ export function normalizeUgxCell(raw: string): number | null {
     .trim()
     .toUpperCase()
     .replace(/^(?:UGX|USH|SHS?\.?)\s*/, '')
-    .replace(/\/=-?$/, '')
+    // "/=", "/-" and "/=-" after a price all mean "shillings, no cents" (review R5-S2).
+    .replace(/\/[=-]+$/, '')
     .replace(/\s+/g, '');
   if (!t) return null;
   // Table borders and tick marks at the ends of the cell are not digits.

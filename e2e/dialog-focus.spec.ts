@@ -74,6 +74,8 @@ test('Shift and Camera dialogs give the focus back to the button that opened the
   await expect(shift).toHaveCount(0);
   await expect(shiftBtn).toBeFocused();
 
+  const options = page.getByTestId('pos-scan-options');
+  await options.press('Enter');
   const camera = page.getByTestId('scan-camera-btn');
   await camera.focus();
   await camera.press('Enter');
@@ -81,7 +83,7 @@ test('Shift and Camera dialogs give the focus back to the button that opened the
   await expect(scanner).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(scanner).toHaveCount(0);
-  await expect(camera).toBeFocused();
+  await expect(options).toBeFocused();
 });
 
 test('The manager PIN dialog gives the focus back to the Disc button that opened it', async ({

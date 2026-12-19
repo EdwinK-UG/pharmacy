@@ -111,7 +111,29 @@ export {
   PRODUCT_KINDS,
   type ProductKind,
 } from './product-kind.js';
-export { CommandBus, type CommandContext, type LedgerCommand } from './command-bus.js';
+export {
+  CommandBus,
+  SignatureNeededError,
+  type CommandContext,
+  type LedgerCommand,
+} from './command-bus.js';
+export {
+  LOCKED_SIGNING_KEY_WRAP,
+  makeSigningKey,
+  opSignatureValid,
+  opSigningMessage,
+  SIGNED_OPS,
+  signOpMessage,
+  unlockSigningKey,
+  wrapSigningKey,
+  type SignedOpParts,
+  type SigningKeyRecord,
+} from './op-signing.js';
+export {
+  KEY_AFTER_RESTORE_CONFLICT,
+  NOT_SIGNED_CONFLICT,
+  opSignatureState,
+} from './op-signature-check.js';
 export {
   assertMayExport,
   buildDataExport,
@@ -167,13 +189,16 @@ export {
   evaluateCreditLimit,
   evaluateWholesaleCompliance,
   listOpenInvoices,
+  listRecentInvoices,
   listReturnableLines,
+  RECENT_INVOICES_LIMIT,
   returnLineCreditUgx,
   signedOrderDueBy,
   WholesaleValidationError,
   type CreditLimitEvaluation,
   type OpenInvoiceForAllocation,
   type OpenInvoiceRow,
+  type RecentInvoiceRow,
   type ReturnableLine,
   type WholesaleComplianceEvaluation,
 } from './wholesale.js';
@@ -214,8 +239,13 @@ export {
   parseSettingValue,
   SETTING_KEYS,
   settingsFromRows,
+  GuidedSaleUserModeSchema,
+  DefaultSaleUnitSchema,
   type AppSettings,
   type CreditLimitMode,
+  type DefaultSaleUnit,
+  type GuidedSaleSettings,
+  type GuidedSaleUserMode,
   type ReadingMode,
   type ReturnExcess,
   type SettingChange,
@@ -335,12 +365,19 @@ export {
   takeCheckpoint,
   rebuildProjections,
   listSyncConflicts,
+  SALE_NUMBER_CONFLICT,
+  saleReversalConflictDetails,
+  wholesaleReturnConflictDetails,
   replayProjections,
+  REPLAY_PAGE_OPS,
   rowToOp,
   verifyLedgerIntegrity,
   unfinishedRestoreIds,
   verifyOpChain,
   type LedgerIntegrityReport,
+  type ReplayRunner,
+  type SaleReversalConflictDetails,
+  type WholesaleReturnConflictDetails,
 } from './projections.js';
 export { generateUlid, isValidUlid, ulidTimestamp } from './ulid.js';
 export {
@@ -349,12 +386,15 @@ export {
   composeMixedUnits,
   costPerBaseUnitUgx,
   decomposeBaseUnits,
+  defaultSaleUnit,
   positiveBaseQty,
   toBaseUnits,
   ZERO_BASE_QTY,
   type BaseQty,
   type ProductUnitLevel,
+  type SaleUnitChoice,
 } from './units.js';
+export { pluralUnitWord } from './unit-words.js';
 
 export {
   BUYER_CLASS_KEYS,
@@ -372,6 +412,7 @@ export {
 
 export { NotificationStateError } from './alert-guards.js';
 export {
+  ALERT_WRITE_CHUNK,
   computeDesiredAlerts,
   DEFAULT_EXPIRY_LEADS,
   expiryTier,
@@ -380,6 +421,7 @@ export {
   resolveRule,
   runAlertEvaluation,
   shapeAlertForViewer,
+  type AlertPassMark,
   type AlertPlan,
   type DesiredAlert,
   type EvaluationResult,
@@ -416,6 +458,8 @@ export {
   markOutboxSentManually,
   MAX_ALERTS_PER_MESSAGE,
   MAX_DELIVERY_ATTEMPTS,
+  mayQueueEmail,
+  type MayQueueEmailOptions,
   queueDueDigests,
   queueImmediateNotifications,
   renderOutboxMessage,
@@ -433,7 +477,12 @@ export {
   AuthService,
   buildCredentialPayload,
   buildUserCreatedPayload,
+  buildUserCreatedWithDevicePin,
   loadRoleTableFrom,
+  pinChangedPayload,
+  saveDevicePin,
+  saveDevicePinHash,
+  type DevicePinWriter,
   type HashCosts,
   type NewUserInput,
   type SignInUser,
@@ -453,15 +502,20 @@ export {
   AttemptLimiter,
   DEFAULT_ATTEMPT_POLICY,
   MemoryAttemptStore,
+  monotonicNow,
   type AttemptCheck,
   type AttemptPolicy,
   type AttemptState,
   type AttemptStore,
 } from './attempt-limiter.js';
+export { DbAttemptStore } from './attempt-store-db.js';
 export {
+  currentDutySessions,
+  DUTY_HOURS_LIMIT,
   PermissionDeniedError,
   PharmacistRequiredError,
   UserRuleError,
+  type CurrentDuty,
   type PermissionDeniedCode,
 } from './authorization.js';
 export {
@@ -480,6 +534,7 @@ export {
   verifySecret,
   type ScryptParams,
 } from './credentials.js';
+export { isShortPinFor, LONG_PIN_LENGTH, needsLongPin, pinProblemFor } from './pin-rules.js';
 export {
   DEFAULT_ROLE_PERMISSIONS,
   isPermission,
@@ -489,6 +544,8 @@ export {
   PERMISSION_LABELS,
   PERMISSIONS,
   PHARMACIST_ROLES,
+  CLASS_CHANGE_ROLES,
+  mayChangeSetClass,
   requiredPermissions,
   resolveRolePermissions,
   roleCan,
@@ -534,7 +591,60 @@ export {
   type PatientHealthField,
 } from './ops.js';
 export { patientScrubDigest } from './projections.js';
+export {
+  checkProjectionsAgainstOps,
+  type ProjectionDifference,
+  type ReplayCheckReport,
+} from './replay-check.js';
 export * from './patient-queries.js';
 export * from './prescription-queries.js';
 export * from './rx-checklist.js';
 export * from './patient-maintenance.js';
+
+export { STOCK_ADJUSTMENT_REASONS, type StockAdjustment } from './stock-adjustment.js';
+export {
+  buildStartOverSnapshot,
+  hasStartOverSyncHistory,
+  type StartOverMode,
+  type StartOverSnapshot,
+} from './start-over.js';
+export { listStockReviews, type StockReview } from './stock-review.js';
+export {
+  checkMoveInDryRun,
+  DEFAULT_MOVE_IN_CHUNK_SIZE,
+  DEFAULT_MOVE_IN_SECTION_LABEL,
+  DEFAULT_WHOLESALE_PRICE_LIST_NAME,
+  getMoveInImportStatus,
+  loadMoveInExistingContext,
+  moveInSectionIdFromHash,
+  planMoveIn,
+  runMoveIn,
+  type MoveInDecisions,
+  type MoveInExistingCatalogue,
+  type MoveInFailure,
+  type MoveInImportStatus,
+  type MoveInLotInput,
+  type MoveInPlan,
+  type MoveInPlanCounts,
+  type MoveInPlanInput,
+  type MoveInProductInput,
+  type MoveInProgress,
+  type MoveInRunOptions,
+  type MoveInRunResult,
+  type MoveInSkippedItem,
+  type MoveInStepKind,
+  type MoveInSupplierInput,
+  type PlannedMoveInCommand,
+} from './move-in.js';
+// Experimental guided sale: only what the till and the ledger need is exported here. The screens
+// import the rest from '@dawa/core/guided-sale', so it stays out of the till's main bundle.
+export * from './guided-sale/step-ids.js';
+export * from './guided-sale/mode.js';
+export * from './guided-sale/record.js';
+export * from './guided-sale/guard.js';
+export {
+  NOT_PERMITTED_CONFLICT,
+  opPermittedHere,
+  PERMISSION_CHECKED_OPS,
+  recordNotPermittedOp,
+} from './op-permission-check.js';

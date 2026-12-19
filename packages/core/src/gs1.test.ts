@@ -77,3 +77,42 @@ describe('GS1 raw parser: fixed-length AIs are skipped, not treated as a stop', 
     expect(p.batchNo).toBe('LOT7');
   });
 });
+
+describe('GS1 codes that arrive without group separators (review R5-S6)', () => {
+  it('splits an expiry and batch off a serial and marks the split as a guess', () => {
+    const p = gs1('0106291234567891' + '21SER123' + '17280630' + '10LOT9');
+    expect(p.gtin14).toBe('06291234567891');
+    expect(p.serialNo).toBe('SER123');
+    expect(p.expiryDateIso).toBe('2028-06-30');
+    expect(p.batchNo).toBe('LOT9');
+    expect(p.separatorsGuessed).toBe(true);
+  });
+
+  it('splits an expiry off the end of a batch', () => {
+    const p = gs1('0106291234567891' + '10B24017' + '17280615');
+    expect(p.batchNo).toBe('B24017');
+    expect(p.expiryDateIso).toBe('2028-06-15');
+    expect(p.separatorsGuessed).toBe(true);
+  });
+
+  it('does not split at a "17" whose date is not valid or is not followed by an AI', () => {
+    const p = gs1('0106291234567891' + '10A171399' + '17280630');
+    // "17139917" has month 99, so it is not a date. The real expiry is the last one.
+    expect(p.batchNo).toBe('A171399');
+    expect(p.expiryDateIso).toBe('2028-06-30');
+    const q = gs1('0106291234567891' + '10A17280630X');
+    expect(q.batchNo).toBe('A17280630X');
+    expect(q.expiryDateIso).toBeNull();
+    expect(q.separatorsGuessed).toBe(false);
+  });
+
+  it('leaves codes with separators, or with the expiry first, as they are', () => {
+    const withGs = gs1('0106291234567891' + '21SER17280630' + GS + '10LOT9');
+    expect(withGs.serialNo).toBe('SER17280630');
+    expect(withGs.expiryDateIso).toBeNull();
+    expect(withGs.separatorsGuessed).toBe(false);
+    const expiryFirst = gs1('0106291234567891' + '17280630' + '10LOT9');
+    expect(expiryFirst.batchNo).toBe('LOT9');
+    expect(expiryFirst.separatorsGuessed).toBe(false);
+  });
+});

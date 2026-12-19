@@ -1,8 +1,8 @@
 import { PoweredBy } from './components/PoweredBy.js';
 import {
   addMonthsIso,
-  buildUserCreatedPayload,
   generateDemoCatalogueAndSales,
+  mayChangeSetClass,
   NO_EXPIRY_DATE,
   quickAddProduct,
   searchPatients,
@@ -15,7 +15,7 @@ import {
   type QuickAddProductInput,
 } from '@dawa/core';
 import { hasRetailPos, hasWholesaleDesk } from '@dawa/licensing';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ScreenBoundary } from './components/ScreenBoundary.js';
 import type { QuickAddPrefill } from './components/QuickAddProductModal.js';
 import { savedFromQuickAdd, type QuickAddSaved } from './receiving/quick-add-prefill.js';
@@ -29,10 +29,12 @@ import { currentContentDigest } from './backup/actions.js';
 import { AuthProvider } from './auth/AuthProvider.js';
 import { useAuth } from './auth/context.js';
 import { DutyControl } from './auth/DutyControl.js';
+import { OwnerConfirm } from './auth/OwnerConfirm.js';
 import { actorId, actorIdOr } from './auth/session.js';
-import { hashCosts } from './auth/storage.js';
+import { addUserHere } from './auth/device-pins.js';
 import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
+import { remoteCatalogueEffect } from './pos/remote-change.js';
 import { isTauriRuntime, useServiceWorker } from './pwa.js';
 import { prefetchQuickAddSoon, prefetchScreensLater } from './screens-prefetch.js';
 import { BrandMark } from './brand/BrandMark.js';
@@ -56,6 +58,9 @@ const DevicesView = lazy(() =>
 );
 const BackupView = lazy(() =>
   import('./backup/BackupView.js').then((m) => ({ default: m.BackupView })),
+);
+const DashboardView = lazy(() =>
+  import('./dashboard/DashboardView.js').then((m) => ({ default: m.DashboardView })),
 );
 const PatientsView = lazy(() =>
   import('./patients/PatientsView.js').then((m) => ({ default: m.PatientsView })),
@@ -92,6 +97,10 @@ const OpeningCountView = lazy(() =>
   import('./stock/OpeningCountView.js').then((m) => ({ default: m.OpeningCountView })),
 );
 
+// Experimental guided sale (docs/design/guided-sale/PLAN.md): owner screen, loaded on demand.
+const GuidedSaleView = lazy(() =>
+  import('./guided-sale/GuidedSaleView.js').then((m) => ({ default: m.GuidedSaleView })),
+);
 const Gallery = __DAWA_ENABLE_SPIKES__ ? lazy(() => import('./ui/Gallery.js')) : null;
 import { useOnline } from './ui/use-online.js';
 import { LicenceBanner } from './licence/LicenceBanner.js';
@@ -103,6 +112,11 @@ import { useLicence } from './licence/context.js';
 import { LicenceProvider } from './licence/LicenceProvider.js';
 import { useTenantIdentity } from './tenant.js';
 import { RemovedGate } from './sync/RemovedGate.js';
+import { CloudWipeBanner } from './sync/CloudWipeBanner.js';
+import { ShortPinBanner } from './auth/ShortPinBanner.js';
+import { StaleVersionBanner } from './StaleVersionBanner.js';
+import { markUnsavedWork } from './stale-version.js';
+import { KeyRestoredBanner } from './sync/KeyRestoredBanner.js';
 import { RemovalRequestBanner } from './sync/RemovalRequestBanner.js';
 import { SyncProvider } from './sync/SyncProvider.js';
 import { SyncChip } from './sync/SyncChip.js';
@@ -110,6 +124,7 @@ import { refreshContested } from './sync/contested.js';
 import { setDeskActive } from './sync/activity.js';
 import { getSyncService, onRemoteChanges } from './sync/service.js';
 import { getLanService } from './sync/lan/lan-service.js';
+import { guidedSaleExperimentOn } from './guided-sale/flag.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
@@ -125,10 +140,12 @@ type DeskMode =
   | 'alerts'
   | 'users'
   | 'audit'
+  | 'dashboard'
   | 'reports'
   | 'licence'
   | 'backup'
-  | 'devices';
+  | 'devices'
+  | 'guided_sale';
 
 /**
  * The spike harness (E2E builds only) is a standalone page. Everything else sits behind sign-in:
@@ -229,6 +246,7 @@ function AppShell() {
     return () => window.clearTimeout(t);
   }, [canCheckUpdates]);
 
+  const [guidedSaleExperiment] = useState(guidedSaleExperimentOn);
   const [desk, setDesk] = useState<DeskMode>(() => {
     if (brand.homeScreen === 'wholesale_desk' && wholesaleEnabled) {
       return 'wholesale_desk';
@@ -258,6 +276,15 @@ function AppShell() {
   // A replay of other devices' changes waits while either desk has a sale in progress (ADR-025).
   useEffect(() => setDeskActive(posActive), [posActive]);
   const [catalogVersion, setCatalogVersion] = useState(0);
+  /**
+   * The catalogue was edited on THIS device (a product added, a price changed, sample data): every
+   * screen re-reads it, and the shared Sell catalogue store is marked stale, so the next screen that
+   * opens it reads everything again whatever version it was last loaded for (review of #185).
+   */
+  const catalogueEditedHere = useCallback(() => {
+    getPosCatalogue().markStale();
+    setCatalogVersion((v) => v + 1);
+  }, []);
   // Alerts and the Drive backup scheduler run above the sign-in (`BackgroundServices`), so they
   // work while the till is locked. Alerts follow stock: re-checked when the catalogue changes,
   // every ten minutes and on reconnect. `stockVersion` bumps on every stock-moving action at the
@@ -267,12 +294,50 @@ function AppShell() {
   // The expiry warning on every screen (EX1): read from the projections when stock or the
   // catalogue changes and when the date does, never on render.
   const expiry = useExpiryBanner(catalogVersion + stockVersion, auth.user !== null);
-  // Other devices' changes arrived (ADR-025): refresh stock, the catalogue and the till's index.
+  // Other devices' changes arrived (ADR-025). The other screens refresh as before. The Sell screen
+  // never reloads the whole catalogue mid-cart for them (review R3-M4): a stock change re-reads only
+  // the products it names, and a catalogue edit is loaded once the till's cart is empty. So the
+  // version the Sell screen follows leaves these remote bumps out (`remoteCatalog.bumps`).
+  const [remoteCatalog, setRemoteCatalog] = useState({ bumps: 0, edits: 0 });
+  /**
+   * The one version every user of the shared Sell catalogue store passes it (Sell, Opening count,
+   * phone count import): local edits only. Two callers counting differently would push the store's
+   * "loaded for" version past what Sell asks for, and a product added here would never be loaded
+   * (review of #185). Remote edits reach the store through `markRemoteEdit` instead.
+   */
+  const posCatalogVersion = catalogVersion - remoteCatalog.bumps;
+  // Test builds: the catalogue version Sell asks for (each bump makes Sell read its whole catalogue
+  // again) and whether Sell's catalogue is loaded for it, so a browser test can tell what reloads
+  // it. Set before paint: current as soon as the screen is.
+  useLayoutEffect(() => {
+    if (!__DAWA_ENABLE_SPIKES__) return;
+    const win = window as unknown as {
+      __DAWA_TEST_POS_CATALOGUE__?: () => { version: number; current: boolean };
+    };
+    win.__DAWA_TEST_POS_CATALOGUE__ = () => ({
+      version: posCatalogVersion,
+      current: getPosCatalogue().isCurrent(posCatalogVersion),
+    });
+    return () => {
+      delete win.__DAWA_TEST_POS_CATALOGUE__;
+    };
+  }, [posCatalogVersion]);
   useEffect(
     () =>
-      onRemoteChanges(() => {
+      onRemoteChanges((change) => {
+        const effect = remoteCatalogueEffect(change);
+        const pos = getPosCatalogue();
+        if (effect === 'catalogue') pos.markRemoteEdit();
+        // The products the ops name are read again now (stock on screen stays true while a full
+        // load is owed). If the few rows cannot be read, the next scan reads everything instead.
+        if (effect !== 'none' && change) {
+          void pos.refreshStock(change).catch(() => pos.markStale());
+        }
+        setRemoteCatalog((r) => ({
+          bumps: r.bumps + 1,
+          edits: r.edits + (effect === 'catalogue' ? 1 : 0),
+        }));
         setCatalogVersion((v) => v + 1);
-        getPosCatalogue().markStale();
         onStockChanged();
       }),
     [onStockChanged],
@@ -305,7 +370,11 @@ function AppShell() {
   useEffect(() => {
     if (!__DAWA_ENABLE_SPIKES__) return;
     const win = window as unknown as {
-      __DAWA_TEST_SEED_POS__?: (opts?: { openShift?: boolean }) => Promise<void>;
+      __DAWA_TEST_SEED_POS__?: (opts?: {
+        openShift?: boolean;
+        /** Also a sold-out lot and an empty recalled lot of the paracetamol (R3-P6 tests). */
+        emptyLots?: boolean;
+      }) => Promise<void>;
       __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
       __DAWA_TEST_SEED_ALERTS__?: () => Promise<void>;
       __DAWA_TEST_SEED_NOEXPIRY__?: () => Promise<void>;
@@ -346,6 +415,8 @@ function AppShell() {
         products: number;
         days: number;
         salesPerDay: number;
+        /** Older deliveries per product, long sold out (years of trading; R3 T2). */
+        soldOutBatches?: number;
       }) => Promise<SeedProbe[]>;
     };
     // PT1: bulk patients, and the time a patient search takes in THIS build (browser SQLite).
@@ -528,6 +599,58 @@ function AppShell() {
         );
         offset += 10;
       }
+      // Older lots of the paracetamol that hold no stock: one sold out, one recalled after it sold
+      // out. The till does not load them; a scan of their lot is looked up on demand (R3-P6).
+      if (opts?.emptyLots) {
+        for (const lot of [
+          { id: 'batch-e2e-pcm-old', no: 'PCM-OLD', qty: 30, recalled: false },
+          { id: 'batch-e2e-pcm-rcl', no: 'PCM-RCL', qty: 20, recalled: true },
+        ]) {
+          await bus.dispatch(
+            {
+              type: 'batch.received',
+              payload: {
+                batchId: lot.id,
+                productId: 'prod-e2e-pcm',
+                batchNo: lot.no,
+                expiryDate: '2028-06-30',
+                gtin: '06161100123456',
+                costPerBaseUnit: 100,
+                receivedAt: new Date(baseNow).toISOString(),
+                qtyBase: lot.qty,
+                movementId: `mov-rcv-${lot.id}`,
+              },
+            },
+            { ...ctx, nowMs: baseNow + offset },
+          );
+          offset += 10;
+          await bus.dispatch(
+            {
+              type: 'stock.moved',
+              payload: {
+                movementId: `mov-out-${lot.id}`,
+                batchId: lot.id,
+                productId: 'prod-e2e-pcm',
+                qtyBase: -lot.qty,
+                movementType: 'adjust',
+                reason: 'Sold out (test)',
+              },
+            },
+            { ...ctx, nowMs: baseNow + offset },
+          );
+          offset += 10;
+          if (lot.recalled) {
+            await bus.dispatch(
+              {
+                type: 'batch.status_changed',
+                payload: { batchId: lot.id, status: 'recalled', reason: 'Test recall' },
+              },
+              { ...ctx, nowMs: baseNow + offset },
+            );
+            offset += 10;
+          }
+        }
+      }
       // A sale needs an open shift on this till (final review A, item 6): the seeded till has one
       // unless a test asks for a till with none (`{ openShift: false }`).
       if (opts?.openShift !== false)
@@ -543,7 +666,7 @@ function AppShell() {
           },
           { ...ctx, nowMs: baseNow + offset },
         );
-      setCatalogVersion((v) => v + 1);
+      catalogueEditedHere();
     };
     // E2E only: a Class B product with a long-dated and a short-dated batch (wholesale guards).
     win.__DAWA_TEST_SEED_WHOLESALE__ = async () => {
@@ -600,20 +723,20 @@ function AppShell() {
           { ...ctx, nowMs: baseNow + 10 * (i + 1) },
         );
       }
-      setCatalogVersion((v) => v + 1);
+      catalogueEditedHere();
     };
     // E2E only: a batch 20 days from expiry (critical under the built-in 6/3/1-month rule) and a
     // product whose stock sits below a 5-box minimum rule the test sets through the UI.
-    // E2E only: a cashier, pharmacist, stock clerk and dispenser with known PINs (4321, 2468, 1357, 8642),
+    // E2E only: a cashier, pharmacist, stock clerk and dispenser with known PINs (4321, 246813, 1357, 8642),
     // created by the signed-in owner with the cheap test hash cost.
     win.__DAWA_TEST_SEED_USERS__ = async () => {
-      const { bus, deviceId } = await getAppLedger();
+      const { deviceId } = await getAppLedger();
       const people = [
         { name: 'Cara Cashier', role: 'cashier', pin: '4321', password: null, initials: 'CC' },
         {
           name: 'Pam Pharmacist',
           role: 'pharmacist',
-          pin: '2468',
+          pin: '246813',
           password: 'pharmacist-pass',
           initials: 'PP',
         },
@@ -621,7 +744,7 @@ function AppShell() {
         { name: 'Dina Dispenser', role: 'dispenser', pin: '8642', password: null, initials: 'DD' },
       ] as const;
       for (const [i, p] of people.entries()) {
-        const payload = await buildUserCreatedPayload(
+        await addUserHere(
           {
             userId: `usr-e2e-${String(i)}`,
             displayName: p.name,
@@ -631,10 +754,6 @@ function AppShell() {
             password: p.password,
             createdAt: new Date().toISOString(),
           },
-          hashCosts(),
-        );
-        await bus.dispatch(
-          { type: 'user.created', payload },
           { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
         );
       }
@@ -828,6 +947,7 @@ function AppShell() {
         productCount: o.products,
         daysOfSales: o.days,
         salesPerDay: o.salesPerDay,
+        soldOutBatchesPerProduct: o.soldOutBatches ?? 0,
         tenantId: 'ten-local',
         branchId: 'br-main',
         // Its own device chain, as history synced from another till would be: the app's own
@@ -835,7 +955,7 @@ function AppShell() {
         deviceId: 'dev-perf-seed',
         actorUserId: actorIdOr('usr-e2e-seed'),
       });
-      setCatalogVersion((v) => v + 1);
+      catalogueEditedHere();
       // Products that can really be sold today: an available, in-date batch that covers one scan.
       const horizon = toKampalaIsoDate(Date.now() + 90 * 86_400_000);
       const rows = await handle.db
@@ -946,7 +1066,7 @@ function AppShell() {
           { ...ctx, nowMs: baseNow + i * 40 + 20 },
         );
       }
-      setCatalogVersion((v) => v + 1);
+      catalogueEditedHere();
     };
     // EX1: one batch per expiry-banner tier (made-up products), dated from today in Kampala.
     win.__DAWA_TEST_SEED_EXPIRY__ = async (tiers) => {
@@ -1010,7 +1130,7 @@ function AppShell() {
         );
         i += 1;
       }
-      setCatalogVersion((v) => v + 1);
+      catalogueEditedHere();
     };
     // EX1 tests: takes a seeded expiry batch off the shelf from outside the screen (a sale or a
     // quarantine on another till), so a test can see the banner clear while someone is on Sell.
@@ -1066,7 +1186,7 @@ function AppShell() {
         },
         { ...ctx, nowMs: baseNow + 20 },
       );
-      setCatalogVersion((v) => v + 1);
+      catalogueEditedHere();
     };
     return () => {
       delete win.__DAWA_TEST_SEED_NOEXPIRY__;
@@ -1084,7 +1204,7 @@ function AppShell() {
       delete win.__DAWA_TEST_LEDGER_STATS__;
       delete win.__DAWA_TEST_BATCHES__;
     };
-  }, [auth, onStockChanged]);
+  }, [auth, onStockChanged, catalogueEditedHere]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -1134,12 +1254,18 @@ function AppShell() {
       deviceId,
       actorUserId: actorId(),
     });
-    setCatalogVersion((v) => v + 1);
+    catalogueEditedHere();
     quickAddOnSavedRef.current?.(savedFromQuickAdd(productId, input));
   }
 
   // Service worker updates apply ONLY when idle (no open modal, no active cart/sale) per PLAN §13.
   const isIdle = !quickAddOpen && !posActive && !auth.approvalOpen && auth.user !== null;
+  // A sale, Quick Add or an approval in progress: if a screen's code fails to load because a newer
+  // version is on the site, the till shows a notice instead of reloading (stale-version.ts).
+  const busyWithWork = quickAddOpen || posActive || auth.approvalOpen;
+  useEffect(() => {
+    markUnsavedWork('till', busyWithWork);
+  }, [busyWithWork]);
   const { offlineReady, updateAvailable, applyUpdateIfIdle } = useServiceWorker(isIdle);
 
   const online = useOnline();
@@ -1192,6 +1318,13 @@ function AppShell() {
     ...(auth.can('reports.view')
       ? [
           {
+            id: 'dashboard',
+            label: 'Dashboard',
+            testId: 'nav-dashboard',
+            area: 'reports' as const,
+            icon: 'chart' as const,
+          },
+          {
             id: 'reports',
             label: 'Reports',
             testId: 'nav-reports',
@@ -1201,6 +1334,10 @@ function AppShell() {
         ]
       : []),
   ];
+  // The owner screen shows once the owner switches the feature on, or on a device opened once with
+  // ?experiments=guided-sale (to set it up before switching it on).
+  const showGuidedSale =
+    auth.can('settings.manage') && (auth.guidedSale?.enabled === true || guidedSaleExperiment);
   const moreNav: NavItem[] = [
     { id: 'users', label: 'Users', testId: 'nav-users', area: 'admin', icon: 'users' },
     ...(auth.can('backup.manage')
@@ -1222,6 +1359,17 @@ function AppShell() {
       icon: 'cloud',
     },
     { id: 'licence', label: 'Licence', testId: 'nav-licence', area: 'admin', icon: 'key' },
+    ...(showGuidedSale
+      ? [
+          {
+            id: 'guided_sale',
+            label: 'Guided sale (experimental)',
+            testId: 'nav-guided-sale',
+            area: 'admin' as const,
+            icon: 'doc' as const,
+          },
+        ]
+      : []),
     ...(auth.can('audit.view')
       ? [
           {
@@ -1243,8 +1391,7 @@ function AppShell() {
       {__DAWA_DEMO__ && (
         <DemoBootstrap
           onLoaded={() => {
-            setCatalogVersion((v) => v + 1);
-            getPosCatalogue().markStale();
+            catalogueEditedHere();
             onStockChanged();
           }}
         />
@@ -1380,6 +1527,10 @@ function AppShell() {
           </GlassPanel>
           <LicenceBanner onOpenLicence={() => setDesk('licence')} />
           <RemovalRequestBanner />
+          <StaleVersionBanner />
+          <CloudWipeBanner />
+          <KeyRestoredBanner />
+          <ShortPinBanner />
           <ExpiryBanner
             expiry={expiry}
             compact={desk === 'retail_pos'}
@@ -1398,7 +1549,8 @@ function AppShell() {
                 {!showSpikeHarness &&
                   (desk === 'retail_pos' ? (
                     <RetailPos
-                      catalogVersion={catalogVersion}
+                      catalogVersion={posCatalogVersion}
+                      remoteCatalogueEdits={remoteCatalog.edits}
                       onCartActiveChange={setPosActive}
                       onAddProduct={(prefill) => openQuickAdd(prefill)}
                       canAddProduct={auth.can('catalogue.edit')}
@@ -1409,23 +1561,25 @@ function AppShell() {
                   ) : desk === 'products' ? (
                     <ProductsView
                       catalogVersion={catalogVersion}
+                      stockVersion={stockVersion}
                       onAdd={() => openQuickAdd()}
                       canEdit={auth.can('catalogue.edit')}
                       canRemove={auth.can('catalogue.remove')}
+                      canChangeClass={
+                        auth.can('catalogue.edit') && mayChangeSetClass(auth.user?.role)
+                      }
+                      canAdjust={auth.can('stock.adjust')}
+                      onStockAdjusted={onStockChanged}
                       {...(auth.can('stock.adjust')
                         ? { onCountOpeningStock: () => setDesk('opening_count') }
                         : {})}
-                      onCatalogChanged={() => {
-                        getPosCatalogue().markStale();
-                        setCatalogVersion((v) => v + 1);
-                      }}
+                      onCatalogChanged={catalogueEditedHere}
                       footer={
                         // The demo loads its sample data by itself (DemoBootstrap): no button.
                         __DAWA_TEST_MODE__ && !__DAWA_DEMO__ && SampleDataPanel ? (
                           <SampleDataPanel
                             onLoaded={async () => {
-                              setCatalogVersion((v) => v + 1);
-                              getPosCatalogue().markStale();
+                              catalogueEditedHere();
                               onStockChanged();
                             }}
                           />
@@ -1437,6 +1591,7 @@ function AppShell() {
                       <Suspense fallback={null}>
                         <OpeningCountView
                           catalogVersion={catalogVersion}
+                          storeVersion={posCatalogVersion}
                           onNewProduct={openQuickAdd}
                           onCatalogMutated={() => {
                             getPosCatalogue().markStale();
@@ -1458,6 +1613,7 @@ function AppShell() {
                         onStockChanged();
                       }}
                       onGoProducts={() => setDesk('products')}
+                      canManageMail={auth.can('settings.manage')}
                     />
                   ) : desk === 'patients' ? (
                     // A new key per person: opened health details never survive a PIN switch or a lock.
@@ -1465,7 +1621,26 @@ function AppShell() {
                   ) : desk === 'users' ? (
                     <UsersView />
                   ) : desk === 'audit' ? (
-                    <AuditView />
+                    auth.user && auth.can('audit.view') ? (
+                      <AuditView key={auth.user.id} />
+                    ) : (
+                      <p className="text-sm text-fg-2" data-testid="audit-denied">
+                        Your role cannot view the audit trail.
+                      </p>
+                    )
+                  ) : desk === 'dashboard' ? (
+                    auth.user && auth.can('reports.view') ? (
+                      <DashboardView
+                        key={auth.user.id}
+                        userId={auth.user.id}
+                        stockVersion={stockVersion}
+                        onOpen={setDesk}
+                      />
+                    ) : (
+                      <p className="text-sm text-fg-2">
+                        You are not allowed to open the dashboard.
+                      </p>
+                    )
                   ) : desk === 'reports' ? (
                     auth.can('reports.view') ? (
                       <ReportsView />
@@ -1475,20 +1650,49 @@ function AppShell() {
                   ) : desk === 'licence' ? (
                     <LicencePanel />
                   ) : desk === 'devices' ? (
-                    <DevicesView />
+                    <OwnerConfirm permission="settings.manage" what="devices and sync">
+                      <DevicesView />
+                    </OwnerConfirm>
+                  ) : desk === 'guided_sale' ? (
+                    showGuidedSale ? (
+                      <OwnerConfirm permission="settings.manage" what="guided sale settings">
+                        <GuidedSaleView key={auth.user?.id ?? 'locked'} />
+                      </OwnerConfirm>
+                    ) : (
+                      <p className="text-sm text-fg-2">The guided sale is not switched on.</p>
+                    )
                   ) : desk === 'backup' ? (
-                    <BackupView onChanged={onStockChanged} />
+                    auth.user && auth.can('backup.manage') ? (
+                      <OwnerConfirm permission="backup.manage" what="backups">
+                        <BackupView
+                          key={auth.user.id}
+                          // A backup changes no product: Sell's catalogue is left alone, so a sale in
+                          // progress is never held up by a reload.
+                          onChanged={onStockChanged}
+                          // A move-in writes products, prices and stock: the till's catalogue must be
+                          // read again, as for every other catalogue writer (review R3-M5).
+                          onMovedIn={() => {
+                            catalogueEditedHere();
+                            onStockChanged();
+                          }}
+                          onOpenProducts={() => setDesk('products')}
+                        />
+                      </OwnerConfirm>
+                    ) : (
+                      <p className="text-sm text-fg-2" data-testid="backup-denied">
+                        Your role cannot open backups.
+                      </p>
+                    )
                   ) : desk === 'receiving' ? (
                     <ReceivingView
                       catalogVersion={catalogVersion}
                       onNewProduct={openQuickAdd}
-                      onGrnPosted={() => {
-                        setCatalogVersion((v) => v + 1);
-                      }}
+                      onGrnPosted={catalogueEditedHere}
                     />
                   ) : (
                     <WholesaleDesk
-                      catalogVersion={catalogVersion}
+                      catalogVersion={catalogVersion - remoteCatalog.bumps + remoteCatalog.edits}
+                      stockVersion={stockVersion}
                       onActiveChange={setPosActive}
                       onCatalogMutated={() => {
                         // wholesale and retail share one stock pool: the POS must read it again

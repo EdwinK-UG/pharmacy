@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import type { WsCustomer } from './data.js';
 import { deskContext, errorMessage } from './ledger-ctx.js';
+import { parseWholeNumber } from './whole-number.js';
 
 const TYPES = [
   'pharmacy',
@@ -107,6 +108,27 @@ export function CustomersPanel({
       setError('Business name is required. Everything else is optional.');
       return;
     }
+    // Whole numbers only: "2.5" or "1e6" is refused with a message, never read as 2 or 1 (R4-N2).
+    const creditLimitUgx =
+      form.creditLimit.trim() === '' ? null : parseWholeNumber(form.creditLimit);
+    if (form.creditLimit.trim() !== '' && creditLimitUgx === null) {
+      setError(
+        'Credit limit must be a whole UGX amount, with no decimals. Leave it empty for none.',
+      );
+      return;
+    }
+    const termsDays =
+      form.termsDays.trim() === '' ? 0 : parseWholeNumber(form.termsDays, { max: 365 });
+    if (termsDays === null) {
+      setError('Payment terms must be a whole number of days, from 0 to 365.');
+      return;
+    }
+    const minShelfLifeMonths =
+      form.minShelfLife.trim() === '' ? null : parseWholeNumber(form.minShelfLife, { max: 120 });
+    if (form.minShelfLife.trim() !== '' && minShelfLifeMonths === null) {
+      setError('Minimum shelf life must be a whole number of months, from 0 to 120.');
+      return;
+    }
     try {
       const { handle, ctx } = await deskContext();
       const customerId = form.id ?? `cus-${generateUlid()}`;
@@ -127,15 +149,9 @@ export function CustomersPanel({
               licenceNo: nullable(form.licenceNo),
               licenceExpiry: nullable(form.licenceExpiry),
               priceListId: nullable(form.priceListId),
-              creditLimitUgx:
-                form.creditLimit.trim() === ''
-                  ? null
-                  : Math.max(0, Number.parseInt(form.creditLimit, 10) || 0),
-              termsDays: Math.max(0, Number.parseInt(form.termsDays, 10) || 0),
-              minShelfLifeMonths:
-                form.minShelfLife.trim() === ''
-                  ? null
-                  : Math.max(0, Number.parseInt(form.minShelfLife, 10) || 0),
+              creditLimitUgx,
+              termsDays,
+              minShelfLifeMonths,
             },
           },
         },
@@ -260,6 +276,7 @@ export function CustomersPanel({
             ))}
           </select>
           <input
+            data-testid="ws-cust-min-shelf"
             className={input}
             type="number"
             min={0}
@@ -269,7 +286,7 @@ export function CustomersPanel({
           />
         </div>
         {error && (
-          <div role="alert" className="text-sm text-red-700">
+          <div data-testid="ws-cust-error" role="alert" className="text-sm text-red-700">
             {error}
           </div>
         )}

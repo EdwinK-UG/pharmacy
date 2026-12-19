@@ -7,8 +7,9 @@ import {
   formatExpiryMmYyyy,
   formatUgx,
   generateUlid,
-  nextDocumentNumber,
+  AUTO_DOCUMENT_NUMBER,
   parseQtyPrefixedSearch,
+  resolveUnitPrice,
   toKampalaIsoDate,
   ugx,
   type AppSettings,
@@ -16,20 +17,42 @@ import {
   type OrderProductInput,
   type PriceBreak,
 } from '@dawa/core';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { useClearApproverOnUserChange, usableCarriedApprover } from '../auth/approver.js';
 import { useAuth } from '../auth/context.js';
 import { actorId } from '../auth/session.js';
 import { runWithApproval } from '../auth/with-approval.js';
 import { getAppLedger } from '../db/client.js';
 import { WHOLESALE_DRAFT_CART_ID } from '../db/draft-ids.js';
-import { loadPriceBreaks, searchProducts, type WsCustomer, type WsProduct } from './data.js';
+import { phoneHub } from '../phone-link/hub.js';
+import { barcodeFromScan } from '../products/scan-code.js';
+import {
+  loadPriceBreaks,
+  productsByBarcode,
+  searchProducts,
+  type WsCustomer,
+  type WsProduct,
+} from './data.js';
 import { DocumentPreview } from './DocumentPreview.js';
 import { deskContext, errorMessage } from './ledger-ctx.js';
+import { parseWholeNumber } from './whole-number.js';
 
 const DRAFT_ID = WHOLESALE_DRAFT_CART_ID;
 
+/**
+ * The order as the builder opens it, before the clerk touches anything. The customer and the items
+ * are one order: a saved draft is taken whole only while the order is still this very object, and
+ * once the clerk has changed anything (added, removed, cleared, picked a customer) the clerk's
+ * order is kept whole and saved, emptied too (T54, PR #186 review).
+ */
+const UNTOUCHED: { customerId: string | null; items: OrderItemInput[] } = {
+  customerId: null,
+  items: [],
+};
+
 type PayMode = 'paid' | 'credit' | 'part';
+/** The number boxes on an order row. */
+type RowField = 'qty' | 'price' | 'discount';
 type PayMethod = 'cash' | 'momo_mtn' | 'momo_airtel' | 'card';
 
 function addDaysIso(days: number): string {
@@ -52,8 +75,20 @@ export function InvoiceBuilder({
   onActiveChange,
 }: InvoiceBuilderProps) {
   const searchRef = useRef<HTMLInputElement | null>(null);
-  const [customerId, setCustomerId] = useState<string | null>(null);
-  const [items, setItems] = useState<OrderItemInput[]>([]);
+  const [order, setOrder] = useState(UNTOUCHED);
+  const { customerId, items } = order;
+  /** Set by the clerk's own changes (these two setters), never by loading the draft. */
+  const touched = useRef(false);
+  const setItems = useCallback((u: SetStateAction<OrderItemInput[]>) => {
+    touched.current = true;
+    setOrder((o) => ({ ...o, items: typeof u === 'function' ? u(o.items) : u }));
+  }, []);
+  const setCustomerId = useCallback((id: string | null) => {
+    touched.current = true;
+    setOrder((o) => ({ ...o, customerId: id }));
+  }, []);
+  /** A saved draft arrived after the clerk had started a new order, which was saved over it. */
+  const [draftSetAside, setDraftSetAside] = useState(false);
   const [query, setQuery] = useState('');
   const [hitIdx, setHitIdx] = useState(0);
   const [breaks, setBreaks] = useState<Map<string, PriceBreak[]>>(new Map());
@@ -66,6 +101,9 @@ export function InvoiceBuilder({
   const [ackWarn, setAckWarn] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
   const [shortReasons, setShortReasons] = useState<Record<string, string>>({});
+  // What was typed in a row's number box while it is NOT a whole number (R4-N2): the box shows it
+  // in red and the invoice waits, instead of the number being quietly changed.
+  const [badInputs, setBadInputs] = useState<Record<string, string>>({});
   const { can, requestApproval, user: signedInUser } = useAuth();
   // Credit over the limit: the signed-in user may hold the right themselves, or a second person
   // with it approves (their id goes on the op as the approver).
@@ -106,8 +144,15 @@ export function InvoiceBuilder({
             customerId: string | null;
             items: OrderItemInput[];
           };
-          setCustomerId(parsed.customerId);
-          setItems(parsed.items);
+          // On a slow computer the clerk may already have started an order: that wins, whole
+          // (T54): never the draft's customer with the clerk's items, or the other way round.
+          if (touched.current) {
+            setDraftSetAside(true);
+          } else {
+            setOrder((cur) =>
+              cur === UNTOUCHED ? { customerId: parsed.customerId, items: parsed.items } : cur,
+            );
+          }
         }
       } catch {
         // ignore a corrupt draft
@@ -117,7 +162,10 @@ export function InvoiceBuilder({
   }, []);
 
   useEffect(() => {
-    if (!draftLoaded) return;
+    // Before the saved draft is read, the untouched order must not be written (it would delete
+    // the draft unread). Once the clerk has touched the order, what is on screen is saved at once,
+    // an emptied order too, so leaving straight away loses nothing and brings nothing back (T54).
+    if (!draftLoaded && order === UNTOUCHED) return;
     void (async () => {
       try {
         const { db, deviceId } = await getAppLedger();
@@ -145,7 +193,7 @@ export function InvoiceBuilder({
         // non-fatal
       }
     })();
-  }, [items, customerId, draftLoaded]);
+  }, [order, items, customerId, draftLoaded]);
 
   useEffect(() => {
     onActiveChange(items.length > 0 || issuedDocId !== null);
@@ -211,12 +259,10 @@ export function InvoiceBuilder({
   const subtotal = derived.lines.reduce((a, l) => a + l.qty * l.unitPriceUgx, 0);
   const discount = derived.lines.reduce((a, l) => a + l.discountUgx, 0);
   const total = subtotal - discount;
+  const partPaidUgx = parseWholeNumber(partPaid, { max: total });
+  const partPaidBad = payMode === 'part' && partPaid.trim() !== '' && partPaidUgx === null;
   const paidNow =
-    payMode === 'paid'
-      ? total
-      : payMode === 'credit'
-        ? 0
-        : Math.max(0, Math.min(total, Number.parseInt(partPaid, 10) || 0));
+    payMode === 'paid' ? total : payMode === 'credit' ? 0 : partPaidBad ? 0 : (partPaidUgx ?? 0);
   const creditUgx = total - paidNow;
 
   const compliance = useMemo(
@@ -252,9 +298,38 @@ export function InvoiceBuilder({
   const signedRequired = compliance.signedOrder.required;
   const signedMissing = signedRequired && signed.ref.trim() === '';
 
+  const badFields = Object.keys(badInputs).filter((id) =>
+    items.some((i) => id.startsWith(`${i.key}:`)),
+  );
+  // A price below the usual price, or below the minimum margin, is a discount: whoever may not give
+  // discounts is asked for a manager PIN when they issue (R4-M1; the command layer decides).
+  const usualPrice = (item: OrderItemInput): number | null => {
+    const unit = productMap.get(item.productId)?.units.find((u) => u.level === item.unitLevel);
+    if (!unit || !Number.isSafeInteger(item.qty) || item.qty <= 0) return null;
+    return resolveUnitPrice(
+      productMap.get(item.productId)?.priceBreaks ?? [],
+      item.unitLevel,
+      item.qty,
+      unit.sellPriceUgx,
+    ).priceUgx as number;
+  };
+  const priceCut =
+    items.some((i) => {
+      const usual = usualPrice(i);
+      return (
+        i.priceOverrideUgx !== undefined &&
+        i.priceOverrideUgx !== null &&
+        usual !== null &&
+        i.priceOverrideUgx < usual
+      );
+    }) || derived.lines.some((l) => l.belowMargin);
+  const pricePinNeeded = priceCut && !can('sale.discount');
+
   const blockers: string[] = [];
   if (items.length === 0) blockers.push('Add at least one item');
   if (derived.errors.length > 0) blockers.push('Fix the items marked in red');
+  if (badFields.length > 0) blockers.push('Use whole numbers in the boxes marked in red');
+  if (partPaidBad) blockers.push('Amount paid now must be a whole number, no more than the total');
   if (compliance.blocks.length > 0) blockers.push('Blocked by owner setting (buyer licence)');
   if (signedMissing) blockers.push('Signed order reference required');
   if (compliance.warnings.length > 0 && !ackWarn) blockers.push('Acknowledge the warning');
@@ -274,36 +349,90 @@ export function InvoiceBuilder({
     return searchProducts(products, q);
   }, [products, query]);
 
-  const addProduct = useCallback((p: WsProduct, qty: number) => {
-    const unit = p.units[0];
-    if (!unit) {
-      setError(`${p.brandName} has no selling units`);
-      return;
-    }
-    setError(null);
-    setItems((prev) => {
-      const existing = prev.find((i) => i.productId === p.id && i.unitLevel === unit.level);
-      if (existing) {
-        return prev.map((i) => (i.key === existing.key ? { ...i, qty: i.qty + qty } : i));
+  const addProduct = useCallback(
+    (p: WsProduct, qty: number) => {
+      const unit = p.units[0];
+      if (!unit) {
+        setError(`${p.brandName} has no selling units`);
+        return;
       }
-      return [
-        ...prev,
-        {
-          key: `it-${generateUlid()}`,
-          productId: p.id,
-          unitLevel: unit.level,
-          qty,
-          discountUgx: 0,
+      setError(null);
+      setItems((prev) => {
+        const existing = prev.find((i) => i.productId === p.id && i.unitLevel === unit.level);
+        if (existing) {
+          return prev.map((i) => (i.key === existing.key ? { ...i, qty: i.qty + qty } : i));
+        }
+        return [
+          ...prev,
+          {
+            key: `it-${generateUlid()}`,
+            productId: p.id,
+            unitLevel: unit.level,
+            qty,
+            discountUgx: 0,
+          },
+        ];
+      });
+      setQuery('');
+      setHitIdx(0);
+      searchRef.current?.focus();
+    },
+    [setItems],
+  );
+
+  // Phone link (ADR-023): a barcode scanned on the phone adds its product, like a USB scanner
+  // typing it into the search and pressing Enter (review R4-S4).
+  const productsRef = useRef(products);
+  productsRef.current = products;
+  useEffect(
+    () =>
+      phoneHub.register({
+        barcode: (text) => {
+          const found = productsByBarcode(productsRef.current, text);
+          if (found.length === 1 && found[0]) addProduct(found[0], 1);
+          else if (found.length > 1) {
+            // Two products share the code: show both and let the clerk pick.
+            setQuery(barcodeFromScan(text));
+            setHitIdx(0);
+          } else setError(`No product has the barcode ${barcodeFromScan(text)}`);
         },
-      ];
-    });
-    setQuery('');
-    setHitIdx(0);
-    searchRef.current?.focus();
-  }, []);
+      }),
+    [addProduct],
+  );
 
   const patchItem = (key: string, patch: Partial<OrderItemInput>) =>
     setItems((prev) => prev.map((i) => (i.key === key ? { ...i, ...patch } : i)));
+
+  /**
+   * A row's number box. A whole number goes on the order at once; anything else ("2.5", "1e6.5",
+   * an empty quantity) stays in the box, in red, and the invoice waits until it is fixed.
+   * An empty price means the usual price again; an empty discount means none.
+   */
+  const setRowNumber = (key: string, field: RowField, text: string) => {
+    const empty = text.trim() === '';
+    const n = parseWholeNumber(text, field === 'qty' ? { min: 1 } : {});
+    const ok = n !== null || (empty && field !== 'qty');
+    const id = `${key}:${field}`;
+    setBadInputs((prev) =>
+      ok
+        ? Object.fromEntries(Object.entries(prev).filter(([k]) => k !== id))
+        : { ...prev, [id]: text },
+    );
+    if (!ok) return;
+    if (field === 'qty' && n !== null) patchItem(key, { qty: n });
+    if (field === 'price') patchItem(key, { priceOverrideUgx: n });
+    if (field === 'discount') patchItem(key, { discountUgx: n ?? 0 });
+  };
+  const rowBox = (key: string, field: RowField, value: string | number) => {
+    const bad = badInputs[`${key}:${field}`];
+    return {
+      value: bad ?? value,
+      'aria-invalid': bad !== undefined,
+      className: `w-full rounded border px-1 py-1 text-right${field === 'qty' ? '' : ' font-mono'} ${
+        bad !== undefined ? 'border-red-500 bg-red-50' : 'border-slate-300'
+      }`,
+    };
+  };
 
   const repeatLastOrder = async () => {
     if (!customerId) return;
@@ -345,8 +474,11 @@ export function InvoiceBuilder({
 
   const resetAfterIssue = () => {
     setItems([]);
+    // The note was about the order just issued; the next order starts without it.
+    setDraftSetAside(false);
     setIssuedDocId(null);
     setShortReasons({});
+    setBadInputs({});
     setSigned({ ref: '', name: '', address: '', occupation: '', purpose: '' });
     setPartPaid('');
     setPayRef('');
@@ -371,15 +503,25 @@ export function InvoiceBuilder({
       const nowMs = Date.now();
       const createdAt = new Date(nowMs).toISOString();
       const documentId = `doc-${generateUlid(nowMs)}`;
+      // Cash goes into a till, and a drawer belongs to the device it sits at (R4-M3): the invoice
+      // joins THIS device's open shift, never another till's that arrived by sync.
       const openShift = await db
         .selectFrom('shifts')
         .select('id')
         .where('status', '=', 'open')
+        .where('device_id', '=', handle.deviceId)
         .orderBy('opened_at', 'desc')
         .limit(1)
         .executeTakeFirst();
-      const number = await nextDocumentNumber(db, 'INV', handle.deviceId);
-      const deliveryNoteNo = await nextDocumentNumber(db, 'DN', handle.deviceId);
+      if (paidNow > 0 && payMethod === 'cash' && !openShift) {
+        setError(
+          'Cash must go into an open shift on this computer. Open a shift on the Retail POS first, or take mobile money or card.',
+        );
+        return;
+      }
+      // The numbers are taken as the invoice is written, so two quick invoices never share one.
+      const number = AUTO_DOCUMENT_NUMBER;
+      const deliveryNoteNo = AUTO_DOCUMENT_NUMBER;
 
       const signedOrder =
         compliance.signedOrder.applies && signed.ref.trim() !== ''
@@ -512,6 +654,11 @@ export function InvoiceBuilder({
 
   return (
     <div className="space-y-4" data-testid="ws-invoice-builder">
+      {draftSetAside && (
+        <p className="text-sm text-slate-600" data-testid="ws-draft-set-aside">
+          A saved order was replaced because you had already started a new one.
+        </p>
+      )}
       <div className="grid gap-3 md:grid-cols-3">
         <label className="text-sm">
           <span className="text-xs uppercase tracking-wider text-slate-500">Customer</span>
@@ -711,13 +858,8 @@ export function InvoiceBuilder({
                     data-testid="ws-qty-input"
                     type="number"
                     min={1}
-                    value={item.qty}
-                    onChange={(e) =>
-                      patchItem(item.key, {
-                        qty: Math.max(1, Number.parseInt(e.target.value, 10) || 1),
-                      })
-                    }
-                    className="w-full rounded border border-slate-300 px-1 py-1 text-right"
+                    {...rowBox(item.key, 'qty', item.qty)}
+                    onChange={(e) => setRowNumber(item.key, 'qty', e.target.value)}
                   />
                 </td>
                 <td>
@@ -725,16 +867,12 @@ export function InvoiceBuilder({
                     data-testid="ws-price-input"
                     type="number"
                     min={0}
-                    value={item.priceOverrideUgx ?? itemLines[0]?.unitPriceUgx ?? ''}
-                    onChange={(e) =>
-                      patchItem(item.key, {
-                        priceOverrideUgx:
-                          e.target.value === ''
-                            ? null
-                            : Math.max(0, Number.parseInt(e.target.value, 10) || 0),
-                      })
-                    }
-                    className="w-full rounded border border-slate-300 px-1 py-1 text-right font-mono"
+                    {...rowBox(
+                      item.key,
+                      'price',
+                      item.priceOverrideUgx ?? itemLines[0]?.unitPriceUgx ?? '',
+                    )}
+                    onChange={(e) => setRowNumber(item.key, 'price', e.target.value)}
                   />
                   {itemLines[0]?.priceSource === 'price_list' && (
                     <div className="text-[10px] text-teal-700">price list</div>
@@ -742,15 +880,11 @@ export function InvoiceBuilder({
                 </td>
                 <td>
                   <input
+                    data-testid="ws-discount-input"
                     type="number"
                     min={0}
-                    value={item.discountUgx}
-                    onChange={(e) =>
-                      patchItem(item.key, {
-                        discountUgx: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
-                      })
-                    }
-                    className="w-full rounded border border-slate-300 px-1 py-1 text-right font-mono"
+                    {...rowBox(item.key, 'discount', item.discountUgx)}
+                    onChange={(e) => setRowNumber(item.key, 'discount', e.target.value)}
                   />
                 </td>
                 <td className="text-right font-mono">{formatUgx(ugx(itemTotal))}</td>
@@ -883,8 +1017,11 @@ export function InvoiceBuilder({
                 min={0}
                 placeholder="Amount paid now"
                 value={partPaid}
+                aria-invalid={partPaidBad}
                 onChange={(e) => setPartPaid(e.target.value)}
-                className="w-36 rounded border border-slate-300 px-2 py-1 text-right font-mono"
+                className={`w-36 rounded border px-2 py-1 text-right font-mono ${
+                  partPaidBad ? 'border-red-500 bg-red-50' : 'border-slate-300'
+                }`}
               />
             )}
             {payMode !== 'credit' && payMethod !== 'cash' && (
@@ -969,6 +1106,11 @@ export function InvoiceBuilder({
           >
             Issue invoice + delivery note (Ctrl+Enter)
           </button>
+          {pricePinNeeded && (
+            <p data-testid="ws-price-pin-note" className="mt-1 text-xs text-amber-800">
+              A price is below the usual price or the minimum margin: a manager PIN may be asked.
+            </p>
+          )}
           {blockers.length > 0 && items.length > 0 && (
             <ul data-testid="ws-blockers" className="mt-1 text-xs text-slate-500">
               {blockers.map((b) => (

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { ExpiryReview } from '../expiry/ExpiryReview.js';
 import type { ExpiryBannerHandle } from '../expiry/useExpiryBanner.js';
 import { CentreTab } from './CentreTab.js';
+import { formatKampalaTime } from './format.js';
 import { OutboxTab } from './OutboxTab.js';
 import { PrefsTab } from './PrefsTab.js';
 import { RulesTab } from './RulesTab.js';
@@ -25,6 +26,7 @@ export function AlertsView({
   reviewRequest,
   onStockChanged,
   onGoProducts,
+  canManageMail = false,
 }: {
   engine: AlertsEngineState;
   expiry: ExpiryBannerHandle;
@@ -32,6 +34,8 @@ export function AlertsView({
   reviewRequest: { tier: ExpiryBannerTier | null; n: number } | null;
   onStockChanged: () => void;
   onGoProducts: () => void;
+  /** Owner settings: may see and change the mail account used for alerts. */
+  canManageMail?: boolean;
 }) {
   const [tab, setTab] = useState<Tab>(reviewRequest ? 'expiry' : 'centre');
   const [tierFilter, setTierFilter] = useState<ExpiryBannerTier | null>(
@@ -58,7 +62,7 @@ export function AlertsView({
         {engine.lastRun && (
           <p className="mt-1 text-sm text-slate-400">
             <span data-testid="alerts-last-run">
-              Last checked {new Date(engine.lastRun.at).toLocaleTimeString()}.
+              Last checked {formatKampalaTime(engine.lastRun.at)}.
             </span>
           </p>
         )}
@@ -105,7 +109,9 @@ export function AlertsView({
         />
       )}
       {tab === 'rules' && <RulesTab onChanged={() => void engine.runNow()} />}
-      {tab === 'prefs' && <PrefsTab onChanged={() => void engine.runNow()} />}
+      {tab === 'prefs' && (
+        <PrefsTab onChanged={() => void engine.runNow()} canManageMail={canManageMail} />
+      )}
       {tab === 'outbox' && (
         <OutboxTab version={engine.version} onChanged={() => void engine.runNow()} />
       )}

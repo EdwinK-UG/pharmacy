@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { describeSaved, saveFile, type SaveEnv } from './save-file.js';
+import { describeSaved, isSavedKind, saveFile, type SaveEnv } from './save-file.js';
 
 function env(over: Partial<SaveEnv> = {}): SaveEnv & { download: ReturnType<typeof vi.fn> } {
   return {
@@ -67,5 +67,20 @@ describe('saving a produced file (final review B, MUST 2)', () => {
     const e = env({ invoke, isDesktop: true });
     await saveFile('y.json', '{}', 'application/json', e);
     expect(e.download).toHaveBeenCalledTimes(1);
+  });
+
+  it('the desktop app saves only the kinds of file it makes, never through the fallback either', async () => {
+    const invoke = vi.fn();
+    const download = vi.fn();
+    const e = env({ invoke, isDesktop: true, download });
+    await expect(saveFile('setup.exe', 'MZ', 'application/octet-stream', e)).rejects.toThrow(
+      'does not save this kind of file',
+    );
+    expect(invoke).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+    expect(isSavedKind('Report.PDF')).toBe(true);
+    expect(isSavedKind('count.dawapack.json')).toBe(true);
+    expect(isSavedKind('x.pdf.exe')).toBe(false);
+    expect(isSavedKind('README')).toBe(false);
   });
 });

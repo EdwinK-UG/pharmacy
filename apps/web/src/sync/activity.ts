@@ -41,9 +41,23 @@ export function setJoiningActivity(on: boolean): void {
   joining = on;
 }
 
+/** This device is still downloading the pharmacy (joining). */
+export function isJoining(): boolean {
+  return joining;
+}
+
 export function tillIsIdle(nowMs: number = Date.now()): boolean {
   if (joining) return true;
   return !cartOpen && !deskActive && nowMs - lastInputMs >= IDLE_MS;
+}
+
+/**
+ * How long nobody has used this device (ms): 0 while a cart or a desk sale is open or a join is
+ * downloading. Background sync asks the relay less often once it is long (R2-P7).
+ */
+export function quietForMs(nowMs: number = Date.now()): number {
+  if (joining || cartOpen || deskActive) return 0;
+  return Math.max(0, nowMs - lastInputMs);
 }
 
 /** A person asked for this now (Sync now): only an open cart holds the replay back. */

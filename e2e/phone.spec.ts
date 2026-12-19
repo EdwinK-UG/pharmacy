@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { installFakeCamera } from './fake-camera.js';
+import { barcodePhoto, installFakeCamera } from './fake-camera.js';
 import {
   CASHIER,
   openApp,
@@ -95,8 +95,13 @@ test('phone: a sale with a scanned barcode, sticky Pay, tender as a bottom sheet
   await shot(page, `${testInfo.project.name}-sell-empty`);
 
   // scan with the camera: the line lands in the cart
-  await page.getByTestId('scan-camera-btn').click();
+  await expect(page.getByTestId('pos-scan-options')).toHaveCount(0);
+  await expect(page.getByTestId('pos-phone-link')).toHaveCount(0);
+  const scanner = page.getByRole('button', { name: 'Scan with camera', exact: true });
+  await expect(scanner).toHaveText('Scan with camera');
+  await scanner.click();
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500', { timeout: 15_000 });
+  await expect(scanner).toBeFocused();
 
   // search and cart are stacked: the cart sits below the search field
   const search = await page.getByTestId('pos-search-input').boundingBox();
@@ -128,12 +133,15 @@ test('phone: a sale with a scanned barcode, sticky Pay, tender as a bottom sheet
   await pay.click();
   const dialog = page.getByRole('dialog', { name: 'Tender Payment' });
   await expect(dialog).toBeVisible();
-  const box = await dialog.boundingBox();
-  expect(box).not.toBeNull();
-  if (box) {
-    expect(Math.round(box.y + box.height)).toBe(vh);
-    expect(box.x).toBeLessThanOrEqual(1);
-  }
+  // The sheet becomes visible while it is still moving into place.
+  await expect(async () => {
+    const box = await dialog.boundingBox();
+    expect(box).not.toBeNull();
+    if (box) {
+      expect(Math.round(box.y + box.height)).toBe(vh);
+      expect(box.x).toBeLessThanOrEqual(1);
+    }
+  }).toPass({ timeout: 2_000 });
   await expectTouchTargets(page, '[role="dialog"]');
   // Tab stays inside the sheet, forwards and backwards
   for (let i = 0; i < 40; i++) await page.keyboard.press('Tab');
@@ -153,6 +161,43 @@ test('phone: a sale with a scanned barcode, sticky Pay, tender as a bottom sheet
   await page.getByTestId('exact-cash-btn').click();
   await expect(page.getByTestId('pos-status-banner')).toContainText('UGX 26,000');
   await expect(page.getByTestId('cart-total')).toHaveText('UGX 0');
+});
+
+test('phone: Sell reads a saved barcode photo', async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () =>
+      Promise.reject(new DOMException('No test camera', 'NotFoundError'));
+  });
+  await openApp(page);
+  await page.evaluate(async () => {
+    await (
+      window as unknown as { __DAWA_TEST_SEED_POS__: () => Promise<void> }
+    ).__DAWA_TEST_SEED_POS__();
+  });
+  await waitForSearchReady(page);
+  await openShiftOnPos(page);
+
+  const scanner = page.getByRole('button', { name: 'Scan with camera', exact: true });
+  await scanner.tap();
+  const dialog = page.getByRole('dialog', { name: 'Scan with camera' });
+  await expect(dialog.getByTestId('camera-problem')).toContainText('No camera could be opened');
+  const input = dialog.getByTestId('camera-file');
+  await expect(input).toHaveAttribute('accept', 'image/*');
+  // The phone project emulates touch in Chromium. iOS offers the library when capture is absent.
+  await expect(input).not.toHaveAttribute('capture');
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    dialog.getByText('Use a photo instead', { exact: true }).tap(),
+  ]);
+  await chooser.setFiles({
+    name: 'synthetic-barcode.png',
+    mimeType: 'image/png',
+    buffer: await barcodePhoto(PANADOL_CODE),
+  });
+  await expect(page.getByRole('button', { name: 'Panadol 500 mg', exact: true })).toBeVisible();
+  await expect(page.getByTestId('cart-total')).toHaveText('UGX 2,500');
+  await expect(dialog).toHaveCount(0);
+  await expect(scanner).toBeFocused();
 });
 
 test('phone: receiving shows each line as a card with batch, expiry and qty editable', async ({
@@ -357,6 +402,7 @@ test('phone: 360px wide, the main screens keep their targets and do not scroll s
   await expectTouchTargets(page, '[role="dialog"]');
   await expectNoSidewaysScroll(page);
   await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Tender Payment' })).toHaveCount(0);
   await goTo(page, 'nav-receiving');
   await page.getByTestId('grn-add-line-btn').click();
   await expectTouchTargets(page, '#root');

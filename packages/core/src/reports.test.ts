@@ -4,6 +4,7 @@ import { PermissionDeniedError } from './authorization.js';
 import { rebuildProjections } from './projections.js';
 import {
   ageingBucket,
+  dailySalesSummary,
   dayCloseReport,
   expiryLossesReport,
   expiryRiskBatches,
@@ -11,18 +12,23 @@ import {
   moversReport,
   negativeStockReport,
   ratioBps,
+  readDashboardAccess,
   receivablesAgeingReport,
+  receivablesAgeingTotals,
   salesReport,
+  salesTrendReport,
   stockValuationReport,
   supplierPriceHistory,
   supplierPriceReport,
   rangeBounds,
   kampalaDayStartIso,
   resolveReportAccess,
+  topSalesProductsReport,
 } from './reports/index.js';
 import { runLedgerMigrations } from '@dawa/db';
 import { sql } from 'kysely';
 import { addProduct, setupHarness, type TestHarness } from './test-harness.js';
+import { allOps } from './sync-sim.testkit.js';
 
 const FAST = { N: 2 ** 10, r: 8, p: 1 };
 
@@ -607,6 +613,137 @@ describe('M13 report maths on a seeded pharmacy', () => {
     }
   });
 
+  it('charts the sales facts with Kampala boundaries, empty dates and comparable prior days', async () => {
+    const h = await seed();
+    try {
+      const args = { ...RANGE, channel: 'all', actorUserId: null, nowMs: AS_AT_NOW } as const;
+      const trend = await salesTrendReport(h.db, {
+        ...args,
+        fromDay: '2026-11-25',
+        toDay: '2026-11-28',
+      });
+      expect(trend.points.map((r) => [r.fromDay, r.salesCount, r.revenueUgx])).toEqual([
+        ['2026-11-25', 0, 0],
+        ['2026-11-26', 1, 3_900],
+        ['2026-11-27', 5, 156_000],
+        ['2026-11-28', 0, 0],
+      ]);
+      expect(trend.totals).toEqual({ salesCount: 6, revenueUgx: 159_900 });
+      expect(trend.prior).toBeNull(); // Today is incomplete in Kampala.
+
+      const lastDay = { ...args, fromDay: RANGE.toDay, channel: 'retail' } as const;
+      expect(await salesTrendReport(h.db, lastDay)).toMatchObject({
+        totals: { salesCount: 2, revenueUgx: 68_000 },
+        prior: { fromDay: RANGE.fromDay, toDay: RANGE.fromDay, salesCount: 1, revenueUgx: 3_900 },
+      });
+      expect((await salesTrendReport(h.db, { ...lastDay, channel: 'wholesale' })).prior).toBeNull();
+      expect(
+        await salesTrendReport(h.db, { ...lastDay, fromDay: '2026-11-28', toDay: '2026-11-28' }),
+      ).toEqual({
+        points: [],
+        totals: { salesCount: 0, revenueUgx: 0 },
+        prior: null,
+      });
+      const long = await salesTrendReport(h.db, { ...args, fromDay: '2025-01-01' });
+      expect(long.points.length).toBeLessThanOrEqual(90);
+      expect(long.points[0]?.fromDay).toBe('2025-01-01');
+      expect(long.points.at(-1)?.toDay).toBe(RANGE.toDay);
+      expect(long.totals).toEqual(trend.totals);
+
+      const table = await salesReport(h.db, { ...args, channel: 'wholesale', groupBy: 'product' });
+      const ranked = await topSalesProductsReport(h.db, { ...args, channel: 'wholesale' });
+      expect(ranked.totalUgx).toBe(table.totals.revenueUgx);
+      expect(ranked.points).toEqual(
+        table.rows.map(({ key, label, revenueUgx }) => ({ key, label, revenueUgx })),
+      );
+
+      await dispatchAt(h, '2026-11-28T12:00:00Z', 'usr-clerk', {
+        type: 'wholesale.return_posted',
+        payload: {
+          creditNoteId: 'cn-R2',
+          number: 'CN-T-R2',
+          originalDocumentId: 'doc-W1',
+          customerId: 'c1',
+          reason: 'Wrong strength',
+          createdAt: '2026-11-28T12:00:00Z',
+          cashRefundUgx: 0,
+          lines: [
+            {
+              lineId: 'rl-R2',
+              originalLineId: 'ln-W1',
+              quarantineBatchId: 'qb-R2',
+              movementId: 'mov-ret-R2',
+              unitLevel: 'box',
+              qty: 1,
+              qtyBase: 100,
+              creditUgx: 28_000,
+            },
+          ],
+        },
+      });
+      const returnDay = await salesTrendReport(h.db, {
+        ...args,
+        channel: 'wholesale',
+        fromDay: '2026-11-28',
+        toDay: '2026-11-28',
+      });
+      expect(returnDay.points).toEqual([
+        {
+          fromDay: '2026-11-28',
+          toDay: '2026-11-28',
+          salesCount: 0,
+          revenueUgx: -28_000,
+        },
+      ]);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('summarizes one Kampala day using the sales report numbers, with optional staff rows', async () => {
+    const h = await seed();
+    try {
+      const day = RANGE.toDay;
+      const report = await salesReport(h.db, { fromDay: day, toDay: day, groupBy: 'staff' });
+      const summary = await dailySalesSummary(h.db, {
+        day,
+        actorUserId: 'own',
+        includeStaff: true,
+      });
+      expect(summary).toMatchObject({ salesCount: 5, revenueUgx: 156_000 });
+      expect(summary.staff).toEqual(
+        expect.arrayContaining(
+          report.rows.map((row) => ({
+            id: row.key,
+            name: 'Unknown staff member',
+            salesCount: row.salesCount,
+            revenueUgx: row.revenueUgx,
+          })),
+        ),
+      );
+      expect(
+        await dailySalesSummary(h.db, { day, actorUserId: 'own', includeStaff: false }),
+      ).toEqual({
+        salesCount: 5,
+        revenueUgx: 156_000,
+        staff: [],
+      });
+      expect(
+        await dailySalesSummary(h.db, {
+          day: '2026-11-28',
+          actorUserId: 'own',
+          includeStaff: true,
+        }),
+      ).toEqual({
+        salesCount: 0,
+        revenueUgx: 0,
+        staff: [],
+      });
+    } finally {
+      h.close();
+    }
+  });
+
   it('day close consolidates the shift Z-report with voids, refunds and discounts by user', async () => {
     const h = await seed();
     try {
@@ -827,6 +964,19 @@ describe('M13 report maths on a seeded pharmacy', () => {
         nowMs: AS_AT_NOW,
       });
       expect(later.totals.buckets.d90_plus).toBe(48_000);
+      for (const table of [r, later]) {
+        expect(
+          await receivablesAgeingTotals(h.db, {
+            asOfDay: table.asOfDay,
+            nowMs: AS_AT_NOW,
+            actorUserId: null,
+          }),
+        ).toEqual({
+          asOfDay: table.asOfDay,
+          buckets: table.totals.buckets,
+          totalUgx: table.totals.totalUgx,
+        });
+      }
       expect([0, 1, 30, 31, 60, 61, 90, 91].map(ageingBucket)).toEqual([
         'current',
         'd1_30',
@@ -1347,6 +1497,17 @@ describe('M13 permissions: cost and profit only with costs.view', () => {
         salesReport(h.db, { ...RANGE, groupBy: 'day', actorUserId: 'cash' }),
       ).rejects.toBeInstanceOf(PermissionDeniedError);
       await expect(
+        dailySalesSummary(h.db, { day: RANGE.toDay, actorUserId: 'cash', includeStaff: true }),
+      ).rejects.toMatchObject({ permission: 'reports.view' });
+      const denied = { ...RANGE, actorUserId: 'cash', channel: 'all', nowMs: AS_AT_NOW } as const;
+      for (const read of [
+        () => salesTrendReport(h.db, denied),
+        () => topSalesProductsReport(h.db, denied),
+        () => receivablesAgeingTotals(h.db, { ...denied, asOfDay: '2026-11-28' }),
+      ]) {
+        await expect(read()).rejects.toMatchObject({ permission: 'reports.view' });
+      }
+      await expect(
         dayCloseReport(h.db, { day: '2026-11-27', actorUserId: null }),
       ).rejects.toMatchObject({ code: 'unknown_actor' });
       expect(await resolveReportAccess(h.db, 'cash')).toEqual({
@@ -1361,6 +1522,127 @@ describe('M13 permissions: cost and profit only with costs.view', () => {
       });
     } finally {
       h.close();
+    }
+  });
+
+  it('checks dashboard backup permissions again when a user keeps their reports access', async () => {
+    const h = await staffed();
+    try {
+      const backedUpAt = '2026-11-27T12:00:00.000Z';
+      await h.bus.dispatch(
+        {
+          type: 'backup.completed',
+          payload: {
+            backupId: 'reports-test-backup',
+            destination: 'file',
+            at: backedUpAt,
+            bytes: 10,
+            opCount: 5,
+            contentDigest: `sha256:${'a'.repeat(64)}`,
+          },
+        },
+        h.ctx({ actorUserId: 'own' }),
+      );
+      await h.bus.dispatch(
+        {
+          type: 'role.permissions_set',
+          payload: { role: 'pharmacist', allow: ['reports.view', 'backup.manage'], request: [] },
+        },
+        h.ctx({ actorUserId: 'own' }),
+      );
+      expect(await readDashboardAccess(h.db, 'pharm')).toMatchObject({
+        canView: true,
+        canManageBackup: true,
+        lastBackup: { destination: 'file', last_at: backedUpAt },
+      });
+      await h.bus.dispatch(
+        {
+          type: 'role.permissions_set',
+          payload: { role: 'pharmacist', allow: ['reports.view'], request: [] },
+        },
+        h.ctx({ actorUserId: 'own' }),
+      );
+      expect(await readDashboardAccess(h.db, 'pharm')).toEqual({
+        canView: true,
+        canViewAudit: false,
+        canManageBackup: false,
+        lastBackup: undefined,
+      });
+      expect(await readDashboardAccess(h.db, 'cash')).toEqual({ canView: false });
+    } finally {
+      h.close();
+    }
+  });
+
+  it('publishes dashboard access changes after a committed ledger page or completed replay', async () => {
+    const local = await staffed();
+    const remote = await setupHarness('reports-till-2');
+    const changes: number[] = [];
+    const stop = local.bus.subscribeAccessChanges(() => changes.push(local.bus.getAccessVersion()));
+    try {
+      const now = Date.UTC(2026, 11, 5);
+      const setBackupAccess = (h: TestHarness, allowed: boolean, nowMs: number) =>
+        h.bus.dispatch(
+          {
+            type: 'role.permissions_set',
+            payload: {
+              role: 'pharmacist',
+              allow: allowed ? ['reports.view', 'backup.manage'] : ['reports.view'],
+              request: [],
+            },
+          },
+          h.ctx({ actorUserId: 'own', nowMs }),
+        );
+      const version = local.bus.getAccessVersion();
+      await setBackupAccess(local, true, now);
+      expect(changes).toEqual([version + 1]);
+      await remote.bus.ingestRemoteOps(await allOps(local.db), now);
+      const revoke = await setBackupAccess(remote, false, now + 1_000);
+
+      await expect(
+        local.bus.ingestRemoteOps([revoke], now + 1_000, {
+          afterApply: async () => {
+            throw new Error('Test transaction aborted');
+          },
+        }),
+      ).rejects.toThrow('Test transaction aborted');
+      expect(changes).toEqual([version + 1]);
+      expect(await readDashboardAccess(local.db, 'pharm')).toMatchObject({ canManageBackup: true });
+
+      await local.bus.ingestRemoteOps([revoke], now + 1_000);
+      expect(changes).toEqual([version + 1, version + 2]);
+      expect(await readDashboardAccess(local.db, 'pharm')).toMatchObject({
+        canView: true,
+        canManageBackup: false,
+      });
+      expect(await local.bus.ingestRemoteOps([revoke], now + 1_000)).toMatchObject({ inserted: 0 });
+      expect(await local.bus.replayIfDue()).toBe(false);
+
+      const restore = await setBackupAccess(remote, true, now + 2_000);
+      await local.bus.dispatch(
+        {
+          type: 'product.upserted',
+          payload: { productId: 'other-product', fields: { brandName: 'Example stock' } },
+        },
+        local.ctx({ actorUserId: 'own', nowMs: now + 3_000 }),
+      );
+      expect(
+        await local.bus.ingestRemoteOps([restore], now + 3_000, { replay: 'defer' }),
+      ).toMatchObject({
+        inserted: 1,
+        replayDue: true,
+      });
+      expect(changes).toEqual([version + 1, version + 2]);
+      expect(await readDashboardAccess(local.db, 'pharm')).toMatchObject({
+        canManageBackup: false,
+      });
+      expect(await local.bus.replayIfDue()).toBe(true);
+      expect(changes).toEqual([version + 1, version + 2, version + 3]);
+      expect(await readDashboardAccess(local.db, 'pharm')).toMatchObject({ canManageBackup: true });
+    } finally {
+      stop();
+      remote.close();
+      local.close();
     }
   });
 

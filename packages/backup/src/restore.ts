@@ -2,6 +2,7 @@ import {
   dropCheckpoint,
   finishPendingErasures,
   rebuildProjections,
+  type ReplayRunner,
   SYSTEM_PRINCIPAL_ID,
   verifyLedgerIntegrity,
   verifyOpChain,
@@ -9,12 +10,13 @@ import {
   type LedgerIntegrityReport,
 } from '@dawa/core';
 import type { LedgerDatabase } from '@dawa/db';
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { CompiledQuery, sql, type Kysely, type Transaction } from 'kysely';
 import type { BackupKeyring } from './container.js';
 import { RestoreVerificationError } from './errors.js';
 import {
   dumpDatabase,
   listTables,
+  quoteIdent,
   schemaFingerprintOf,
   type ParsedSnapshot,
   type SnapshotMeta,
@@ -69,6 +71,10 @@ export async function replaceDatabase(
    * op is appended afterwards and fills the same rows idempotently.
    */
   record?: RestoreStamp,
+  options: {
+    /** Replays where the database lives (the PWA's SQLite worker, R1-P2 (d)); see `ReplayRunner`. */
+    replayRunner?: ReplayRunner | null;
+  } = {},
 ): Promise<ReplaceSummary> {
   const { meta } = snap;
   const redacted = new Map(Object.entries(meta.redactedOps));
@@ -111,16 +117,18 @@ export async function replaceDatabase(
           droppedColumns.push(`${name}.${c}`);
         }
       });
-      if (keepCols.length === 0 || data.rows.length === 0) continue;
+      if (keepCols.length === 0 || data.rowCount === 0) continue;
       const perStmt = Math.max(1, Math.floor(MAX_VARS_PER_INSERT / keepCols.length));
-      for (let i = 0; i < data.rows.length; i += perStmt) {
-        const chunk = data.rows.slice(i, i + perStmt);
-        const values = sql.join(
-          chunk.map((row) => sql`(${sql.join(keepIdx.map((k) => sql.val(row[k] ?? null)))})`),
+      // Plain SQL text and one flat list of values per statement: a query-builder node per value
+      // made about 6 bytes of short-lived objects for every byte restored.
+      const head = `INSERT INTO ${quoteIdent(name)} (${keepCols.map(quoteIdent).join(', ')}) VALUES `;
+      const tuple = `(${keepCols.map(() => '?').join(', ')})`;
+      for (const chunk of data.chunks(perStmt)) {
+        const params: unknown[] = [];
+        for (const row of chunk) for (const k of keepIdx) params.push(row[k] ?? null);
+        await trx.executeQuery(
+          CompiledQuery.raw(head + new Array<string>(chunk.length).fill(tuple).join(', '), params),
         );
-        await sql`INSERT INTO ${sql.table(name)} (${sql.join(
-          keepCols.map((c) => sql.ref(c)),
-        )}) VALUES ${values}`.execute(trx);
         rowsRestored += chunk.length;
       }
     }
@@ -177,7 +185,7 @@ export async function replaceDatabase(
     // An older backup: the ops are intact and verified below; projections are re-derived.
     // The rebuild empties the restore rows (they are projections of an op that is not appended yet):
     // write them again inside the rebuild's own transaction.
-    await rebuildProjections(db, stamp);
+    await rebuildProjections(db, stamp, { runner: options.replayRunner ?? null });
     const integrity = await verifyLedgerIntegrity(db, {
       linkOnlyOps: redacted,
       allowUnfinishedRestore: true,
@@ -248,7 +256,28 @@ export async function writeRestoreRows(
       .values({ op_id: opId, restore_id: r.restoreId, payload_digest: digest })
       .onConflict((oc) => oc.column('op_id').doNothing())
       .execute();
+    await keepRestoredOpHere(trx, opId, r.restoreId, digest);
   }
+}
+
+/**
+ * Notes on this device alone that it holds `opId` with a placeholder payload of `digest` (ADR-035).
+ * Its signature check accepts that op on that ground, and nowhere else: the note is not an op, so
+ * no other device's restore record can add to it, and a rebuild does not empty it.
+ */
+export async function keepRestoredOpHere(
+  trx: Transaction<LedgerDatabase>,
+  opId: string,
+  restoreId: string,
+  digest: string,
+): Promise<void> {
+  await trx
+    .insertInto('local_restored_ops')
+    .values({ op_id: opId, restore_id: restoreId, payload_digest: digest })
+    .onConflict((oc) =>
+      oc.column('op_id').doUpdateSet({ restore_id: restoreId, payload_digest: digest }),
+    )
+    .execute();
 }
 
 export interface RestoreRecordInput {

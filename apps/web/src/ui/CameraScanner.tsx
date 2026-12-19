@@ -9,8 +9,8 @@ const MAX_SIDE = 960;
 
 /**
  * Scan with the camera: getUserMedia + zxing-wasm (local, offline). Reads GS1 DataMatrix, EAN, UPC,
- * Code 128 and QR. If the camera is missing or refused, it says so and offers a photo of the barcode
- * instead (image file / the phone's camera app).
+ * Code 128 and QR. The photo fallback opens the device's image picker, even if the live camera
+ * is missing or refused.
  */
 export function CameraScanner({
   onDetected,
@@ -178,10 +178,10 @@ export function CameraScanner({
         <label className="ds-btn cursor-pointer" data-variant="secondary" data-size="md">
           <Icon name="camera" size={16} />
           Use a photo instead
+          {/* Omitting capture lets iOS offer the Photo Library in its image picker. */}
           <input
             type="file"
             accept="image/*"
-            capture="environment"
             className="hidden"
             data-testid="camera-file"
             onChange={(e) => {
@@ -198,7 +198,7 @@ export function CameraScanner({
 /** The "Scan with camera" button: opens the scanner and hands back the decoded text. */
 export function CameraScanButton({
   onDetected,
-  label = 'Scan with camera',
+  label = 'Scan with this device’s camera',
   shortLabel,
   size = 'md',
   variant = 'secondary',
@@ -226,6 +226,7 @@ export function CameraScanButton({
         data-testid={testId}
         aria-label={label}
         title={label}
+        aria-haspopup="dialog"
         {...(className ? { className } : {})}
         onClick={() => setOpen(true)}
       >

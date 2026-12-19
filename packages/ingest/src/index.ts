@@ -4,6 +4,7 @@ export {
   clusterTokensIntoRows,
   estimateHeaderSlope,
   estimateRowSlope,
+  estimateSlopeField,
   NO_RECONSTRUCT_FLAGS,
   PHOTO_COLUMN_KEYS,
   parsePhotoLayout,
@@ -37,11 +38,18 @@ export {
   normalizeExpiry,
   normalizeInvoiceDate,
   normalizePack,
+  straightenApostrophes,
   normalizeStrength,
   normalizeUgx,
   rowNumberRemovedFrom,
   type NormalizedPack,
 } from './normalizers.js';
+export {
+  packSizeFromName,
+  parsePackBaseQty,
+  type PackSizeFromName,
+  type PackSizeParseResult,
+} from './pack-size.js';
 export {
   evaluateOcrTokenRecall,
   SYNTHETIC_UGANDA_INVOICE,
@@ -120,3 +128,4 @@ export {
   type OrientationStats,
 } from './orientation.js';
 export { rotateQuarterTurns } from './image.js';
+export * from './legacy/index.js';

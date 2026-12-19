@@ -21,9 +21,9 @@ import { startSmoke, type Smoke } from './app.js';
  * the desktop run DAWA_RAW_PRINT_FILE + DAWA_RAW_PRINTER (the test printer set up by the workflow).
  */
 
-const OWNER = { name: 'Olivia Owner', pin: '1234', password: 'owner-pass-1' } as const;
+const OWNER = { name: 'Olivia Owner', pin: '123456', password: 'owner-pass-1' } as const;
 const PASS = 'a long backup passphrase';
-const NEW_OWNER = { pin: '7788', password: 'brand-new-pass-9' } as const;
+const NEW_OWNER = { pin: '778899', password: 'brand-new-pass-9' } as const;
 const PRINTER = process.env['DAWA_RAW_PRINTER'] ?? '';
 const PRINT_FILE = process.env['DAWA_RAW_PRINT_FILE'] ?? '';
 

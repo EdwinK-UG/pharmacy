@@ -21,7 +21,7 @@ export class LinkRequestError extends Error {
   }
   /** The link is over: disconnected by the PC, expired, or never existed. */
   get ended(): boolean {
-    return this.status === 410 || this.status === 404;
+    return this.code === 'gone' || this.status === 410 || this.status === 404;
   }
 }
 
@@ -32,6 +32,7 @@ export interface PhoneClientOptions {
   key: Uint8Array;
   /** The secret that proves "this is the phone that joined"; the relay stores only its hash. */
   token: string;
+  canRequest: () => boolean;
 }
 
 /** What the phone does with the relay: join, send encrypted items, read its own acknowledgements. */
@@ -46,6 +47,8 @@ export class PhoneClient {
   }
 
   private async call(op: string, init: RequestInit): Promise<Response> {
+    // Joining and sending can finish preparing after the view's link has ended.
+    if (!this.o.canRequest()) throw new LinkRequestError('gone', 'This scan link has ended');
     let res: Response;
     try {
       res = await this.doFetch(this.url(op), {
@@ -72,13 +75,19 @@ export class PhoneClient {
   }
 
   /** Joins by proving it has the key (the QR code): the session id alone is not enough. */
-  async join(): Promise<void> {
+  async join(): Promise<number> {
     const secret = await deriveJoinSecret(this.o.key, this.o.sessionId);
-    await this.call('join', { method: 'POST', headers: { [LINK_JOIN_HEADER]: secret } });
+    const response = await this.call('join', {
+      method: 'POST',
+      headers: { [LINK_JOIN_HEADER]: secret },
+    });
+    const { expiresAt } = (await response.json()) as { expiresAt: number };
+    if (!Number.isFinite(expiresAt)) throw new Error('Missing scan link expiry');
+    return expiresAt;
   }
 
   /** The PC's greeting (the pharmacy name) and which of this phone's items the PC has taken. */
-  async status(): Promise<{ pharmacy: string | null; acked: string[] }> {
+  async status(): Promise<{ pharmacy: string | null; acked: string[]; expiresAt: number }> {
     const status = (await (await this.call('status', { method: 'GET' })).json()) as LinkPhoneStatus;
     let pharmacy: string | null = null;
     if (status.hello) {
@@ -88,7 +97,8 @@ export class PhoneClient {
         // A greeting that does not open with this key is ignored: the link is not from this PC.
       }
     }
-    return { pharmacy, acked: status.acked };
+    if (!Number.isFinite(status.expiresAt)) throw new Error('Missing scan link expiry');
+    return { pharmacy, acked: status.acked, expiresAt: status.expiresAt };
   }
 
   /** Encrypts on this phone and sends. The same `id` can be retried safely. */

@@ -1,8 +1,11 @@
 //! Hub events waiting for the app: the app asks for them with a long poll (`next`), so no event
 //! system is needed between the shell and the page. Bounded: a page that stops asking cannot make
-//! the hub grow memory without end (the oldest messages are dropped, and their tills reconnect).
+//! the hub grow memory without end. The oldest messages are dropped (never a connect or a close);
+//! nothing answers those requests, so each till's request times out and the till sends it again.
+//! A queue is closed when a new hub replaces it: a wait parked on it returns at once (R6-N9).
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -58,6 +61,8 @@ pub struct EventQueue {
     inner: Mutex<(VecDeque<WireEvent>, usize)>,
     ready: Condvar,
     max_bytes: usize,
+    /// Replaced by a new hub's queue: nothing more will come, and no wait stays parked on it.
+    closed: AtomicBool,
 }
 
 impl EventQueue {
@@ -66,7 +71,20 @@ impl EventQueue {
             inner: Mutex::new((VecDeque::new(), 0)),
             ready: Condvar::new(),
             max_bytes,
+            closed: AtomicBool::new(false),
         }
+    }
+
+    /// Ends every wait on this queue now (a new hub's queue replaces it). Later waits return at
+    /// once too, with what is left.
+    pub fn close(&self) {
+        let _g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.closed.store(true, Ordering::SeqCst);
+        self.ready.notify_all();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     pub fn push(&self, e: Event) {
@@ -92,7 +110,7 @@ impl EventQueue {
         let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let (mut g, _) = self
             .ready
-            .wait_timeout_while(g, wait, |q| q.0.is_empty())
+            .wait_timeout_while(g, wait, |q| q.0.is_empty() && !self.is_closed())
             .unwrap_or_else(|p| p.into_inner());
         let n = g.0.len().min(max);
         let out: Vec<WireEvent> = g.0.drain(..n).collect();
@@ -139,5 +157,26 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].data.as_deref(), Some("AQEBAQEBAQEB"));
         assert_eq!(got[1].kind, "closed");
+    }
+
+    #[test]
+    fn closing_a_replaced_queue_ends_a_parked_wait_at_once() {
+        let q = Arc::new(EventQueue::new(1024));
+        let q2 = q.clone();
+        let t0 = Instant::now();
+        let h = std::thread::spawn(move || q2.next(Duration::from_secs(5), 10));
+        std::thread::sleep(Duration::from_millis(30));
+        q.close();
+        assert!(h.join().unwrap().is_empty());
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "waited {:?}",
+            t0.elapsed()
+        );
+        // A later wait on it does not park either.
+        let t1 = Instant::now();
+        assert!(q.next(Duration::from_secs(5), 10).is_empty());
+        assert!(t1.elapsed() < Duration::from_secs(1));
+        assert!(q.is_closed());
     }
 }

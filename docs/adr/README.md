@@ -37,3 +37,11 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [025](025-cloud-sync.md) | Cloud sync: canonical order, op footprints, sync engine and relay; cloud relay, adding a device (planned) | Accepted (SY1) | SY1–SY4 |
 | [026](026-cloud-sync-transport.md) | Cloud sync transport: end-to-end encrypted batches, one Durable Object per pharmacy, threat model | Proposed | SY2 |
 | [027](027-lan-sync.md) | Sync with no internet: the Windows app as a local relay (WebRTC from the PWA, signed QR, v2 request proofs, the hub proxies a till's own cloud pushes) | Proposed | LAN1–LAN5 |
+| [031](031-concurrent-wholesale-returns.md) | The same wholesale goods taken back on two desks: goods kept, the later return's money skipped, a conflict for the owner | Accepted | T48 |
+| [032](032-default-sale-unit.md) | The unit a pick adds at the till: strip by default, per-product strip size, scans add the pack | Accepted | Phase 2 |
+| [033](033-recheck-access-changes.md) | Each device checks again who may change users, roles and settings | Accepted | Phase 3 |
+| [034](034-receipt-reprints.md) | Reprinting a receipt: no drawer, and a record of each reprint | Accepted | Phase 3 |
+| [035](035-signed-access-changes.md) | People sign their own changes to users, roles and settings | Accepted | Phase 3 |
+| [036](036-invoice-reader-for-other-systems.md) | Invoice reader for pharmacies that keep their existing system (`packages/reader-kit`, `apps/invoice-reader`, export profiles) | Proposed | IR0 |
+| [039](039-cloud-reading-gemini-deepseek.md) | DawaTill's cloud reading uses Gemini or DeepSeek (shared with the free Invoice Reader) | Proposed | IR |
+| [040](040-cloud-reading-max.md) | Cloud reading Max: read, check, then match lines to the pharmacy's products | Proposed | IR |

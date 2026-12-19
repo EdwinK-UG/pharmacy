@@ -121,6 +121,9 @@ export class PharmacySearchIndex implements ProductSearchEngine {
 
     const tempPostings = new Map<string, number[]>();
     let maxFreq = 1;
+    // Generic names, strengths, dosage forms and synonyms repeat across thousands of products:
+    // each distinct text is tokenized once.
+    const tokensOf = new Map<string, string[]>();
 
     for (let idx = 0; idx < products.length; idx++) {
       const p = products[idx];
@@ -134,7 +137,12 @@ export class PharmacySearchIndex implements ProductSearchEngine {
       const seen = new Set<string>();
       const fields = [p.brandName, p.genericName, p.strength, p.dosageForm, ...p.synonyms];
       for (const field of fields) {
-        for (const tok of tokenize(field)) {
+        let toks = tokensOf.get(field);
+        if (!toks) {
+          toks = tokenize(field);
+          tokensOf.set(field, toks);
+        }
+        for (const tok of toks) {
           if (seen.has(tok)) continue;
           seen.add(tok);
           let list = tempPostings.get(tok);
@@ -212,14 +220,15 @@ export class PharmacySearchIndex implements ProductSearchEngine {
       }
     }
 
-    // 3. Prefix scan via binary search (capped to keep worst-case latency tiny)
+    // 3. Prefix scan via binary search over the whole range of words that start with the query
+    // (review R4-S2). It used to stop after the first 32 words in alphabetical order, so on a real
+    // register "cef" or "ago" never reached the brands further down the list.
     if (qTok.length >= 2) {
       const start = this.lowerBound(qTok);
-      const maxPrefixHits = 32;
-      for (let i = start; i < this.sortedVocab.length && i - start < maxPrefixHits; i++) {
+      const end = this.lowerBound(`${qTok}\uffff`);
+      for (let i = start; i < end; i++) {
         const cand = this.sortedVocab[i];
-        if (!cand || !cand.startsWith(qTok)) break;
-        if (cand !== qTok) {
+        if (cand && cand !== qTok) {
           add(cand, 7.5);
         }
       }

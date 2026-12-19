@@ -1,10 +1,12 @@
 import { renderSVG } from 'uqr';
 import { useState } from 'react';
+import { usePrintIsolation } from '../print-isolation.js';
 import { LOSS_WARNING } from './wording.js';
 
 /**
  * The recovery key, shown once, to print and keep somewhere safe: 24 words and the same text as a
- * QR code. Printing uses the browser's print dialog with only this sheet visible (index.css).
+ * QR code. Printing uses the browser's print dialog with only this sheet on the page (index.css,
+ * usePrintIsolation): not the warning, the buttons or the app around it.
  */
 export function RecoveryKeySheet({
   words,
@@ -20,6 +22,7 @@ export function RecoveryKeySheet({
   onConfirmed: () => void;
 }) {
   const [saved, setSaved] = useState(false);
+  usePrintIsolation();
   const svg = renderSVG(qrText, { ecc: 'M', border: 2 });
   return (
     <div className="space-y-4" data-testid="recovery-key-step">
@@ -31,7 +34,7 @@ export function RecoveryKeySheet({
         {LOSS_WARNING}
       </div>
       <div
-        className="recovery-sheet rounded-xl border-2 border-slate-800 bg-white p-4"
+        className="recovery-sheet print-target rounded-xl border-2 border-slate-800 bg-white p-4"
         data-testid="recovery-sheet"
       >
         <h3 className="text-base font-bold">Recovery key for {pharmacyName}</h3>

@@ -18,7 +18,7 @@ export interface PackFields {
   content: string;
   /** Base units in the biggest pack (the one the price is for). "1" = sold singly. */
   packBaseQty: string;
-  /** Base units in the middle level (a strip or blister), or "" for none. */
+  /** Base units in the middle level (a strip), or "" for none. */
   innerQty: string;
   innerName: string;
   /** What the biggest pack is called ("Box", "Pack", "Container"). */
@@ -95,7 +95,7 @@ function titleUnit(name: string, content: string): string {
 /**
  * The unit levels for the form's pack fields. Base unit first. A unit that is not split (a bottle)
  * is one level carrying the price and the barcode; a splittable one has the base unit, an optional
- * strip or blister, and the pack, each priced pro rata in whole UGX (half up).
+ * strip, and the pack, each priced pro rata in whole UGX (half up).
  */
 export function buildUnits(input: UnitBuildInput): QuickAddProductInput['units'] {
   const form = DOSAGE_FORMS.find((f) => f.code === input.dosageForm) ?? DOSAGE_FORMS[0];

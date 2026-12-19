@@ -69,13 +69,21 @@ export class BackgroundPrintQueue {
     return this.add({ kind: 'labels', docs, size }, receiptNumber);
   }
 
-  /** Puts a printed or failed job back in the queue (a jam, a reprint request). */
+  /**
+   * Puts a printed or failed job back in the queue (a jam, a reprint request). A receipt printed
+   * again never opens the cash drawer: only the sale's own first print does (ADR-034).
+   */
   retry(id: string): PrintJobStatus | null {
-    const payload = this.payloads.get(id);
+    const stored = this.payloads.get(id);
     const status = this.statuses.find((s) => s.id === id);
-    if (!payload || !status || status.status === 'queued' || status.status === 'printing') {
+    if (!stored || !status || status.status === 'queued' || status.status === 'printing') {
       return null;
     }
+    const payload: JobPayload =
+      stored.kind === 'receipt'
+        ? { ...stored, options: { ...stored.options, drawer: 'off' } }
+        : stored;
+    this.payloads.set(id, payload);
     status.status = 'queued';
     delete status.error;
     this.notify();

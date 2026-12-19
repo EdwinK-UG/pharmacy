@@ -207,6 +207,31 @@ describe('@dawa/core M04 Catalogue, Seeds, Importers & 2k/2yr Demo Generator', (
     expect(nda.rows[1]?.regClass).toBe('Controlled');
   });
 
+  it('can add sold-out older deliveries per product, as a pharmacy trading for years has (R3 T2)', async () => {
+    const { db } = await createTestLedger();
+    try {
+      const summary = await generateDemoCatalogueAndSales(db, {
+        productCount: 20,
+        daysOfSales: 10,
+        salesPerDay: 2,
+        soldOutBatchesPerProduct: 3,
+      });
+      expect(summary.batches).toBe(80);
+      const rows = await db
+        .selectFrom('batches as b')
+        .leftJoin('stock_levels as s', 's.batch_id', 'b.id')
+        .select(['b.id', 's.qty_base'])
+        .execute();
+      expect(rows).toHaveLength(80);
+      const history = rows.filter((r) => /-h\d$/.test(r.id));
+      expect(history).toHaveLength(60);
+      expect(history.every((r) => (r.qty_base ?? 0) === 0)).toBe(true);
+      expect((await verifyLedgerIntegrity(db)).valid).toBe(true);
+    } finally {
+      await db.destroy();
+    }
+  });
+
   it('generates a deterministic 2,000-product and 2-year sales demo ledger that passes full integrity checks', async () => {
     const { db } = await createTestLedger();
     try {

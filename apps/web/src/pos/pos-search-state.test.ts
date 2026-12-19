@@ -159,3 +159,19 @@ describe('a saved index never replaces a live one', () => {
     expect(st.search('brand new', 5)[0]?.productId).toBe('n');
   });
 });
+
+describe('sales frequency after a sale (review R3-S5)', () => {
+  it('an update that carries a frequency re-ranks equal matches without a rebuild', async () => {
+    const st = new PosSearchState(null);
+    await st.build([
+      doc('x', 'Cetrizal', { salesFreq: 4 }),
+      doc('y', 'Cetrizal', { salesFreq: 1 }),
+    ]);
+    expect(st.search('cetrizal', 5)[0]?.productId).toBe('x');
+    st.updateStock([{ id: 'y', inStock: true, salesFreq: 16 }]);
+    expect(st.search('cetrizal', 5)[0]?.productId).toBe('y');
+    // a stock-only update leaves the frequency as it was
+    st.updateStock([{ id: 'y', inStock: true }]);
+    expect(st.search('cetrizal', 5)[0]?.productId).toBe('y');
+  });
+});

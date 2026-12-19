@@ -1,12 +1,15 @@
 import {
   passwordProblem,
-  pinProblem,
+  pinProblemFor,
   buildCredentialPayload,
+  makeSigningKey,
   type AuthService,
   type SignInUser,
 } from '@dawa/core';
 import { parseRecoveryKey, unlockKeyring, type BackupKeyring } from '@dawa/backup';
 import { useState } from 'react';
+import { changePinHere } from '../auth/device-pins.js';
+import { signerFor } from '../auth/signing.js';
 import { hashCosts } from '../auth/storage.js';
 import { getAppLedger } from '../db/client.js';
 import { BrandMark } from '../brand/BrandMark.js';
@@ -32,7 +35,8 @@ export function RestoreCredentialsScreen({
   /** The non-secret key wraps the restore recorded in the ledger. */
   keyring: unknown;
   service: AuthService;
-  onDone: (userId: string, pin: string) => Promise<void>;
+  /** `signingSecret`: the owner's new signing key, unlocked (ADR-035). */
+  onDone: (userId: string, pin: string, signingSecret: string) => Promise<void>;
 }) {
   const [proof, setProof] = useState<'passphrase' | 'recovery'>('passphrase');
   const [passphrase, setPassphrase] = useState('');
@@ -76,7 +80,7 @@ export function RestoreCredentialsScreen({
     setError(null);
     const problem =
       (ownerId ? null : 'Choose which owner you are') ??
-      pinProblem(pin) ??
+      pinProblemFor(pin, 'owner') ??
       (pin === pin2 ? null : 'The two PINs do not match') ??
       passwordProblem(password) ??
       (password === password2 ? null : 'The two passwords do not match');
@@ -88,19 +92,29 @@ export function RestoreCredentialsScreen({
     try {
       const { bus, deviceId } = await getAppLedger();
       const at = new Date().toISOString();
-      for (const [kind, secret] of [
-        ['pin', pin],
-        ['password', password],
-      ] as const) {
-        await bus.dispatch(
-          {
-            type: 'user.credential_set',
-            payload: await buildCredentialPayload(ownerId, kind, secret, at, hashCosts()),
+      // A backup carries no signing key either: the owner gets a new one, signed by itself. Every
+      // till lists that it was replaced after a restore on this one (ADR-035).
+      const costs = hashCosts();
+      const key = await makeSigningKey(password, costs?.password);
+      const ctx = {
+        tenantId: 'ten-local',
+        branchId: 'br-main',
+        deviceId,
+        actorUserId: ownerId,
+        signOp: signerFor(key.secretKey),
+      };
+      await bus.dispatch(
+        {
+          type: 'user.credential_set',
+          payload: {
+            ...(await buildCredentialPayload(ownerId, 'password', password, at, costs)),
+            signingKey: key.record,
           },
-          { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: ownerId },
-        );
-      }
-      await onDone(ownerId, pin);
+        },
+        ctx,
+      );
+      await changePinHere(ownerId, pin, ctx);
+      await onDone(ownerId, pin, key.secretKey);
     } catch (err) {
       setError(describeBackupError(err));
       setBusy(false);
@@ -221,7 +235,7 @@ export function RestoreCredentialsScreen({
                 />
               </label>
               <label className="block text-sm">
-                New PIN (4 to 6 digits)
+                New PIN (6 digits)
                 <input
                   type="password"
                   inputMode="numeric"

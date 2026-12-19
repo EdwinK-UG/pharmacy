@@ -5,6 +5,7 @@ import {
   SYNC_LICENCE_HEADER,
   SYNC_LIMITS,
   SYNC_PATHS,
+  PHARMACY_RESET_MAX_BYTES,
   fromB64u,
   type SyncErrorCode,
 } from '@dawa/sync';
@@ -13,7 +14,6 @@ import {
   PENDING_REMOVALS_PAGE,
   TEST_LICENCE_ID,
   VENDOR_HEADER,
-  verifyLicence,
   verifyVendorRequest,
 } from '@dawa/licensing';
 import type { Env, Settings } from '../env.js';
@@ -27,6 +27,7 @@ import {
   routeName,
 } from './tenant.js';
 import { ticketSecret, verifyTicket } from './ticket.js';
+import { verifyLicenceOnce } from '../licence-check.js';
 
 function fail(status: number, code: SyncErrorCode, message: string): Response {
   return json(status, { error: { code, message } });
@@ -55,6 +56,8 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
   'compact/part': { methods: ['POST'], limit: SYNC_LIMITS.maxBatchBytes },
   'compact/commit': { methods: ['POST'], limit: 1024 * 1024 },
   wipe: { methods: ['POST'], limit: 256 },
+  'wipe/cancel': { methods: ['POST'], limit: 0 },
+  reset: { methods: ['POST'], limit: PHARMACY_RESET_MAX_BYTES },
   removal: { methods: ['POST'], limit: 2048 },
   'removal/ask': { methods: ['POST'], limit: 2048 },
   'removal/status': { methods: ['POST'], limit: 512 },
@@ -68,6 +71,7 @@ const OPS: Record<string, { methods: string[]; limit: number }> = {
 export const UNAUTH_PER_IP_MINUTE = 20;
 const fallbackIp = new Map<string, number>();
 let fallbackMinute = -1;
+let fallbackWarned = false;
 
 /**
  * Before any Durable Object is woken for a call that carries no licence (WebSocket, licence fetch,
@@ -85,6 +89,10 @@ async function ipAllowed(env: Env, request: Request, now: number): Promise<boole
     } catch {
       // Fall through to the local counter.
     }
+  } else if (env.ALLOW_TEST_LICENCE !== 'true' && !fallbackWarned) {
+    // Production always binds it (check-bundle.mjs): say so in the logs if it is ever missing.
+    fallbackWarned = true;
+    console.warn('[sync] SYNC_UNAUTH_LIMIT is not bound: using the per-isolate fallback limit');
   }
   const minute = Math.floor(now / 60_000);
   if (minute !== fallbackMinute) {
@@ -271,7 +279,7 @@ export async function handleSync(
       return withCors(res, deps.now());
     }
     // revision: a vendor-signed licence, checked here before anything is woken.
-    const v = verifyLicence(text, settings.licenceKeys, {
+    const v = verifyLicenceOnce(text, settings.licenceKeys, {
       allowTestLicence: settings.allowTestLicence,
     });
     if (settings.licenceKeys.length === 0 || !v.ok) {
@@ -325,7 +333,7 @@ export async function handleSync(
     log(401);
     return fail(401, 'licence_invalid', 'This server has no licence key configured');
   }
-  const v = verifyLicence(licenceJson, settings.licenceKeys, {
+  const v = verifyLicenceOnce(licenceJson, settings.licenceKeys, {
     allowTestLicence: settings.allowTestLicence,
   });
   if (!v.ok) {

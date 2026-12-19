@@ -3,7 +3,8 @@ import {
   type NdaDictionaryFile,
   type NdaEntry,
 } from '@dawa/core/nda-dictionary';
-import { PharmacySearchIndex } from '@dawa/search';
+import type { PharmacySearchIndex } from '@dawa/search';
+import { ndaSearchIndex } from './nda-index.js';
 
 /**
  * Search over the offline NDA drug dictionary. It lives in its own worker so the register is
@@ -34,21 +35,7 @@ async function init(): Promise<void> {
   const file = mod.default;
   entries = decodeNdaDictionary(file);
   version = file.version;
-  index = new PharmacySearchIndex(
-    entries.map((e, i) => ({
-      id: String(i),
-      brandName: e.brand,
-      genericName: e.generic,
-      synonyms: [e.nda],
-      strength: e.strengthText,
-      dosageForm: e.form ?? '',
-      barcodes: [],
-      salesFreq: 0,
-      // The search gives "in stock" a small lead on a tie: here that is "in the current register", so
-      // a registration the NDA still lists is offered before an older one with the same name.
-      inStock: e.inCurrentRegister,
-    })),
-  );
+  index = ndaSearchIndex(entries);
 }
 
 self.addEventListener('message', (event: MessageEvent<NdaWorkerRequest>) => {

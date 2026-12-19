@@ -1,30 +1,33 @@
+import { NO_SHIFT_PAYMENT_MESSAGE, SHIFT_DRAWER_NOTE } from './shift-drawer-note.js';
 import { setCartOpen } from '../sync/activity.js';
 import { getSyncService } from '../sync/service.js';
 import { isContestedBarcode, isContestedScan } from '../sync/contested.js';
 import {
+  batchNosEqual,
   calculateTenderSummary,
   checkBatchSellable,
   computeShiftZReport,
   DEFAULT_POS_SETTINGS,
   DOSAGE_SHORTHAND_PRESETS,
   formatExpiryMmYyyy,
-  hasExpiry,
   formatUgx,
   generateUlid,
-  nextDocumentNumber,
+  AUTO_DOCUMENT_NUMBER,
   parseDosageShorthand,
   parseQtyPrefixedSearch,
   parseScanInput,
   toKampalaIsoDate,
   ugx,
-  UGX_NOTE_DENOMINATIONS,
   type BatchCandidate,
   type ShiftZReport,
   type TenderPaymentLine,
+  type Ugx,
   type UgxRoundingStep,
   isPomRegClass,
   loadSettings,
+  defaultSaleUnit,
   PHARMACIST_ON_DUTY_RULE_ID,
+  type DefaultSaleUnit,
 } from '@dawa/core';
 import {
   labelDocumentsFromReceipt,
@@ -34,14 +37,27 @@ import {
   type WarningCode,
 } from '@dawa/print';
 import type { SearchHit } from '@dawa/search';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { batchNosEqual } from '@dawa/ingest';
+import { flushSync } from 'react-dom';
+import {
+  lazy,
+  startTransition,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { getAppLedger } from '../db/client.js';
 import { isWholesaleDraftId } from '../db/draft-ids.js';
+import { guessedSentence } from '../products/scan-code.js';
 import { useClearApproverOnUserChange, usableCarriedApprover } from '../auth/approver.js';
 import { useAuth } from '../auth/context.js';
 import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js';
-import { actorId, requireUser } from '../auth/session.js';
+import { actorId, getCurrentUser, requireUser } from '../auth/session.js';
 import { runWithApproval } from '../auth/with-approval.js';
 import { buildReceiptDocument, doseUnitWord, receiptOptionsFor } from '../print/documents.js';
 import { showPoweredBy } from '../licence/store.js';
@@ -57,9 +73,9 @@ import { NotInYourProducts } from './NotInYourProducts.js';
 import { DirectPrintSetup } from '../print/DirectPrintSetup.js';
 import { PrinterModelSetup } from '../print/PrinterModelSetup.js';
 import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill } from '../ui/components.js';
-import { CameraScanButton } from '../ui/CameraScanner.js';
 import { phoneHub } from '../phone-link/hub.js';
-import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
+import { isTauriRuntime } from '../pwa.js';
+import { SellScanControl } from './SellScanControl.js';
 import { Icon } from '../ui/Icon.js';
 import { useMedia } from '../ui/use-media.js';
 import { SellPatientBar } from '../patients/SellPatientBar.js';
@@ -73,7 +89,10 @@ import {
   groupQtyInUnit,
   lineGroupKey,
   planRequest,
+  quoteForChange,
+  requestQuotedPrice,
   reallocateCart,
+  rescanRequest,
   replaceGroups,
   requestUnitOf,
   updateGroupMeta,
@@ -82,7 +101,37 @@ import { getLicenceStatus } from '../licence/store.js';
 import { useTenantIdentity } from '../tenant.js';
 import { attachHidScannerListener } from './hid-scanner.js';
 import { getPosCatalogue } from './catalogue-app.js';
-import { decodeBarcodeFromBlob } from './zxing-scanner.js';
+import { guideModeFor } from '../guided-sale/flag.js';
+import {
+  claimGuidedDraft,
+  parkGuidedDraft,
+  resumeGuidedDraft,
+  takeGuidedDraft,
+} from '../guided-sale/draft-store.js';
+
+// Experimental guided sale (docs/design/guided-sale/PLAN.md): loaded only when the owner has
+// switched it on and the person at the till has a guide, so the till pays nothing while it is off.
+const GuidedSalePanel = lazy(() => import('../guided-sale/GuidedSalePanel.js'));
+import { ACTIVE_DRAFT_CART_ID, loadDraftToRestore, writeActiveDraft } from './active-draft.js';
+import {
+  clearSoldCart,
+  createDraftSaver,
+  NO_TENDER,
+  parkCart,
+  saleCompletedCommand,
+  sellCart,
+  switchToParkedCart,
+  tenderKeyEvent,
+  tenderReducer,
+} from './counter-steps.js';
+import { applyLineDiscount } from './line-discount.js';
+import { CartLineRow, type CartLineActions } from './CartLineRow.js';
+import { CartTotalsBar } from './CartTotalsBar.js';
+import { PrintStatusBar } from './PrintStatusBar.js';
+import { SearchResultsList } from './SearchResultsList.js';
+import { TenderDialog } from './TenderDialog.js';
+import { useStableCallback } from './use-stable-callback.js';
+import { pickAlternative, recheckNotice } from './counter-wording.js';
 
 export interface PosUnitOption {
   level: string;
@@ -137,6 +186,11 @@ export interface CartLine {
   unallocatedNegative: boolean;
   /** The unit the cashier asked in; FEFO may have split it into lines of another unit. */
   requestUnitLevel?: string;
+  /**
+   * The pack price this line's request was quoted at (cart only: kept in the saved and parked
+   * cart, never in an op). A quantity change keeps it while the cart is open (review of #189).
+   */
+  quotedPackPriceUgx?: number;
 }
 
 interface ParkedCartRecord {
@@ -154,10 +208,37 @@ interface RecentSaleRecord {
   createdAt: string;
 }
 
-const ACTIVE_DRAFT_CART_ID = 'active-draft-cart';
+/** A field that takes typed text (a scan typed into it belongs to it, not to the cart). */
+function isEditableField(el: Element | null): boolean {
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return true;
+  if (el instanceof HTMLInputElement) {
+    return ![
+      'button',
+      'checkbox',
+      'radio',
+      'submit',
+      'reset',
+      'file',
+      'image',
+      'range',
+      'color',
+    ].includes(el.type);
+  }
+  return el instanceof HTMLElement && el.isContentEditable;
+}
+
+/** The label of a parked cart: "Customer #n (k items)". */
+const parkedLabel = (seq: number, lineCount: number) =>
+  `Customer #${String(seq)} (${String(lineCount)} items)`;
 
 export interface RetailPosProps {
+  /** Catalogue edits made on this device (other devices' changes are not counted here). */
   catalogVersion: number;
+  /**
+   * Catalogue edits that arrived from other devices so far: each one is loaded once the cart is
+   * empty, never in the middle of a customer (review R3-M4).
+   */
+  remoteCatalogueEdits?: number;
   onCartActiveChange: (active: boolean) => void;
   onCatalogMutated: () => void;
   /** Opens the add-product dialog ("No match? Add product"), optionally filled from the NDA register. */
@@ -168,6 +249,7 @@ export interface RetailPosProps {
 
 export function RetailPos({
   catalogVersion,
+  remoteCatalogueEdits = 0,
   onCartActiveChange,
   onCatalogMutated,
   onAddProduct,
@@ -175,6 +257,8 @@ export function RetailPos({
 }: RetailPosProps) {
   const tenant = useTenantIdentity();
   const phone = useMedia('(max-width: 639px)');
+  // A narrow computer window still has the desktop scan controls.
+  const isPhone = !isTauriRuntime() && /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent);
   // Phone: the cart line whose options (unit, discount, dose) are open. Desktop shows them always.
   const [openLineKey, setOpenLineKey] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -201,15 +285,32 @@ export function RetailPos({
   // The catalogue and its search index live at app level (`catalogue.ts`): started while the PIN
   // is typed, kept across desk switches, and refreshed only for what a sale touched.
   const catalogue = getPosCatalogue();
-  const { productsById, barcodeToProductId, discontinuedBarcodes } = useSyncExternalStore(
-    catalogue.subscribe,
-    catalogue.snapshot,
-  );
+  const { productsById } = useSyncExternalStore(catalogue.subscribe, catalogue.snapshot);
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [selectedHitIdx, setSelectedHitIdx] = useState(0);
 
   const [cart, setCart] = useState<CartLine[]>([]);
+  // The unit a search or pick adds (owner setting, ADR-032): the strip unless the owner chose the
+  // whole pack or single units. Read when the till opens; the default holds until then.
+  const [saleUnitChoice, setSaleUnitChoice] = useState<DefaultSaleUnit>('strip');
+  const saleUnitChoiceRef = useRef<DefaultSaleUnit>('strip');
+  useEffect(() => {
+    let alive = true;
+    void getAppLedger()
+      .then(({ db }) => loadSettings(db))
+      .then(
+        (s) => {
+          if (!alive) return;
+          saleUnitChoiceRef.current = s.pos.defaultSaleUnit;
+          setSaleUnitChoice(s.pos.defaultSaleUnit);
+        },
+        () => undefined,
+      );
+    return () => {
+      alive = false;
+    };
+  }, []);
   // Sync replays other devices' changes only while no cart is open (ADR-025).
   useEffect(() => {
     setCartOpen(cart.length > 0);
@@ -237,22 +338,120 @@ export function RetailPos({
     brandName: string;
     batchNo: string;
     stockless: boolean;
+    /** The scanner sent the code without its separators, so the batch was split by a guess. */
+    guessed: boolean;
   } | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  const catalogueActionPending = useRef(false);
+  const cartChanging = useRef(false);
+  const cartGeneration = useRef(0);
+  const [rescanRequired, setRescanRequired] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  /**
+   * Scans and searches that arrived while the catalogue was being read, in order. They all run once
+   * it is current: a second scan during a reload is queued, never thrown away (review R3-M4). Each
+   * keeps its cart: one that would land in another cart (the sale was paid, the cart parked) or for
+   * another user is not added, and the cashier is reminded to scan it again.
+   */
+  const catalogueQueue = useRef<
+    { action: () => void | Promise<void>; generation: number; user: unknown }[]
+  >([]);
+  // The newest catalogue version: the queue waits for it, never for an older one it started with
+  // (a queued scan checks the newest one, and would otherwise queue itself again).
+  const catalogVersionRef = useRef(catalogVersion);
+  useLayoutEffect(() => {
+    catalogVersionRef.current = catalogVersion;
+  }, [catalogVersion]);
+  const afterCatalogueRefresh = useCallback(
+    (action: () => void | Promise<void>) => {
+      if (cartChanging.current) {
+        setRescanRequired(true);
+        return;
+      }
+      const user = getCurrentUser();
+      if (!user) return;
+      catalogueQueue.current.push({ action, generation: cartGeneration.current, user });
+      // Already waiting for the catalogue: this one runs after the ones before it.
+      if (catalogueActionPending.current) return;
+      catalogueActionPending.current = true;
+      setSafetyAlert(null);
+      setStatusBanner('Updating the catalogue…');
+      void (async () => {
+        try {
+          for (let next = catalogueQueue.current.shift(); next; ) {
+            do {
+              await catalogue.ensureCurrent(catalogVersionRef.current);
+            } while (!catalogue.isCurrent(catalogVersionRef.current));
+            if (!mounted.current) return;
+            if (getCurrentUser() === next.user && cartGeneration.current === next.generation) {
+              await next.action();
+            } else {
+              setRescanRequired(true);
+            }
+            next = catalogueQueue.current.shift();
+          }
+          if (mounted.current) setStatusBanner(null);
+        } catch {
+          catalogueQueue.current = [];
+          if (mounted.current) {
+            setStatusBanner(null);
+            setSafetyAlert('Could not update the catalogue. Scan or search again.');
+          }
+        } finally {
+          catalogueActionPending.current = false;
+        }
+      })();
+    },
+    [catalogue],
+  );
+
+  /**
+   * A scan or search found nothing while another device's catalogue edit is owed (the full load
+   * waits for an empty cart, review R3-M4): the product may be the one just added there. Only a
+   * miss pays for the load: it is made now and the scan or search runs again, queued, so nothing is
+   * dropped (review NIT on #185). False when nothing is owed: the miss is real.
+   */
+  const retryAfterOwedEdit = useCallback(
+    (again: () => void | Promise<void>): boolean => {
+      if (!catalogue.remoteEditOwed) return false;
+      catalogue.applyRemoteEdit();
+      afterCatalogueRefresh(again);
+      return true;
+    },
+    [catalogue, afterCatalogueRefresh],
+  );
+
+  const canChangeCart = useCallback(() => {
+    if (catalogueActionPending.current) {
+      setStatusBanner(
+        'An item is waiting for the catalogue. Wait for it before paying, parking, or switching carts.',
+      );
+      return false;
+    }
+    return !cartChanging.current;
+  }, []);
+
   // Print jobs of the last sale (receipt and, with a label printer, its labels), kept live.
   const [lastSaleJobs, setLastSaleJobs] = useState<{
+    saleId: string;
     receipt: PrintJobStatus;
     labels: PrintJobStatus | null;
   } | null>(null);
-  const [, setPrintTick] = useState(0);
-  useEffect(() => getPrintQueue().subscribe(() => setPrintTick((n) => n + 1)), [getPrintQueue]);
 
-  // Tender modal state
-  const [tenderOpen, setTenderOpen] = useState(false);
+  // Tender modal state: open or not, and its payment lines (`tenderReducer`: Esc drops them)
+  const [tender, sendTender] = useReducer(tenderReducer, NO_TENDER);
+  const tenderOpen = tender.open;
+  const payments = tender.payments;
   const [roundingStep, setRoundingStep] = useState<UgxRoundingStep>(
     DEFAULT_POS_SETTINGS.cashRoundingStep,
   );
-  const [payments, setPayments] = useState<TenderPaymentLine[]>([]);
   const [momoMethod, setMomoMethod] = useState<'momo_mtn' | 'momo_airtel'>('momo_mtn');
   const [momoAmountStr, setMomoAmountStr] = useState('');
   const [momoRef, setMomoRef] = useState('');
@@ -261,24 +460,71 @@ export function RetailPos({
 
   // Overrides (negative stock, discounts, voids, refunds) go through the shared approval dialog:
   // no PIN is asked of someone who holds the permission; otherwise a second person approves.
-  const { requestApproval, approvalOpen, service: authService, user: signedInUser } = useAuth();
+  const {
+    requestApproval,
+    approvalOpen,
+    service: authService,
+    user: signedInUser,
+    guidedSale,
+  } = useAuth();
+  const guideMode = useMemo(
+    () => guideModeFor(guidedSale, signedInUser?.id),
+    [guidedSale, signedInUser?.id],
+  );
+  // A different person at the till clears the guide notes, even when they have no guide
+  // themselves (in-memory only: nothing runs on the sale path).
+  useEffect(() => {
+    if (signedInUser?.id) claimGuidedDraft(signedInUser.id);
+  }, [signedInUser?.id]);
   const cartApproverRef = useRef<string | null>(null);
-  // A manager's approval belongs to one person's session: a user switch or lock drops it.
-  useClearApproverOnUserChange(signedInUser?.id ?? null, () => {
-    cartApproverRef.current = null;
-  });
+  /**
+   * Asks for approval, then runs the approved action. Whatever the action throws (the core refuses
+   * a void already done on another till, a closed shift, a read-only licence...) is shown: never a
+   * silent failure the cashier takes for success (review R3-S3). `showError` picks where: the page
+   * banner by default, the Shift dialog's own banner for actions taken inside it.
+   */
   const askApproval = useCallback(
-    (req: ApprovalRequest, onApprove: (o: ApprovalOutcome) => Promise<void> | void) => {
-      void requestApproval(req).then(async (o) => {
-        if (o) await onApprove(o);
-      });
+    (
+      req: ApprovalRequest,
+      onApprove: (o: ApprovalOutcome) => Promise<void> | void,
+      showError: (message: string) => void = setSafetyAlert,
+    ) => {
+      void requestApproval(req)
+        .then(async (o) => {
+          if (o) await onApprove(o);
+        })
+        .catch((err: unknown) => {
+          if (mounted.current) showError(err instanceof Error ? err.message : String(err));
+        });
     },
     [requestApproval],
   );
-  // An approval given for one cart never carries over to the next customer.
+
+  // The tender lines (cash notes, MoMo amounts and references) belong to ONE customer's cart. They
+  // are cleared whenever the cart on screen changes hands: sold, parked, swapped for a parked one,
+  // emptied, or the till changes user (review R3-M3). Otherwise customer A's MoMo payment would be
+  // counted, and recorded, on customer B's sale.
+  const resetTender = useCallback(() => {
+    sendTender({ type: 'clearLines' });
+    setMomoMethod('momo_mtn');
+    setMomoAmountStr('');
+    setMomoRef('');
+    setTenderError(null);
+  }, []);
+  // A manager's approval belongs to one person's session: a user switch or lock drops it. The next
+  // person never inherits an open tender or its lines either.
+  useClearApproverOnUserChange(signedInUser?.id ?? null, () => {
+    cartApproverRef.current = null;
+    resetTender();
+    sendTender({ type: 'cancel' });
+  });
+  // An approval given for one cart never carries over to the next customer, nor do tender lines.
   useEffect(() => {
-    if (cart.length === 0) cartApproverRef.current = null;
-  }, [cart.length]);
+    if (cart.length === 0) {
+      cartApproverRef.current = null;
+      resetTender();
+    }
+  }, [cart.length, resetTender]);
 
   // Shift & Z-report state
   const [activeShiftId, setActiveShiftId] = useState<string | null>(null);
@@ -360,42 +606,117 @@ export function RetailPos({
     );
   }, []);
 
+  // The cart as it is right now, for async work that must not act on a copy taken earlier.
+  const cartRef = useRef(cart);
+  useLayoutEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+  /** Set once the cart on this screen changed (a scan, a sale, a park...): the restore then stays out. */
+  const cartTouchedRef = useRef(false);
+  /**
+   * The id the sale being made from this cart will have, from just before it is written until it
+   * settles. Every save of the cart in that time carries it (review R3-M1, see active-draft.ts).
+   */
+  const pendingSaleIdRef = useRef<string | null>(null);
+
+  /** Saves the cart on screen (best effort: a failure only means a crash would lose it). */
+  const persistActiveDraft = useCallback(async (lines: readonly CartLine[]) => {
+    // Read now, not after the await: a save asked for during a sale carries that sale's id.
+    const saleId = pendingSaleIdRef.current;
+    try {
+      const { db, deviceId } = await getAppLedger();
+      await writeActiveDraft(db, deviceId, lines, saleId);
+    } catch {
+      // Non-fatal: the cart on screen is unchanged; only its copy for a restart is missing.
+    }
+  }, []);
+
+  /**
+   * Every change to the cart goes through here, and `cartRef` takes it at once, not at the next
+   * render: two scans in one task (a queue let go after a catalogue read, a fast scanner) each see
+   * the other, so a second scan of a product adds to its line and is never lost (review of #189).
+   */
+  const updateCart = useCallback((updater: (prev: CartLine[]) => CartLine[]) => {
+    cartTouchedRef.current = true;
+    const next = updater(cartRef.current);
+    cartRef.current = next;
+    setCart(next);
+  }, []);
+
+  /**
+   * The cart on screen is saved 250 ms after it last changed, from an effect: a dose typed is one
+   * write, not one per key, and a state updater has no side effect (review R3-N1). Never before this
+   * screen changed the cart (the restore reads the saved one first). A sale, a park and a switch of
+   * cart write the saved cart themselves, at once, and cancel the waiting save first
+   * (counter-steps.ts): the sale's mark must be written before the sale (R3-M1), never 250 ms later.
+   */
+  const draftSaver = useMemo(
+    () => createDraftSaver<CartLine>((lines) => persistActiveDraft(lines)),
+    [persistActiveDraft],
+  );
+  useEffect(() => {
+    if (cartTouchedRef.current) draftSaver.schedule(cart);
+  }, [cart, draftSaver]);
+  // Leaving the screen (a desk switch), the window going to the background or being closed: what is
+  // waiting is saved at once, so a crash right after a change does not lose it (review of #189).
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') draftSaver.flush();
+    };
+    window.addEventListener('pagehide', draftSaver.flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', draftSaver.flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+      draftSaver.flush();
+    };
+  }, [draftSaver]);
+
   /**
    * The saved draft cart, restored against today's stock, expiry and prices (needs the catalogue).
    * Once per mount, when the screen opens: the draft is what a restart or a desk switch left behind.
-   * Later view refreshes (after a shift, a sale, a park) must never restore it: such a read can be
-   * queued behind other database work and arrive after the sale it predates, which would put the
-   * sold cart back on screen.
+   * The row is read at restore time, never taken from an older view read: a read queued behind
+   * other database work could predate a sale and put the sold cart back on screen. A draft that
+   * became a sale (its sale exists) is dropped, never restored (review R3-M1), and nothing is
+   * restored over a cart this screen has already changed (review #19).
    */
-  const draftRestoredRef = useRef(false);
-  const restoreDraft = useCallback(
-    (view: Awaited<ReturnType<typeof readPosView>> | null) => {
-      if (!view || draftRestoredRef.current) return;
-      draftRestoredRef.current = true;
-      const draftRow = view.parkedRows.find((r) => r.id === ACTIVE_DRAFT_CART_ID);
-      if (!draftRow) return;
-      try {
-        const parsed = JSON.parse(draftRow.payload_json) as CartLine[];
-        const current = catalogue.snapshot().productsById;
-        // A restored cart is checked against today's stock, expiry and prices (final review A, 5)
-        const re = reallocateCart(
-          parsed,
-          current,
-          toKampalaIsoDate(Date.now()),
-          () => `restored-${generateUlid()}`,
-        );
-        setCart((prev) => (prev.length === 0 ? re.cart : prev));
-        if (re.changed) {
-          setStatusBanner(
-            'Stock or prices changed since this cart was saved: its batches were checked again.',
-          );
-        }
-      } catch {
-        // ignore corrupt draft
-      }
-    },
-    [catalogue],
-  );
+  const draftRestoreRef = useRef<'idle' | 'running' | 'done'>('idle');
+  const restoreDraft = useCallback(async () => {
+    if (draftRestoreRef.current !== 'idle') return;
+    draftRestoreRef.current = 'running';
+    let saved: Awaited<ReturnType<typeof loadDraftToRestore<CartLine>>>;
+    try {
+      await catalogue.ensureCurrent(catalogVersion);
+      const { db } = await getAppLedger();
+      saved = await loadDraftToRestore<CartLine>(db);
+    } catch {
+      // Not read: a later successful shift check ("Retry shift check") tries again.
+      draftRestoreRef.current = 'idle';
+      return;
+    }
+    draftRestoreRef.current = 'done';
+    if (!mounted.current) return;
+    if (saved.kind === 'sold') {
+      setStatusBanner(`Sale ${saved.receiptNumber} is already completed: its cart was cleared.`);
+      return;
+    }
+    if (saved.kind !== 'restore' || cartTouchedRef.current || cartRef.current.length > 0) return;
+    try {
+      // A restored cart is checked against today's stock, expiry and prices (final review A, 5;
+      // R3-N9: a cart coming back is charged today's price, and the cashier is told)
+      const re = reallocateCart(
+        saved.lines,
+        catalogue.snapshot().productsById,
+        toKampalaIsoDate(Date.now()),
+        () => `restored-${generateUlid()}`,
+      );
+      updateCart((prev) => (prev.length === 0 ? re.cart : prev));
+      const notice = recheckNotice(re, 'saved');
+      if (notice) setStatusBanner(notice);
+    } catch {
+      // ignore corrupt draft
+    }
+  }, [catalogue, catalogVersion, updateCart]);
 
   const loadPosView = useCallback(async () => {
     applyPosView(await readPosView());
@@ -406,6 +727,17 @@ export function RetailPos({
     await catalogue.reloadAll();
     await loadPosView();
   }, [catalogue, loadPosView]);
+
+  // A catalogue edit from another device (a new product, a price) is loaded when the cart is empty,
+  // never in the middle of a customer: a full read of a big shelf holds up every scan for 1.5 to 2 s
+  // (review R3-M4). Until then the till sells from what it has; the command bus checks each sale when
+  // it is written. Declared before the mount effect, so a reload owed at mount is part of it.
+  const cartEmpty = cart.length === 0;
+  useEffect(() => {
+    if (!cartEmpty || !catalogue.remoteEditOwed) return;
+    catalogue.applyRemoteEdit();
+    void catalogue.ensureCurrent(catalogVersion).catch(() => undefined);
+  }, [cartEmpty, remoteCatalogueEdits, catalogue, catalogVersion]);
 
   // On mount and when the catalogue was edited: make sure the app-level catalogue is current. When
   // it was loaded at start-up (behind the PIN screen) and nothing was edited, this is instant.
@@ -418,56 +750,9 @@ export function RetailPos({
         setViewError(err instanceof Error ? err.message : String(err));
       });
       await catalogue.ensureCurrent(catalogVersion);
-      restoreDraft(await viewRead.catch(() => null));
-    })();
+      await restoreDraft();
+    })().catch(() => setSafetyAlert('Could not update the catalogue. Scan or search again.'));
   }, [catalogue, readPosView, applyPosView, restoreDraft, catalogVersion]);
-
-  const persistActiveDraft = useCallback(async (lines: CartLine[]) => {
-    try {
-      const { db, deviceId } = await getAppLedger();
-      if (lines.length === 0) {
-        await db.deleteFrom('parked_carts').where('id', '=', ACTIVE_DRAFT_CART_ID).execute();
-      } else {
-        const nowIso = new Date().toISOString();
-        await db
-          .insertInto('parked_carts')
-          .values({
-            id: ACTIVE_DRAFT_CART_ID,
-            label: 'Active Draft',
-            branch_id: 'br-main',
-            device_id: deviceId,
-            payload_json: JSON.stringify(lines),
-            updated_at: nowIso,
-          })
-          .onConflict((oc) =>
-            oc.column('id').doUpdateSet({
-              payload_json: JSON.stringify(lines),
-              updated_at: nowIso,
-            }),
-          )
-          .execute();
-      }
-    } catch {
-      // Non-fatal during initial boot
-    }
-  }, []);
-
-  const updateCart = useCallback(
-    (updater: (prev: CartLine[]) => CartLine[]) => {
-      setCart((prev) => {
-        const next = updater(prev);
-        void persistActiveDraft(next);
-        return next;
-      });
-    },
-    [persistActiveDraft],
-  );
-
-  // The cart as it is right now, for async work that must not act on a copy taken earlier.
-  const cartRef = useRef(cart);
-  useEffect(() => {
-    cartRef.current = cart;
-  }, [cart]);
 
   // Live async search via Web Worker on query change
   useEffect(() => {
@@ -481,36 +766,62 @@ export function RetailPos({
       return;
     }
     let cancelled = false;
-    void catalogue.search(cleanQ, 8).then((res) => {
-      if (!cancelled) {
-        hitsQueryRef.current = cleanQ;
-        hitsRef.current = res;
-        selectedHitIdxRef.current = 0;
-        setHits(res);
-        setSelectedHitIdx(0);
-      }
-    });
+    const search = () => catalogue.search(cleanQ, 8);
+    const results = catalogue.isCurrent(catalogVersion)
+      ? search()
+      : catalogue.ensureCurrent(catalogVersion).then(search);
+    void results.then(
+      (res) => {
+        if (!cancelled) {
+          hitsQueryRef.current = cleanQ;
+          hitsRef.current = res;
+          selectedHitIdxRef.current = 0;
+          // The list may wait for the next keystroke's render: typing comes first (R3-P2).
+          startTransition(() => {
+            setHits(res);
+            setSelectedHitIdx(0);
+          });
+        }
+      },
+      () => undefined,
+    );
     return () => {
       cancelled = true;
     };
-  }, [query, productsById, catalogue]);
+  }, [query, productsById, catalogue, catalogVersion]);
 
   const addProductToCart = useCallback(
-    (
+    function addProduct(
       productId: string,
       qty = 1,
       overrideBatchId?: string,
       options?: {
         targetUnitLevel?: string;
+        /**
+         * With no `targetUnitLevel`: which unit to add. Omitted, the owner's choice (ADR-032). A
+         * scan passes `pack`, as before: the barcode is usually on the box.
+         */
+        unitChoice?: DefaultSaleUnit;
         /** Rebuild every line of these requests (all lines of the product for "Set qty"). */
         replaceKeys?: string[];
         /** A request that already carries a no-stock line keeps that approval when it shrinks. */
         keepNegativeApproval?: boolean;
+        focusSearch?: boolean;
+        /** "Use new price": the request is rebuilt at today's price, not the one it was quoted at. */
+        useCatalogPrice?: boolean;
       },
-    ) => {
+    ): void {
+      if (cartChanging.current) {
+        setRescanRequired(true);
+        return;
+      }
+      if (!catalogue.isCurrent(catalogVersion)) {
+        afterCatalogueRefresh(() => addProduct(productId, qty, overrideBatchId, options));
+        return;
+      }
       setSafetyAlert(null);
       setStatusBanner(null);
-      const prod = productsById.get(productId);
+      const prod = catalogue.snapshot().productsById.get(productId);
       if (!prod) {
         setSafetyAlert(`Product not found: ${productId}`);
         return;
@@ -519,7 +830,7 @@ export function RetailPos({
       const targetUnit = (options?.targetUnitLevel
         ? prod.units.find((u) => u.level === options.targetUnitLevel)
         : undefined) ??
-        prod.units[0] ?? {
+        defaultSaleUnit(prod.units, options?.unitChoice ?? saleUnitChoiceRef.current) ?? {
           level: 'unit',
           name: 'Unit',
           baseQty: 1,
@@ -527,25 +838,55 @@ export function RetailPos({
           splittable: true,
         };
 
-      const replaceKeys = options?.replaceKeys ?? [];
-      const replaced = cart.filter((l) => replaceKeys.includes(lineGroupKey(l)));
-      const existingAllocations = cart
+      const currentCart = cartRef.current;
+      /** A scan or a search (not a change to a line already in the cart). */
+      const fromScan = (options?.replaceKeys ?? []).length === 0;
+      // Another scan or search of a product already in the cart, in the same unit: one more of that
+      // request, at the price its lines were quoted at, never a second price on one line (review
+      // of #189). A scanned GS1 lot (`overrideBatchId`) still gets its own lines.
+      let replaceKeys = options?.replaceKeys ?? [];
+      const again =
+        replaceKeys.length === 0 && !overrideBatchId
+          ? rescanRequest(currentCart, productId, targetUnit, qty)
+          : null;
+      if (again) {
+        replaceKeys = [again.key];
+        qty = again.qty;
+      }
+      const generation = cartGeneration.current;
+      const replaced = currentCart.filter((l) => replaceKeys.includes(lineGroupKey(l)));
+      const existingAllocations = currentCart
         .filter((l) => l.productId === productId && !replaceKeys.includes(lineGroupKey(l)))
         .map((l) => ({ batchId: l.batchId, qtyBase: l.qty * l.unitBaseQty }));
       const todayIso = toKampalaIsoDate(Date.now());
 
       const applyLines = (newLines: CartLine[]) => {
+        if (cartChanging.current || generation !== cartGeneration.current) {
+          setRescanRequired(true);
+          return;
+        }
         updateCart((prev) => replaceGroups(prev, replaceKeys, newLines));
-        if (replaceKeys.length === 0) {
+        if (fromScan) {
           setQuery('');
-          searchInputRef.current?.focus();
+          if (options?.focusSearch !== false) searchInputRef.current?.focus();
         }
       };
 
       try {
+        // A request rebuilt in the same unit (its quantity changed, a repeat scan) or given a scanned
+        // GS1 lot keeps the price it was quoted at; only "Use new price" takes today's (review
+        // R3-N9: no silent re-pricing).
+        const quoted = options?.useCatalogPrice
+          ? null
+          : quoteForChange(currentCart, {
+              productId,
+              unitLevel: targetUnit.level,
+              replaceKeys,
+              lot: Boolean(overrideBatchId),
+            });
         const plan = planRequest({
           prod,
-          targetUnit,
+          targetUnit: quoted === null ? targetUnit : { ...targetUnit, sellPriceUgx: quoted },
           qty,
           existing: existingAllocations,
           asOfIso: todayIso,
@@ -601,11 +942,28 @@ export function RetailPos({
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
-    [cart, productsById, updateCart, askApproval],
+    [catalogue, catalogVersion, afterCatalogueRefresh, updateCart, askApproval],
+  );
+  const addGuidedProduct = useCallback(
+    (productId: string) => addProductToCart(productId),
+    [addProductToCart],
   );
 
   const handleBarcodeOrGs1Scan = useCallback(
-    (raw: string) => {
+    function handleScan(raw: string, focusSearch = true): void {
+      if (cartChanging.current) {
+        setRescanRequired(true);
+        return;
+      }
+      if (!catalogue.isCurrent(catalogVersion)) {
+        afterCatalogueRefresh(() => handleScan(raw, focusSearch));
+        return;
+      }
+      const { barcodeToProductId, discontinuedBarcodes, productsById } = catalogue.snapshot();
+      // A scan adds the whole pack, as before ADR-032: the barcode is usually on the box.
+      const cartOptions = focusSearch
+        ? { unitChoice: 'pack' as const }
+        : { focusSearch: false, unitChoice: 'pack' as const };
       setSafetyAlert(null);
       setUnknownBatch(null);
       try {
@@ -629,6 +987,9 @@ export function RetailPos({
             const off =
               (parsed.gtin14 ? discontinuedBarcodes.get(parsed.gtin14) : undefined) ??
               (parsed.ean13 ? discontinuedBarcodes.get(parsed.ean13) : undefined);
+            if (off === undefined && retryAfterOwedEdit(() => handleScan(raw, focusSearch))) {
+              return;
+            }
             setSafetyAlert(
               off !== undefined
                 ? `Discontinued product: ${off} cannot be sold. Reactivate it on the Products screen first.`
@@ -640,7 +1001,9 @@ export function RetailPos({
           // Hard patient-safety expiry check directly from GS1 AI(17)
           if (parsed.expiryDateIso && parsed.expiryDateIso < todayIso) {
             setSafetyAlert(
-              `SAFETY BLOCK: Scanned pack (Batch ${parsed.batchNo ?? 'unknown'}) expired on ${formatExpiryMmYyyy(parsed.expiryDateIso)} (${parsed.expiryDateIso}). Cannot be sold.`,
+              `SAFETY BLOCK: Scanned pack (Batch ${parsed.batchNo ?? 'unknown'}) expired on ${formatExpiryMmYyyy(parsed.expiryDateIso)} (${parsed.expiryDateIso}). Cannot be sold.${
+                parsed.separatorsGuessed ? ` ${guessedSentence('expiry')}` : ''
+              }`,
             );
             return;
           }
@@ -660,12 +1023,43 @@ export function RetailPos({
             }
           }
 
-          if (parsed.batchNo && (!matchedBatch || (matchedBatch.qtyBase as number) <= 0)) {
+          if (parsed.batchNo && !matchedBatch) {
+            // The till holds only batches with stock or set aside (review R3-P6): a lot that sold
+            // out (or was never received here) is read now, so a recalled or expired one is still
+            // blocked and an empty one still says so.
+            const batchNo = parsed.batchNo;
+            const user = getCurrentUser();
+            const brandName = prod?.brandName ?? prodId;
+            const report = (found: BatchCandidate | null) => {
+              if (!mounted.current || getCurrentUser() !== user) return;
+              if (found) {
+                const check = checkBatchSellable(found, todayIso);
+                if (!check.sellable && check.reason !== 'empty') {
+                  setSafetyAlert(
+                    `SAFETY BLOCK: Batch ${found.batchNo} cannot be sold (${check.reason}).`,
+                  );
+                  return;
+                }
+              }
+              setUnknownBatch({
+                productId: prodId,
+                brandName,
+                batchNo,
+                stockless: Boolean(found),
+                guessed: parsed.separatorsGuessed,
+              });
+            };
+            void catalogue.findBatch(prodId, batchNo).then(report, () => report(null));
+            return;
+          }
+
+          if (parsed.batchNo && matchedBatch && (matchedBatch.qtyBase as number) <= 0) {
             setUnknownBatch({
               productId: prodId,
               brandName: prod?.brandName ?? prodId,
               batchNo: parsed.batchNo,
               stockless: Boolean(matchedBatch),
+              guessed: parsed.separatorsGuessed,
             });
             return;
           }
@@ -673,7 +1067,7 @@ export function RetailPos({
           // Only override FEFO when the scanned batch actually has local stock > 0
           const usableOverrideId =
             matchedBatch && (matchedBatch.qtyBase as number) > 0 ? matchedBatch.id : undefined;
-          addProductToCart(prodId, 1, usableOverrideId);
+          addProductToCart(prodId, 1, usableOverrideId, cartOptions);
           return;
         }
 
@@ -687,6 +1081,7 @@ export function RetailPos({
         }
         if (!prodId) {
           const off = discontinuedBarcodes.get(parsed.code);
+          if (off === undefined && retryAfterOwedEdit(() => handleScan(raw, focusSearch))) return;
           setSafetyAlert(
             off !== undefined
               ? `Discontinued product: ${off} cannot be sold. Reactivate it on the Products screen first.`
@@ -694,22 +1089,78 @@ export function RetailPos({
           );
           return;
         }
-        addProductToCart(prodId, 1);
+        addProductToCart(prodId, 1, undefined, cartOptions);
       } catch (err) {
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
-    [barcodeToProductId, discontinuedBarcodes, productsById, addProductToCart],
+    [catalogue, catalogVersion, afterCatalogueRefresh, addProductToCart, retryAfterOwedEdit],
   );
 
-  // Attach global HID barcode scanner listener
-  useEffect(() => {
-    return attachHidScannerListener({
-      onScan: (raw) => {
+  // The USB/Bluetooth scanner (a keyboard to the browser). Its handlers are read through a ref, so
+  // the listener is attached once per mount: re-attaching on a re-render would cut a scan in two.
+  const scannerRef = useRef<{
+    onScan: (raw: string, typed: string) => void;
+    isScan: (payload: string) => boolean;
+  }>({ onScan: () => undefined, isScan: () => true });
+  useLayoutEffect(() => {
+    scannerRef.current = {
+      onScan: (raw, typed) => {
+        // The start of the scan that reached the search box before it was taken for a scanner comes
+        // out again. A scan the scanner itself paused in (its start already in the box) is joined
+        // back together when that makes a known code (review R3-M6).
+        const box = searchInputRef.current?.value ?? '';
+        const rest = typed && box.endsWith(typed) ? box.slice(0, box.length - typed.length) : box;
+        const known = catalogue.snapshot().barcodeToProductId;
+        const joined = rest.trim() + raw;
+        if (rest.trim() && !known.has(raw) && known.has(joined)) {
+          setQuery('');
+          handleBarcodeOrGs1Scan(joined);
+          return;
+        }
+        if (typed) setQuery(rest);
         handleBarcodeOrGs1Scan(raw);
       },
-    });
-  }, [handleBarcodeOrGs1Scan]);
+      // A fast run of letters only is a word typed fast (a search), not a barcode.
+      isScan: (payload) => {
+        const { barcodeToProductId, discontinuedBarcodes } = catalogue.snapshot();
+        return (
+          barcodeToProductId.has(payload) ||
+          discontinuedBarcodes.has(payload) ||
+          payload.includes('\u001d') ||
+          /\d/.test(payload)
+        );
+      },
+    };
+  }, [catalogue, handleBarcodeOrGs1Scan]);
+  useEffect(
+    () =>
+      attachHidScannerListener({
+        // A scan is read only for the Sell screen itself: never while the till is locked or a dialog
+        // is open (Add product, a PIN, a prescription...), and never when another field has the focus:
+        // that field gets the scan (review R3-S1).
+        accept: () => {
+          if (!getCurrentUser() || document.querySelector('[aria-modal="true"]')) return false;
+          const el = document.activeElement;
+          const search = searchInputRef.current;
+          if (search && el === search) {
+            // Typing inside the text (or over a selection) is a person editing it.
+            const end = search.value.length;
+            return search.selectionStart === end && search.selectionEnd === end;
+          }
+          return !isEditableField(el);
+        },
+        isScan: (payload) => scannerRef.current.isScan(payload),
+        onScan: (raw, { typed }) => scannerRef.current.onScan(raw, typed),
+        // Characters kept off the screen for a run that was not a scan go back into the box, at
+        // once (flushSync), so an Enter that follows searches for all of them.
+        onRelease: (text) => {
+          if (document.activeElement !== searchInputRef.current) return;
+          flushSync(() => setQuery((q) => q + text));
+        },
+      }),
+    [],
+  );
 
   // Phone link (ADR-023): a barcode scanned on the phone goes where a USB scanner's would. The
   // screens stay mounted (inert) behind the lock screen, so the hub itself refuses items while no
@@ -747,8 +1198,9 @@ export function RetailPos({
 
   /** Every sale lands in a shift's Z-report (final review A, item 6): no shift, no payment. */
   const ensureShiftOpen = useCallback((): boolean => {
+    if (!canChangeCart()) return false;
     if (activeShiftId) return true;
-    setTenderOpen(false);
+    sendTender({ type: 'hide' });
     if (!viewReady) {
       // The till has not finished reading its shift: wait, never offer to open a second one.
       setStatusBanner(
@@ -758,10 +1210,10 @@ export function RetailPos({
       );
       return false;
     }
-    setSafetyAlert('Open a shift before taking payment, so the sale is counted in a Z-report.');
+    setSafetyAlert(NO_SHIFT_PAYMENT_MESSAGE);
     setShiftModalOpen(true);
     return false;
-  }, [activeShiftId, viewReady, viewError]);
+  }, [activeShiftId, canChangeCart, viewReady, viewError]);
 
   const completeSale = useCallback(
     async (explicitPayments?: TenderPaymentLine[]) => {
@@ -791,6 +1243,8 @@ export function RetailPos({
         return;
       }
 
+      cartChanging.current = true;
+      cartGeneration.current += 1;
       setSubmittingSale(true);
       setSafetyAlert(null);
       setTenderError(null);
@@ -799,7 +1253,6 @@ export function RetailPos({
         const nowMs = Date.now();
         const createdAt = new Date(nowMs).toISOString();
         const saleId = `sale-${generateUlid(nowMs)}`;
-        const receiptNumber = await nextDocumentNumber(db, 'RCP', deviceId);
 
         const hasManagerApproval = cart.some((l) => l.discountUgx > 0 || l.unallocatedNegative);
         const cashier = requireUser();
@@ -834,68 +1287,49 @@ export function RetailPos({
           complianceOverrides = [{ ruleId: PHARMACIST_ON_DUTY_RULE_ID, reason: ok.reason || null }];
         }
 
-        const sale = await runWithApproval(
-          requestApproval,
-          (approverUserId) =>
-            bus.dispatch(
-              {
-                type: 'sale.completed',
-                payload: {
+        // The saved cart is marked with the sale's id before the sale is written, so a paid cart
+        // never comes back on screen to be sold twice (review R3-M1; counter-steps.ts). Every save
+        // until the sale settles carries that id. No mark, no sale.
+        pendingSaleIdRef.current = saleId;
+        const sale = await sellCart({ db, deviceId }, draftSaver, cart, saleId, () =>
+          runWithApproval(
+            requestApproval,
+            (approverUserId) =>
+              bus.dispatch(
+                saleCompletedCommand({
                   saleId,
-                  number: receiptNumber,
-                  channel: 'retail',
+                  // taken by the ledger as the sale is written (two quick sales never share one)
+                  receiptNumber: AUTO_DOCUMENT_NUMBER,
                   cashierId: cashier.id,
-                  // A picked patient is linked by id: their name is not copied into the sale record.
-                  customerId: patientId ? null : customerLabel.trim() || null,
+                  customerLabel,
                   patientId,
                   shiftId: activeShiftId,
-                  subtotalUgx: summary.subtotalUgx as number,
-                  discountUgx: summary.discountUgx as number,
-                  taxUgx: 0,
-                  totalUgx: summary.payableTotalUgx as number,
-                  roundingUgx: summary.roundingDeltaUgx as number,
-                  createdAt,
-                  lines: cart.map((l) => ({
-                    lineId: `sl-${generateUlid(nowMs)}`,
-                    productId: l.productId,
-                    batchId: l.batchId,
-                    movementId: `mov-${generateUlid(nowMs)}`,
-                    unitLevel: l.unitLevel,
-                    qty: l.qty,
-                    qtyBase: l.qty * l.unitBaseQty,
-                    unitPriceUgx: l.unitPriceUgx,
-                    discountUgx: l.discountUgx,
-                    discountReason: l.discountReason ?? null,
-                    costBaseUgx: l.costBaseUgx,
-                    labelInstructions: l.labelInstructions,
-                  })),
-                  payments: effectivePayments.map((p) => ({
-                    paymentId: `pay-${generateUlid(nowMs)}`,
-                    method: p.method,
-                    amountUgx: p.amountUgx as number,
-                    ref: p.ref ?? null,
-                  })),
+                  summary,
+                  payments: effectivePayments,
+                  lines: cart,
+                  nowMs,
                   ...(complianceOverrides ? { complianceOverrides } : {}),
+                }),
+                {
+                  tenantId: 'ten-local',
+                  branchId: 'br-main',
+                  deviceId,
+                  actorUserId: cashier.id,
+                  approverUserId,
+                  nowMs,
                 },
-              },
-              {
-                tenantId: 'ten-local',
-                branchId: 'br-main',
-                deviceId,
-                actorUserId: cashier.id,
-                approverUserId,
-                nowMs,
-              },
-            ),
-          hasManagerApproval
-            ? usableCarriedApprover(cartApproverRef.current, signedInUser?.id ?? null)
-            : null,
+              ),
+            hasManagerApproval
+              ? usableCarriedApprover(cartApproverRef.current, signedInUser?.id ?? null)
+              : null,
+          ),
         );
         if (!sale) {
           setSubmittingSale(false);
           return;
         }
         cartApproverRef.current = null;
+        const receiptNumber = sale.payload.number;
 
         // Supplied against a prescription: counted only if the cart holds a product the pharmacist
         // matched to one of its lines (best effort: the sale is already committed). A refusal is shown.
@@ -963,19 +1397,36 @@ export function RetailPos({
             settings.labelSize !== 'off' && labelDocs.length > 0
               ? queue.enqueueLabels(labelDocs, settings.labelSize, receiptNumber)
               : null;
-          setLastSaleJobs({ receipt, labels });
+          setLastSaleJobs({ saleId, receipt, labels });
         } catch (err) {
           printNote = ` · Printing could not start: ${err instanceof Error ? err.message : String(err)}`;
         }
 
-        setCart([]);
-        await persistActiveDraft([]);
-        setPayments([]);
+        if (guideMode !== 'off') {
+          // Guided sale notes go into the ledger after the sale, off the checkout path; a failure
+          // here never touches the sale.
+          const guidedDraft = takeGuidedDraft();
+          void import('../guided-sale/record-sale.js')
+            .then((m) =>
+              m.recordGuidedSale({
+                draft: guidedDraft,
+                saleId,
+                mode: guideMode,
+                actorUserId: cashier.id,
+              }),
+            )
+            .catch(() => undefined);
+        }
+
+        updateCart(() => []);
+        // The saved cart is cleared (one retry; a failure is harmless: the row names this sale).
+        await clearSoldCart({ db, deviceId });
+        resetTender();
         setCustomerLabel('');
         setPatientId(null);
         setRxId(null);
         setCustomerOpen(false);
-        setTenderOpen(false);
+        sendTender({ type: 'cancel' });
         setStatusBanner(
           `Sale ${receiptNumber} completed (${formatUgx(summary.payableTotalUgx)}) · Change: ${formatUgx(summary.changeDueUgx)}${printNote}`,
         );
@@ -1006,12 +1457,14 @@ export function RetailPos({
           void catalogue
             .reloadAll()
             .then((fresh) => {
-              // against the cart as it is NOW: lines added while the catalogue reloaded stay
+              // against the cart as it is NOW: lines added while the catalogue reloaded stay. The
+              // cart is still open, so it keeps the prices it was scanned at (R3-N9).
               const re = reallocateCart(
                 cartRef.current,
                 fresh.productsById,
                 toKampalaIsoDate(Date.now()),
                 () => `restored-${generateUlid()}`,
+                'quoted',
               );
               if (re.changed) {
                 updateCart(() => re.cart);
@@ -1023,12 +1476,16 @@ export function RetailPos({
             .catch(() => undefined);
         }
       } finally {
+        pendingSaleIdRef.current = null;
+        cartChanging.current = false;
         setSubmittingSale(false);
       }
     },
     [
       cart,
       updateCart,
+      resetTender,
+      draftSaver,
       submittingSale,
       payments,
       subtotalUgx,
@@ -1043,60 +1500,95 @@ export function RetailPos({
       printSettings,
       productsById,
       getPrintQueue,
-      persistActiveDraft,
       catalogue,
       loadPosView,
       onCatalogMutated,
       requestApproval,
       authService,
       ensureShiftOpen,
+      guideMode,
     ],
   );
 
   const parkCurrentCart = useCallback(async () => {
-    if (cart.length === 0) return;
-    const { db, deviceId } = await getAppLedger();
-    const id = `park-${generateUlid()}`;
-    const seq = parkSeqRef.current++;
-    const label = `Customer #${String(seq)} (${String(cart.length)} items)`;
-    await db
-      .insertInto('parked_carts')
-      .values({
-        id,
-        label,
-        branch_id: 'br-main',
-        device_id: deviceId,
-        payload_json: JSON.stringify(cart),
-        updated_at: new Date().toISOString(),
-      })
-      .execute();
-    setCart([]);
-    await persistActiveDraft([]);
-    await loadPosView();
-    setStatusBanner(`Parked cart: ${label}`);
-    searchInputRef.current?.focus();
-  }, [cart, persistActiveDraft, loadPosView]);
+    const lines = cartRef.current;
+    if (!canChangeCart() || lines.length === 0) return;
+    cartChanging.current = true;
+    cartGeneration.current += 1;
+    try {
+      const { db, deviceId } = await getAppLedger();
+      const label = parkedLabel(parkSeqRef.current, lines.length);
+      // Parked and taken off the screen in one write (counter-steps.ts): one copy, never two.
+      const parkedId = await parkCart({ db, deviceId }, draftSaver, lines, label);
+      // The guide notes go with the cart, so this customer's guide comes back with it.
+      parkGuidedDraft(parkedId);
+      parkSeqRef.current += 1;
+      updateCart(() => []);
+      resetTender();
+      setStatusBanner(`Parked cart: ${label}`);
+      await loadPosView().catch(() => undefined);
+      searchInputRef.current?.focus();
+    } catch (err) {
+      setSafetyAlert(
+        `The cart was not parked: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      cartChanging.current = false;
+    }
+  }, [canChangeCart, loadPosView, resetTender, draftSaver, updateCart]);
 
+  /**
+   * Opens a parked cart. Several customers are served at once (PLAN §4.3): a cart in progress is
+   * parked first, never thrown away (review R3-M2), all in one write with the switch itself.
+   */
   const resumeParkedCart = useCallback(
     async (parked: ParkedCartRecord) => {
-      const { db } = await getAppLedger();
-      await db.deleteFrom('parked_carts').where('id', '=', parked.id).execute();
-      const re = reallocateCart(
-        parked.lines,
-        productsById,
-        toKampalaIsoDate(Date.now()),
-        () => `restored-${generateUlid()}`,
-      );
-      updateCart(() => re.cart);
-      if (re.changed) {
-        setStatusBanner(
-          'Stock or prices changed since this cart was parked: its batches were checked again.',
+      if (!canChangeCart()) return;
+      cartChanging.current = true;
+      cartGeneration.current += 1;
+      try {
+        const { db, deviceId } = await getAppLedger();
+        const current = cartRef.current;
+        const parkedAs =
+          current.length > 0 ? parkedLabel(parkSeqRef.current, current.length) : null;
+        const re = reallocateCart(
+          parked.lines,
+          catalogue.snapshot().productsById,
+          toKampalaIsoDate(Date.now()),
+          () => `restored-${generateUlid()}`,
         );
+        // The cart on screen is parked first, in the same write as the switch (counter-steps.ts).
+        const parkedId = await switchToParkedCart({ db, deviceId }, draftSaver, {
+          current,
+          currentLabel: parkedAs,
+          parkedId: parked.id,
+          lines: re.cart,
+        });
+        if (parkedId) parkGuidedDraft(parkedId);
+        resumeGuidedDraft(parked.id);
+        if (parkedAs) parkSeqRef.current += 1;
+        updateCart(() => re.cart);
+        resetTender();
+        setStatusBanner(
+          [
+            parkedAs ? `Parked cart: ${parkedAs}.` : null,
+            `Back to ${parked.label}.`,
+            recheckNotice(re, 'parked'),
+          ]
+            .filter(Boolean)
+            .join(' '),
+        );
+        await loadPosView().catch(() => undefined);
+        searchInputRef.current?.focus();
+      } catch (err) {
+        setSafetyAlert(
+          `Could not open the parked cart: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      } finally {
+        cartChanging.current = false;
       }
-      await loadPosView();
-      searchInputRef.current?.focus();
     },
-    [updateCart, loadPosView, productsById],
+    [canChangeCart, catalogue, loadPosView, resetTender, draftSaver, updateCart],
   );
 
   const cycleLineUnit = useCallback(
@@ -1181,103 +1673,180 @@ export function RetailPos({
         discountInput: { maxUgx, initial: String(line.discountUgx || '') },
       },
       (approval) => {
+        // The line is found by its key, not its place: lines can move while the PIN is asked
+        // (a scan, a FEFO regroup), and the discount must not land on another line (review R3-S11).
         const safeDisc = approval.discountUgx ?? 0;
+        if (!applyLineDiscount(cartRef.current, line.lineKey, safeDisc, approval.reason)) {
+          setSafetyAlert(
+            `The cart changed while the PIN was asked: give the discount on ${line.brandName} again.`,
+          );
+          return;
+        }
         if (approval.approverUserId) cartApproverRef.current = approval.approverUserId;
-        updateCart((prev) =>
-          prev.map((l, i) =>
-            i === lineIdx ? { ...l, discountUgx: safeDisc, discountReason: approval.reason } : l,
-          ),
+        updateCart(
+          (prev) => applyLineDiscount(prev, line.lineKey, safeDisc, approval.reason) ?? prev,
         );
         setStatusBanner(`Applied ${formatUgx(ugx(safeDisc))} discount on ${line.brandName}`);
       },
     );
   };
 
-  // Global POS keyboard shortcuts (PLAN §4.3)
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (approvalOpen || shiftModalOpen) {
-        if (e.key === 'Escape') {
-          setShiftModalOpen(false);
-        }
-        return;
+  // Global POS keyboard shortcuts (PLAN §4.3). One listener for the screen's life, which runs the
+  // handler of the newest render: re-adding it on every keystroke cost work per key (R3-P2).
+  const onPosKeyDown = (e: KeyboardEvent): void => {
+    // A locked till takes no POS keys at all (the screen stays mounted behind the lock screen).
+    if (!getCurrentUser()) return;
+    if (approvalOpen || shiftModalOpen) {
+      if (e.key === 'Escape') {
+        setShiftModalOpen(false);
       }
-
-      if (tenderOpen) {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          setTenderOpen(false);
-          searchInputRef.current?.focus();
-        } else if (e.key === 'F9' && tenderSummary.isSettled && !submittingSale) {
-          e.preventDefault();
-          void completeSale();
-        }
-        return;
-      }
-
-      const activeTag = (document.activeElement?.tagName ?? '').toLowerCase();
-      const inSearch = document.activeElement === searchInputRef.current;
-
-      if (e.key === 'F2') {
-        e.preventDefault();
-        setCustomerOpen((open) => !open);
-        setTimeout(() => customerInputRef.current?.focus(), 0);
-      } else if (e.key === 'F4') {
-        e.preventDefault();
-        void parkCurrentCart();
-      } else if (e.key === 'F8') {
-        e.preventDefault();
-        if (cart.length > 0 && ensureShiftOpen()) setTenderOpen(true);
-      } else if (e.key === 'F9') {
-        e.preventDefault();
-        if (cart.length > 0) {
-          const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
-          void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
-        }
-      } else if (e.key === 'F10') {
-        e.preventDefault();
-        if (cart.length > 0 && ensureShiftOpen()) {
-          setTenderOpen(true);
-          const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
-          setMomoAmountStr(String(exactSummary.payableTotalUgx));
-          setTimeout(() => momoRefInputRef.current?.focus(), 0);
-        }
-      } else if (e.key === 'Tab' && inSearch && cart.length > 0) {
-        // Cycle unit only when focused in search box so normal Tab navigation works elsewhere
-        e.preventDefault();
-        cycleLineUnit(Math.min(selectedLineIdx, cart.length - 1));
-      } else if ((e.key === '+' || e.key === '=') && activeTag !== 'input' && cart.length > 0) {
-        e.preventDefault();
-        adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), 1);
-      } else if (e.key === '-' && activeTag !== 'input' && cart.length > 0) {
-        e.preventDefault();
-        adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), -1);
-      } else if (e.key === 'Escape' && query) {
-        setQuery('');
-      }
+      return;
     }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    approvalOpen,
-    shiftModalOpen,
-    tenderOpen,
-    tenderSummary.isSettled,
-    submittingSale,
-    cart.length,
-    subtotalUgx,
-    discountUgx,
-    roundingStep,
-    selectedLineIdx,
-    query,
-    parkCurrentCart,
-    completeSale,
-    cycleLineUnit,
-    adjustLineQty,
-    ensureShiftOpen,
-  ]);
+    // Another dialog is open (Add product, a prescription...): the keys are its own. F9 must not
+    // sell, nor F4 park, the cart behind it (review R3-S2).
+    if (
+      [...document.querySelectorAll('[aria-modal="true"]')].some(
+        (d) => !d.hasAttribute('data-pos-dialog'),
+      )
+    ) {
+      return;
+    }
 
-  const handleSearchKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (tenderOpen) {
+      const action = tenderKeyEvent(e.key, {
+        settled: tenderSummary.isSettled,
+        submitting: submittingSale,
+      });
+      if (action === 'cancel') {
+        // Same as the dialog's "Cancel (Esc)": its lines are dropped, never kept for later.
+        e.preventDefault();
+        resetTender();
+        sendTender({ type: 'cancel' });
+        searchInputRef.current?.focus();
+      } else if (action === 'sell') {
+        e.preventDefault();
+        void completeSale();
+      }
+      return;
+    }
+
+    const activeTag = (document.activeElement?.tagName ?? '').toLowerCase();
+    const inSearch = document.activeElement === searchInputRef.current;
+
+    if (e.key === 'F2') {
+      e.preventDefault();
+      setCustomerOpen((open) => !open);
+      setTimeout(() => customerInputRef.current?.focus(), 0);
+    } else if (e.key === 'F4') {
+      e.preventDefault();
+      void parkCurrentCart();
+    } else if (e.key === 'F8') {
+      e.preventDefault();
+      if (cart.length > 0 && ensureShiftOpen()) sendTender({ type: 'open' });
+    } else if (e.key === 'F9') {
+      e.preventDefault();
+      if (cart.length > 0) {
+        const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
+        void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
+      }
+    } else if (e.key === 'F10') {
+      e.preventDefault();
+      if (cart.length > 0 && ensureShiftOpen()) {
+        sendTender({ type: 'open' });
+        const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
+        setMomoAmountStr(String(exactSummary.payableTotalUgx));
+        setTimeout(() => momoRefInputRef.current?.focus(), 0);
+      }
+    } else if (e.key === 'Tab' && inSearch && cart.length > 0) {
+      // Cycle unit only when focused in search box so normal Tab navigation works elsewhere
+      e.preventDefault();
+      cycleLineUnit(Math.min(selectedLineIdx, cart.length - 1));
+    } else if ((e.key === '+' || e.key === '=') && activeTag !== 'input' && cart.length > 0) {
+      e.preventDefault();
+      adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), 1);
+    } else if (e.key === '-' && activeTag !== 'input' && cart.length > 0) {
+      e.preventDefault();
+      adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), -1);
+    } else if (e.key === 'Escape' && query) {
+      setQuery('');
+    }
+  };
+  const posKeyDownRef = useRef(onPosKeyDown);
+  useLayoutEffect(() => {
+    posKeyDownRef.current = onPosKeyDown;
+  });
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => posKeyDownRef.current(e);
+    window.addEventListener('keydown', listener);
+    return () => window.removeEventListener('keydown', listener);
+  }, []);
+
+  const submitSearch = async (trimmed: string): Promise<void> => {
+    if (cartChanging.current) {
+      setRescanRequired(true);
+      return;
+    }
+    if (!catalogue.isCurrent(catalogVersion)) {
+      afterCatalogueRefresh(() => submitSearch(trimmed));
+      return;
+    }
+    const { barcodeToProductId, discontinuedBarcodes } = catalogue.snapshot();
+    // Direct barcode or any GS1 DataMatrix / GS1-128 payload
+    const looksLikeGs1 =
+      trimmed.includes('\u001d') ||
+      trimmed.startsWith(']d2') ||
+      trimmed.startsWith(']C1') ||
+      /^\(\d{2,4}\)/.test(trimmed) ||
+      /^01\d{14}/.test(trimmed);
+
+    if (barcodeToProductId.has(trimmed) || discontinuedBarcodes.has(trimmed) || looksLikeGs1) {
+      handleBarcodeOrGs1Scan(trimmed);
+      setQuery('');
+      return;
+    }
+
+    const { qty, query: cleanQ } = parseQtyPrefixedSearch(trimmed);
+    let activeHits = hitsRef.current;
+    let idx = selectedHitIdxRef.current;
+    // Avoid Enter-vs-worker race: if worker hasn't returned results for cleanQ yet, await it
+    if (hitsQueryRef.current !== cleanQ) {
+      const generation = cartGeneration.current;
+      const user = getCurrentUser();
+      try {
+        activeHits = await catalogue.search(cleanQ, 8);
+      } catch {
+        if (mounted.current && getCurrentUser() === user) {
+          setSafetyAlert('Could not update the catalogue. Scan or search again.');
+        }
+        return;
+      }
+      if (!mounted.current || getCurrentUser() !== user) return;
+      if (cartChanging.current || cartGeneration.current !== generation) {
+        setRescanRequired(true);
+        return;
+      }
+      hitsQueryRef.current = cleanQ;
+      hitsRef.current = activeHits;
+      selectedHitIdxRef.current = 0;
+      setHits(activeHits);
+      idx = 0;
+    }
+    const top = activeHits[idx] ?? activeHits[0];
+    if (top) {
+      addProductToCart(top.productId, qty);
+    } else {
+      retryAfterOwedEdit(() => submitSearch(trimmed));
+    }
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // + and - change the selected cart line's quantity. The box always has the focus at the counter
+    // (PLAN §4.3), so they work from it while it is empty; typed into text, they are just characters.
+    if ((e.key === '+' || e.key === '=' || e.key === '-') && query === '' && cart.length > 0) {
+      e.preventDefault();
+      adjustLineQty(Math.min(selectedLineIdx, cart.length - 1), e.key === '-' ? -1 : 1);
+      return;
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       selectedHitIdxRef.current = Math.min(
@@ -1294,36 +1863,7 @@ export function RetailPos({
       const trimmed = query.trim();
       if (!trimmed) return;
 
-      // Direct barcode or any GS1 DataMatrix / GS1-128 payload
-      const looksLikeGs1 =
-        trimmed.includes('\u001d') ||
-        trimmed.startsWith(']d2') ||
-        trimmed.startsWith(']C1') ||
-        /^\(\d{2,4}\)/.test(trimmed) ||
-        /^01\d{14}/.test(trimmed);
-
-      if (barcodeToProductId.has(trimmed) || discontinuedBarcodes.has(trimmed) || looksLikeGs1) {
-        handleBarcodeOrGs1Scan(trimmed);
-        setQuery('');
-        return;
-      }
-
-      const { qty, query: cleanQ } = parseQtyPrefixedSearch(trimmed);
-      let activeHits = hitsRef.current;
-      let idx = selectedHitIdxRef.current;
-      // Avoid Enter-vs-worker race: if worker hasn't returned results for cleanQ yet, await it
-      if (hitsQueryRef.current !== cleanQ) {
-        activeHits = await catalogue.search(cleanQ, 8);
-        hitsQueryRef.current = cleanQ;
-        hitsRef.current = activeHits;
-        selectedHitIdxRef.current = 0;
-        setHits(activeHits);
-        idx = 0;
-      }
-      const top = activeHits[idx] ?? activeHits[0];
-      if (top) {
-        addProductToCart(top.productId, qty);
-      }
+      void submitSearch(trimmed);
     }
   };
 
@@ -1340,6 +1880,10 @@ export function RetailPos({
    * product AND a unit (see `RxMatchStep`). Each match is recorded on the prescription.
    */
   const addRxItems = async (matches: ConfirmedMatch[], prescriptionId: string) => {
+    if (!catalogue.isCurrent(catalogVersion)) {
+      afterCatalogueRefresh(() => addRxItems(matches, prescriptionId));
+      return;
+    }
     for (const m of matches) {
       addProductToCart(m.productId, m.qty, undefined, { targetUnitLevel: m.unitLevel });
       rxProductIds.current.add(m.productId);
@@ -1370,6 +1914,8 @@ export function RetailPos({
     if (!file) return;
     setSafetyAlert(null);
     try {
+      // The barcode reader loads only when a photo is picked, not before sign-in (review R3-P7).
+      const { decodeBarcodeFromBlob } = await import('./zxing-scanner.js');
       const decoded = await decodeBarcodeFromBlob(file);
       if (!decoded) {
         setSafetyAlert('No DataMatrix or barcode detected in image.');
@@ -1381,17 +1927,10 @@ export function RetailPos({
     }
   };
 
-  const suggestAlternative = (productId: string) => {
+  const suggestAlternative = useStableCallback((productId: string) => {
     const target = productsById.get(productId);
     if (!target) return;
-    const alt = [...productsById.values()].find(
-      (p) =>
-        p.id !== target.id &&
-        p.totalSellableBase > 0 &&
-        p.genericId !== null &&
-        p.genericId === target.genericId &&
-        p.dosageForm === target.dosageForm,
-    );
+    const alt = pickAlternative(target, productsById.values());
     if (alt) {
       setQuery(alt.brandName);
       setStatusBanner(`Alternative in stock: ${alt.brandName} (${alt.genericName})`);
@@ -1400,7 +1939,7 @@ export function RetailPos({
         `No in-stock alternative found for ${target.genericName || target.brandName}`,
       );
     }
-  };
+  });
 
   const openShiftModal = async () => {
     let shiftId = activeShiftId;
@@ -1411,6 +1950,8 @@ export function RetailPos({
         const view = await readPosView();
         applyPosView(view);
         shiftId = view.openShift?.id ?? null;
+        // The first read failed, so the saved cart was not brought back either: do it now.
+        void restoreDraft();
       } catch (err) {
         setViewError(err instanceof Error ? err.message : String(err));
         return;
@@ -1419,8 +1960,15 @@ export function RetailPos({
     setShiftError(null);
     setShiftModalOpen(true);
     if (shiftId) {
-      const { db } = await getAppLedger();
-      setZReport(await computeShiftZReport(db, shiftId));
+      try {
+        const { db } = await getAppLedger();
+        setZReport(await computeShiftZReport(db, shiftId));
+      } catch (err) {
+        setZReport(null);
+        setShiftError(
+          `Could not read the shift's figures: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     } else {
       setZReport(null);
     }
@@ -1467,22 +2015,42 @@ export function RetailPos({
     if (!activeShiftId || !zReport) return;
     const counted = Number(countedCashStr);
     if (!Number.isSafeInteger(counted) || counted < 0) return;
-    const { bus, db, deviceId } = await getAppLedger();
-    await bus.dispatch(
-      {
-        type: 'shift.closed',
-        payload: {
-          shiftId: activeShiftId,
-          closedAt: new Date().toISOString(),
-          countedCashUgx: counted,
-          expectedCashUgx: zReport.expectedCashUgx as number,
+    const shiftId = activeShiftId;
+    setShiftError(null);
+    // A refused close is said inside the dialog (it covers the page): never a dialog that just sits
+    // there while the cashier thinks the shift is closed (review R3-S3).
+    try {
+      const { bus, deviceId } = await getAppLedger();
+      await bus.dispatch(
+        {
+          type: 'shift.closed',
+          payload: {
+            shiftId,
+            closedAt: new Date().toISOString(),
+            countedCashUgx: counted,
+            expectedCashUgx: zReport.expectedCashUgx as number,
+          },
         },
-      },
-      { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
-    );
-    setZReport(await computeShiftZReport(db, activeShiftId));
+        { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
+      );
+    } catch (err) {
+      setShiftError(
+        `The shift was not closed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return;
+    }
+    try {
+      const { db } = await getAppLedger();
+      setZReport(await computeShiftZReport(db, shiftId));
+    } catch (err) {
+      setShiftError(
+        `The shift is closed, but its figures could not be read: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
     setActiveShiftId(null);
-    await loadPosView();
+    await loadPosView().catch(() => undefined);
     // A till that is never idle for long still shows the other devices' changes at each shift
     // close (ADR-025): the Z report is done and no cart is open.
     void (async () => {
@@ -1493,9 +2061,31 @@ export function RetailPos({
     })();
   };
 
+  /** After a void or refund is saved: stock, the shift's figures and the sale list are read again. */
+  const afterReversal = async (done: string) => {
+    try {
+      await reloadEverything();
+      if (activeShiftId) {
+        const { db } = await getAppLedger();
+        setZReport(await computeShiftZReport(db, activeShiftId));
+      }
+      setStatusBanner(done);
+    } catch (err) {
+      setShiftError(
+        `${done}, but the screen could not be refreshed (${
+          err instanceof Error ? err.message : String(err)
+        }). Close this dialog and open it again.`,
+      );
+    }
+    onCatalogMutated(); // stock changed: alerts re-check
+  };
+
+  // Voids and refunds are started inside the Shift dialog, which covers the page: their messages,
+  // and above all a refusal, are shown in the dialog itself (review R3-S3).
   const requestVoidSale = (sale: RecentSaleRecord) => {
+    setShiftError(null);
     if (!activeShiftId) {
-      setSafetyAlert('Open a shift first: a void is counted in the shift where it happens.');
+      setShiftError('Open a shift first: a void is counted in the shift where it happens.');
       return;
     }
     askApproval(
@@ -1543,40 +2133,68 @@ export function RetailPos({
             approverUserId,
           },
         );
-        await reloadEverything();
-        if (activeShiftId) {
-          setZReport(await computeShiftZReport(db, activeShiftId));
-        }
-        setStatusBanner(`Voided sale ${sale.number}`);
-        onCatalogMutated(); // stock changed: alerts re-check
+        await afterReversal(`Voided sale ${sale.number}`);
       },
+      (message) => setShiftError(`Sale ${sale.number} was not voided: ${message}`),
     );
   };
 
-  const requestRefundSale = (sale: RecentSaleRecord) => {
+  const requestRefundSale = async (sale: RecentSaleRecord) => {
+    setShiftError(null);
     if (!activeShiftId) {
-      setSafetyAlert('Open a shift first: a refund is counted in the shift where it happens.');
+      setShiftError('Open a shift first: a refund is counted in the shift where it happens.');
+      return;
+    }
+    let refundLines: { movementId: string; batchId: string; productId: string; qtyBase: number }[];
+    let saleLineCount: number;
+    try {
+      const { db } = await getAppLedger();
+      const lines = await db
+        .selectFrom('sale_lines')
+        .selectAll()
+        .where('sale_id', '=', sale.id)
+        .execute();
+      saleLineCount = lines.length;
+      refundLines = lines.flatMap((l) =>
+        l.batch_id === null
+          ? []
+          : [
+              {
+                movementId: `mov-ref-${generateUlid()}`,
+                batchId: l.batch_id,
+                productId: l.product_id,
+                qtyBase: l.qty_base,
+              },
+            ],
+      );
+    } catch (err) {
+      setShiftError(
+        `Sale ${sale.number} was not refunded: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return;
+    }
+    // A refund takes the whole sale back into stock. An item sold with no stock on record has no
+    // batch to go back to, so the refund would quietly leave it out (review R3-N8): such a sale is
+    // not refunded here, and the cashier is told before any PIN is asked. A void reverses all of it.
+    if (refundLines.length < saleLineCount) {
+      setShiftError(
+        `Sale ${sale.number} has an item sold with no stock on record, so it cannot be refunded here. Use Void instead.`,
+      );
+      return;
+    }
+    if (refundLines.length === 0) {
+      setShiftError(`Sale ${sale.number} has no items to refund.`);
       return;
     }
     askApproval(
       {
         permission: 'sale.refund',
         title: `Manager PIN — Refund Sale ${sale.number}`,
-        detail: `Records a customer refund for ${sale.number} (${formatUgx(ugx(sale.totalUgx))}) and restores batched stock.`,
+        detail: `Refunds the whole of sale ${sale.number} (${formatUgx(ugx(sale.totalUgx))}): everything on it goes back to stock.`,
         requireReason: true,
       },
       async ({ reason, approverUserId }) => {
-        const { bus, db, deviceId } = await getAppLedger();
-        const lines = await db
-          .selectFrom('sale_lines')
-          .selectAll()
-          .where('sale_id', '=', sale.id)
-          .execute();
-        const batchedLines = lines.filter((l) => l.batch_id !== null);
-        if (batchedLines.length === 0) {
-          setSafetyAlert(`Sale ${sale.number} has no batched lines to refund; use Void instead.`);
-          return;
-        }
+        const { bus, deviceId } = await getAppLedger();
         await bus.dispatch(
           {
             type: 'sale.refunded',
@@ -1586,12 +2204,7 @@ export function RetailPos({
               reason,
               createdAt: new Date().toISOString(),
               shiftId: activeShiftId,
-              lines: batchedLines.map((l) => ({
-                movementId: `mov-ref-${generateUlid()}`,
-                batchId: l.batch_id ?? '',
-                productId: l.product_id,
-                qtyBase: l.qty_base,
-              })),
+              lines: refundLines,
             },
           },
           {
@@ -1602,54 +2215,224 @@ export function RetailPos({
             approverUserId,
           },
         );
-        await reloadEverything();
-        if (activeShiftId) {
-          setZReport(await computeShiftZReport(db, activeShiftId));
-        }
-        setStatusBanner(`Refunded sale ${sale.number}`);
-        onCatalogMutated(); // stock changed: alerts re-check
+        await afterReversal(`Refunded sale ${sale.number}`);
       },
+      (message) => setShiftError(`Sale ${sale.number} was not refunded: ${message}`),
     );
   };
 
   const netCartTotalUgx = ugx(Math.max(0, (subtotalUgx as number) - (discountUgx as number)));
 
-  /** The "Set qty N" suggestion for a line (shown in its dose row, and on a collapsed phone line). */
-  const renderSetQty = (line: (typeof cart)[number]) => {
-    const unitWord = doseUnitWord(line.dosageForm);
-    if (
-      !line.suggestedBaseQty ||
-      !doseUnitIsBaseUnit(
-        unitWord,
-        productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)?.name,
-      )
-    ) {
-      return null;
+  /**
+   * Requests whose catalogue price changed since the cart was quoted (here, or on another device):
+   * shown on the request's first line with "Use new price", never applied silently (review R3-N9).
+   */
+  const priceChanges = useMemo(() => {
+    const out = new Map<string, { priceUgx: number; unitName: string }>();
+    const seen = new Set<string>();
+    for (const line of cart) {
+      const key = lineGroupKey(line);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const unit = productsById
+        .get(line.productId)
+        ?.units.find((u) => u.level === requestUnitOf(line));
+      if (!unit) continue;
+      const quoted = requestQuotedPrice(cart.filter((l) => lineGroupKey(l) === key));
+      if (quoted !== null && quoted !== unit.sellPriceUgx) {
+        out.set(line.lineKey, { priceUgx: unit.sellPriceUgx, unitName: unit.name });
+      }
     }
-    return (
-      <Pill
-        as="button"
-        tone="brand"
-        onClick={() => {
-          if (!line.suggestedBaseQty) return;
-          const baseLevel = productsById
-            .get(line.productId)
-            ?.units.find((u) => u.baseQty === 1)?.level;
-          // Replaces EVERY line of this product, whatever its unit.
-          addProductToCart(line.productId, line.suggestedBaseQty, undefined, {
-            ...(baseLevel ? { targetUnitLevel: baseLevel } : {}),
-            replaceKeys: [
-              ...new Set(
-                cart.filter((l) => l.productId === line.productId).map((l) => lineGroupKey(l)),
-              ),
-            ],
-          });
-        }}
-      >
-        Set qty {line.suggestedBaseQty}
-      </Pill>
+    return out;
+  }, [cart, productsById]);
+
+  /** The "Set qty N" chip shows when the dose suggests a quantity in the product's base unit. */
+  const setQtyShownFor = (line: CartLine): boolean =>
+    Boolean(line.suggestedBaseQty) &&
+    doseUnitIsBaseUnit(
+      doseUnitWord(line.dosageForm),
+      productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)?.name,
     );
-  };
+
+  // What the memoised parts call. Each keeps one identity for the screen's life and finds its line by
+  // key in the cart as it is now, so typing or a new line re-renders no other line (R3-P2).
+  const lineOf = (lineKey: string) => cart.find((l) => l.lineKey === lineKey);
+  const lineIndexOf = (lineKey: string) => cart.findIndex((l) => l.lineKey === lineKey);
+  const onLineSelect = useStableCallback((idx: number) => setSelectedLineIdx(idx));
+  const onLineToggleOpen = useStableCallback((lineKey: string) =>
+    setOpenLineKey((k) => (k === lineKey ? null : lineKey)),
+  );
+  const onLineCycleUnit = useStableCallback((lineKey: string) => {
+    const i = lineIndexOf(lineKey);
+    if (i >= 0) cycleLineUnit(i);
+  });
+  const onLineDiscount = useStableCallback((lineKey: string) => {
+    const i = lineIndexOf(lineKey);
+    if (i >= 0) requestLineDiscount(i);
+  });
+  const onLineAdjustQty = useStableCallback((lineKey: string, delta: number) => {
+    const i = lineIndexOf(lineKey);
+    if (i >= 0) adjustLineQty(i, delta);
+  });
+  const onLineDose = useStableCallback((lineKey: string, rawVal: string) => {
+    const line = lineOf(lineKey);
+    if (!line) return;
+    const parsed = parseDosageShorthand(rawVal, doseUnitWord(line.dosageForm));
+    updateCart((prev) =>
+      updateGroupMeta(prev, lineGroupKey(line), () => ({
+        dosageShorthand: rawVal,
+        labelInstructions: parsed?.instructions ?? null,
+        suggestedBaseQty: parsed?.suggestedBaseQty ?? null,
+      })),
+    );
+  });
+  const onLinePreset = useStableCallback((lineKey: string, presetCode: string) => {
+    const line = lineOf(lineKey);
+    const preset = DOSAGE_SHORTHAND_PRESETS.find((p) => p.code === presetCode);
+    if (!line || !preset) return;
+    const parsed = parseDosageShorthand(preset.shorthand, doseUnitWord(line.dosageForm));
+    updateCart((prev) =>
+      updateGroupMeta(prev, lineGroupKey(line), () => ({
+        dosageShorthand: preset.shorthand,
+        labelInstructions: parsed?.instructions ?? preset.instructions,
+        suggestedBaseQty: preset.suggestedBaseQty,
+      })),
+    );
+  });
+  const onLineToggleWarning = useStableCallback(
+    (lineKey: string, code: WarningCode, turnOn: boolean) => {
+      const line = lineOf(lineKey);
+      if (!line) return;
+      // The same set on every line of the request, so all lines end up agreeing.
+      updateCart((prev) =>
+        updateGroupMeta(prev, lineGroupKey(line), (l) => {
+          const cur = (l.labelWarnings ?? []).filter((c) => c !== code);
+          return { labelWarnings: turnOn ? [...cur, code] : cur };
+        }),
+      );
+    },
+  );
+  const onLineUseNewPrice = useStableCallback((lineKey: string) => {
+    const line = lineOf(lineKey);
+    if (!line) return;
+    const key = lineGroupKey(line);
+    const unit = productsById
+      .get(line.productId)
+      ?.units.find((u) => u.level === requestUnitOf(line));
+    const qty = unit
+      ? groupQtyInUnit(
+          cart.filter((l) => lineGroupKey(l) === key),
+          unit,
+        )
+      : null;
+    if (!unit || qty === null) return;
+    addProductToCart(line.productId, qty, undefined, {
+      targetUnitLevel: unit.level,
+      replaceKeys: [key],
+      keepNegativeApproval: true,
+      useCatalogPrice: true,
+    });
+  });
+  const onLineSetQty = useStableCallback((lineKey: string) => {
+    const line = lineOf(lineKey);
+    if (!line?.suggestedBaseQty) return;
+    const baseLevel = productsById.get(line.productId)?.units.find((u) => u.baseQty === 1)?.level;
+    // Replaces EVERY line of this product, whatever its unit.
+    addProductToCart(line.productId, line.suggestedBaseQty, undefined, {
+      ...(baseLevel ? { targetUnitLevel: baseLevel } : {}),
+      replaceKeys: [
+        ...new Set(cart.filter((l) => l.productId === line.productId).map((l) => lineGroupKey(l))),
+      ],
+    });
+  });
+  const cartLineActions = useMemo<CartLineActions>(
+    () => ({
+      onSelect: onLineSelect,
+      onToggleOpen: onLineToggleOpen,
+      onCycleUnit: onLineCycleUnit,
+      onDiscount: onLineDiscount,
+      onAdjustQty: onLineAdjustQty,
+      onDose: onLineDose,
+      onPreset: onLinePreset,
+      onToggleWarning: onLineToggleWarning,
+      onSetQty: onLineSetQty,
+      onUseNewPrice: onLineUseNewPrice,
+    }),
+    [
+      onLineSelect,
+      onLineToggleOpen,
+      onLineCycleUnit,
+      onLineDiscount,
+      onLineAdjustQty,
+      onLineDose,
+      onLinePreset,
+      onLineToggleWarning,
+      onLineSetQty,
+      onLineUseNewPrice,
+    ],
+  );
+
+  const pickSearchHit = useStableCallback((productId: string) =>
+    addProductToCart(productId, parseQtyPrefixedSearch(query).qty),
+  );
+  const payExactCash = useStableCallback(() => {
+    const exactSummary = calculateTenderSummary(subtotalUgx, discountUgx, [], roundingStep);
+    void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
+  });
+  const openTender = useStableCallback(() => {
+    setTenderError(null);
+    if (ensureShiftOpen()) sendTender({ type: 'open' });
+  });
+  const addCashNote = useStableCallback((note: Ugx) => {
+    setTenderError(null);
+    sendTender({ type: 'add', payment: { method: 'cash', amountUgx: note } });
+  });
+  const addMomoPayment = useStableCallback(() => {
+    const amt = Number(momoAmountStr);
+    if (!Number.isSafeInteger(amt) || amt <= 0) {
+      setTenderError('Enter a valid whole-number UGX MoMo amount.');
+      return;
+    }
+    if (!momoRef.trim()) {
+      setTenderError('Enter the Mobile Money transaction reference.');
+      return;
+    }
+    setTenderError(null);
+    sendTender({
+      type: 'add',
+      payment: { method: momoMethod, amountUgx: ugx(amt), ref: momoRef.trim() },
+    });
+    setMomoAmountStr('');
+    setMomoRef('');
+  });
+  const removePayment = useStableCallback((index: number) => sendTender({ type: 'remove', index }));
+  const cancelTender = useStableCallback(() => {
+    resetTender();
+    sendTender({ type: 'cancel' });
+    // Same as Escape: the cashier is mid-sale, so the field gets the focus (not on a phone, where
+    // that would raise the keyboard).
+    if (!phone) searchInputRef.current?.focus();
+  });
+
+  // A reprint is written down first (ADR-034): who, which receipt, when. No record, no reprint.
+  const recordReprint = useCallback(
+    async (jobs: { saleId: string; receipt: PrintJobStatus; labels: PrintJobStatus | null }) => {
+      const { bus, deviceId } = await getAppLedger();
+      await bus.dispatch(
+        {
+          type: 'receipt.reprinted',
+          payload: {
+            saleId: jobs.saleId,
+            receiptNumber: jobs.receipt.receiptNumber,
+            at: new Date().toISOString(),
+            labels: jobs.labels !== null,
+          },
+        },
+        { tenantId: 'ten-local', branchId: 'br-main', deviceId, actorUserId: actorId() },
+      );
+    },
+    [],
+  );
 
   return (
     <div className="space-y-4" data-area="sales">
@@ -1658,35 +2441,7 @@ export function RetailPos({
         <h2 className="text-2xl font-bold text-fg-1">Sell</h2>
         <div className="flex flex-wrap items-center gap-1.5">
           {lastSaleJobs && (
-            <span className="flex flex-wrap items-center gap-2 text-xs">
-              <span data-testid="print-status" className="font-semibold text-accent-ink">
-                Receipt {lastSaleJobs.receipt.receiptNumber}: {lastSaleJobs.receipt.status}
-              </span>
-              {lastSaleJobs.labels && (
-                <span data-testid="print-status-labels" className="font-semibold text-accent-ink">
-                  Labels: {lastSaleJobs.labels.status}
-                </span>
-              )}
-              {[lastSaleJobs.receipt, lastSaleJobs.labels].some((j) => j?.status === 'failed') && (
-                <span data-testid="print-error" className="font-medium text-st-expired-ink">
-                  {[lastSaleJobs.receipt, lastSaleJobs.labels]
-                    .map((j) => j?.error)
-                    .find((e) => e) ?? 'Printer problem'}
-                </span>
-              )}
-              <Button
-                size="sm"
-                variant="ghost"
-                data-testid="print-reprint"
-                onClick={() => {
-                  const q = getPrintQueue();
-                  q.retry(lastSaleJobs.receipt.id);
-                  if (lastSaleJobs.labels) q.retry(lastSaleJobs.labels.id);
-                }}
-              >
-                Reprint
-              </Button>
-            </span>
+            <PrintStatusBar jobs={lastSaleJobs} queue={getPrintQueue()} onReprint={recordReprint} />
           )}
           <Button
             size="sm"
@@ -1733,6 +2488,7 @@ export function RetailPos({
                   ['F8', 'Tender / split payment'],
                   ['F9', 'Exact cash'],
                   ['F10', 'Mobile money'],
+                  ['+ / -', 'One more or one less of the selected line'],
                   ['Alt+N', 'Add a product'],
                 ] as const
               ).map(([k, what]) => (
@@ -1872,8 +2628,35 @@ export function RetailPos({
           onAddToCart={(matches, id) => void addRxItems(matches, id)}
         />
       )}
+      {guideMode !== 'off' && signedInUser && (
+        <Suspense fallback={null}>
+          <GuidedSalePanel
+            mode={guideMode}
+            userId={signedInUser.id}
+            cart={cart}
+            productsById={productsById}
+            catalogVersion={catalogVersion}
+            ruleLibraryJson={guidedSale?.ruleLibraryJson ?? ''}
+            onAddProduct={addGuidedProduct}
+            requestApproval={requestApproval}
+          />
+        </Suspense>
+      )}
 
       {/* Alerts */}
+      {rescanRequired && (
+        <Banner
+          tone="low"
+          role="alert"
+          data-testid="pos-rescan-reminder"
+          className="!py-3 !text-sm"
+        >
+          An additional item was not added. Scan or select it again, then dismiss this reminder.
+          <Button size="sm" variant="ghost" onClick={() => setRescanRequired(false)}>
+            Dismiss rescan reminder
+          </Button>
+        </Banner>
+      )}
       {safetyAlert && (
         <Banner
           tone="expired"
@@ -1894,6 +2677,11 @@ export function RetailPos({
             It could be a pack that was never received, or a recalled batch. Check the pack before
             selling.
           </p>
+          {unknownBatch.guessed && (
+            <p className="mt-1" data-testid="pos-unknown-batch-guessed">
+              {guessedSentence('batch')}
+            </p>
+          )}
           <div className="mt-2 flex gap-2">
             <Button
               variant="warm"
@@ -1902,7 +2690,8 @@ export function RetailPos({
               onClick={() => {
                 const target = unknownBatch;
                 setUnknownBatch(null);
-                addProductToCart(target.productId, 1);
+                // It came from a scan: the whole pack, as a scan adds.
+                addProductToCart(target.productId, 1, undefined, { unitChoice: 'pack' });
               }}
             >
               Sell from the next batch (FEFO)
@@ -1966,99 +2755,46 @@ export function RetailPos({
                 icon="scan"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  void handleSearchKeyDown(e);
-                }}
-                placeholder={phone ? 'Scan or type a name…' : 'Scan a barcode or type a name…'}
-                title="Point a USB scanner at a pack and it types here. You can also type 3*amox to add 3."
+                onKeyDown={handleSearchKeyDown}
+                placeholder={isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'}
+                title={
+                  isPhone
+                    ? undefined
+                    : 'Scan with a USB or Bluetooth barcode scanner in keyboard mode.'
+                }
                 aria-describedby="pos-scan-hint"
                 autoComplete="off"
               />
             </div>
-            <CameraScanButton
-              shortLabel="Camera"
-              iconOnlyOnPhone
+            <SellScanControl
+              isPhone={isPhone}
               onDetected={(text) => {
                 setSafetyAlert(null);
-                handleBarcodeOrGs1Scan(text);
+                handleBarcodeOrGs1Scan(text, !isPhone);
                 // The field keeps the focus after a scan, so the next scan or key goes straight
                 // into it (after the scanner closes). Not on a phone: that would raise the keyboard.
-                if (!phone) window.setTimeout(() => searchInputRef.current?.focus(), 0);
+                if (!isPhone) window.setTimeout(() => searchInputRef.current?.focus(), 0);
               }}
-            />
-            <PhoneLinkButton
-              testId="pos-phone-link"
-              label="Scan with my phone"
-              shortLabel="Phone"
             />
           </div>
           <p id="pos-scan-hint" className="sr-only">
-            Point a USB scanner at a pack and it types here, or use the camera. You can also type
-            &ldquo;3*amox&rdquo; to add 3.
+            {isPhone
+              ? 'Use the camera to scan a barcode.'
+              : 'Scan a pack with a USB or Bluetooth barcode scanner in keyboard mode.'}{' '}
+            You can also type &ldquo;3*amox&rdquo; to add 3.
           </p>
 
-          <ul data-testid="pos-search-results" className="mt-3 space-y-1 empty:hidden">
-            {hits.map((hit, idx) => {
-              const prod = productsById.get(hit.productId);
-              if (!prod) return null;
-              const defaultUnit = prod.units[0];
-              const oos = prod.totalSellableBase <= 0;
-              return (
-                <li
-                  key={hit.productId}
-                  data-selected={idx === selectedHitIdx ? 'true' : 'false'}
-                  className={`ds-row text-sm ${oos ? 'opacity-70' : ''}`}
-                  onClick={() => addProductToCart(prod.id, parseQtyPrefixedSearch(query).qty)}
-                >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-fg-1">
-                      {prod.brandName}{' '}
-                      {prod.strengthValue && (
-                        <span className="font-normal text-fg-2">
-                          {prod.strengthValue}
-                          {prod.strengthUnit}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5 text-xs text-fg-3">
-                      <span
-                        aria-hidden="true"
-                        className="inline-block size-2 shrink-0 rounded-full"
-                        style={{ background: oos ? 'var(--st-low)' : 'var(--st-ok)' }}
-                      />
-                      <span>
-                        {[prod.genericName, prod.dosageForm].filter(Boolean).join(' · ')}
-                        {' · '}
-                        {oos ? 'Out of stock' : `${String(prod.totalSellableBase)} base in stock`}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <div className="ds-num text-base font-bold text-fg-1">
-                      {formatUgx(ugx(defaultUnit?.sellPriceUgx ?? 0))}
-                    </div>
-                    {oos && (
-                      <button
-                        type="button"
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                          suggestAlternative(prod.id);
-                        }}
-                        className="text-xs font-semibold text-accent-ink underline"
-                      >
-                        Suggest alternative
-                      </button>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+          <SearchResultsList
+            hits={hits}
+            selectedIdx={selectedHitIdx}
+            productsById={productsById}
+            saleUnitChoice={saleUnitChoice}
+            onPick={pickSearchHit}
+            onSuggest={suggestAlternative}
+          />
           {query.trim().length >= 2 && hits.length === 0 && onAddProduct && (
             <div className="py-4 text-center" data-testid="pos-no-match">
-              <p className="text-sm text-fg-2">
-                Nothing in stock matches &ldquo;{query.trim()}&rdquo;.
-              </p>
+              <p className="text-sm text-fg-2">No product matches &ldquo;{query.trim()}&rdquo;.</p>
               {canAddProduct && (
                 <Button variant="tonal" className="mt-2" onClick={() => onAddProduct()}>
                   No match? Add product
@@ -2104,475 +2840,63 @@ export function RetailPos({
               </p>
             ) : (
               <ul data-testid="pos-cart-lines" className="space-y-2">
-                {cart.map((line, idx) => {
-                  const unitWord = doseUnitWord(line.dosageForm);
-                  return (
-                    <li
-                      key={line.lineKey}
-                      onClick={() => setSelectedLineIdx(idx)}
-                      data-selected={idx === selectedLineIdx ? 'true' : 'false'}
-                      data-open={openLineKey === line.lineKey ? 'true' : 'false'}
-                      className="cl ds-row !block !cursor-default border border-hairline bg-glass-0"
-                    >
-                      <div className="cl-head flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-                        <div className="cl-info min-w-0">
-                          {phone ? (
-                            <button
-                              type="button"
-                              className="cl-name"
-                              aria-expanded={openLineKey === line.lineKey}
-                              aria-controls={`cl-unit-${String(idx)} cl-disc-${String(idx)}${
-                                line.nonMedicine ? '' : ` cl-dose-${String(idx)}`
-                              }`}
-                              onClick={() =>
-                                setOpenLineKey((k) => (k === line.lineKey ? null : line.lineKey))
-                              }
-                            >
-                              <span className="font-semibold text-fg-1">{line.brandName}</span>{' '}
-                              <span className="text-xs text-fg-3">{line.strengthLabel}</span>
-                              <span className="cl-chevron" aria-hidden="true" />
-                            </button>
-                          ) : (
-                            <span className="cl-name">
-                              <span className="font-semibold text-fg-1">{line.brandName}</span>{' '}
-                              <span className="text-xs text-fg-3">{line.strengthLabel}</span>
-                            </span>
-                          )}
-                          <div className="cl-meta text-xs text-fg-3">
-                            <span className="ds-phone-only">{line.unitName} · </span>
-                            Batch: {line.batchNo ?? 'UNALLOCATED'}
-                            {line.expiryDate
-                              ? hasExpiry(line.expiryDate)
-                                ? ` · Exp ${formatExpiryMmYyyy(line.expiryDate)}`
-                                : ' · No expiry'
-                              : ''}
-                            {line.discountUgx > 0 && (
-                              <span className="ml-2 font-semibold text-st-low-ink">
-                                -{formatUgx(ugx(line.discountUgx))}
-                              </span>
-                            )}
-                          </div>
-                          {/* A collapsed phone line still shows what is printed on the label. */}
-                          {phone &&
-                            !line.nonMedicine &&
-                            (line.labelInstructions ||
-                              (line.labelWarnings ?? []).length > 0 ||
-                              renderSetQty(line)) && (
-                              <div
-                                className="cl-summary flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
-                                data-testid={`cart-line-summary-${String(idx)}`}
-                              >
-                                {line.labelInstructions && (
-                                  <span className="min-w-0 max-w-full truncate font-medium text-accent-ink">
-                                    {line.labelInstructions}
-                                  </span>
-                                )}
-                                {(line.labelWarnings ?? []).length > 0 && (
-                                  <span className="inline-flex items-center gap-1 font-semibold text-st-low-ink">
-                                    <Icon name="warn" size={12} />
-                                    {[
-                                      (line.labelWarnings ?? []).includes('shake_well')
-                                        ? 'Shake well'
-                                        : null,
-                                      (line.labelWarnings ?? []).includes('complete_course')
-                                        ? 'Complete the course'
-                                        : null,
-                                    ]
-                                      .filter(Boolean)
-                                      .join(' · ')}
-                                  </span>
-                                )}
-                                {renderSetQty(line)}
-                              </div>
-                            )}
-                        </div>
-
-                        <div className="cl-controls flex flex-wrap items-center gap-1.5">
-                          <Button
-                            size="sm"
-                            id={`cl-unit-${String(idx)}`}
-                            className="cl-unit"
-                            onClick={() => cycleLineUnit(idx)}
-                            title="Cycle unit (Tab)"
-                          >
-                            {line.unitName}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="tonal"
-                            area="wholesale"
-                            data-testid="cart-line-discount"
-                            id={`cl-disc-${String(idx)}`}
-                            className="cl-disc"
-                            onClick={() => requestLineDiscount(idx)}
-                            title="Line discount (Manager PIN)"
-                          >
-                            Disc
-                          </Button>
-                          <span className="cl-step inline-flex items-center gap-1.5">
-                            <Button
-                              size="sm"
-                              aria-label="Decrease quantity"
-                              onClick={() => adjustLineQty(idx, -1)}
-                              className="ds-num !px-3 text-base"
-                            >
-                              -
-                            </Button>
-                            <span className="ds-num w-7 text-center text-base font-bold">
-                              {line.qty}
-                            </span>
-                            <Button
-                              size="sm"
-                              aria-label="Increase quantity"
-                              onClick={() => adjustLineQty(idx, 1)}
-                              className="ds-num !px-3 text-base"
-                            >
-                              +
-                            </Button>
-                          </span>
-                          <span className="cl-price ds-num min-w-24 whitespace-nowrap text-right text-base font-bold text-fg-1 sm:w-28">
-                            {formatUgx(ugx(line.qty * line.unitPriceUgx - line.discountUgx))}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Dosage shorthand row + presets + suggested qty (medicines only: a cannula has no dose) */}
-                      {!line.nonMedicine && (
-                        <div
-                          id={`cl-dose-${String(idx)}`}
-                          className="cl-dose mt-2 flex flex-wrap items-center gap-2 text-xs"
-                        >
-                          <input
-                            type="text"
-                            placeholder="Dose e.g. 1x3x5"
-                            value={line.dosageShorthand}
-                            onChange={(e) => {
-                              const rawVal = e.target.value;
-                              const parsed = parseDosageShorthand(rawVal, unitWord);
-                              updateCart((prev) =>
-                                updateGroupMeta(prev, lineGroupKey(line), () => ({
-                                  dosageShorthand: rawVal,
-                                  labelInstructions: parsed?.instructions ?? null,
-                                  suggestedBaseQty: parsed?.suggestedBaseQty ?? null,
-                                })),
-                              );
-                            }}
-                            className="ds-input !min-h-9 max-sm:!min-h-11 !w-32 !px-2.5 !text-xs max-sm:!text-base font-mono"
-                          />
-                          <span className="cl-presets contents">
-                            {DOSAGE_SHORTHAND_PRESETS.slice(0, 3).map((preset) => (
-                              <Pill
-                                as="button"
-                                key={preset.code}
-                                onClick={() => {
-                                  const parsed = parseDosageShorthand(preset.shorthand, unitWord);
-                                  updateCart((prev) =>
-                                    updateGroupMeta(prev, lineGroupKey(line), () => ({
-                                      dosageShorthand: preset.shorthand,
-                                      labelInstructions:
-                                        parsed?.instructions ?? preset.instructions,
-                                      suggestedBaseQty: preset.suggestedBaseQty,
-                                    })),
-                                  );
-                                }}
-                              >
-                                {preset.shorthand}
-                              </Pill>
-                            ))}
-                          </span>
-                          {line.labelInstructions && (
-                            <span className="font-medium text-accent-ink">
-                              {line.labelInstructions}
-                            </span>
-                          )}
-                          {line.labelInstructions &&
-                            (
-                              [
-                                ['shake_well', 'Shake well'],
-                                ['complete_course', 'Complete the course'],
-                              ] as const
-                            ).map(([code, text]) => {
-                              const on = (line.labelWarnings ?? []).includes(code);
-                              return (
-                                <Pill
-                                  as="button"
-                                  key={code}
-                                  tone={on ? 'low' : 'neutral'}
-                                  data-testid={`warn-${code}-${String(idx)}`}
-                                  aria-pressed={on}
-                                  onClick={() => {
-                                    // The same set on every line of the request: ticked from this
-                                    // line's state, so all lines end up agreeing.
-                                    const turnOn = !on;
-                                    updateCart((prev) =>
-                                      updateGroupMeta(prev, lineGroupKey(line), (l) => {
-                                        const cur = (l.labelWarnings ?? []).filter(
-                                          (c) => c !== code,
-                                        );
-                                        return { labelWarnings: turnOn ? [...cur, code] : cur };
-                                      }),
-                                    );
-                                  }}
-                                >
-                                  {text}
-                                </Pill>
-                              );
-                            })}
-                          {renderSetQty(line)}
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
+                {cart.map((line, idx) => (
+                  <CartLineRow
+                    key={line.lineKey}
+                    line={line}
+                    idx={idx}
+                    selected={idx === selectedLineIdx}
+                    open={openLineKey === line.lineKey}
+                    phone={phone}
+                    setQtyShown={setQtyShownFor(line)}
+                    newPriceUgx={priceChanges.get(line.lineKey)?.priceUgx ?? null}
+                    newPriceUnit={priceChanges.get(line.lineKey)?.unitName ?? null}
+                    actions={cartLineActions}
+                  />
+                ))}
               </ul>
             )}
           </div>
 
           {/* Totals & Primary Tender Actions */}
-          <GlassPanel
-            level={3}
-            className="ds-actionbar flex flex-wrap items-center justify-between gap-x-4 gap-y-3 p-4"
-          >
-            <div>
-              <div className="ds-field-label !mb-0">Cart Total</div>
-              <div
-                data-testid="cart-total"
-                className="ds-num text-4xl font-extrabold leading-tight text-fg-1 md:text-5xl"
-              >
-                {formatUgx(netCartTotalUgx)}
-              </div>
-            </div>
-            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-1 sm:justify-end">
-              <Button
-                variant="success"
-                size="xl"
-                className="min-w-40 flex-1"
-                data-testid="exact-cash-btn"
-                disabled={cart.length === 0 || submittingSale}
-                onClick={() => {
-                  const exactSummary = calculateTenderSummary(
-                    subtotalUgx,
-                    discountUgx,
-                    [],
-                    roundingStep,
-                  );
-                  void completeSale([{ method: 'cash', amountUgx: exactSummary.payableTotalUgx }]);
-                }}
-              >
-                <span className="ds-hide-xs">Exact Cash (F9)</span>
-                <span className="ds-phone-only">Cash</span>
-              </Button>
-              <Button
-                variant="secondary"
-                size="xl"
-                className="min-w-40 flex-1"
-                data-testid="open-tender-btn"
-                disabled={cart.length === 0 || submittingSale}
-                onClick={() => {
-                  setTenderError(null);
-                  if (ensureShiftOpen()) setTenderOpen(true);
-                }}
-              >
-                <span className="ds-phone-only">Pay</span>
-                <span className="ds-hide-xs">Tender / Split (F8)</span>
-              </Button>
-            </div>
-          </GlassPanel>
+          <CartTotalsBar
+            netTotalUgx={netCartTotalUgx}
+            disabled={cart.length === 0 || submittingSale}
+            onExactCash={payExactCash}
+            onTender={openTender}
+          />
         </GlassPanel>
       </div>
 
       {/* Tender Modal */}
       {tenderOpen && (
-        <Modal label="Tender Payment" className="space-y-4">
-          <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xl font-bold">Tender Payment</h3>
-              <select
-                aria-label="Cash rounding step"
-                value={roundingStep}
-                onChange={(e) => setRoundingStep(Number(e.target.value) as UgxRoundingStep)}
-                className="ds-input !min-h-9 max-sm:!min-h-11 !w-auto !text-xs max-sm:!text-base"
-              >
-                <option value={0}>Rounding: None</option>
-                <option value={50}>Round 50 UGX</option>
-                <option value={100}>Round 100 UGX</option>
-                <option value={500}>Round 500 UGX</option>
-              </select>
-            </div>
-
-            {tenderError && (
-              <Banner tone="expired" className="!py-2 !text-xs">
-                {tenderError}
-              </Banner>
-            )}
-
-            <GlassPanel level={0} className="flex items-center justify-between gap-3 p-4">
-              <div>
-                <div className="ds-field-label !mb-0">Payable Total</div>
-                <div className="ds-num text-3xl font-extrabold">
-                  {formatUgx(tenderSummary.payableTotalUgx)}
-                </div>
-              </div>
-              <div className="text-right">
-                <div className="ds-field-label !mb-0">
-                  {tenderSummary.isSettled ? 'Change Due' : 'Remaining'}
-                </div>
-                <div
-                  data-testid="tender-change"
-                  className={`ds-num text-3xl font-extrabold ${
-                    tenderSummary.isSettled ? 'text-st-ok-ink' : 'text-st-low-ink'
-                  }`}
-                >
-                  {formatUgx(
-                    tenderSummary.isSettled
-                      ? tenderSummary.changeDueUgx
-                      : tenderSummary.shortfallUgx,
-                  )}
-                </div>
-              </div>
-            </GlassPanel>
-
-            {/* Quick UGX Banknote Buttons */}
-            <div>
-              <div className="ds-field-label">Add Cash Note</div>
-              <div className="grid grid-cols-3 gap-2">
-                {UGX_NOTE_DENOMINATIONS.map((note) => (
-                  <Button
-                    key={note}
-                    onClick={() => {
-                      setTenderError(null);
-                      setPayments((prev) => [...prev, { method: 'cash', amountUgx: note }]);
-                    }}
-                    className="ds-num !px-1"
-                  >
-                    +{formatUgx(note)}
-                  </Button>
-                ))}
-              </div>
-            </div>
-
-            {/* Mobile Money Split Row */}
-            <div className="grid grid-cols-6 items-end gap-2 sm:grid-cols-12">
-              <div className="col-span-3 sm:col-span-4">
-                <label className="ds-field-label">MoMo</label>
-                <select
-                  value={momoMethod}
-                  onChange={(e) => setMomoMethod(e.target.value as 'momo_mtn' | 'momo_airtel')}
-                  className="ds-input !px-2 !text-xs max-sm:!text-base"
-                >
-                  <option value="momo_mtn">MTN MoMo</option>
-                  <option value="momo_airtel">Airtel Money</option>
-                </select>
-              </div>
-              <div className="col-span-3 sm:col-span-3">
-                <label className="ds-field-label">UGX</label>
-                <input
-                  type="number"
-                  step="1"
-                  value={momoAmountStr}
-                  onChange={(e) => setMomoAmountStr(e.target.value)}
-                  className="ds-input !px-2 !text-xs max-sm:!text-base font-mono"
-                />
-              </div>
-              <div className="col-span-4 sm:col-span-3">
-                <label className="ds-field-label">Ref *</label>
-                <input
-                  ref={momoRefInputRef}
-                  type="text"
-                  value={momoRef}
-                  onChange={(e) => setMomoRef(e.target.value)}
-                  placeholder="TXN ID"
-                  className="ds-input !px-2 !text-xs max-sm:!text-base font-mono"
-                />
-              </div>
-              <div className="col-span-2">
-                <Button
-                  variant="primary"
-                  className="w-full !px-0"
-                  onClick={() => {
-                    const amt = Number(momoAmountStr);
-                    if (!Number.isSafeInteger(amt) || amt <= 0) {
-                      setTenderError('Enter a valid whole-number UGX MoMo amount.');
-                      return;
-                    }
-                    if (!momoRef.trim()) {
-                      setTenderError('Enter the Mobile Money transaction reference.');
-                      return;
-                    }
-                    setTenderError(null);
-                    setPayments((prev) => [
-                      ...prev,
-                      { method: momoMethod, amountUgx: ugx(amt), ref: momoRef.trim() },
-                    ]);
-                    setMomoAmountStr('');
-                    setMomoRef('');
-                  }}
-                >
-                  Add
-                </Button>
-              </div>
-            </div>
-
-            {payments.length > 0 && (
-              <ul className="divide-y divide-hairline text-sm">
-                {payments.map((p, i) => (
-                  <li
-                    key={`${p.method}-${String(i)}`}
-                    className="flex items-center justify-between py-1.5"
-                  >
-                    <span>
-                      {p.method} {p.ref ? `(${p.ref})` : ''}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <span className="ds-num font-semibold">{formatUgx(p.amountUgx)}</span>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        aria-label="Remove payment"
-                        onClick={() => setPayments((prev) => prev.filter((_, idx) => idx !== i))}
-                        className="!px-2 text-st-expired-ink"
-                      >
-                        ×
-                      </Button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            <div className="flex flex-wrap justify-end gap-2 pt-2">
-              <Button
-                size="lg"
-                onClick={() => {
-                  setPayments([]);
-                  setTenderError(null);
-                  setTenderOpen(false);
-                  // Same as Escape: the cashier is mid-sale, so the field gets the focus
-                  // (not on a phone, where that would raise the keyboard).
-                  if (!phone) searchInputRef.current?.focus();
-                }}
-              >
-                Cancel (Esc)
-              </Button>
-              <Button
-                variant="success"
-                size="lg"
-                data-testid="complete-sale-btn"
-                disabled={!tenderSummary.isSettled || submittingSale}
-                onClick={() => {
-                  void completeSale();
-                }}
-              >
-                Complete Sale
-              </Button>
-            </div>
-          </div>
-        </Modal>
+        <TenderDialog
+          roundingStep={roundingStep}
+          onRoundingStep={setRoundingStep}
+          error={tenderError}
+          summary={tenderSummary}
+          payments={payments}
+          momoMethod={momoMethod}
+          onMomoMethod={setMomoMethod}
+          momoAmountStr={momoAmountStr}
+          onMomoAmount={setMomoAmountStr}
+          momoRef={momoRef}
+          onMomoRef={setMomoRef}
+          momoRefInputRef={momoRefInputRef}
+          onAddCash={addCashNote}
+          onAddMomo={addMomoPayment}
+          onRemovePayment={removePayment}
+          onCancel={cancelTender}
+          onComplete={() => {
+            void completeSale();
+          }}
+          submitting={submittingSale}
+        />
       )}
 
       {/* Shift & Z-Report + Recent Sales Void / Refund Modal */}
       {shiftModalOpen && (
-        <Modal label="Shift & Z-Report">
+        <Modal label="Shift & Z-Report" data-pos-dialog="shift">
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xl font-bold">Shift &amp; Z-Report</h3>
@@ -2592,25 +2916,28 @@ export function RetailPos({
               </Banner>
             )}
             {!activeShiftId ? (
-              <div className="flex items-end gap-2">
-                <div className="flex-1">
-                  <label className="ds-field-label">Opening Float (UGX)</label>
-                  <input
-                    type="number"
-                    step="1"
-                    value={openingFloatStr}
-                    onChange={(e) => setOpeningFloatStr(e.target.value)}
-                    className="ds-input ds-num"
-                  />
+              <div className="space-y-2">
+                <p className="text-sm text-fg-2">{SHIFT_DRAWER_NOTE}</p>
+                <div className="flex items-end gap-2">
+                  <div className="flex-1">
+                    <label className="ds-field-label">Opening Float (UGX)</label>
+                    <input
+                      type="number"
+                      step="1"
+                      value={openingFloatStr}
+                      onChange={(e) => setOpeningFloatStr(e.target.value)}
+                      className="ds-input ds-num"
+                    />
+                  </div>
+                  <Button
+                    variant="primary"
+                    onClick={() => {
+                      void handleOpenShift();
+                    }}
+                  >
+                    Open Shift
+                  </Button>
                 </div>
-                <Button
-                  variant="primary"
-                  onClick={() => {
-                    void handleOpenShift();
-                  }}
-                >
-                  Open Shift
-                </Button>
               </div>
             ) : (
               zReport && (
@@ -2678,7 +3005,9 @@ export function RetailPos({
                               variant="tonal"
                               area="wholesale"
                               data-testid="sale-refund-btn"
-                              onClick={() => requestRefundSale(s)}
+                              onClick={() => {
+                                void requestRefundSale(s);
+                              }}
                             >
                               Refund
                             </Button>

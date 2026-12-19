@@ -1,5 +1,6 @@
 import { EULA_VERSION } from '@dawa/licensing';
 import { useAuth } from '../auth/context.js';
+import { OwnerConfirm } from '../auth/OwnerConfirm.js';
 import { ExportDataButton, LicenceInstallForm } from './ActivationScreen.js';
 import { isTauriRuntime } from '../pwa.js';
 import { UpdatePanel } from '../updates/UpdatePanel.js';
@@ -85,19 +86,26 @@ export function LicencePanel() {
           Accept the licence agreement as {auth.user?.displayName ?? 'the signed-in owner'}
         </button>
       )}
-      <div className="border-t border-slate-100 pt-4">
-        <h3 className="mb-2 text-sm font-semibold">Renew, re-issue or activate another computer</h3>
-        {auth.can('settings.manage') ? (
-          <LicenceInstallForm compact />
-        ) : (
-          <p className="text-sm text-slate-500">Only the owner can install a licence.</p>
-        )}
-      </div>
-      {auth.can('data.export') && (
+      <OwnerConfirm
+        permission={['settings.manage', 'data.export']}
+        what="licence renewal and the data export"
+      >
         <div className="border-t border-slate-100 pt-4">
-          <ExportDataButton />
+          <h3 className="mb-2 text-sm font-semibold">
+            Renew, re-issue or activate another computer
+          </h3>
+          {auth.can('settings.manage') ? (
+            <LicenceInstallForm compact />
+          ) : (
+            <p className="text-sm text-slate-500">Only the owner can install a licence.</p>
+          )}
         </div>
-      )}
+        {auth.can('data.export') && (
+          <div className="border-t border-slate-100 pt-4">
+            <ExportDataButton />
+          </div>
+        )}
+      </OwnerConfirm>
       {isTauriRuntime() && auth.can('backup.manage') && <UpdatePanel />}
     </section>
   );

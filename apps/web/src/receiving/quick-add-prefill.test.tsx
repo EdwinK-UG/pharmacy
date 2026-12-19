@@ -100,4 +100,16 @@ describe('QuickAddProductModal prefill', () => {
     expect(out).toMatch(/data-testid="qa-brand"[^>]*value=""/);
     expect(out).toContain('value="10"');
   });
+
+  it('fills in a strip of 10, which a pack of 100 takes (ADR-032)', () => {
+    const out = html(buildQuickAddPrefill(line()));
+    expect(out).toMatch(/data-testid="qa-strip-qty"[^>]*value="10"/);
+    expect(out).toContain('A strip lets the counter sell and count loose strips.');
+  });
+
+  it('says a pack of 10 is one strip, so the default adds no separate strip', () => {
+    const out = html();
+    expect(out).toMatch(/data-testid="qa-strip-qty"[^>]*value="10"/);
+    expect(out).toContain('This pack is one strip, so no separate strip is added.');
+  });
 });

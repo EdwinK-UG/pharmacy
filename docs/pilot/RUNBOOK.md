@@ -259,6 +259,39 @@ A test build can never be used as a real till: the real app refuses the test lic
 > **Do not install over the top of a newer version.** The app refuses to open data that a newer
 > version has changed, and tells you to install the newest version.
 
+**Always use the same Windows account for DawaTill.** DawaTill installs for the Windows user who
+ran the installer, and keeps its records in that user's own folder. If someone signs in to Windows
+with another account on the same PC, DawaTill there starts empty, and activating it takes another
+licence seat (§12). Use one Windows account for the shop, every day.
+
+**Where the records are kept.** The records (products, stock, sales, users) are in this folder on
+this PC:
+
+`%APPDATA%\ug.dawa.pharmacy.pos\`
+
+(type that line in the address bar of File Explorer and press Enter). The main file is
+`dawa-ledger.sqlite3`; the files beside it with the same name and `-wal` or `-shm` at the end are
+part of it, and the `lan-hub` files belong to the local network (§16).
+
+DawaTill also keeps this PC's keys (its licence, sync and backup keys) and some settings (printing,
+the screen, the local network switch) in a second folder:
+
+`%LOCALAPPDATA%\ug.dawa.pharmacy.pos\`
+
+Never delete that folder either: it is not a cache. Without it the PC must be activated again
+(which takes another licence seat) and loses its sync and backup keys.
+
+- **Never delete, move or rename these folders or their files.** They are the pharmacy's whole
+  record.
+- **Antivirus:** if the antivirus slows DawaTill down or blocks its files, ask your computer helper
+  to leave both folders out of scanning (an exclusion). Do not turn the antivirus off.
+- **Backups are made with Back up now (§9), not by copying files.** Only if DawaTill will not open
+  at all and the vendor asks for it: close DawaTill, then copy **both folders** to a USB stick.
+
+**Uninstalling.** You normally never need to: a new installer goes over the old one and keeps the
+records. If DawaTill is ever uninstalled, Windows shows a box **"Delete the application data"**.
+**Never tick it.** It deletes both folders above, with every record and key in them.
+
 ---
 
 ## 3. Activating the licence
@@ -336,6 +369,15 @@ Open **Users** (the password is asked again as a safety step).
    If you have **customised a role** (for example the pharmacist), tick **"Open business reports"**
    for it in the role editor, or that person will not see the Reports page. Seeing cost and profit
    is a separate permission (`costs.view`): without it the figures show as blank.
+
+   Choose **Chart** beside **Table** in Sales and profit, Expiry at risk or Receivables ageing.
+   In Sales, pick net sales, completed transactions or top products. Use **Last 7 days**,
+   **Last 30 days**, **Last 90 days**, or enter your own **From** and **To** dates. Sales trends offer
+   **Line** and **Columns**, and **View chart values** gives exact values for every plotted date or
+   date range. A comparison appears when the period ends before today and the preceding period of
+   the same length has a positive total for the metric. Expiry and receivables charts show the
+   time of the local snapshot and the date used to group it, in Kampala. **Excel** and **PDF**
+   export the filtered report table.
 5. A user who leaves is **switched off** (Users → Switch off), not deleted: their history stays in the audit trail.
    Only an owner can add, promote, change or reset another owner.
 6. **Audit** shows who did what, built from the ledger.
@@ -500,15 +542,25 @@ cut off.
 
 ## 8. Barcode scanners
 
-USB scanners behave like a keyboard that types very fast and presses Enter. The POS recognises
-them by their speed, so **the cursor need not be in the search box**.
+USB scanners and Bluetooth scanners in keyboard mode behave like a keyboard that types the code
+and presses Enter. On Sell the POS recognises a fast scan even when the search box is unfocused.
+On Products, Receive and Opening count, click the barcode or search box before scanning.
 
 1. Plug in the scanner. Open the POS and scan any box: the line is added at once.
 2. A GS1 DataMatrix code (the square code on many packs) picks the exact **batch** and checks its
    expiry. An expired code is **blocked with a red message**; this block cannot be turned off.
 3. If a scanner adds a prefix or suffix, or types too slowly (some Bluetooth models), tell the
    vendor which model it is.
-4. A photo of a code can be read too: the **Scan Image** button in the POS takes a picture or an image file.
+   **Test scan for the square code:** on Opening count, scan the square code of a pack that shows
+   a batch, an expiry and a serial number. If the batch or expiry shows **from the pack code: check
+   it** in amber, the scanner is leaving out the code's separators (often called GS or FNC1). The
+   app then splits the code by a guess. Turn on "transmit GS / FNC1" in the scanner's setup (from
+   its manual's setup codes, or ask the vendor) and scan again until the note is grey.
+4. On Sell on a computer, use **Connect phone** to pair a phone for scanning. The dropdown next to
+   it offers **This camera** to use the computer's camera or read a barcode from a photo. On Sell
+   on a phone, tap **Scan with camera**. On Products, Receive and Opening count, use **Other phone**
+   or **This camera**. Pairing for scans sends barcodes and photos to the computer. Use
+   **Devices & sync** to set up a device that can see pharmacy records.
 5. A pack with **no barcode** gets an in-store one that the scanner reads like any other (§14.3).
 
 ---
@@ -677,6 +729,7 @@ Notes:
 | Windows warns when installing | Expected until the installer is signed: **More info → Run anyway** (§2, §13) |
 | "Licence needed" after sign-in | The licence row was lost or the PC changed. The **owner** sends the request code shown on that screen (§3). Data is not lost; the owner can still export |
 | "This database is newer than this app" | An older installer was run over newer data. Install the newest installer |
+| DawaTill asks to be activated again, or starts empty, on a PC that already had it | Most often someone signed in to **another Windows account**: sign out and use the shop's usual account, where the records are (§2). Do not activate it on the second account: that takes another seat |
 | Activation says the licence is invalid | The installer's trusted key (§1.2) differs from the key that signed it. Rebuild the installer after setting `LICENCE_PUBLIC_KEYS` |
 | Activation says "All 3 seat(s) are in use. Remove a device first" | A licence allows a fixed number of PCs (`--seats`, 3 for the pilot). Each activated PC takes one, including a test PC or a PC that was reinstalled (it gets a new device identity). To free one: on your computer run `node packages/licensing/dist/cli.js remove-device --key ~/dawa-vendor-keys/licence-signing.secret.hex --licence titanium.licence.json --device-id <the old PC's id> --out titanium.licence.json`. The device ids are listed inside the licence file (`devices`). Then re-sign the new PC's request (§3). Or issue the licence with more seats. |
 | Cannot sell, banner says read-only | A subscription ended more than 30 days ago. Install the renewed licence on the **Licence** page (works even when read-only). Exports still work |
@@ -707,6 +760,8 @@ Notes:
 | Updates: "The backup before the update did not work, so the update was NOT started" | Nothing changed. Fix the backup first (§9: passphrase set? disk space?), then try again |
 | Updates: "The update did not pass the safety check" | The file was not signed with DawaTill's key (or was damaged on the way). Nothing was installed. Try again later; if it repeats, tell the vendor |
 | Updates: "Could not reach the update server" | The PC is offline or the internet is blocking downloads.dawatill.app. Selling is not affected; try again when online |
+| Update stays at the same percentage for several minutes | Close DawaTill and open it again, then press **Update now** again. Nothing is lost (§15.1) |
+| DawaTill does not open after an update | Run the installer from the USB stick over the top; the records are kept. See §15.1, "If DawaTill does not open after an update" |
 | Sync dot: "Offline, N changes waiting" | No internet on this device (no data bundle?). Keep selling: everything is sent when it is online again. Nothing is lost |
 | Sync dot: "Sync stopped: Another device has a newer version of the app" | Update this device (§15), then it continues where it stopped |
 | Sync dot: "Sync stopped: … tamper check" or "two different histories" | Do not reset anything. Make a backup (§9.2) and call the vendor with the message on **Devices & sync** |
@@ -716,7 +771,7 @@ Notes:
 | Devices & sync: "Barcode … was given to two products" | Two devices gave one barcode to different products while offline. Scanning it adds neither: search the product by name. Fix it on the Products screen: give the other product its own barcode |
 | A new phone says "Not ready yet" | The vendor has not added it to the licence yet, or the PC has not synced since. Wait a minute and press **Get my licence** again, or paste the licence |
 | A restored PC is slow to sync the first time | After a restore the PC downloads everything once more (§9.4). Leave it online |
-| Anything else | Do not delete data. Make a backup (§9.2), note the exact message, and call the vendor |
+| Anything else | Do not delete data (the folder in §2). Make a backup (§9.2), note the exact message, and call the vendor |
 
 ---
 
@@ -740,7 +795,8 @@ with the warning; signing is about trust, not function. When you want to remove 
 4. Run the **Windows Desktop Build** workflow again. With the secrets present it imports the
    certificate on the build machine, signs the installer, and **checks the signature**; without
    them it builds unsigned, as before. The `.pfx` is deleted from the build machine at once and is
-   never stored in the repository.
+   never stored in the repository. Only builds of `dev/phase-1` or the default branch are signed;
+   pull request builds, and runs started from any other branch, are always unsigned.
 5. Delete the `.pfx` and the base64 text from your computer when done, keeping the original in your
    safe place.
 
@@ -830,8 +886,33 @@ the same sitting, while the shop is quiet.** A sale made after the shelf was cou
 the counted batch even if the pack really came from the back store; counting the back store later
 then subtracts it a second time. Counting every place of the same product together avoids this.
 
-**Expired stock** you find on the shelf is counted too (so it is on the books), with a note that it
-cannot be sold; write it off from the stock adjustment.
+**Expired stock** you find during the opening count is counted too (so it is on the books), with a
+note that it cannot be sold. Use **Expiry review** to quarantine or write it off.
+
+**Correct stock after the opening count.** In **Products**, open the product’s menu or edit
+screen and choose **Adjust stock**. Enter the quantity you counted in the unit shown for each
+batch. For stock in a new batch, choose **Add found batch**, enter the pack’s batch number and
+expiry, and enter the quantity. Medicines need an expiry. A found batch takes the product’s
+last known non-zero batch cost, or zero if there is no recorded cost.
+
+Choose a reason and add a note if you select **Other**. Check the difference on each row and
+the total, then save. The audit shows who made and approved the change and what they counted.
+An adjustment that empties a batch or changes more than UGX 50,000 of stock at cost requires
+an owner or pharmacist-in-charge with stock adjustment permission to approve it. If they are not
+the person making the adjustment, they enter their own PIN. Ordinary adjustments can reduce expired or blocked stock. Reopen the form
+and check the quantities if stock changes while you are counting.
+
+**Review offline changes.** In **Products → Stock Review**, each affected batch appears once.
+If a till could not tell whether a shelf count included activity on another till, the combined
+ledger balance can temporarily differ from the shelf count or become negative. The till keeps the
+original sale and count records. If two tills found the same product, batch number and expiry
+offline, the row shows the combined ledger balance for both receipts. Check the observed count
+and activity on the row, count the physical batch again, and choose **Confirm shelf count**. The same approval rule applies to the correction.
+The audit records the confirmation even if the ledger quantity was already correct. A later
+offline change that the confirmation could not account for can open the batch for review again.
+
+The ledger stays at version 1. Older tills continue to apply the same stock movements and sales.
+The Stock Review screen and the extra count details in the audit require the updated app.
 
 ### 14.2a Count with staff phones (no scanners needed)
 
@@ -1046,7 +1127,7 @@ stick any more: you press a button.
 
 1. Open **More → Licence**. At the bottom, under **Updates**, you see the version you are using.
 2. Press **Check for updates**. If a newer version exists you see its number and **What is new**.
-3. Choose a quiet moment with no customer waiting. The update is about 35 MB, so it can take a few minutes on a slow internet line, and when it is ready the app **closes and opens again by itself**. Finish any sale first and do not sell until it is back.
+3. Choose a quiet moment with no customer waiting. The update is about 23 MB, so it can take a few minutes on a slow internet line, and when it is ready the app **closes and opens again by itself**. Finish any sale first and do not sell until it is back.
 4. Press **Update now**, then **Yes, back up and update**.
    - The app first makes an **encrypted backup file** (the same as **Back up now**). If the backup does
      not work, **nothing is updated** and the screen tells you why. You must have set your backup
@@ -1071,6 +1152,27 @@ Good to know:
 - If the screen says *Updates from inside the app are not set up in this copy*, this copy was built
   before the update key existed (or is a test copy). Install the newest installer once; after that
   updates work from inside the app.
+
+<!-- TODO(R6-S2): once the update screen stops a download that makes no progress by itself,
+replace the next paragraph with what the screen then says. -->
+
+**If the update stays at the same percentage for several minutes,** close DawaTill and open it
+again, then press **Update now** again. Nothing is lost: the backup was made first, and nothing is
+installed until the whole update has arrived and passed its check.
+
+<!-- TODO(R6-S3): once the app keeps the installer of the version before for recovery, describe
+that here instead of the USB stick. -->
+
+**If DawaTill does not open after an update:**
+
+1. Restart the PC once and try again.
+2. Still not opening: plug in the USB stick and run the **newest installer** on it, over the top
+   (§2). Do not uninstall first. Your records are kept: they are in the folder in §2, which the
+   installer does not touch.
+3. Open DawaTill and sign in. If it says **"This database is newer than this app"**, the update had
+   already upgraded your records: ask the vendor for the installer of the new version, and run it
+   the same way.
+4. Never tick **"Delete the application data"** if Windows offers it (§2).
 
 ### 15.2 For you (the vendor): releasing an update
 
@@ -1098,6 +1200,26 @@ To release:
 
 **One-time setup:** the update signing key (docs/hosting/CLOUDFLARE.md, "In-app updates", U1 to U6).
 Until it is done the workflow builds the update files and **skips publishing them with a warning**; nothing breaks.
+
+**The release gate.** Nothing is uploaded (public installer or in-app update) unless, in the same run:
+
+- the **update and start-up test** passed for that exact commit: on Windows, version N goes through the
+  start-up smoke test (first run, activation, a sale, exports, a backup and a restore), then updates
+  itself to N+1 from a local feed and keeps its data (the job "Release gate (update and start-up
+  test)", the same test as the workflow **Desktop update test**);
+- each **exact installer** about to be published was installed and started on Windows: its window
+  opened and it was still running 20 seconds later. The upload checks the file's SHA-256 against
+  that check, so a file that was not started is never published.
+
+If either fails, the run is red and nothing reaches the pharmacies. The **Desktop update test** also
+runs every night on the default branch, so a broken updater shows up even on days nothing is released.
+
+**Releases are live: set `RELEASES_LIVE`.** The pilot channel has received updates, so in the
+repository settings (**Settings → Secrets and variables → Actions → Variables**) create the variable
+`RELEASES_LIVE` with the value `true`. From then on, a missing or lost Cloudflare secret, update key or
+public key makes the release run **fail** instead of going green while publishing nothing. Once a
+code-signing certificate is in place (§13), also set `REQUIRE_SIGNED_INSTALLERS` to `true`, so
+a lost certificate stops the release instead of shipping unsigned installers.
 
 **The first time, Titanium still needs one manual install.** A pharmacy can only update itself from a
 build that already contains the updater. So Titanium's till gets one more installer carried on a USB
@@ -1245,6 +1367,11 @@ each phone (or "Cannot scan? Show the link" for another computer). Each device t
 there is internet. A LAN-only device may show **Added, but it has not synced yet** in Devices &
 sync because that list uses cloud status.
 
+- **When the PC is off, or DawaTill is closed on it:** every till and phone keeps selling as
+  usual. Devices that sync only through the PC (no internet of their own) exchange nothing until
+  it is back; devices with internet still sync through the cloud. Nothing is lost: changes wait
+  and are sent later. **Leave the PC on, with DawaTill open, during trading hours.** When DawaTill
+  opens again on the PC, the local network starts again by itself if it was on.
 - **Reserve the PC's address on the router** (DHCP reservation), so phones keep finding it. If the
   PC's address changes, scan the code again.
 - **Tills behind a router of their own (double NAT).** If several tills reach the PC through a
@@ -1371,3 +1498,68 @@ backup), not in the middle of a real trading day.
    only with the passphrase or recovery key.
 10. **Close (30 s).** Say what is next: collecting 40 invoices and 60 pack photos with consent
     (§10), and the speed measurements (§11).
+
+### Start over on a standalone till
+
+As the owner, open **Backups → Data → Start over…**. Choose whether to keep setup or erase
+everything. Save a backup file in the dialog and keep it somewhere safe. In a browser, select the
+downloaded file to confirm it. Patient records and prescriptions may have to be kept by law.
+
+Type the pharmacy name exactly, enter your PIN, and select **Erase and start over**. Keep setup
+to retain the product catalogue, suppliers, users, settings, price lists and wholesale customers
+with zero balances. Stock, sales, shifts and other transactions are cleared. Both choices keep the
+licence and backup keys. Wait for the app to restart. If the process is interrupted, reopen
+DawaTill to continue. This action is available only on a till that does not sync.
+
+### Start over on a shared pharmacy
+
+On the first registered device still in use, sign in as owner and go to
+**Backups → Data → Start over…**. Bring the other devices online and let them sync
+first. Save the backup file, choose what to keep, and confirm with the pharmacy
+name and owner PIN. Keep the owner device online until it finishes. If it shows
+a recovery message, check its connection or close the other DawaTill windows,
+then press **Try again** on that device. Keep the backup file and the recovery
+note until the screen clears.
+
+Removed devices keep their own records. If a device has unsent changes, save
+its backup before selecting **Set up as a new device**. Scan the owner device's
+new code and check that the expected catalogue is present. Use the normal
+removal queue to free the old seats. Google Drive backup must be connected again
+from the owner device after the reset.
+
+### Switch-over day (moving in from another system)
+
+1. At closing time, export the old system's inventory to Excel (or export its database:
+   **phpMyAdmin → Export → Quick → SQL**). The database file is better: it also has products with
+   no batches, suppliers, and sales history (used to pick active products). At the same moment,
+   print or save the old system's **stock valuation report** (total stock value at cost). Stop
+   selling on the old system.
+2. In DawaTill (signed in as owner): open **Backups** and make a backup file. Then open
+   **Backups → Move in from another system** and choose the exported file.
+   - **Reading takes a little time.** A 100 MB database file takes about 10 seconds on a fast
+     computer; a 300 MB one can take a minute or two on an older PC. Leave the screen open and do
+     not close DawaTill while it reads.
+3. **Check "Export date and time"** (the stock is counted "as of" this time). The screen fills it
+   from the file. A phpMyAdmin export often carries the clock of a server set to another time
+   zone, so the time shown can be a few hours off (often **2 hours earlier** than the real time).
+   Make it the real time you exported, in Kampala time (check that the PC's clock is on Kampala
+   time). On the same screen, note the number of **positive stock rows** for step 5.
+4. Sort out **Needs attention** (missing prices, missing medicine expiries, unlinked stock,
+   unchosen categories, and rows whose quantity could not be read: type the quantity from the
+   shelf, or leave the row out).
+5. **Before you press Import, check the numbers** on the summary:
+   - **Value at cost** (the **Stock** line) should be close to the old system's stock valuation
+     report from step 1. A big difference: stop and call the vendor before importing.
+   - The **positive stock rows** you noted in step 3 should match the rows in the old export with
+     stock above 0 (in Excel: filter the quantity column for more than 0; for a database file, ask
+     your computer helper). The number on the screen can be a little higher: rows whose quantity
+     is written as text (like "12 tabs") or could not be read are counted too; those that could
+     not be read wait for you in Needs attention. The summary's **batches** can be fewer than the
+     rows: rows of the same batch are joined into one, and products that are unticked or already
+     have stock in DawaTill are not brought.
+6. Enter your owner PIN and import. Save the **report** it offers (it lists what came in and what
+   was left out, and says how many rows had zero stock).
+7. Next morning, before opening: spot-check 20 fast movers on the shelf and fix any differences
+   with a stock adjustment.
+8. Keep the old system's export file somewhere safe and private (it contains customer and staff
+   data). Do not email it around.

@@ -1,12 +1,29 @@
-import { requestBinding } from '@dawa/cloud-reading';
+import {
+  CLOUD_MATCH_PATH,
+  CLOUD_READER_DEFAULT_URL,
+  CLOUD_READER_STAGING_URL,
+  matchBinding,
+  requestBinding,
+} from '@dawa/cloud-reading';
 import { generateDeviceKeyPair, verifyDeviceProof } from '@dawa/licensing';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  cloudReaderBaseUrl,
+  matchInvoiceInCloud,
   readInvoiceInCloud,
   readPackInCloud,
   readPrescriptionInCloud,
+  refreshCloudMaxAvailable,
   type CloudIdentity,
 } from './cloud-client.js';
+import {
+  cloudMaxWanted,
+  getCloudMaxAvailable,
+  getDeviceCloudMax,
+  getDeviceCloudProvider,
+  setDeviceCloudMax,
+  setDeviceCloudProvider,
+} from './mode.js';
 import { CloudReadError } from './policy.js';
 
 const device = generateDeviceKeyPair();
@@ -102,6 +119,242 @@ describe('cloud client (ADR-022)', () => {
     expect(resize).toHaveBeenLastCalledWith(blob, 1600);
     const form = (f.mock.calls[0] as unknown as [string, RequestInit])[1].body as FormData;
     expect(form.get('session')).toBe('rd-abc123456789');
+    // No pick on this computer: the server's own setting decides.
+    expect(form.get('provider')).toBeNull();
+  });
+
+  it("sends this computer's cloud reader pick, or the one the caller names", async () => {
+    const f = vi.fn((_u: RequestInfo | URL, _i?: RequestInit) =>
+      Promise.resolve(json(200, packOk)),
+    );
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    try {
+      setDeviceCloudProvider('deepseek');
+      await readPackInCloud([blob], identity, { ...base, fetch: f as typeof fetch });
+      await readPackInCloud([blob], identity, {
+        ...base,
+        fetch: f as typeof fetch,
+        provider: 'gemini',
+      });
+      await readPackInCloud([blob], identity, {
+        ...base,
+        fetch: f as typeof fetch,
+        provider: null,
+      });
+      const sent = f.mock.calls.map((c) =>
+        ((c[1] as RequestInit).body as FormData).get('provider'),
+      );
+      expect(sent).toEqual(['deepseek', 'gemini', null]);
+      setDeviceCloudProvider(null);
+      expect(getDeviceCloudProvider()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('asks for cloud reading Max on invoices only when asked, and never on packs', async () => {
+    const f = vi.fn((_u: RequestInfo | URL, _i?: RequestInit) =>
+      Promise.resolve(
+        json(200, {
+          kind: 'invoice',
+          header: {},
+          lines: [],
+          notes: [],
+          failedPages: [],
+          totalMatches: null,
+          meta: {},
+        }),
+      ),
+    );
+    await readInvoiceInCloud([blob], 'rd-abc123456789', identity, {
+      ...base,
+      fetch: f as typeof fetch,
+      max: true,
+      reviewer: 'other',
+    });
+    await readInvoiceInCloud([blob], 'rd-abc123456789', identity, {
+      ...base,
+      fetch: f as typeof fetch,
+    });
+    const forms = f.mock.calls.map((c) => (c[1] as RequestInit).body as FormData);
+    expect(forms.map((x) => [x.get('mode'), x.get('reviewer')])).toEqual([
+      ['max', 'other'],
+      [null, null],
+    ]);
+    const p = vi.fn((_u: RequestInfo | URL, _i?: RequestInit) =>
+      Promise.resolve(json(200, packOk)),
+    );
+    await readPackInCloud([blob], identity, { ...base, fetch: p as typeof fetch, max: true });
+    expect(((p.mock.calls[0]?.[1] as RequestInit).body as FormData).get('mode')).toBeNull();
+  });
+
+  it('keeps the Max choice per computer, off by default', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    try {
+      expect(getDeviceCloudMax()).toBe(false);
+      setDeviceCloudMax(true);
+      expect(getDeviceCloudMax()).toBe(true);
+      setDeviceCloudMax(false);
+      expect(store.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('offers Max only where the reader has it on, and reads normally when the reader refuses it', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    try {
+      setDeviceCloudMax(true);
+      // Ticked, but the reader has not said it offers Max: not used, not shown.
+      expect(getCloudMaxAvailable()).toBe(false);
+      expect(cloudMaxWanted()).toBe(false);
+
+      // /health says Max is on; an unreachable reader keeps the last answer.
+      const health = vi.fn((_u: RequestInfo | URL, _i?: RequestInit) =>
+        Promise.resolve(
+          json(200, { ok: true, service: 's', promptVersion: 'v', maxReading: true }),
+        ),
+      );
+      expect(await refreshCloudMaxAvailable({ ...base, fetch: health as typeof fetch })).toBe(true);
+      expect(String(health.mock.calls[0]?.[0])).toBe('https://reader.test/health');
+      expect(cloudMaxWanted()).toBe(true);
+      const down = vi.fn(() => Promise.reject(new TypeError('offline')));
+      expect(await refreshCloudMaxAvailable({ ...base, fetch: down as typeof fetch })).toBe(true);
+
+      // The reader refuses Max (turned off since): read again at once with normal cloud reading.
+      const invoiceOk = {
+        kind: 'invoice',
+        header: {},
+        lines: [],
+        notes: [],
+        failedPages: [],
+        totalMatches: null,
+        meta: { allowance: { entitled: true }, maxAvailable: false },
+      };
+      const f = vi.fn((_u: RequestInfo | URL, i?: RequestInit) =>
+        Promise.resolve(
+          (i?.body as FormData).get('mode') === 'max'
+            ? json(400, { error: { code: 'max_off', message: 'Cloud reading Max is turned off.' } })
+            : json(200, invoiceOk),
+        ),
+      );
+      const resp = await readInvoiceInCloud([blob], 'rd-abc123456789', identity, {
+        ...base,
+        fetch: f as typeof fetch,
+        max: true,
+      });
+      expect(resp.kind).toBe('invoice');
+      expect(f.mock.calls.map((c) => ((c[1] as RequestInit).body as FormData).get('mode'))).toEqual(
+        ['max', null],
+      );
+      expect(getCloudMaxAvailable()).toBe(false);
+      expect(cloudMaxWanted()).toBe(false);
+
+      // A read from a reader with Max on shows the option again.
+      const on = vi.fn(() =>
+        Promise.resolve(
+          json(200, { ...invoiceOk, meta: { ...invoiceOk.meta, maxAvailable: true } }),
+        ),
+      );
+      await readInvoiceInCloud([blob], 'rd-abc123456789', identity, {
+        ...base,
+        fetch: on as typeof fetch,
+      });
+      expect(cloudMaxWanted()).toBe(true);
+
+      // Any other refusal of a Max read is not retried.
+      const busy = vi.fn(() =>
+        Promise.resolve(json(429, { error: { code: 'rate_limited', message: 'slow down' } })),
+      );
+      await expect(
+        readInvoiceInCloud([blob], 'rd-abc123456789', identity, {
+          ...base,
+          fetch: busy as typeof fetch,
+          max: true,
+        }),
+      ).rejects.toMatchObject({ code: 'rate_limited' });
+      expect(busy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('sends the product match as signed JSON with no photo, and reads the picks', async () => {
+    const f = vi.fn((_u: RequestInfo | URL, _i?: RequestInit) =>
+      Promise.resolve(
+        json(200, {
+          kind: 'match',
+          picks: [{ line: 1, pick: 'p1', reason: 'same' }],
+          meta: { model: 'm', provider: 'gemini', latencyMs: 1, promptVersion: 'match1' },
+        }),
+      ),
+    );
+    const now = Date.UTC(2026, 11, 18, 10);
+    const lines = [
+      {
+        line: 1,
+        description: 'AMOXIL 500MG',
+        packText: '10x10',
+        candidates: [{ id: 'p1', name: 'Amoxicillin', strength: '500 mg' }],
+      },
+    ];
+    const out = await matchInvoiceInCloud(lines, 'rd-abc123456789', identity, {
+      ...base,
+      now: () => now,
+      provider: null,
+      fetch: f as typeof fetch,
+    });
+    expect(out.picks[0]?.pick).toBe('p1');
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`https://reader.test${CLOUD_MATCH_PATH}`);
+    const bytes = init.body as Uint8Array;
+    const sent = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+    expect(sent).toEqual({ licence: identity.licenceJson, session: 'rd-abc123456789', lines });
+    const proof = (init.headers as Record<string, string>)['x-dawa-device'] as string;
+    expect(
+      verifyDeviceProof(
+        proof,
+        {
+          licenceId: identity.licenceId,
+          devices: [
+            {
+              deviceId: 'dev-1',
+              pubKey: device.publicKeyHex,
+              fingerprintHash: 'a'.repeat(64),
+              activatedAt: '2026-12-01T00:00:00Z',
+            },
+          ],
+        },
+        'cloud-read',
+        now,
+        await matchBinding(bytes),
+      ),
+    ).toMatchObject({ ok: true });
+
+    const refused = vi.fn(() =>
+      Promise.resolve(json(429, { error: { code: 'rate_limited', message: 'already ran' } })),
+    );
+    await expect(
+      matchInvoiceInCloud(lines, 'rd-abc123456789', identity, {
+        ...base,
+        fetch: refused as unknown as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'rate_limited' });
   });
 
   it('turns an allowance answer into a typed error with the allowance', async () => {
@@ -290,5 +543,38 @@ describe('cloud client: prescriptions (ADR-024)', () => {
     ).rejects.toMatchObject({ code: 'consent_withdrawn' });
     expect(f).toHaveBeenCalledTimes(1);
     expect(asked).toEqual(['pat-9', 'pat-9']);
+  });
+
+  it('picks the staging reader in test builds and honours an explicit configured URL', async () => {
+    const expectedDefault = __DAWA_TEST_MODE__
+      ? CLOUD_READER_STAGING_URL
+      : CLOUD_READER_DEFAULT_URL;
+    expect(cloudReaderBaseUrl()).toBe(expectedDefault);
+    expect(cloudReaderBaseUrl({ testMode: true })).toBe(CLOUD_READER_STAGING_URL);
+    expect(cloudReaderBaseUrl({ testMode: false })).toBe(CLOUD_READER_DEFAULT_URL);
+    expect(
+      cloudReaderBaseUrl({ testMode: true, configuredUrl: 'https://reader-override.test///' }),
+    ).toBe('https://reader-override.test');
+
+    // Without baseUrl override, readInvoiceInCloud uses apps/web's resolved build URL.
+    const f = vi.fn(() =>
+      Promise.resolve(
+        json(200, {
+          kind: 'invoice',
+          header: {},
+          lines: [],
+          notes: [],
+          failedPages: [],
+          totalMatches: null,
+          meta: {},
+        }),
+      ),
+    );
+    await readInvoiceInCloud([blob], 'rd-envcheck01', identity, {
+      resize,
+      fetch: f as unknown as typeof fetch,
+    });
+    const [calledUrl] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(calledUrl).toBe(`${expectedDefault}/v1/read/invoice`);
   });
 });

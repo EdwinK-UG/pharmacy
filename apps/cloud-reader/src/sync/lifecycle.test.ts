@@ -9,7 +9,14 @@ import {
 import { chain } from '@dawa/sync/testkit';
 import { describe, expect, it } from 'vitest';
 import { licenceBody } from '../test-helpers.js';
-import { TENANT, syncLicence, syncRig, type SyncRig } from './test-sync.js';
+import {
+  TENANT,
+  runDueAlarms,
+  syncLicence,
+  syncRig,
+  wipeAfterWait,
+  type SyncRig,
+} from './test-sync.js';
 
 const NAME = `tenant:${TENANT}`;
 
@@ -94,6 +101,32 @@ describe('compaction (purge of erased data from the relay)', () => {
     expect(batch!.cursor.startsWith(`${done.epoch}:`)).toBe(true);
     const none = await rig.send(await rig.req({ path: '/v1/sync/held?seq=9' }));
     expect(((await none.json()) as { batch: unknown }).batch).toBeNull();
+  });
+
+  it('sizes segments from the batches as stored, and still fits one written in an unusual form (R2-P8)', async () => {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const key = newSyncKey();
+    const a = await rig.client('dev-1', key);
+    const ops = await chain('dev-1', 1, 2);
+    // Each op carries 75,000 numbers. Its batch is written with them as "1e6" (about 300 KB),
+    // so the two look as if they fit one segment; written out again they are "1000000" (about
+    // 600 KB each, 1.2 MB together): over the limit for one segment, not for one each.
+    for (const op of ops) op.payload = { n: new Array<number>(75_000).fill(1_000_000) };
+    const real = JSON.stringify;
+    JSON.stringify = ((...args: Parameters<typeof real>) =>
+      real(...args).replace(/\b1000000\b/g, '1e6')) as typeof real;
+    try {
+      await a.push(ops.slice(0, 1));
+      await a.push(ops);
+    } finally {
+      JSON.stringify = real;
+    }
+    const done = await a.compact();
+    const b = await rig.client('dev-2', key);
+    const { ops: back } = await drain(b);
+    expect(back.map((o) => o.id)).toEqual(ops.map((o) => o.id));
+    expect((back[1]!.payload as { n: number[] }).n).toHaveLength(75_000);
+    expect(((await a.heads()) as HeadsResponse).epoch).toBe(done.epoch);
   });
 
   it('keeps what was pushed while it ran, after the base', async () => {
@@ -244,7 +277,7 @@ describe('wipe', () => {
     const before = (await a.heads()) as HeadsResponse;
     expect(before.usedBytes).toBeGreaterThan(1000);
 
-    const { epoch } = await a.wipe();
+    const { epoch } = await wipeAfterWait(rig, a);
     const after = (await a.heads()) as HeadsResponse;
     expect(after).toMatchObject({ epoch, head: `${epoch}:0`, devices: {}, usedBytes: 0 });
     await collect(rig);
@@ -253,7 +286,8 @@ describe('wipe', () => {
     expect(keys.some((k) => k.startsWith('u:rev:'))).toBe(true); // the revision mark stays
 
     // The till pushes its ledger again and the copy is back.
-    expect((await a.push(ops)).acceptedUpTo).toBe('3');
+    // As the engine does on the start-over page: ask how far the relay holds, and send from there.
+    expect(await a.pushOnce(ops)).toEqual({ acceptedSeq: 3 });
     const b = await rig.client('dev-2', key);
     expect((await drain(b)).ops.map((o) => o.seq)).toEqual([1, 2, 3]);
   });
@@ -279,6 +313,84 @@ describe('wipe', () => {
       }),
     );
     expect(ro.status).toBe(401);
+  });
+});
+
+describe('a wipe waits a day, and any till can cancel it', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  async function wipeRig() {
+    const rig = syncRig({ SYNC_RATE_PER_DEVICE_MINUTE: '1000' });
+    const key = newSyncKey();
+    const a = await rig.client('dev-1', key);
+    const b = await rig.client('dev-2', key);
+    await a.push(await chain('dev-1', 1, 3));
+    return { rig, key, a, b };
+  }
+
+  it('keeps the copy for a day, shows the wait on every pull, then wipes', async () => {
+    const { rig, a, b } = await wipeRig();
+    const before = (await a.heads()) as HeadsResponse;
+    const asked = await a.wipe();
+    expect(asked).toEqual({
+      pending: { at: rig.clock.now, due: rig.clock.now + DAY, by: 'dev-1', forgetKey: false },
+    });
+    // Nothing is deleted yet, and the other till sees the wait on its next pull.
+    expect(await a.heads()).toMatchObject({ epoch: before.epoch, devices: { 'dev-1': 3 } });
+    expect((await drain(b)).ops).toHaveLength(3);
+    expect(b.pendingWipe).toEqual({
+      at: rig.clock.now,
+      due: rig.clock.now + DAY,
+      by: 'dev-1',
+      forgetKey: false,
+    });
+    // An hour short of the day: still there.
+    rig.clock.now += DAY - 60 * 60_000;
+    await runDueAlarms(rig);
+    expect((await a.heads()).epoch).toBe(before.epoch);
+    // A day on, the relay's alarm runs it.
+    rig.clock.now += 60 * 60_000;
+    await runDueAlarms(rig);
+    const after = (await a.heads()) as HeadsResponse;
+    expect(after.epoch).not.toBe(before.epoch);
+    expect(after).toMatchObject({ head: `${after.epoch}:0`, devices: {}, usedBytes: 0 });
+    await drain(b);
+    expect(b.pendingWipe).toBeNull();
+  });
+
+  it('asking again while one waits keeps the first', async () => {
+    const { rig, a, b } = await wipeRig();
+    const first = await a.wipe();
+    rig.clock.now += 60 * 60_000;
+    expect(await b.wipe({ forgetKey: true })).toEqual(first);
+  });
+
+  it('another till cancels it: nothing is deleted', async () => {
+    const { rig, a, b } = await wipeRig();
+    const before = (await a.heads()) as HeadsResponse;
+    await a.wipe();
+    await drain(b);
+    expect(b.pendingWipe).not.toBeNull();
+    expect(await b.cancelWipe()).toBe('cancelled');
+    expect(b.pendingWipe).toBeNull();
+    expect(await b.cancelWipe()).toBe('none');
+    rig.clock.now += 2 * DAY;
+    await runDueAlarms(rig);
+    expect(await a.heads()).toMatchObject({ epoch: before.epoch, devices: { 'dev-1': 3 } });
+    await drain(a);
+    expect(a.pendingWipe).toBeNull();
+  });
+
+  it('a wipe asked for under a key the pharmacy has since changed does not run', async () => {
+    const { rig, a } = await wipeRig();
+    await a.wipe();
+    await a.rekey(newSyncKey());
+    const before = (await a.heads()) as HeadsResponse;
+    rig.clock.now += DAY;
+    await runDueAlarms(rig);
+    expect(await a.heads()).toMatchObject({ epoch: before.epoch, devices: { 'dev-1': 3 } });
+    await drain(a);
+    expect(a.pendingWipe).toBeNull();
   });
 });
 

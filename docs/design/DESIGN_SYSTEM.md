@@ -231,8 +231,10 @@ consent is tucked under "Advanced".
 
 ### Camera scanning
 `ui/CameraScanner.tsx`. About five frames a second are read, the scan stops the camera, and nothing is uploaded.
-`e2e/ui-layers.spec.ts` checks the button is on Sell, Products and Receive and that a camera-less browser gets the
-photo fallback.
+**Use a photo instead** opens the device's image picker for a saved barcode photo. `e2e/phone.spec.ts`
+checks that selecting a synthetic barcode image adds the matching product on Sell.
+`e2e/ui-layers.spec.ts` checks that the scanner is available on Sell, Products and Receive and offers the
+photo fallback on a browser without a camera.
 
 ## 5. Responsive
 

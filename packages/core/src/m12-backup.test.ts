@@ -91,6 +91,11 @@ describe('the locked credential placeholder', () => {
     expect(redactCredentials(a.value, LOCKED_CREDENTIAL_HASH).redacted).toBe(false);
     // the export's default marker is unchanged
     expect(redactCredentials({ h: real }).value).toEqual({ h: '[redacted]' });
+    // an export writes the marker for the placeholder too, without calling it redacted
+    expect(redactCredentials({ h: LOCKED_CREDENTIAL_HASH })).toEqual({
+      value: { h: '[redacted]' },
+      redacted: false,
+    });
   });
 });
 

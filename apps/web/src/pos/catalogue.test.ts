@@ -3,7 +3,7 @@ import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import { PharmacySearchIndex, type IndexedProduct } from '@dawa/search';
 import { afterEach, describe, expect, it } from 'vitest';
-import { PosCatalogueStore, type SearchPort } from './catalogue.js';
+import { PosCatalogueStore, salesFreqOf, type SearchPort } from './catalogue.js';
 
 /** Final review B, item 3: the POS catalogue is an app-level service, refreshed incrementally. */
 
@@ -92,7 +92,7 @@ async function ledger() {
 /** An in-memory stand-in for the search worker that records what it was asked. */
 class MemorySearch implements SearchPort {
   builds = 0;
-  stockUpdates: Array<Array<{ id: string; inStock: boolean }>> = [];
+  stockUpdates: Array<Array<{ id: string; inStock: boolean; salesFreq?: number }>> = [];
   disposed = false;
   private products: IndexedProduct[] = [];
   private index = new PharmacySearchIndex([]);
@@ -102,11 +102,12 @@ class MemorySearch implements SearchPort {
     this.index = new PharmacySearchIndex(products);
     return Promise.resolve();
   }
-  updateStock(updates: Array<{ id: string; inStock: boolean }>) {
+  updateStock(updates: Array<{ id: string; inStock: boolean; salesFreq?: number }>) {
     this.stockUpdates.push(updates);
     for (const u of updates) {
       const p = this.products.find((x) => x.id === u.id);
       if (p) p.inStock = u.inStock;
+      if (p && u.salesFreq !== undefined) p.salesFreq = u.salesFreq;
     }
     return Promise.resolve();
   }
@@ -192,7 +193,8 @@ describe('the POS catalogue as an app-level service', () => {
     await l.sell('p-amx', 'b-amx', 50);
     await store.refreshProducts(['p-amx']);
     const last = search.stockUpdates.at(-1);
-    expect(last).toEqual([{ id: 'p-amx', inStock: false }]);
+    // the refresh after a sale also carries the product's sales frequency (R3-S5)
+    expect(last).toEqual([{ id: 'p-amx', inStock: false, salesFreq: 0 }]);
   });
 
   it('the incremental refresh gives exactly what a full reload gives', async () => {
@@ -272,6 +274,255 @@ describe('stock that moves outside the POS (wholesale desk, returns)', () => {
     store.markStale(); // the queued read has not started yet, so it will see the new stock
     await running;
     expect(store.isStale).toBe(false);
+  });
+});
+
+describe("other devices' changes (review R3-M4)", () => {
+  it('a remote sale re-reads only the products it names, by product or by batch, with no full load', async () => {
+    const { l, search, store } = await setup();
+    await store.ensureLoaded();
+    expect(store.fullLoads).toBe(1);
+    await l.sell('p-pcm', 'b-pcm', 30);
+    await l.sell('p-amx', 'b-amx', 50);
+    await store.refreshStock({ productIds: ['p-pcm'], batchIds: ['b-amx'] });
+    expect(store.fullLoads).toBe(1);
+    expect(search.builds).toBe(1);
+    expect(store.snapshot().productsById.get('p-pcm')?.totalSellableBase).toBe(70);
+    expect(store.snapshot().productsById.get('p-amx')?.totalSellableBase).toBe(0);
+    // Still current: a scan goes ahead at once, from the refreshed snapshot.
+    expect(store.isCurrent(0)).toBe(true);
+  });
+
+  it('a remote catalogue edit is owed, not loaded: the till keeps selling until it applies it', async () => {
+    const { l, store } = await setup();
+    await store.ensureLoaded();
+    await l.addProduct('p-new', 'Newly Added', '6161100888888');
+    store.markRemoteEdit();
+    expect(store.remoteEditOwed).toBe(true);
+    expect(store.isCurrent(0)).toBe(true);
+    expect(store.snapshot().productsById.has('p-new')).toBe(false);
+
+    // The cart is empty: the owed load is made.
+    store.applyRemoteEdit();
+    expect(store.remoteEditOwed).toBe(false);
+    expect(store.isCurrent(0)).toBe(false);
+    await store.ensureCurrent(0);
+    expect(store.fullLoads).toBe(2);
+    expect(store.snapshot().productsById.has('p-new')).toBe(true);
+    expect(store.snapshot().barcodeToProductId.get('6161100888888')).toBe('p-new');
+  });
+});
+
+describe('one store, several screens (review of #185)', () => {
+  it('a version below the one it was loaded for never reloads; a local edit marks it stale, which always does', async () => {
+    const { l, store } = await setup();
+    // Another screen opened the shared store with a higher version than Sell's.
+    await store.ensureCurrent(2);
+    await l.addProduct('p-new', 'Quick Added', '6161100999999');
+    await store.ensureCurrent(1);
+    expect(store.snapshot().productsById.has('p-new')).toBe(false);
+    // What every local catalogue edit now does (Quick Add included):
+    store.markStale();
+    await store.ensureCurrent(1);
+    expect(store.snapshot().barcodeToProductId.get('6161100999999')).toBe('p-new');
+  });
+
+  it('a full load made for any reason clears an owed remote edit, unless another came during it (review NIT)', async () => {
+    const { l } = await setup();
+    let release: () => void = () => undefined;
+    let hold: Promise<void> | null = null;
+    let reading: () => void = () => undefined;
+    const started = new Promise<void>((r) => (reading = r));
+    const store = new PosCatalogueStore({
+      getDb: async () => {
+        reading();
+        if (hold) await hold;
+        return l.db;
+      },
+      createSearch: () => new MemorySearch(),
+      today: () => TODAY,
+    });
+    await store.ensureLoaded();
+    store.markRemoteEdit();
+    await store.reloadAll(0); // e.g. after a void, or on another screen
+    expect(store.remoteEditOwed).toBe(false);
+
+    hold = new Promise<void>((r) => (release = r));
+    const running = store.reloadAll(0);
+    await started; // the load has begun reading
+    store.markRemoteEdit(); // ...when another device's edit arrives: still owed afterwards
+    release();
+    await running;
+    expect(store.remoteEditOwed).toBe(true);
+  });
+});
+
+describe('only live batches (review R3-P6)', () => {
+  /** Panadol with years of history: a sold-out lot, an empty recalled lot, and the lot on the shelf. */
+  async function withHistory() {
+    const t = await setup();
+    await t.l.receive('b-old', 'p-pcm', 40, '2027-01-31');
+    await t.l.sell('p-pcm', 'b-old', 40);
+    await t.l.receive('b-rcl', 'p-pcm', 10, '2027-06-30');
+    await t.l.sell('p-pcm', 'b-rcl', 10);
+    await t.l.bus.dispatch(
+      { type: 'batch.status_changed', payload: { batchId: 'b-rcl', status: 'recalled' } },
+      t.l.ctx(),
+    );
+    return t;
+  }
+
+  it('the till loads batches holding stock and batches set aside, not sold-out history', async () => {
+    const { store } = await withHistory();
+    await store.ensureLoaded();
+    const ids = store
+      .snapshot()
+      .productsById.get('p-pcm')
+      ?.batches.map((b) => b.id);
+    expect(ids?.sort()).toEqual(['b-pcm', 'b-rcl']);
+    expect(store.snapshot().productsById.get('p-pcm')?.totalSellableBase).toBe(100);
+  });
+
+  it('a per-product refresh reads the same batches as the full load', async () => {
+    const { l, store } = await withHistory();
+    await store.ensureLoaded();
+    await l.sell('p-pcm', 'b-pcm', 100); // the shelf lot sells out too
+    await store.refreshProducts(['p-pcm']);
+    const ids = store
+      .snapshot()
+      .productsById.get('p-pcm')
+      ?.batches.map((b) => b.id);
+    expect(ids).toEqual(['b-rcl']);
+    await store.reloadAll(1);
+    expect(
+      store
+        .snapshot()
+        .productsById.get('p-pcm')
+        ?.batches.map((b) => b.id),
+    ).toEqual(ids);
+  });
+
+  it('a product whose only batch is recalled, even empty, still shows it (the till blocks it)', async () => {
+    const { l, store } = await setup();
+    await l.addProduct('p-x', 'Recalled Only', '6161100555555');
+    await l.receive('b-x', 'p-x', 5);
+    await l.sell('p-x', 'b-x', 5);
+    await l.bus.dispatch(
+      { type: 'batch.status_changed', payload: { batchId: 'b-x', status: 'recalled' } },
+      l.ctx(),
+    );
+    await store.ensureLoaded();
+    expect(
+      store
+        .snapshot()
+        .productsById.get('p-x')
+        ?.batches.map((b) => b.status),
+    ).toEqual(['recalled']);
+  });
+
+  it('a scanned lot that has no stock is found on demand, by its number written any way', async () => {
+    const { store } = await withHistory();
+    await store.ensureLoaded();
+    const old = await store.findBatch('p-pcm', 'b old');
+    expect(old).toMatchObject({ id: 'b-old', status: 'available' });
+    expect(old?.qtyBase).toBe(0);
+    expect((await store.findBatch('p-pcm', 'B-RCL'))?.status).toBe('recalled');
+    expect(await store.findBatch('p-pcm', 'NOPE-1')).toBeNull();
+    expect(await store.findBatch('p-amx', 'B-OLD')).toBeNull(); // another product's lot
+  });
+});
+
+describe('best sellers first (review R3-S5)', () => {
+  /** A sale of one line of this product, as the projection holds it (read side only). */
+  let saleNo = 0;
+  async function recordSale(
+    l: Awaited<ReturnType<typeof ledger>>,
+    productId: string,
+    createdAt: string,
+    status = 'completed',
+  ) {
+    saleNo += 1;
+    const id = `sale-t-${String(saleNo)}`;
+    await l.db
+      .insertInto('sales')
+      .values({
+        id,
+        number: `T-${String(saleNo)}`,
+        branch_id: 'br-main',
+        device_id: 'dev-test',
+        cashier_id: 'usr-test',
+        customer_id: null,
+        patient_id: null,
+        channel: 'retail',
+        status,
+        subtotal: 400,
+        discount: 0,
+        tax: 0,
+        total: 400,
+        rounding: 0,
+        created_at: createdAt,
+        shift_id: null,
+        efris_fdn: null,
+      })
+      .execute();
+    await l.db
+      .insertInto('sale_lines')
+      .values({
+        id: `${id}-1`,
+        sale_id: id,
+        product_id: productId,
+        batch_id: null,
+        unit_level: 'tablet',
+        qty: 1,
+        qty_base: 1,
+        unit_price: 400,
+        discount: 0,
+        cost_base: 200,
+        label_instructions: null,
+        movement_id: null,
+      })
+      .execute();
+  }
+
+  async function twoCetirizines() {
+    const t = await setup();
+    await t.l.addProduct('p-alpha', 'Cetrizal', '6161100200001');
+    await t.l.addProduct('p-beta', 'Cetrizal', '6161100200002');
+    await t.l.receive('b-alpha', 'p-alpha', 50);
+    await t.l.receive('b-beta', 'p-beta', 50);
+    return t;
+  }
+
+  it('the count is rounded down to a power of two (the saved index stays reusable)', () => {
+    expect([0, 1, 2, 3, 4, 7, 8, 1000].map(salesFreqOf)).toEqual([0, 1, 2, 2, 4, 4, 8, 512]);
+  });
+
+  it('among equal matches, the product sold most in the last 90 days comes first; old and voided sales do not count', async () => {
+    const { l, store } = await twoCetirizines();
+    for (const day of ['2026-11-20', '2026-11-21', '2026-11-22']) {
+      await recordSale(l, 'p-beta', `${day}T09:00:00.000Z`);
+    }
+    // Alpha: many sales, but outside the 90 days or voided.
+    for (let i = 0; i < 6; i += 1) await recordSale(l, 'p-alpha', '2026-05-01T09:00:00.000Z');
+    for (let i = 0; i < 6; i += 1) {
+      await recordSale(l, 'p-alpha', '2026-11-25T09:00:00.000Z', 'voided');
+    }
+    await store.ensureLoaded();
+    expect((await store.search('cetrizal', 5)).map((h) => h.productId).slice(0, 2)).toEqual([
+      'p-beta',
+      'p-alpha',
+    ]);
+  });
+
+  it('a product that sells climbs as it sells: the refresh after a sale carries its frequency', async () => {
+    const { l, search, store } = await twoCetirizines();
+    await recordSale(l, 'p-beta', '2026-11-20T09:00:00.000Z');
+    await store.ensureLoaded();
+    expect((await store.search('cetrizal', 5))[0]?.productId).toBe('p-beta');
+    for (let i = 0; i < 4; i += 1) await recordSale(l, 'p-alpha', '2026-11-27T09:00:00.000Z');
+    await store.refreshProducts(['p-alpha']);
+    expect(search.stockUpdates.at(-1)).toEqual([{ id: 'p-alpha', inStock: true, salesFreq: 4 }]);
+    expect((await store.search('cetrizal', 5))[0]?.productId).toBe('p-alpha');
   });
 });
 

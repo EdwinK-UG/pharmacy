@@ -19,7 +19,15 @@ import type { Licence } from './licence.js';
  */
 export const REMOVAL_NOTICE_PREFIX = 'dawa-removal-notice-v1\n';
 
-export const REMOVAL_REASONS = ['lost', 'broken', 'replaced', 'retired'] as const;
+export const REMOVAL_REASONS = [
+  'lost',
+  'broken',
+  'replaced',
+  'retired',
+  'pharmacy_started_over',
+] as const;
+export const DEVICE_REMOVAL_REASONS = ['lost', 'broken', 'replaced'] as const;
+export type DeviceRemovalReason = (typeof DEVICE_REMOVAL_REASONS)[number];
 
 /** How long a newer device's request to remove an older one waits (cancellable on that device). */
 export const REMOVAL_WAIT_MS = 24 * 60 * 60 * 1000;
@@ -50,7 +58,7 @@ export const RemovalRequestBodySchema = z
     licenceId: z.string().min(1).max(100),
     deviceId: z.string().min(1).max(100),
     pubKey: hex32,
-    reason: z.enum(['lost', 'broken', 'replaced']),
+    reason: z.enum(DEVICE_REMOVAL_REASONS),
     by: z.string().min(1).max(100),
     at: z.string().datetime({ offset: true }),
   })

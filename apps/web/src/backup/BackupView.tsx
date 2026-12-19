@@ -1,10 +1,13 @@
 import { OwedErasuresBanner } from '../patients/OwedErasuresBanner.js';
+import { MoveInSection } from '../move-in/MoveInView.js';
+import { StartOverSection } from '../start-over/StartOverView.js';
 import { useCallback, useEffect, useState } from 'react';
 import type { AppSettings } from '@dawa/core';
 import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
 import {
   backupToFile,
+  dropHeldDriveSnapshot,
   hasBackupKeys,
   isDriveConnected,
   readBackupSettings,
@@ -19,12 +22,22 @@ import { KeySetup } from './KeySetup.js';
 import { RestoreWizard } from './RestoreWizard.js';
 import { SpeedCheck } from './SpeedCheck.js';
 import { useBackupStatus, publishBackupStatus } from './status.js';
-import { CREDENTIALS_NOTE, describeBackupError, LOSS_WARNING } from './wording.js';
+import { CREDENTIALS_NOTE, describeBackupError, driveStatusLine, LOSS_WARNING } from './wording.js';
 
 const card = 'rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3';
 
 /** The Backups page: status, back up now, Google Drive, keys and restore. */
-export function BackupView({ onChanged }: { onChanged: () => void }) {
+export function BackupView({
+  onChanged,
+  onMovedIn,
+  onOpenProducts,
+}: {
+  /** A backup was made: stock views may refresh. Sell's catalogue is left as it is. */
+  onChanged: () => void;
+  /** A move-in saved products, prices or stock: Sell's catalogue must be read again. */
+  onMovedIn: () => void;
+  onOpenProducts?: () => void;
+}) {
   const auth = useAuth();
   const status = useBackupStatus();
   const [settings, setSettings] = useState<AppSettings['backup'] | null>(null);
@@ -70,12 +83,15 @@ export function BackupView({ onChanged }: { onChanged: () => void }) {
 
   if (!auth.can('backup.manage')) {
     return (
-      <section className={card} data-testid="backup-denied">
-        <h2 className="text-lg font-semibold">Backups</h2>
-        <p className="text-sm text-slate-700">
-          Only the owner can make or restore backups. Ask the owner to sign in.
-        </p>
-      </section>
+      <div className="space-y-6">
+        <section className={card} data-testid="backup-denied">
+          <h2 className="text-lg font-semibold">Backups</h2>
+          <p className="text-sm text-slate-700">
+            Only the owner can make or restore backups. Ask the owner to sign in.
+          </p>
+        </section>
+        <StartOverSection />
+      </div>
     );
   }
 
@@ -89,6 +105,8 @@ export function BackupView({ onChanged }: { onChanged: () => void }) {
   return (
     <div className="space-y-6" data-testid="backup-view">
       <OwedErasuresBanner />
+      <StartOverSection />
+      <MoveInSection onChanged={onMovedIn} onOpenProducts={onOpenProducts ?? (() => undefined)} />
       <section className={card}>
         <h2 className="text-lg font-semibold">Backups</h2>
         <p
@@ -222,23 +240,15 @@ export function BackupView({ onChanged }: { onChanged: () => void }) {
                   type="checkbox"
                   data-testid="drive-enabled"
                   checked={settings.drive.enabled}
-                  onChange={(e) =>
-                    void guarded(() => setSetting('backup.drive.enabled', e.target.checked))
-                  }
+                  onChange={(e) => {
+                    if (!e.target.checked) dropHeldDriveSnapshot();
+                    void guarded(() => setSetting('backup.drive.enabled', e.target.checked));
+                  }}
                 />
                 Back up to Google Drive automatically
               </label>
               <p className="text-sm text-slate-700" data-testid="drive-status">
-                {status.driveRunning
-                  ? 'Uploading…'
-                  : status.driveError
-                    ? `Last attempt failed: ${status.driveError}. It will try again.`
-                    : status.driveLastOkMs
-                      ? `Last upload ${ago(new Date(status.driveLastOkMs).toISOString())}`
-                      : 'Nothing uploaded yet'}
-                {status.drivePending
-                  ? ` · ${String(status.drivePending)} changes waiting to upload`
-                  : ''}
+                {driveStatusLine(status, ago)}
               </p>
               <div className="flex flex-wrap items-center gap-3">
                 <button
@@ -262,6 +272,7 @@ export function BackupView({ onChanged }: { onChanged: () => void }) {
                   data-testid="drive-disconnect"
                   onClick={() => {
                     clearDriveLink();
+                    dropHeldDriveSnapshot();
                     void guarded(async () => {
                       await setSetting('backup.drive.enabled', false);
                       publishBackupStatus({ changed: Date.now(), driveError: null });

@@ -1,4 +1,4 @@
-import { formatUgx, isValidEan13, SEED_GENERICS, ugx } from '@dawa/core';
+import { formatUgx, isValidEan13, SEED_GENERICS, ugx, type StockReview } from '@dawa/core';
 import type { PrintJobStatus } from '@dawa/print';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPrintQueue, printScanBook } from '../print/queue.js';
@@ -7,6 +7,8 @@ import { CameraScanButton } from '../ui/CameraScanner.js';
 import { phoneHub } from '../phone-link/hub.js';
 import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
 import { EditProductModal } from '../components/EditProductModal.js';
+import { AdjustStockModal } from './AdjustStockModal.js';
+import { StockReviewPanel } from './StockReviewPanel.js';
 import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { OverflowMenu, type MenuEntry } from '../ui/Popover.js';
@@ -42,14 +44,19 @@ function todayDdMmYyyy(): string {
  */
 export function ProductsView({
   catalogVersion,
+  stockVersion = 0,
   onAdd,
   onCountOpeningStock,
   onCatalogChanged,
   canEdit = false,
   canRemove = false,
+  canChangeClass = false,
+  canAdjust = false,
+  onStockAdjusted,
   footer,
 }: {
   catalogVersion: number;
+  stockVersion?: number;
   onAdd: () => void;
   /** Opens the opening stock count. Omitted for users who may not count stock. */
   onCountOpeningStock?: () => void;
@@ -59,6 +66,10 @@ export function ProductsView({
   canEdit?: boolean;
   /** May remove, discontinue and reactivate a product (owner, pharmacist). */
   canRemove?: boolean;
+  /** May change a medicine's class once it is set (owner, pharmacist). */
+  canChangeClass?: boolean;
+  canAdjust?: boolean;
+  onStockAdjusted?: () => void;
   /** Test builds: the sample-data panel. */
   footer?: ReactNode;
 }) {
@@ -86,6 +97,8 @@ export function ProductsView({
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [showDiscontinued, setShowDiscontinued] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
+  const [adjusting, setAdjusting] = useState<string | null>(null);
+  const [reviewing, setReviewing] = useState<StockReview | null>(null);
   const [justMade, setJustMade] = useState<string[]>([]);
   const [job, setJob] = useState<PrintJobStatus | null>(null);
   const queueRef = useRef<ReturnType<typeof createPrintQueue> | null>(null);
@@ -112,7 +125,7 @@ export function ProductsView({
       alive = false;
       window.clearTimeout(id);
     };
-  }, [query, catalogVersion, version, showDiscontinued]);
+  }, [query, catalogVersion, stockVersion, version, showDiscontinued]);
 
   useEffect(() => {
     let alive = true;
@@ -277,6 +290,11 @@ export function ProductsView({
         </div>
       </div>
 
+      <StockReviewPanel
+        version={catalogVersion + stockVersion + version}
+        {...(canAdjust ? { onReview: setReviewing } : {})}
+      />
+
       {confirmAll && (
         <Banner
           tone="brand"
@@ -367,7 +385,8 @@ export function ProductsView({
               type="search"
               data-testid="products-search"
               aria-label="Find a product"
-              placeholder={phone ? 'Scan or type a name' : 'Scan a barcode or type a name'}
+              placeholder={phone ? 'Scan or type a name' : 'USB scanner or product name'}
+              title="Click here to scan with a USB or Bluetooth barcode scanner in keyboard mode."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               autoComplete="off"
@@ -375,14 +394,10 @@ export function ProductsView({
           </div>
           <CameraScanButton
             iconOnlyOnPhone
-            shortLabel="Camera"
+            shortLabel="This camera"
             onDetected={(text) => setQuery(barcodeFromScan(text))}
           />
-          <PhoneLinkButton
-            testId="products-phone-link"
-            label="Scan with my phone"
-            shortLabel="Phone"
-          />
+          <PhoneLinkButton testId="products-phone-link" shortLabel="Other phone" />
         </div>
 
         <label className="flex items-center gap-2 text-sm text-fg-2">
@@ -472,6 +487,9 @@ export function ProductsView({
                     onRemove={() => setEditing(item.id)}
                     canEdit={canEdit}
                     canRemove={canRemove}
+                    {...(canAdjust && item.lifecycle === 'active'
+                      ? { onAdjust: () => setAdjusting(item.id) }
+                      : {})}
                   />
                 </div>
               </li>
@@ -484,10 +502,35 @@ export function ProductsView({
           productId={editing}
           canEdit={canEdit}
           canRemove={canRemove}
+          canChangeClass={canChangeClass}
           onClose={() => setEditing(null)}
+          {...(canAdjust
+            ? {
+                onAdjust: () => {
+                  setEditing(null);
+                  setAdjusting(editing);
+                },
+              }
+            : {})}
           onChanged={() => {
             setVersion((v) => v + 1);
             onCatalogChanged?.();
+          }}
+        />
+      )}
+      {(reviewing || adjusting) && canAdjust && (
+        <AdjustStockModal
+          key={reviewing?.batchId ?? adjusting}
+          productId={reviewing?.productId ?? adjusting ?? ''}
+          {...(reviewing ? { review: reviewing } : {})}
+          onClose={() => {
+            setAdjusting(null);
+            setReviewing(null);
+          }}
+          onChanged={() => {
+            setVersion((v) => v + 1);
+            onCatalogChanged?.();
+            onStockAdjusted?.();
           }}
         />
       )}
@@ -503,6 +546,7 @@ function ItemMenu({
   onPrint,
   onEdit,
   onRemove,
+  onAdjust,
   canEdit,
   canRemove,
 }: {
@@ -511,6 +555,7 @@ function ItemMenu({
   onPrint: () => void;
   onEdit: () => void;
   onRemove: () => void;
+  onAdjust?: () => void;
   canEdit: boolean;
   canRemove: boolean;
 }) {
@@ -518,6 +563,8 @@ function ItemMenu({
   if (canEdit) {
     entries.push({ label: 'Edit product…', testId: 'item-edit', onSelect: onEdit });
   }
+  if (onAdjust)
+    entries.push({ label: 'Adjust stock', testId: 'item-adjust-stock', onSelect: onAdjust });
   if (canRemove) {
     entries.push({
       label: item.lifecycle === 'discontinued' ? 'Reactivate product…' : 'Remove or discontinue…',

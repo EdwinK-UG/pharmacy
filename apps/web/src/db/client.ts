@@ -1,11 +1,20 @@
 import { pendingJoin, vetPendingJoin } from '../sync/sync-key.js';
 import {
+  checkMoveInDryRun,
   CommandBus,
   countOwedErasures,
   finishPendingErasures,
   sweepOrphanPrescriptionImages,
   rebuildProjections,
   seedBaseCatalogue,
+  type CommandContext,
+  type MoveInDecisions,
+  type MoveInPlan,
+  type MoveInPlanInput,
+  type MoveInRunOptions,
+  type MoveInRunResult,
+  type ReplayRunner,
+  type StartOverSnapshot,
 } from '@dawa/core';
 import {
   createDawaDb,
@@ -19,7 +28,11 @@ import {
 import { EULA_VERSION } from '@dawa/licensing';
 import { getDevicePublicKey } from '../licence/device.js';
 import { perfMark } from '../perf-marks.js';
+import { copyOpsInPages } from './copy-ops.js';
+import { migrateAndOpenBus } from './open-ledger.js';
+import { setOpenProgress } from './open-progress.js';
 import { isTauriRuntime } from '../pwa.js';
+import { installSigning } from '../auth/signing.js';
 
 export type DawaLedgerDb = ReturnType<typeof createDawaDb<LedgerDatabase>>;
 
@@ -32,8 +45,77 @@ export interface AppLedgerHandle {
    * clock and caches are stale; the restore opens a new one to append its own record.
    */
   reopenBus: () => Promise<CommandBus>;
+  /** The browser's in-worker projection replay (R1-P2 (d)); null on the desktop shell. */
+  replayRunner: ReplayRunner | null;
   /** The licence public keys this build trusts (sync re-verifies older licence revisions). */
   trustedKeys: readonly string[];
+}
+
+/** Uses the same SQLite schema and command bus as the real seed, with no files or OPFS handles. */
+export async function checkStartOverInMemory(
+  bus: CommandBus,
+  snapshot: StartOverSnapshot,
+  audit: Parameters<CommandBus['seedStartOver']>[1],
+): Promise<void> {
+  const worker = new Worker(new URL('./sqlite.worker.ts', import.meta.url), {
+    type: 'module',
+  });
+  const executor = new SqliteWasmWorkerExecutor(worker);
+  try {
+    await executor.open(':memory:');
+  } catch (err) {
+    worker.terminate();
+    throw err;
+  }
+  const scratch = createDawaDb<LedgerDatabase>(executor);
+  try {
+    await runLedgerMigrations(scratch, {
+      rebuild: async (db) => void (await rebuildProjections(db)),
+    });
+    await bus.checkStartOverSeed(scratch, snapshot, audit);
+  } finally {
+    await scratch.destroy();
+  }
+}
+
+/**
+ * Runs a full Move-In dry run against an isolated in-memory SQLite copy of the current ledger.
+ * Writes nothing to the real database; surfaces any guard refusal before the real import starts.
+ */
+export async function checkMoveInInMemory(
+  input: MoveInPlanInput,
+  decisions: MoveInDecisions,
+  ctx: CommandContext,
+  options: MoveInRunOptions = {},
+): Promise<{ ok: boolean; plan: MoveInPlan; result: MoveInRunResult }> {
+  const live = await getAppLedger();
+  const worker = new Worker(new URL('./sqlite.worker.ts', import.meta.url), {
+    type: 'module',
+  });
+  const executor = new SqliteWasmWorkerExecutor(worker);
+  try {
+    await executor.open(':memory:');
+  } catch (err) {
+    worker.terminate();
+    throw err;
+  }
+  const scratch = createDawaDb<LedgerDatabase>(executor);
+  try {
+    await runLedgerMigrations(scratch, {
+      rebuild: async (db) => void (await rebuildProjections(db)),
+    });
+    await copyOpsInPages(live.db, scratch);
+    await rebuildProjections(scratch);
+    const scratchBus = await CommandBus.open(scratch, live.deviceId, {
+      trustedPublicKeys: live.trustedKeys,
+      devicePublicKey: getDevicePublicKey(),
+      requiredEulaVersion: EULA_VERSION,
+      allowTestLicence: __DAWA_TEST_MODE__,
+    });
+    return await checkMoveInDryRun(input, decisions, scratch, scratchBus, ctx, options);
+  } finally {
+    await scratch.destroy();
+  }
 }
 
 const DEVICE_ID_STORAGE_KEY = 'dawa.deviceId';
@@ -63,7 +145,7 @@ export function getTauriInvoke(): TauriInvokeFn | null {
     : null;
 }
 
-async function trustedLicenceKeys(invoke: TauriInvokeFn | null): Promise<readonly string[]> {
+export async function trustedLicenceKeys(invoke: TauriInvokeFn | null): Promise<readonly string[]> {
   if (invoke) {
     try {
       const fromRust = await invoke<string[]>('licence_trusted_keys');
@@ -93,7 +175,7 @@ function isHandleBusyError(err: unknown): boolean {
 async function openBrowserLedger(dbName: string): Promise<SqliteExecutor> {
   const maxAttempts = 40;
   for (let attempt = 1; ; attempt += 1) {
-    const worker = new Worker(new URL('../spikes/sqlite.worker.ts', import.meta.url), {
+    const worker = new Worker(new URL('./sqlite.worker.ts', import.meta.url), {
       type: 'module',
     });
     const exec = new SqliteWasmWorkerExecutor(worker);
@@ -146,7 +228,10 @@ export function runOwedErasures(): Promise<{ failed: string[] }> {
   return owedRun;
 }
 
-export function getAppLedger(): Promise<AppLedgerHandle> {
+export function getAppLedger(startOver?: {
+  snapshot: StartOverSnapshot;
+  audit: Parameters<CommandBus['seedStartOver']>[1];
+}): Promise<AppLedgerHandle> {
   if (!ledgerPromise) {
     ledgerPromise = (async () => {
       // Test builds only: a requested "erase practice data" runs now, before anything opens the file.
@@ -167,25 +252,66 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
 
       perfMark('db-opened');
       const db = createDawaDb<LedgerDatabase>(executor);
-      // Versioned, ordered, transactional migrations (ADR-013). A step that changes a projection
-      // is followed by a full rebuild from the ops before the version is recorded.
-      await runLedgerMigrations(db, { rebuild: async (d) => void (await rebuildProjections(d)) });
-      perfMark('migrated');
+      // In the browser the projection replay runs inside the SQLite worker, next to the data: one
+      // message per replay instead of one per statement (R1-P2 (d)). The desktop shell replays
+      // from here for now.
+      const replayRunner: ReplayRunner | null =
+        executor instanceof SqliteWasmWorkerExecutor
+          ? (options) => executor.replayProjections(options)
+          : null;
       const deviceId = getOrCreateDeviceId();
       // Licence enforcement lives in the core bus. Trust roots: in the desktop shell the keys
       // compiled into the Rust binary (a modified web bundle cannot add its own); otherwise the
       // public keys this build was made with. A build with no keys trusts no licence.
       const trusted = await trustedLicenceKeys(tauriInvoke);
       const openBus = () =>
-        CommandBus.open(db, deviceId, {
-          trustedPublicKeys: trusted,
-          devicePublicKey: getDevicePublicKey(),
-          requiredEulaVersion: EULA_VERSION,
-          // ONLY a staging/preview build trusts the built-in TEST licence; production never does
-          // (ADR-016).
-          allowTestLicence: __DAWA_TEST_MODE__,
-        });
-      const bus = await openBus();
+        CommandBus.open(
+          db,
+          deviceId,
+          {
+            trustedPublicKeys: trusted,
+            devicePublicKey: getDevicePublicKey(),
+            requiredEulaVersion: EULA_VERSION,
+            // ONLY a staging/preview build trusts the built-in TEST licence; production never does
+            // (ADR-016).
+            allowTestLicence: __DAWA_TEST_MODE__,
+          },
+          { replayRunner },
+        );
+      // Versioned, ordered, transactional migrations (ADR-013), then the bus. After a rebuild, a
+      // device that syncs gets the projection checkpoint once the bus is open (R1-P2 (e)); the
+      // opening screen shows the rebuild's progress.
+      const bus = installSigning(
+        await migrateAndOpenBus(db, {
+          replayRunner,
+          openBus,
+          onRebuildProgress: (done, total) => setOpenProgress({ done, total }),
+          onMigrated: () => {
+            setOpenProgress(null);
+            perfMark('migrated');
+          },
+        }),
+      );
+      const handle: AppLedgerHandle = {
+        db,
+        bus,
+        deviceId,
+        trustedKeys: trusted,
+        reopenBus: async () => {
+          handle.bus = installSigning(await openBus());
+          return handle.bus;
+        },
+        replayRunner,
+      };
+      if (startOver) {
+        try {
+          await bus.seedStartOver(startOver.snapshot, startOver.audit);
+          return handle;
+        } catch (err) {
+          await db.destroy();
+          throw err;
+        }
+      }
 
       // A join link is followed only on a fresh device, for its own licence (ADR-025 §6).
       if (pendingJoin()) {
@@ -226,16 +352,6 @@ export function getAppLedger(): Promise<AppLedgerHandle> {
         // Photos no prescription refers to (a crash between writing and recording): best effort.
         void sweepOrphanPrescriptionImages(db).catch(() => undefined);
       });
-      const handle: AppLedgerHandle = {
-        db,
-        bus,
-        deviceId,
-        trustedKeys: trusted,
-        reopenBus: async () => {
-          handle.bus = await openBus();
-          return handle.bus;
-        },
-      };
       return handle;
     })().catch((err: unknown) => {
       ledgerPromise = null;

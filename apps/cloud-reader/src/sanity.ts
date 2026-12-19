@@ -1,8 +1,10 @@
-import type {
-  CloudField,
-  CloudInvoiceHeader,
-  CloudInvoiceLine,
-  CloudLineField,
+import {
+  CLOUD_HEADER_FIELDS,
+  type CloudField,
+  type CloudHeaderField,
+  type CloudInvoiceHeader,
+  type CloudInvoiceLine,
+  type CloudLineField,
 } from '@dawa/cloud-reading';
 
 /**
@@ -186,7 +188,8 @@ export function mergePackReads(reads: PackPhotoRead[], nowMs: number): PackMerge
 // ---------------------------------------------------------------- invoices
 
 export interface InvoicePage {
-  header: { supplier: string; invoiceNo: string; invoiceDate: string | null; total: number | null };
+  /** `uncertain` and `reviewNotes` are set only by the cloud reading Max check. */
+  header: CloudInvoiceHeader;
   lines: CloudInvoiceLine[];
 }
 
@@ -276,6 +279,14 @@ export function mergeInvoicePages(pages: InvoicePage[]): {
     total: null,
   };
   const lines: CloudInvoiceLine[] = [];
+  const uncertain = new Set<CloudHeaderField>();
+  const reviewNotes: string[] = [];
+  pages.forEach((p, i) => {
+    for (const f of p.header.uncertain ?? []) uncertain.add(f);
+    for (const n of p.header.reviewNotes ?? []) {
+      reviewNotes.push(pages.length > 1 ? `Page ${String(i + 1)}: ${n}` : n);
+    }
+  });
   for (const p of pages) {
     if (header.supplier === '' && p.header.supplier !== '') header.supplier = p.header.supplier;
     if (header.invoiceNo === '' && p.header.invoiceNo !== '') header.invoiceNo = p.header.invoiceNo;
@@ -284,6 +295,8 @@ export function mergeInvoicePages(pages: InvoicePage[]): {
     if (p.header.total !== null) header.total = p.header.total;
     lines.push(...p.lines);
   }
+  if (uncertain.size > 0) header.uncertain = CLOUD_HEADER_FIELDS.filter((f) => uncertain.has(f));
+  if (reviewNotes.length > 0) header.reviewNotes = reviewNotes;
   const notes: string[] = [];
   let totalMatches: boolean | null = null;
   if (header.total !== null && lines.length > 0) {

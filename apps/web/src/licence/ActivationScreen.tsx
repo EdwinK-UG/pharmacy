@@ -1,6 +1,7 @@
 import { EULA_DRAFT_MARKER, EULA_TEXT, EULA_VERSION } from '@dawa/licensing';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../auth/context.js';
+import { OwnerConfirm } from '../auth/OwnerConfirm.js';
 import { openExternalUrl } from '../backup/openExternal.js';
 import { RestoreWizard } from '../backup/RestoreWizard.js';
 import { downloadAllData } from './export-data.js';
@@ -339,7 +340,18 @@ function JoinBanner({
  * Shown before first-run setup and whenever the licence is missing or this device is not
  * activated. Data export is on this screen too: it works in every licence state.
  */
-export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
+export function ActivationScreen({
+  step,
+  onOpenInvoiceReader,
+}: {
+  step: 'licence' | 'eula';
+  /**
+   * Desktop app, brand-new copy only (LicenceGate): opens the free Invoice Reader, the one screen
+   * available before activation. It reads supplier invoices on this computer and touches nothing
+   * of the pharmacy.
+   */
+  onOpenInvoiceReader?: () => void;
+}) {
   const { status } = useLicence();
   const [restoring, setRestoring] = useState(false);
   const [join, setJoinState] = useState(() => pendingJoin());
@@ -393,6 +405,25 @@ export function ActivationScreen({ step }: { step: 'licence' | 'eula' }) {
               </p>
             )}
             <LicenceInstallForm />
+            {onOpenInvoiceReader && (
+              <div
+                data-testid="free-reader-offer"
+                className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-3"
+              >
+                <p className="text-sm text-slate-700">
+                  Not activated yet? You can still read supplier invoice photos for free and save a
+                  file for your pharmacy system. It reads on this computer only.
+                </p>
+                <button
+                  type="button"
+                  data-testid="free-reader-open"
+                  onClick={onOpenInvoiceReader}
+                  className="mt-2 text-sm font-medium text-teal-700 underline"
+                >
+                  Open the free Invoice Reader
+                </button>
+              </div>
+            )}
           </>
         ) : (
           <>
@@ -447,14 +478,24 @@ export function RecoveryScreen() {
           </p>
         )}
         {auth.can('settings.manage') ? (
-          <LicenceInstallForm />
+          <OwnerConfirm permission="settings.manage" what="the licence and data export">
+            <LicenceInstallForm />
+          </OwnerConfirm>
         ) : (
           <p data-testid="recovery-owner-only" className="text-sm text-slate-700">
             Only the owner can install a licence. Ask the owner to sign in (Switch user).
           </p>
         )}
         <div className="flex items-center gap-3 border-t border-slate-100 pt-3">
-          {auth.can('data.export') && <ExportDataButton />}
+          {auth.can('data.export') && (
+            <OwnerConfirm
+              permission="data.export"
+              what="the data export"
+              hiddenUntilConfirmed={auth.can('settings.manage')}
+            >
+              <ExportDataButton />
+            </OwnerConfirm>
+          )}
           <button
             type="button"
             data-testid="recovery-switch-user"

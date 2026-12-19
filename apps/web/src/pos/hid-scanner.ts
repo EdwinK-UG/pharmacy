@@ -54,71 +54,167 @@ export interface HidScannerOptions {
   /** Minimum scanned string length to qualify as a barcode/GS1 payload (default: 6). */
   minLength?: number;
   /**
+   * After this many characters in one fast run, the run is taken for a scanner and its further
+   * characters are kept off the screen (default: 3). The first ones reach the focused field as usual.
+   */
+  burstChars?: number;
+  /**
    * Optional single character the scanner sends in place of the GS1 group separator.
-   * Defaults to the value stored under `GS1_SEPARATOR_SUBSTITUTE_KEY` (if any). Ctrl+] / keyCode 29
-   * / `\x1d` are always mapped to FNC1.
+   * Defaults to the value stored under `GS1_SEPARATOR_SUBSTITUTE_KEY` (if any), read once when the
+   * listener is attached. Ctrl+] / keyCode 29 / `\x1d` are always mapped to FNC1.
    */
   groupSeparatorSubstitute?: string | null;
-  onScan: (raw: string) => void;
+  /**
+   * May this key be read as part of a scan? Checked on every key: when it says no, the key is left
+   * alone (a locked till, an open dialog, another field that should get the scan). Default: yes.
+   */
+  accept?: (e: KeyboardEvent) => boolean;
+  /**
+   * Is a finished run (Enter, at least `minLength` characters) a scan? Only then is the Enter kept
+   * from the page and `onScan` called. Otherwise the run is given back (`onRelease`) and the Enter
+   * goes on to the focused field as usual: a fast-typed word is a search, not a scan. Default: yes.
+   */
+  isScan?: (payload: string) => boolean;
+  /**
+   * A scan. `typed` is the start of the run that reached the focused field before the run was taken
+   * for a scanner (the rest was kept off the screen): the caller clears it from that field.
+   */
+  onScan: (raw: string, info: { typed: string }) => void;
+  /**
+   * Characters kept off the screen for a run that did not end as a scan (a pause, a short run, a
+   * word): they belong to the focused field after all, so the caller puts them back there, after
+   * the run's `typed` start. Without this, such characters would be lost.
+   */
+  onRelease?: (text: string) => void;
+  /** Characters kept off the screen are given back when no key follows for this long (100 ms). */
+  releaseAfterMs?: number;
 }
+
+/** Keys that end a run: a person editing or moving, never part of a scan. */
+const RUN_ENDING_KEYS = new Set([
+  'Tab',
+  'Backspace',
+  'Delete',
+  'Escape',
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowDown',
+  'Home',
+  'End',
+]);
 
 /**
  * Attaches a global keydown listener that detects USB/Bluetooth HID barcode scanner bursts
  * by inter-keystroke timing (<35 ms between characters, terminated by Enter), regardless of
  * which element currently has focus (PLAN §4.3).
+ *
+ * Timing uses each key's own time stamp (`KeyboardEvent.timeStamp`, when the key was pressed),
+ * never the time the page gets round to handling it: on a busy PC the page handles the keys of one
+ * scan far apart, and a scan was read short and refused (review R3-M6). Once a run is taken for a
+ * scanner, its further characters are kept off the screen (each one re-rendered the whole Sell
+ * screen, R3-P2) and given back (`onRelease`) if the run does not end as a scan, or when no more
+ * keys come for `releaseAfterMs` (a scanner set up without Enter: the code still shows).
  */
 export function attachHidScannerListener(options: HidScannerOptions): () => void {
   const maxInterCharMs = options.maxInterCharMs ?? 35;
   const minLength = options.minLength ?? 6;
+  const burstChars = Math.max(2, options.burstChars ?? 3);
+  const releaseAfterMs = options.releaseAfterMs ?? 100;
+  // Read once: a localStorage read on every key of every scan is wasted work (R3-N4).
+  const substitute =
+    options.groupSeparatorSubstitute === undefined
+      ? readGroupSeparatorSubstitute()
+      : options.groupSeparatorSubstitute;
 
+  /** The current run: all of it, and the part kept off the screen (always its end). */
   let buffer = '';
+  let held = '';
   let lastKeyTime = 0;
+  let releaseTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const keyTime = (e: KeyboardEvent) => (e.timeStamp > 0 ? e.timeStamp : performance.now());
+
+  /** Gives the characters kept off the screen back to the field; the run itself goes on. */
+  function release(): void {
+    if (releaseTimer !== null) clearTimeout(releaseTimer);
+    releaseTimer = null;
+    const giveBack = held;
+    held = '';
+    if (giveBack) options.onRelease?.(giveBack);
+  }
+
+  /** Ends the run: it was not a scan. */
+  function endRun(): void {
+    release();
+    buffer = '';
+    lastKeyTime = 0;
+  }
+
+  function hold(ch: string): void {
+    held += ch;
+    if (releaseTimer !== null) clearTimeout(releaseTimer);
+    releaseTimer = setTimeout(release, releaseAfterMs);
+  }
 
   function onKeyDown(e: KeyboardEvent) {
-    const now = performance.now();
-    const substitute =
-      options.groupSeparatorSubstitute === undefined
-        ? readGroupSeparatorSubstitute()
-        : options.groupSeparatorSubstitute;
+    if (options.accept && !options.accept(e)) {
+      if (buffer) endRun();
+      return;
+    }
+    const now = keyTime(e);
+    if (lastKeyTime > 0 && now - lastKeyTime > maxInterCharMs) endRun();
 
     // GS1 group separator (Ctrl+], keyCode 29, \x1d or the configured substitute) => FNC1.
     if (!e.metaKey && isGroupSeparatorKey(e, substitute)) {
-      if (lastKeyTime > 0 && now - lastKeyTime > maxInterCharMs) buffer = '';
       e.preventDefault();
       buffer += GS1_FNC1;
+      if (buffer.length >= burstChars) hold(GS1_FNC1);
       lastKeyTime = now;
       return;
     }
 
     if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-    if (lastKeyTime > 0 && now - lastKeyTime > maxInterCharMs) {
-      buffer = '';
-    }
-
     if (e.key === 'Enter') {
-      if (buffer.length >= minLength) {
+      if (buffer.length >= minLength && (options.isScan?.(buffer) ?? true)) {
         e.preventDefault();
         e.stopPropagation();
+        if (releaseTimer !== null) clearTimeout(releaseTimer);
+        releaseTimer = null;
         const payload = buffer;
+        // What reached the field: the start of the run, and anything given back since.
+        const typed = buffer.slice(0, buffer.length - held.length);
         buffer = '';
+        held = '';
         lastKeyTime = 0;
-        options.onScan(payload);
+        options.onScan(payload, { typed });
         return;
       }
-      buffer = '';
-      lastKeyTime = 0;
+      // Not a scan: whatever was kept off the screen goes back first, then the Enter goes on.
+      endRun();
       return;
     }
 
     if (e.key.length === 1) {
       buffer += e.key;
       lastKeyTime = now;
+      if (buffer.length >= burstChars) {
+        // A scanner, not a person: keep the rest of the code off the screen.
+        e.preventDefault();
+        hold(e.key);
+      }
+      return;
     }
+
+    // Tab, Backspace, an arrow...: a person, so the run was not a scan. (Shift, which a scanner
+    // sends before a capital letter, and other keys leave the run alone.)
+    if (buffer && RUN_ENDING_KEYS.has(e.key)) endRun();
   }
 
   window.addEventListener('keydown', onKeyDown, true);
   return () => {
+    if (releaseTimer !== null) clearTimeout(releaseTimer);
     window.removeEventListener('keydown', onKeyDown, true);
   };
 }

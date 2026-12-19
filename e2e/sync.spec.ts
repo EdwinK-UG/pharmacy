@@ -10,10 +10,19 @@ import { expect, test, type Browser, type BrowserContext, type Page } from '@pla
 import { pairingMac } from '../packages/sync/src/cloud/protocol.js';
 import { FakeSyncServer } from '../packages/sync/src/cloud/testkit.js';
 import { parseActivationRequestCode, type Licence } from '../packages/licensing/src/index.js';
-import { OWNER, openApp, openShiftOnPos, signInOwner } from './auth-helpers.js';
+import {
+  CASHIER,
+  OWNER,
+  openApp,
+  openShiftOnPos,
+  seedUsers,
+  setPinHereAndSignIn,
+  signInOwner,
+} from './auth-helpers.js';
 import { addDeviceToLicence } from './licence-helpers.js';
 import { attachLanShell, lanBridgeBuilt } from './lan-hub-helpers.js';
-import { goTo } from './nav-helpers.js';
+import { goTo, hasNavItem } from './nav-helpers.js';
+import { scanLikeAScanner } from './scanner-helpers.js';
 
 const READER = 'https://reader.dawatill.app';
 const CORS = {
@@ -187,6 +196,7 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   await routeRelay(pcCtx, server, newest);
   const pc = await pcCtx.newPage();
   newest.licence = await openApp(pc, '/', { features: FEATURES });
+  await seedUsers(pc);
   await pc.evaluate(async () => {
     const win = window as unknown as { __DAWA_TEST_SEED_POS__?: () => Promise<void> };
     await win.__DAWA_TEST_SEED_POS__?.();
@@ -264,7 +274,7 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   // It downloads the pharmacy, then offers sign-in with the PC's users (no first-run setup).
   await expect(phone.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 60_000 });
   await shot(phone, '3-phone-sign-in-after-download');
-  await signInOwner(phone);
+  await setPinHereAndSignIn(phone, OWNER.name, OWNER.pin);
   await phone.getByTestId('nav-products').click();
   await expect(phone.getByTestId('catalogue-list')).toContainText('Panadol');
 
@@ -301,6 +311,51 @@ test('a phone joins from the PC code, downloads the pharmacy, and changes flow b
   await goTo(pc, 'nav-devices');
   await expect(pc.getByTestId('devices-view')).toContainText('2 of 3 seats');
   await shot(pc, '4-pc-devices-synced');
+
+  // An already signed-in member of staff gains access as soon as the new permissions sync.
+  await phone.getByTestId('session-switch').click();
+  await setPinHereAndSignIn(phone, CASHIER.name, CASHIER.pin);
+  expect(await hasNavItem(phone, 'nav-dashboard')).toBe(false);
+  await goTo(pc, 'nav-users');
+  await pc.getByTestId('users-password').fill(OWNER.password);
+  await pc.getByTestId('users-unlock').click();
+  await pc.getByTestId('role-pick').selectOption('cashier');
+  await expect(pc.getByTestId('perm-reports.view')).toHaveValue('deny');
+  await pc.getByTestId('perm-reports.view').selectOption('allow');
+  await pc.getByTestId('perm-audit.view').selectOption('allow');
+  await pc.getByTestId('perm-backup.manage').selectOption('allow');
+  await pc.getByTestId('role-save').click();
+  await expect(pc.getByTestId('users-ok')).toHaveText('Role saved.');
+  await syncNow(pc);
+  await syncNow(phone);
+
+  await goTo(phone, 'nav-dashboard');
+  await expect(phone.getByTestId('session-user')).toHaveText(CASHIER.name);
+  const dashboard = phone.getByTestId('dashboard-view');
+  await expect(dashboard.getByRole('region', { name: 'Last backup' })).toBeVisible();
+  await dashboard.getByRole('button', { name: 'Audit log' }).click();
+  await expect(phone.getByTestId('audit-view')).toBeVisible();
+  await goTo(phone, 'nav-dashboard');
+  await dashboard.getByRole('button', { name: 'Backups' }).click();
+  await expect(phone.getByTestId('backup-view')).toBeVisible();
+
+  // Leave Backups open on the phone while the owner changes its access on the PC.
+  await goTo(pc, 'nav-users');
+  await pc.getByTestId('users-password').fill(OWNER.password);
+  await pc.getByTestId('users-unlock').click();
+  await pc.getByTestId('role-pick').selectOption('cashier');
+  await expect(pc.getByTestId('perm-backup.manage')).toHaveValue('allow');
+  await pc.getByTestId('perm-backup.manage').selectOption('deny');
+  await pc.getByTestId('role-save').click();
+  await expect(pc.getByTestId('users-ok')).toHaveText('Role saved.');
+  await syncNow(pc);
+  await expect(phone.getByTestId('backup-denied')).toBeVisible({ timeout: 45_000 });
+  await expect(phone.getByTestId('backup-view')).toHaveCount(0);
+  await expect(phone.getByTestId('session-user')).toHaveText(CASHIER.name);
+  await goTo(phone, 'nav-dashboard');
+  await expect(dashboard).toBeVisible();
+  await expect(dashboard.getByRole('region', { name: 'Last backup' })).toHaveCount(0);
+  expect(await hasNavItem(phone, 'nav-backup')).toBe(false);
 
   await pcCtx.close();
   await phoneCtx.close();
@@ -426,7 +481,7 @@ async function joinedPair(browser: Browser) {
   await phone.getByTestId('eula-name').fill(OWNER.name);
   await phone.getByTestId('eula-accept').click();
   await expect(phone.getByTestId(`login-user-${OWNER.name}`)).toBeVisible({ timeout: 60_000 });
-  await signInOwner(phone);
+  await setPinHereAndSignIn(phone, OWNER.name, OWNER.pin);
   return {
     server,
     pc,
@@ -446,9 +501,9 @@ async function onHand(page: Page): Promise<number> {
     await search.fill('');
     await search.fill('pcm');
     const text = (await page.getByTestId('pos-search-results').textContent()) ?? '';
-    const m = /(-?\d+) base in stock/.exec(text);
+    const m = /([\d,]+) tablets? in stock/.exec(text);
     expect(m).not.toBeNull();
-    n = Number(m?.[1]);
+    n = Number(m?.[1].replaceAll(',', ''));
   }).toPass({ timeout: 20_000 });
   await search.fill('');
   return n;
@@ -527,6 +582,129 @@ test('both devices sell while offline; after sync both show the same stock (ADR-
   await syncUntilClean(phone);
   await expect.poll(() => onHand(pc), { timeout: 30_000 }).toBe(start - 2 * sold);
   await expect.poll(() => onHand(phone), { timeout: 30_000 }).toBe(start - 2 * sold);
+  await pair.close();
+});
+
+test("another till's sale reaches a till with a cart open: only its products are read again, and scans go on (R3-M4)", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  for (const page of [pc, phone]) await openShiftOnPos(page);
+  const start = await onHand(pc);
+  const fullLoads = () =>
+    pc.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __DAWA_TEST_POS_STORE__?: { fullLoads: () => number };
+          }
+        ).__DAWA_TEST_POS_STORE__?.fullLoads() ?? Number.NaN,
+    );
+
+  // Till A (the PC) is serving a customer: one pack in the cart.
+  const cdp = await pair.pcCtx.newCDPSession(pc);
+  await pc.getByTestId('pos-search-input').focus();
+  await scanLikeAScanner(cdp, '6161100123463');
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 8,500');
+  const loadsBefore = await fullLoads();
+  expect(loadsBefore).toBeGreaterThan(0);
+
+  // Till B (the phone) sells; the PC's next pull brings the sale while its cart stays open.
+  await sellOnePcm(phone);
+  const sold = start - (await onHand(phone));
+  expect(sold).toBeGreaterThan(0);
+  await expect.poll(() => onHand(pc), { timeout: 90_000, intervals: [2_000] }).toBe(start - sold);
+
+  // The stock on screen followed, the catalogue was not read again in full, the cart is untouched.
+  expect(await fullLoads()).toBe(loadsBefore);
+  await expect(pc.getByTestId('pos-cart-lines').locator(':scope > li')).toHaveCount(1);
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 8,500');
+
+  // Two packs scanned at once: both are added, none is dropped.
+  await pc.getByTestId('pos-search-input').focus();
+  await scanLikeAScanner(cdp, '6161100123456');
+  await scanLikeAScanner(cdp, '6161100123470');
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 26,000');
+  await expect(pc.getByTestId('pos-rescan-reminder')).toHaveCount(0);
+  expect(await fullLoads()).toBe(loadsBefore);
+  await pair.close();
+});
+
+test("a customer added on another device shows on this device's open wholesale desk (review of #185)", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  // The PC's wholesale desk is open on its customer list, and stays open: nothing is done on it.
+  await goTo(pc, 'nav-wholesale');
+  await pc.getByTestId('ws-tab-customers').click();
+  await expect(pc.getByTestId('ws-customers')).toBeVisible();
+
+  // The phone adds a customer and sends it.
+  await goTo(phone, 'nav-wholesale');
+  await phone.getByTestId('ws-tab-customers').click();
+  await phone.getByTestId('ws-cust-name').fill('Test Remote Clinic');
+  await phone.getByTestId('ws-cust-save').click();
+  await expect(phone.getByTestId('ws-cust-saved')).toContainText('Test Remote Clinic');
+  await syncUntilClean(phone);
+
+  // The PC's next pull brings it, and its open desk lists the new customer. Before, a remote change
+  // only re-read the desk's stock, so the customer appeared only after something was done on it.
+  await expect(pc.getByTestId('ws-customer-list')).toContainText('Test Remote Clinic', {
+    timeout: 90_000,
+  });
+  await pair.close();
+});
+
+test('a product added on another device is found by its first scan, with a cart open (#185 review NIT)', async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  await openShiftOnPos(pc);
+  // The PC is serving a customer: one pack in the cart.
+  const cdp = await pair.pcCtx.newCDPSession(pc);
+  await pc.getByTestId('pos-search-input').focus();
+  await scanLikeAScanner(cdp, '6161100123463');
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 8,500');
+
+  // The phone adds a product and sends it; on the PC the full load it needs is owed (cart open).
+  await quickAdd(phone, 'Test Remote Scan Syrup', '2000000000046');
+  await syncUntilClean(phone);
+  await expect
+    .poll(
+      () =>
+        pc.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __DAWA_TEST_POS_STORE__?: { remoteEditOwed: () => boolean };
+              }
+            ).__DAWA_TEST_POS_STORE__?.remoteEditOwed() ?? false,
+        ),
+      { timeout: 90_000, intervals: [2_000] },
+    )
+    .toBe(true);
+
+  // The customer hands over that new product: its first scan finds it (it has no stock yet, so the
+  // till asks for the manager's approval). Before, the scan said the barcode was not in the
+  // catalogue until the cart was emptied.
+  await pc.getByTestId('pos-search-input').focus();
+  await scanLikeAScanner(cdp, '2000000000046');
+  await expect(pc.getByRole('dialog', { name: /Negative Stock/ })).toContainText(
+    'Test Remote Scan Syrup',
+  );
+  await expect(pc.getByTestId('cart-total')).toHaveText('UGX 8,500');
   await pair.close();
 });
 
@@ -609,6 +787,38 @@ async function quickAdd(page: Page, brand: string, barcode: string): Promise<voi
   await page.getByTestId('qa-submit').click();
   await expect(page.getByTestId('catalogue-list')).toContainText(brand);
 }
+
+test("a product added on another device is found on this device's open opening count (review of #185)", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  // The PC is counting opening stock, and the count screen stays open.
+  await goTo(pc, 'nav-products');
+  await pc.getByTestId('count-opening-stock-btn').click();
+  await pc.getByTestId('oc-start').click();
+  await expect(pc.getByTestId('oc-search')).toBeVisible();
+
+  // The phone adds a product (its counter found one the shop did not have) and sends it.
+  await quickAdd(phone, 'Test Remote Count Syrup', '2000000000039');
+  await syncUntilClean(phone);
+
+  // The PC's next pull brings it, and the open count finds it by name. Before, the count screen
+  // followed only this device's catalogue edits, so it was found only after the screen reopened,
+  // and the counter would add it a second time.
+  const search = pc.getByTestId('oc-search');
+  await expect(async () => {
+    await search.fill('');
+    await search.fill('Test Remote Count');
+    await expect(pc.getByTestId('oc-suggestions')).toContainText('Test Remote Count Syrup', {
+      timeout: 2_000,
+    });
+  }).toPass({ timeout: 90_000 });
+  await pair.close();
+});
 
 test('a barcode given to two products offline: the late change waits for the open cart, then both devices warn (ADR-025 SY4)', async ({
   browser,
@@ -709,5 +919,71 @@ test('a barcode given to two products offline: the late change waits for the ope
   await expect(
     pc.getByTestId('pos-safety-alert').filter({ hasText: 'two different products' }),
   ).toHaveCount(0);
+  await pair.close();
+});
+
+test('one sale refunded on the PC and voided on the phone while offline: stock comes back once and both warn (R1-M1)', async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const pair = await joinedPair(browser);
+  const { pc, phone } = pair;
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  for (const page of [pc, phone]) await openShiftOnPos(page);
+  const start = await onHand(pc);
+  await sellOnePcm(pc);
+  const sold = start - (await onHand(pc));
+  expect(sold).toBeGreaterThan(0);
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  await expect.poll(() => onHand(phone), { timeout: 30_000 }).toBe(start - sold);
+
+  // No data bundle on either: the PC refunds the sale, then the phone voids the same sale.
+  pair.pcLink.down = true;
+  pair.phoneLink.down = true;
+  const reverse = async (page: Page, button: 'sale-refund-btn' | 'sale-void-btn') => {
+    await page.getByTestId('shift-zreport-btn').click();
+    const dialog = page.getByRole('dialog', { name: 'Shift & Z-Report' });
+    await dialog.getByTestId(button).first().click();
+    await page.getByTestId('approval-reason').fill('Customer brought it back');
+    await page.getByTestId('approval-submit').click();
+    await expect(page.getByTestId('approval-dialog')).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect.poll(() => onHand(page), { timeout: 30_000 }).toBe(start);
+  };
+  await reverse(pc, 'sale-refund-btn');
+  await reverse(phone, 'sale-void-btn');
+
+  // Back online: the sale counts as reversed once (the refund, which came first), the stock came
+  // back once, and both devices tell the owner the phone's drawer may be short.
+  pair.pcLink.down = false;
+  pair.phoneLink.down = false;
+  await syncUntilClean(phone);
+  await syncUntilClean(pc);
+  await syncUntilClean(phone);
+  for (const page of [pc, phone]) {
+    await expect.poll(() => onHand(page), { timeout: 30_000 }).toBe(start);
+    await goTo(page, 'nav-devices');
+    const conflicts = page.getByTestId('sync-conflicts');
+    await expect(conflicts).toContainText(
+      'was refunded on one device and voided on another while they were offline. Only the first counts.',
+      { timeout: 30_000 },
+    );
+    await expect(conflicts).toContainText('its cash will be short by that much');
+    await expect(conflicts).toContainText('UGX 2,500');
+  }
+  if (process.env['SYNC_SHOTS']) {
+    // Only the card (no header): docs/screenshots/t06, at desktop and phone width.
+    await pc.getByTestId('sync-conflicts').screenshot({
+      path: 'docs/screenshots/t06/sale-reversed-twice-desktop.png',
+    });
+    await phone.setViewportSize({ width: 390, height: 844 });
+    await phone.getByTestId('sync-conflicts').screenshot({
+      path: 'docs/screenshots/t06/sale-reversed-twice-phone.png',
+      // The fixed bottom bar would cover the card's last lines.
+      style: '.ds-bottombar { display: none !important; }',
+    });
+  }
   await pair.close();
 });

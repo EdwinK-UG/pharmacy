@@ -19,6 +19,7 @@ import {
   packFieldsFrom,
   type PackFields,
 } from '../products/nda-prefill.js';
+import { REG_CLASS_OPTIONS } from '../products/reg-classes.js';
 import { barcodeFromScan } from '../products/scan-code.js';
 import { useNdaSuggestions, type RefSuggestion } from '../reference/useNdaSuggestions.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
@@ -48,6 +49,21 @@ export interface QuickAddProductModalProps {
   prefill?: QuickAddPrefill;
 }
 
+/** The strip size quick add starts from: most strips of tablets hold 10 (owner, 2026-12-13). */
+const DEFAULT_STRIP_QTY = '10';
+
+/** A strip size fits a pack when it holds more than one unit, fewer than the pack, and divides it. */
+function stripFits(innerQty: string, packQty: number): boolean {
+  const inner = Number(innerQty);
+  return (
+    Number.isSafeInteger(inner) &&
+    Number.isSafeInteger(packQty) &&
+    inner > 1 &&
+    inner < packQty &&
+    packQty % inner === 0
+  );
+}
+
 /** The pack fields for a non-drug item: its own unit names, and NO invented quantity (the shop types it). */
 function nonDrugPack(item: NonDrugItem): PackFields {
   const top = item.units[1] ?? 'box';
@@ -61,14 +77,6 @@ function nonDrugPack(item: NonDrugItem): PackFields {
     splittable: null,
   };
 }
-
-const REG_CLASSES: ReadonlyArray<{ value: RegulatoryClass; label: string }> = [
-  { value: 'OTC', label: 'OTC (General Sale)' },
-  { value: 'ClassC', label: 'Class C (Pharmacy Only)' },
-  { value: 'ClassB', label: 'Class B (Prescription)' },
-  { value: 'ClassA', label: 'Class A (Restricted)' },
-  { value: 'Controlled', label: 'Controlled Drug' },
-];
 
 export function QuickAddProductModal({
   open,
@@ -96,13 +104,18 @@ export function QuickAddProductModal({
     baseUnitName: '',
     content: '',
     packBaseQty: prefill?.packBaseQty ? String(prefill.packBaseQty) : '10',
-    innerQty: '',
+    innerQty: DEFAULT_STRIP_QTY,
     innerName: 'strip',
     topName: 'Pack',
     splittable: null,
     ...(initial?.pack ?? {}),
     ...(startItem ? nonDrugPack(startItem) : {}),
   }));
+  /**
+   * The strip size is still the default 10, not typed and not from the register (ADR-032). A default
+   * that does not fit the pack (a pack of 10, or of 15) adds no strip instead of stopping the save.
+   */
+  const [stripIsDefault, setStripIsDefault] = useState(!initial?.pack && !startItem);
   const [nda, setNda] = useState<NdaEntry | null>(prefill?.nda ?? null);
   const [packIdx, setPackIdx] = useState(0);
   const [manufacturer, setManufacturer] = useState(initial?.manufacturer ?? '');
@@ -138,7 +151,10 @@ export function QuickAddProductModal({
     if (fill.dosageForm) setDosageForm(fill.dosageForm);
     if (fill.regClass) setRegClass(fill.regClass);
     setManufacturer(fill.manufacturer);
-    if (fill.pack) setPack(fill.pack);
+    if (fill.pack) {
+      setPack(fill.pack);
+      setStripIsDefault(false);
+    }
     setHighlight(0);
   }
 
@@ -169,7 +185,14 @@ export function QuickAddProductModal({
     setNda(null);
     setNewGeneric(null);
     setManufacturer('');
-    setPack((p) => ({ ...p, baseUnitName: '', content: '', innerQty: '', splittable: null }));
+    setPack((p) => ({
+      ...p,
+      baseUnitName: '',
+      content: '',
+      innerQty: DEFAULT_STRIP_QTY,
+      splittable: null,
+    }));
+    setStripIsDefault(true);
   }
 
   function handleGenericChange(nextGenericId: string) {
@@ -206,15 +229,9 @@ export function QuickAddProductModal({
       return;
     }
     if (splittable && !nonMed && pack.innerQty.trim() !== '') {
-      const inner = Number(pack.innerQty);
-      if (
-        !Number.isSafeInteger(inner) ||
-        inner <= 1 ||
-        inner >= parsedBaseQty ||
-        parsedBaseQty % inner !== 0
-      ) {
+      if (!stripFits(pack.innerQty, parsedBaseQty) && !stripIsDefault) {
         setError(
-          `A strip or blister must hold fewer units than the pack, and fit it exactly (${String(parsedBaseQty)} ÷ ${pack.innerQty}).`,
+          `A strip must hold fewer units than the pack, and fit it exactly (${String(parsedBaseQty)} ÷ ${pack.innerQty}).`,
         );
         return;
       }
@@ -558,7 +575,7 @@ export function QuickAddProductModal({
                     onChange={(e) => setRegClass(e.target.value as RegulatoryClass)}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                   >
-                    {REG_CLASSES.map((rc) => (
+                    {REG_CLASS_OPTIONS.map((rc) => (
                       <option key={rc.value} value={rc.value}>
                         {rc.label}
                       </option>
@@ -631,7 +648,7 @@ export function QuickAddProductModal({
                   htmlFor="qa-strip-qty"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Units per strip / blister (optional)
+                  Units per strip (optional)
                 </label>
                 <input
                   id="qa-strip-qty"
@@ -640,13 +657,23 @@ export function QuickAddProductModal({
                   step="1"
                   min="0"
                   value={pack.innerQty}
-                  onChange={(e) => setPack((p) => ({ ...p, innerQty: e.target.value }))}
+                  onChange={(e) => {
+                    setStripIsDefault(false);
+                    setPack((p) => ({ ...p, innerQty: e.target.value }));
+                  }}
                   placeholder="10"
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
                 />
               </div>
-              <div className="flex items-end pb-2 text-xs text-slate-500">
-                A strip lets the counter sell and count loose strips.
+              <div
+                className="flex items-end pb-2 text-xs text-slate-500"
+                data-testid="qa-strip-note"
+              >
+                {stripIsDefault &&
+                pack.innerQty.trim() !== '' &&
+                !stripFits(pack.innerQty, Number(pack.packBaseQty))
+                  ? 'This pack is one strip, so no separate strip is added.'
+                  : 'A strip lets the counter sell and count loose strips.'}
               </div>
             </div>
           )}

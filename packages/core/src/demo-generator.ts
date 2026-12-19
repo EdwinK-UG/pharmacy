@@ -36,6 +36,12 @@ export interface DemoGeneratorOptions {
   daysOfSales?: number;
   /** Average sales per day (default: 5 -> ~3,650 sales over 2 years). */
   salesPerDay?: number;
+  /**
+   * Older deliveries per product that have since sold out (default 0): received before the
+   * opening batch and emptied, so the ledger holds the batch history of a pharmacy that has been
+   * trading for years (review R3 T2; the Sell catalogue must not read it, R3-P6).
+   */
+  soldOutBatchesPerProduct?: number;
   /** Deterministic PRNG seed (default: 20260418). */
   seed?: number;
   /** End date anchor in ms (default: 2026-11-27T12:00:00Z). */
@@ -300,6 +306,7 @@ export async function generateDemoCatalogueAndSales(
   const deviceId = options.deviceId ?? 'dev-demo-01';
   const actorUserId = options.actorUserId ?? 'usr-demo-admin';
   const batchCommitSize = options.batchCommitSize ?? 500;
+  const soldOutBatches = Math.max(0, Math.floor(options.soldOutBatchesPerProduct ?? 0));
 
   const rand = mulberry32(seed);
   const clock = new HlcClock(deviceId);
@@ -505,6 +512,46 @@ export async function generateDemoCatalogueAndSales(
         );
         barcodesCount += 1;
       }
+    }
+
+    // Older deliveries, long sold out: received a few months apart before the simulation starts,
+    // each emptied by a stock adjustment (their lots have expired since).
+    for (let h = 0; h < soldOutBatches; h++) {
+      const tag = `${String(i + 1).padStart(4, '0')}-h${String(h + 1)}`;
+      const receivedMs = startTimestampMs - (soldOutBatches - h + 1) * 120 * 86_400_000;
+      const oldBatchId = `batch-demo-${tag}`;
+      await emit(
+        'batch.received',
+        {
+          batchId: oldBatchId,
+          productId,
+          batchNo: `DEMO-${tag.toUpperCase()}`,
+          expiryDate: addDaysIsoDate(receivedMs, 365),
+          gtin: null,
+          supplierId: sup.id,
+          costPerBaseUnit: plan.costBaseUgx,
+          receivedAt: new Date(receivedMs).toISOString(),
+          locationId: plan.locationId,
+          qtyBase: plan.initialQtyBase,
+          movementId: `mov-rcv-demo-${tag}`,
+          refType: 'grn',
+          refId: `GRN-DEMO-H${String(h + 1).padStart(2, '0')}`,
+        },
+        setupNow++,
+      );
+      await emit(
+        'stock.moved',
+        {
+          movementId: `mov-out-demo-${tag}`,
+          batchId: oldBatchId,
+          productId,
+          qtyBase: -plan.initialQtyBase,
+          movementType: 'adjust',
+          reason: 'Sold out (demo history)',
+        },
+        setupNow++,
+      );
+      batchesCount += 1;
     }
 
     // Receive an initial batch with long shelf-life (valid throughout the 2-year simulation + beyond)

@@ -20,6 +20,18 @@ export function PhoneLinkWatcher() {
   useEffect(() => {
     getPcLink().resume();
   }, []);
+  // Scans that waited while the PC slept or was offline are not typed in (review R4-S3).
+  useEffect(
+    () =>
+      getPcLink().onStaleBarcodes((n) => {
+        toast(
+          n === 1
+            ? 'An old barcode from the phone was not used. Scan it again if you need it.'
+            : `${String(n)} old barcodes from the phone were not used. Scan again if you need them.`,
+        );
+      }),
+    [toast],
+  );
   useEffect(
     () =>
       phoneHub.subscribe((item, result) => {

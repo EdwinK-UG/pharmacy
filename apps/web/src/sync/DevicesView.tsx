@@ -2,7 +2,13 @@
  * Devices & sync (ADR-025 §6): how this device stands with the others, which devices the licence
  * lists, and "Add a phone or another computer".
  */
-import { listSyncConflicts } from '@dawa/core';
+import {
+  formatUgx,
+  listSyncConflicts,
+  saleReversalConflictDetails,
+  ugx,
+  wholesaleReturnConflictDetails,
+} from '@dawa/core';
 import { mayRemoveDevice, type Licence } from '@dawa/licensing';
 import type { PairingStatus, RemovalRequestInfo } from '@dawa/sync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -17,6 +23,13 @@ import { Banner, Button, Modal } from '../ui/components.js';
 import { LocalNetworkCard } from './lan/LocalNetworkCard.js';
 import { isHistoryProgress } from './history-status.js';
 import { licenceIncludesSync } from './relay.js';
+import {
+  keyAfterRestoreText,
+  notAppliedChangeText,
+  notSignedChangeText,
+  saleNumberConflictText,
+  wholesaleReturnConflictText,
+} from './conflict-text.js';
 import { canChangeSyncKey } from './remove-device.js';
 import { ChangeKeyModal, RemoveDeviceModal, RetireDeviceModal } from './RemoveDeviceModal.js';
 import { CancelRemovalModal } from './RemovalRequestBanner.js';
@@ -86,6 +99,56 @@ async function describeConflicts(): Promise<string[]> {
     if (c.kind === 'barcode_code') {
       out.push(
         `Barcode ${c.code} was given to two products: ${await name(c.winner_product_id)} keeps it, and the till will not add it by scan until this is fixed. Give ${await name(c.loser_product_id)} its own barcode on the Products screen (or move the barcode to it).`,
+      );
+    } else if (c.kind === 'sale_reversal') {
+      // One sale voided or refunded on two devices (R1-M1): stock and the books count it once.
+      const d = await saleReversalConflictDetails(db, c);
+      const done = (k: 'void' | 'refund') => (k === 'void' ? 'voided' : 'refunded');
+      const how =
+        d.first === d.second
+          ? `${done(d.first)} on two devices`
+          : `${done(d.first)} on one device and ${done(d.second)} on another`;
+      out.push(
+        `Sale ${d.saleNumber} was ${how} while they were offline. Only the first counts. If device ${c.device_id} also paid the customer ${formatUgx(ugx(d.uncountedCashUgx))}, its cash will be short by that much.`,
+      );
+    } else if (c.kind === 'wholesale_return') {
+      // The same goods of an invoice taken back on two devices (ADR-031): goods kept, money once.
+      out.push(
+        wholesaleReturnConflictText(await wholesaleReturnConflictDetails(db, c), c.device_id),
+      );
+    } else if (c.kind === 'sale_number') {
+      // Two sales given one number: the later one is kept under its own name.
+      const later =
+        (
+          await db
+            .selectFrom('sales')
+            .select('number')
+            .where('id', '=', c.loser_id)
+            .executeTakeFirst()
+        )?.number ?? c.code;
+      out.push(saleNumberConflictText(c.code, later, c.device_id));
+    } else if (
+      c.kind === 'not_permitted' ||
+      c.kind === 'not_signed' ||
+      c.kind === 'signing_key_restored'
+    ) {
+      // A change from another device that this device did not apply (ADR-033, ADR-035), or a
+      // signing key set after a restore (ADR-035).
+      const who = c.winner_id
+        ? ((
+            await db
+              .selectFrom('users')
+              .select('display_name')
+              .where('id', '=', c.winner_id)
+              .executeTakeFirst()
+          )?.display_name ?? 'a user')
+        : 'a user';
+      out.push(
+        c.kind === 'not_permitted'
+          ? notAppliedChangeText(c.code, who, c.device_id)
+          : c.kind === 'not_signed'
+            ? notSignedChangeText(c.code, who, c.device_id)
+            : keyAfterRestoreText(who, c.device_id),
       );
     } else {
       out.push(
@@ -226,16 +289,20 @@ export function DevicesView() {
           </Banner>
         )}
         <p className="text-xs text-fg-3">Device id: {deviceId ?? '…'}</p>
-        {isOwner && available && licence && (licence.devices.length ?? 0) > 1 && (
-          <Button
-            size="sm"
-            variant="secondary"
-            data-testid="retire-device"
-            onClick={() => setRetiring(true)}
-          >
-            Retire this device
-          </Button>
-        )}
+        {isOwner &&
+          auth.can('settings.manage') &&
+          available &&
+          licence &&
+          licence.devices.length > 1 && (
+            <Button
+              size="sm"
+              variant="secondary"
+              data-testid="retire-device"
+              onClick={() => setRetiring(true)}
+            >
+              Retire this device
+            </Button>
+          )}
         {isOwner && available && licence && canChangeSyncKey(licence) && (
           <Button
             size="sm"
@@ -286,8 +353,8 @@ export function DevicesView() {
         <section className="ds-card space-y-2 p-4" data-testid="sync-conflicts">
           <h3 className="text-sm font-semibold text-fg-1">Needs attention</h3>
           <p className="text-xs text-fg-2">
-            Two devices made the same change differently while offline. The first one was kept; fix
-            the other so nothing is sold or put away under the wrong name.
+            Two devices made the same change differently while offline. The first one was kept;
+            check each item below.
           </p>
           <ul className="list-disc space-y-1 pl-5 text-sm">
             {conflicts.map((c) => (

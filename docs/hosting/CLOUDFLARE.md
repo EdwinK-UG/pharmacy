@@ -701,7 +701,10 @@ The workflow **Publish public installer** (the same one as above) now also build
   (`apps/desktop/updater/pubkey.txt`); a wrong key is refused.
 - **A published version is never replaced** unless the run is started with **republish**, and a feed **never moves back** to an older version.
 - Until the secrets exist (U4), the update files are built and kept as run artifacts and the upload is **skipped with a warning**
-  (the run stays green, the public installer upload is unaffected).
+  (the run stays green, the public installer upload is unaffected). Once releases are live, set the repository variable
+  `RELEASES_LIVE=true`: a missing secret or public key then **fails** the run instead (docs/pilot/RUNBOOK.md §15.2).
+- **Release gate.** The upload job needs the update and start-up test of the same commit (`desktop-update-test.yml`, called
+  from this workflow) and a start-up check of each exact installer (matched by SHA-256). Without both, nothing is uploaded.
 - Optional repository variable `UPDATE_BRANDS` (comma separated, for example `default,titanium`) limits which brands are built and published.
 - A throw-away-key test (`.github/workflows/desktop-update-test.yml`, label `run-update-test` or **Run workflow**) installs version N,
   updates it to N+1 from a local feed and checks that the data survived and that an older version is refused. It uses no real keys.
@@ -745,6 +748,145 @@ U6. **First time at each pharmacy.** Install one build that contains the updater
 | "`<brand>` `<version>` not uploaded. ... already published" | By design. Raise the version, or run with **republish** ticked |
 | "...is already published and is NEWER than this build; a feed never goes back" | By design: a feed never moves back. Raise the version above the published one |
 | In the app: "The update did not pass the safety check" | The app's public key differs from the key that signed the file. Rebuild and install one installer with the right `pubkey.txt` (U3, U6) |
+
+## Invoice Reader test address (invoice-staging.dawatill.app)
+
+**What it is.** A **separate** Pages project that serves the standalone Invoice Reader
+(`apps/invoice-reader`, ADR-036) at a test address, built from `dev/phase-1` as a **staging** (TEST)
+build, next to `staging.dawatill.app`. It is the only place the Invoice Reader is published for now:
+the planned live address (`invoice.dawatill.app`) is not set up, and the build **refuses** to make a
+production build. Both addresses live in one file, `apps/invoice-reader/src/config.ts`.
+
+**Until this project exists nothing is built or deployed**: there is no GitHub workflow for it, and
+the main `pharmacy` and `dawatill-staging` projects are not touched.
+
+**What to create (names only; no value here is secret):**
+
+1. **Workers & Pages → Create → Pages → Connect to Git**, repository `EdwinK-UG/pharmacy` (as in
+   step 1), with:
+
+   | Field | Value |
+   |---|---|
+   | **Project name** | `dawatill-invoice-staging` |
+   | **Production branch** | `dev/phase-1` |
+   | **Framework preset** | **None** |
+   | **Build command** | `pnpm install --frozen-lockfile && pnpm cf:build:reader` |
+   | **Build output directory** | `apps/invoice-reader/dist` |
+   | **Root directory** | leave **empty** |
+
+2. **Variables**, in **both** lists: `NODE_VERSION` = `22` and `PNPM_VERSION` = `12.21.0`. Optional:
+   the encrypted `DAWA_OCR_RELEASE_TOKEN` from step 4. **Nothing else.** Do **not** add `DAWA_ENV`,
+   `DAWA_PRODUCTION_BRANCH` or `LICENCE_PUBLIC_KEYS` (the build stops if it finds them).
+3. **Settings → Builds → Branch control → Preview branches: None**, so each push builds once.
+4. **Custom domains** → `invoice-staging.dawatill.app` (Cloudflare adds the DNS record itself when
+   `dawatill.app` is on the same account).
+5. Optional: keep it private with **Zero Trust → Access → Applications → Self-hosted**, domain
+   `invoice-staging.dawatill.app`, policy **Allow → Emails**, as for staging.
+
+Nothing more is needed for the reader to work: without a licence it reads photos on the device;
+with a TEST licence it sends cloud reads to the staging cloud reader (C5), which already accepts any
+web address. The free cloud reader below is optional and **off** until it is set up.
+
+### Free cloud reader (Gemini, DeepSeek), off by default
+
+The build also puts a small server part on the site (`_worker.js`, from
+`apps/cloud-reader/src/free-reader/`, with a `_routes.json` that sends only `/api/cloud-read/*` to it;
+every other file is served as before). When it is turned on, the Photos screen shows **Read in the
+cloud** with a notice saying who the photos go to. When both Gemini and DeepSeek are set up, the
+person picks one (**Read with: Gemini / DeepSeek**); the pick is remembered on that device, and the
+notice follows it. Nothing is sent until the person presses the button. The
+answer goes through the same checks as a read on the device (an unknown pack size still blocks the
+export). Reading on the device stays free and is always offered. The reader inside DawaTill before
+activation never shows the button.
+
+Until **all three** of the flag, at least one key and the D1 database are set, it answers "not
+available" and the app shows no button. Each reader is offered only while its own key is set.
+
+**What to create** (in the `dawatill-invoice-staging` project; names only, no value goes in the repo):
+
+1. **Storage & Databases → D1 → Create database**, name `dawatill-invoice-reader-usage`. Then in the
+   Pages project **Settings → Bindings → Add → D1 database**: variable name `READER_DB`, that
+   database. Nothing needs to be typed into it: the reader makes its one table
+   (`free_reader_usage`) itself on first use. It holds page counts only (per day for the site, per
+   day for each visitor, per minute for the site), each removed after 2 days at most. A visitor is
+   counted under a keyed one-way hash of the day and the address, never the address itself; an IPv6
+   visitor by the /64 block of the address (one home or office network). Each limit is checked and
+   counted in one step, so reads sent at the same moment cannot pass a limit between them.
+2. **Settings → Variables and Secrets**, production list:
+
+   | Type | Name | Value |
+   |---|---|---|
+   | **Secret** | `GEMINI_API_KEY` | the Gemini API key from Google AI Studio. **Type Secret** (encrypted, cannot be read back). Never in the repo, a chat or a build variable. |
+   | Plain | `FREE_CLOUD_READER` | `on` to turn it on. Remove it (or anything else) to turn it off. |
+   | Plain | `GEMINI_MODEL` | optional; default `gemini-4-hydrogen`. Must be a model the key can use. |
+   | Plain | `GEMINI_TIER` | optional; default `free`. Set `paid` with a key on a billed project: the notice then no longer says Google may use the photos. |
+   | Plain | `GEMINI_THINKING_LEVEL` | optional; default `LOW`. How long the model thinks before it answers: `MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, or `default` to leave it to the model. A long think is slow and uses the output budget, and reading a table needs little of it. Not every model takes every level: Google then answers 400 and the log shows it. |
+   | **Secret** | `DEEPSEEK_API_KEY` | optional; the DeepSeek API key (platform.deepseek.com → API keys). **Type Secret**. Set it to offer DeepSeek beside Gemini; remove it to stop offering DeepSeek. DeepSeek is paid from the account's balance: when it runs out, the person sees "its account has no credit left". |
+   | Plain | `DEEPSEEK_MODEL` | optional; default `deepseek-flash` (DeepSeek's model that reads images). |
+   | Plain | `DEEPSEEK_REASONING` | optional; default `none` (thinking off: DeepSeek thinks hard by default, and reading a table needs little of it). `low`, `high`, `max`, or `default` to leave it to DeepSeek. |
+   | Plain | `FREE_CLOUD_DAILY_PAGES` | optional; pages per day for the whole site. Default `50`, kept under the free tier's daily limit. |
+   | Plain | `FREE_CLOUD_VISITOR_DAILY_PAGES` | optional; pages per day for one visitor. Default `5`. |
+   | Plain | `FREE_CLOUD_VISITOR_DAILY_TRIES` | optional; pages one visitor may send to the model per day, whether they worked or not. Default twice `FREE_CLOUD_VISITOR_DAILY_PAGES` (`10`). |
+   | Plain | `FREE_CLOUD_PAGES_PER_MINUTE` | optional; pages per minute for the whole site. Default `4`, under the free tier's per-minute limit. |
+
+   The most pages in one read is the smallest of the per-visitor limits, the per-minute limit and
+   8, so a read the app offers is never larger than a limit allows (with the defaults: 4 pages).
+   Every limit counts Gemini and DeepSeek pages together: a visitor's 5 pages a day are 5 pages in
+   all, whichever reader they pick.
+
+3. **Deployments → Retry deployment** (variables and bindings take effect on the next build).
+
+**DeepSeek.** The notice says only that the photos go to DeepSeek to be read: DeepSeek's API
+documents say nothing either way about what it does with them, so the app claims nothing. Each image
+is billed as up to 1024 tokens of input, with the text.
+
+**Free tier.** On Google's free tier, Google may use what is sent to improve its products, so the
+notice says so. The free tier allows only a few requests a minute and a day: the reader reads one page
+at a time, never retries, and when Google says "too many requests" it tells the person to try later or
+read on the device. A page that gave the visitor nothing is not counted against the visitor's pages
+read. It still counts against the visitor's pages tried and the whole site when the model ran on it (a
+cut-off, empty or late answer may have used the key's allowance at Google), so one visitor whose pages
+keep failing stops at their pages tried. A page Google refused does not count anywhere.
+
+**Moving to a paid key** is a settings change only. **First**, in Google Cloud Console, open the
+billed project's **APIs & Services → Generative Language API → Quotas** and set a daily limit on
+requests per day (for example a little above `FREE_CLOUD_DAILY_PAGES`). That is a second limit,
+on Google's side, so a mistake in these settings can never run up a large bill. Then replace the
+`GEMINI_API_KEY` secret with a key from that project, set `GEMINI_TIER` = `paid`, raise the page
+limits if wanted, and retry the deployment. Changing the key also starts every visitor's count for
+the day again (the key is part of the visitor hash; the DeepSeek key is used instead only when there
+is no Gemini key).
+
+**Logs** (Pages project → Functions → Real-time logs, or `npx wrangler pages deployment tail
+--project-name dawatill-invoice-staging`) show one line per read: pages, pages read, seconds, reader (`gemini` or `deepseek`), model,
+thinking level, tokens in and out, and for each failed page why (`failed`). Never a photo, a word of
+the invoice, an address or the key.
+
+| `failed[].reason` | What it means | What to do |
+|---|---|---|
+| `api_400` with `apiError.code` `API_KEY_INVALID`, `api_401`, `api_403` | The service did not accept the key (the person sees "its key was not accepted"). | Make a new key (Google AI Studio, or DeepSeek's platform) and replace `GEMINI_API_KEY` or `DEEPSEEK_API_KEY`, then retry the deployment. |
+| `api_402` (DeepSeek) | The DeepSeek account has no balance left (the person sees "its account has no credit left"). | Top up the balance on DeepSeek's platform, or remove `DEEPSEEK_API_KEY`. |
+| `api_404`, or `api_400` with `apiError.message` "Model Not Exist" | The service does not know the model (the person sees "the model it asked for is not known"). | Check `GEMINI_MODEL` or `DEEPSEEK_MODEL` against the service's model list. |
+| `api_400` otherwise | Google refused the request; `apiError.message` says why (for example a thinking level the model does not take, or a country Google does not serve). | Act on the message; for a thinking level, set `GEMINI_THINKING_LEVEL` to `default`. |
+| `api_429` | Google's own per-minute or per-day limit for the key. | Wait, or lower the page limits. |
+| `timeout` | No answer within about 42 seconds. | Lower `GEMINI_THINKING_LEVEL` or `DEEPSEEK_REASONING`, or try a faster model. |
+| `max_tokens` (`finish` `MAX_TOKENS`, or `length` for DeepSeek) | The answer was cut off; `outputTokens` shows how many were used, thinking included. | Lower `GEMINI_THINKING_LEVEL`, or raise `FREE_CLOUD_MAX_TOKENS`. |
+| `no_text`, `unparsable` (`chars` = length of the answer) | The service answered, but not with an invoice the reader can use. | Try once more; if it repeats, note the model and the `finish` word. |
+
+**Check it:** open `https://invoice-staging.dawatill.app/api/cloud-read/status`. Off: `"enabled":false`.
+On: `"enabled":true`, then the Photos screen shows **Read in the cloud**. `"providers"` lists the
+readers that are set up, for example `[{"id":"gemini","tier":"free"},{"id":"deepseek"}]`.
+
+**Check it, once, in Chrome (computer or Android phone):**
+
+1. Open `https://invoice-staging.dawatill.app`. The title says **TEST**.
+2. Chrome offers **Install** (the install icon in the address bar, or **⋮ → Install app**).
+3. While online, read one invoice photo. This keeps the photo-reading files on the device.
+4. Turn the internet off, open the installed app: it opens, and reading a photo still works.
+
+**How much a first visit downloads** is printed by `pnpm --filter @dawa/invoice-reader check:dist`
+(and in the Pages build log): the app itself on the first visit, then the photo-reading files the
+first time an invoice is read on that device.
 
 ## Demo site (demo.dawatill.app)
 
@@ -846,10 +988,12 @@ There are **two** Workers, like the two kinds of app build: **production**
 (`reader-staging.dawatill.app`, for the test builds; it accepts the public test licence, so it must
 be small and never hold anything but a low-limit key). Do production first.
 
-You need an **Anthropic API key** (from <https://console.anthropic.com>, **API keys** → **Create
-key**; set a monthly **spend limit** on the account first). The price is per photo read: pack photos
-use the small, cheap model and invoices the larger one, so cost scales with how many photos are read.
-The free trial allowance and the limits below keep a mistake from running up a bill.
+You need a **Gemini API key** (Google AI Studio, <https://aistudio.google.com/apikey>) and, for the
+second reader, a **DeepSeek API key** (<https://platform.deepseek.com>, with a small balance). These
+are the same two readers as the free Invoice Reader. On Gemini's free tier Google may use the
+photos to improve its products (the app's notice says so); a paid Gemini key avoids that. The
+price is per photo read, so cost scales with how many photos are read. The free trial allowance and
+the limits below keep a mistake from running up a bill.
 
 ### C1. Create the usage counter (KV)
 
@@ -868,6 +1012,9 @@ The free trial allowance and the limits below keep a mistake from running up a b
    `packages/`).
 3. **Build command:** `pnpm install --frozen-lockfile && pnpm cloud-reader:build`
    **Deploy command:** `npx wrangler deploy --config apps/cloud-reader/wrangler.toml`
+   Keep the build command: it must run **before** `wrangler deploy`, because it checks the bundle
+   and the settings in `wrangler.toml` (the bindings and limits) and stops a deploy that is
+   missing one. A bare `wrangler deploy` skips those checks.
 4. **Build variables** (this screen): `NODE_VERSION` = `22`, `PNPM_VERSION` = `12.21.0`.
 5. **Save and deploy.** The first build may need a **Retry** after step C3.
 6. **Settings** → **Build** → **Branch control**: turn **off** builds for non-production branches
@@ -883,10 +1030,13 @@ Open the Worker → **Settings** → **Variables and Secrets** → **Add**:
 
 | Type | Name | Value |
 |---|---|---|
-| **Secret** | `ANTHROPIC_API_KEY` | your Anthropic API key. **Type Secret**, so it is encrypted and cannot be read back. |
+| **Secret** | `GEMINI_API_KEY` | your Gemini API key (Google AI Studio). **Type Secret**, so it is encrypted and cannot be read back. Without it, Gemini is not offered. |
+| **Secret** | `DEEPSEEK_API_KEY` | your DeepSeek API key. **Type Secret**. Without it, DeepSeek is not offered. |
+| (in `wrangler.toml`) | `MODEL_PROVIDER`, `PROVIDER_CHOICE`, `RX_PROVIDER` | which reader reads: `gemini` (default) or `deepseek`. A licence feature `cloud-provider:gemini` or `cloud-provider:deepseek` overrides it for one pharmacy (account types). `PROVIDER_CHOICE = "on"` lets each computer pick in **Settings → Reading** (for testing). `RX_PROVIDER` turns prescription reading on with that reader; unset, prescriptions are typed in. |
+| (in `wrangler.toml`) | `MAX_READING`, `MAX_REVIEWER` | `MAX_READING = "on"` offers **Cloud reading Max** (ADR-040): read, check, then match lines to the pharmacy's products through `POST /v1/match/invoice`. Each computer still turns it on in **Settings → Reading**. A Max page counts as 3 pages against the limits. `MAX_REVIEWER` is `same` (default) or `other` (the other reader checks; falls back to the same one if its key is missing). On in staging, off in production. |
 | **Secret** (or Text) | `LICENCE_PUBLIC_KEYS` | the vendor **public** key (the same 64 characters as the GitHub variable `LICENCE_PUBLIC_KEYS`; several separated by commas). Never the secret signing key. It is not secret, but adding it as Secret guarantees a deploy never removes it. |
-| (in `wrangler.toml`) | `PACK_MODEL`, `INVOICE_MODEL`, `RX_MODEL` | leave unset: the defaults are `claude-haiku-5-5` for packs and `claude-sonnet-5-5` for invoices and prescriptions (ADR-024). Never use an older model. |
-| (in `wrangler.toml`) | `INVOICE_FORMAT`, `INVOICE_THINKING` | `compact` and `adaptive` (chosen after the A/B exam, ADR-022 "Invoice reply format"). `json` is the old reply and can be set back at any time. Leave `INVOICE_THINKING` at `adaptive`: `disabled` saved nothing and read expiry dates worse. Re-run `node scripts/reader-ab-eval.mjs` (header: usage) before changing either. |
+| (in `wrangler.toml`) | `GEMINI_MODEL`, `DEEPSEEK_MODEL`, `GEMINI_THINKING_LEVEL`, `DEEPSEEK_REASONING` | leave unset: the defaults are `gemini-4-hydrogen` (thinking `LOW`) and `deepseek-flash` (reasoning off), as in the free Invoice Reader. |
+| (in `wrangler.toml`) | `INVOICE_FORMAT`, `INVOICE_MAX_TOKENS`, `INVOICE_PARALLEL` | `json` (the prompt the free Invoice Reader sends), 16000 output tokens per page (Gemini counts its thinking in it), 2 pages at a time. |
 | (in `wrangler.toml`) | `TRIAL_INVOICES_PER_MONTH`, `TRIAL_PACKS_PER_MONTH` | free reads per licence per month for licences **without** DawaTill Plus. Default 20 and 100. `0` turns the free trial off. |
 | (in `wrangler.toml`) | `RATE_LIMIT_PER_MINUTE`, `DAILY_CEILING_PER_LICENCE`, `TRIAL_GLOBAL_DAILY_CAP` | defaults 20, 600, 300. |
 
@@ -898,6 +1048,15 @@ The **`USAGE`** KV binding to `dawatill-reader-usage` comes from `wrangler.toml`
 adds it; check it under **Settings** → **Bindings**. **Without it every read fails with "not set up"** (on purpose: an uncounted
 free trial would be unlimited). Do not set `ALLOW_TEST_LICENCE` on this Worker.
 
+### C3a. Gemini or DeepSeek
+
+Both readers use the same prompt and the same checks as the free Invoice Reader, so what is
+measured on one holds for the other. Set both secrets on **both** Workers (production and
+staging). To try one reader only, leave the other key out: it is then not offered. To stop the
+app's per-computer choice, set `PROVIDER_CHOICE` to anything but `on`; to give one pharmacy a
+fixed reader, add the licence feature `cloud-provider:<id>`. The Worker logs which reader read,
+its thinking setting and the tokens used, never the photo or the answer.
+
 ### C4. Give it its address
 
 `reader.dawatill.app` is declared in `wrangler.toml` (`[[routes]]`, `custom_domain = true`), so a
@@ -908,7 +1067,8 @@ deploy attaches it; if it is missing, add it in Worker → **Settings** → **Do
 ### C5. Staging Worker (for TEST builds)
 
 Repeat C1 to C3 (C4 is automatic: the staging domain comes from `[env.staging]`) with: Worker name
-`dawatill-cloud-reader-staging`, branch `dev/phase-1`, and the
+`dawatill-cloud-reader-staging`, branch `dev/phase-1`, the same **build command** (it runs before
+the deploy, as in C2), and the
 **deploy command** `npx wrangler deploy --config apps/cloud-reader/wrangler.toml --env staging`.
 The `[env.staging]` section of `wrangler.toml` sets the name, the domain
 `reader-staging.dawatill.app` and the staging limits; it never touches the production namespace or
@@ -917,7 +1077,9 @@ staging reads fail with "not set up"). Differences in C3:
 
 - `ALLOW_TEST_LICENCE` = `true` is already set by `[env.staging.vars]` (only there);
 - `LICENCE_PUBLIC_KEYS`: the same real key is fine (the test key is built into the code);
-- **use a separate Anthropic API key with a small spend limit.** The test licence's signing key is
+- staging runs on the same readers (`MODEL_PROVIDER = "gemini"`, `PROVIDER_CHOICE = "on"` in
+  `[env.staging.vars]`): set `GEMINI_API_KEY` and `DEEPSEEK_API_KEY` there too;
+- **use a separate key with a small spend limit.** The test licence's signing key is
   public, so assume anyone could try this Worker. It accepts a test-key licence only if its id is
   the one fixed test licence id (`lic_TESTBUILD0001`), and that licence **never counts as paid**: it
   always takes the free allowance, shared by every test build, under the global daily cap. A licence
@@ -1009,7 +1171,8 @@ they ask about once a minute instead; nothing breaks. Never put it in `wrangler.
 - **Keeping the relay clean is done from the tills, not here** (ADR-026, "Relay lifecycle"): after a
   patient's data is erased, a till compacts the relay (within minutes the old copy is no longer
   served and is deleted from current storage); when a till is removed, the vendor hands the new
-  licence revision to the relay and a till re-keys; an owner can wipe the pharmacy's cloud copy.
+  licence revision to the relay and a till re-keys; an owner can wipe the pharmacy's cloud copy
+  (it runs 24 hours after it is asked for; every till shows it and an owner can cancel it there).
   Nothing to set up in the dashboard for these.
 - **What Cloudflare still keeps after a purge** (for the DPPA record): SQLite-backed Durable Objects
   have **point-in-time recovery for 30 days**, so the old ciphertext can be restored for 30 days
@@ -1021,8 +1184,8 @@ they ask about once a minute instead; nothing breaks. Never put it in `wrangler.
   base that makes every till stop with a signature error; ADR-026 threat model): the data is safe on
   the tills and in their backups. Recovery: the vendor issues a licence revision without that till
   and hands it to the relay (`POST /v1/sync/revision`: refused at once); on a remaining till, wipe
-  the cloud copy with "forget the key"; re-pair the other tills with a new key (pairing QR); each
-  till then pushes its ledger again. Ops of a till that no longer exists return to the cloud only if
+  the cloud copy with "forget the key" (it runs 24 hours later, unless a till cancels it); then
+  re-pair the other tills with a new key (pairing QR); each till then pushes its ledger again. Ops of a till that no longer exists return to the cloud only if
   a till that holds them compacts afterwards.
 - A pharmacy will need the licence feature `cloud-sync` (C7). A lapsed subscription can still **read
   back** its data, but not add to it.
@@ -1080,7 +1243,7 @@ listed in the licence, and when a till is removed the new revision is handed to 
    name). If you see anything else, tell the maintainer.
 4. Turn the computer's internet off and read again: "You're offline ... read on this computer now."
 5. **Settings → Variables**: the secret shows as hidden. If it ever appears in a log, a message or a
-   file, **delete the key in the Anthropic console and make a new one** (Worker → Settings →
+   file, **delete the key in Google AI Studio (or the DeepSeek platform) and make a new one** (Worker → Settings →
    Variables and Secrets → Edit).
 
 The Worker's code and the safety reasoning are in

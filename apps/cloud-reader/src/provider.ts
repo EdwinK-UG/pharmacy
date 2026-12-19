@@ -1,155 +1,83 @@
-import Anthropic from '@anthropic-ai/sdk';
-
 /** One image + one prompt in, the model's text out. The only place the provider is touched. */
 export interface VisionRequest {
   model: string;
   prompt: string;
   /** Rules the model must keep whatever the image says (untrusted photos: prescriptions). */
   system?: string;
-  /** Base64 of a JPEG (no data: prefix). */
-  imageBase64: string;
+  /** Base64 of a JPEG (no data: prefix). Absent for a text-only call (cloud reading Max's match). */
+  imageBase64?: string;
   maxTokens: number;
   timeoutMs: number;
-  /** Turn thinking off (spelled per model, see thinkingOffFor): a pack read needs no reasoning, and it would eat the budget. */
+  /**
+   * A hint that this read needs no reasoning (a pack photo). Gemini and DeepSeek take their
+   * thinking setting from the provider's own options (providers.ts), so they do not send it.
+   */
   disableThinking?: boolean;
 }
 
 export type VisionResult =
-  | { ok: true; text: string; latencyMs: number }
+  | {
+      ok: true;
+      text: string;
+      latencyMs: number;
+      /** Tokens billed for this call, when the service reports them (for the log and the cost). */
+      usage?: TokenUsage;
+    }
   | {
       ok: false;
       /** `refusal`: the model declined. `timeout`: no answer in time. `error`: anything else. */
       kind: 'refusal' | 'timeout' | 'error';
+      /** Why, as a short code for the Worker log (never the provider's own error text). */
+      reason?: FailureReason;
+      /** The model service's HTTP status, when `reason` is `api_status`. */
+      status?: number;
+      /** The model service's own error type and message, cleaned by the provider (no key). */
+      apiError?: ApiErrorDetail;
+      /** The service's own finish reason (e.g. `MAX_TOKENS`), when it answered, for the log. */
+      finishReason?: string;
+      /** Tokens billed for this call even though it failed, when the service reports them. */
+      usage?: TokenUsage;
       message: string;
       latencyMs: number;
     };
 
+/** Input and output tokens of one call (output includes any thinking the service bills). */
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/**
+ * Why a read failed, for the log: declined, no answer in time, answer cut off at max_tokens, an
+ * answer with no text, an HTTP error from the model service, or the service not reached at all.
+ */
+export type FailureReason =
+  | 'refusal'
+  | 'timeout'
+  | 'max_tokens'
+  | 'no_text'
+  | 'api_status'
+  | 'unreachable';
+
+/** What the model service said was wrong with a call, for the Worker log. */
+export interface ApiErrorDetail {
+  /** e.g. `INVALID_ARGUMENT`, `authentication_error`, `invalid_request_error`. */
+  type: string;
+  /** The service's message, with anything that looks like a key removed, at most 300 characters. */
+  message: string;
+  /** The service's stable code for the cause (`error.details.error_code`), when it sends one. */
+  code?: string;
+  /** The service's request id, when it sends one, so a failed call can be looked up. */
+  requestId?: string;
+}
+
+/** Which service runs the model: Google's Gemini API or DeepSeek's API (providers.ts). */
+export type ProviderName = 'gemini' | 'deepseek';
+
 export interface VisionProvider {
+  /** Which service this provider calls, for the Worker log. Test fakes may leave it out. */
+  readonly name?: ProviderName;
   read(request: VisionRequest): Promise<VisionResult>;
 }
 
-/**
- * How "thinking off" is spelled for a model. Sonnet 5.5 rejects `{type: 'disabled'}` with a 400
- * and turns thinking off with `{type: 'between_tools'}` (valid only at effort `high` or below;
- * this Worker always sends `low`). Haiku 5.5 (the pack read) and any other model keep `disabled`.
- */
-export function thinkingOffFor(model: string): Anthropic.ThinkingConfigParam {
-  // `claude-sonnet-5-5`, optionally with an 8-digit date; nothing else is that model.
-  return /^claude-sonnet-5-5(-\d{8})?$/.test(model)
-    ? { type: 'between_tools' }
-    : { type: 'disabled' };
-}
-
-/**
- * The request body for one read. Shared with the A/B eval (scripts/reader-ab-eval.mjs), so the
- * eval sends exactly what the Worker sends. `output_config.effort` is "low" (the measured
- * setting); no temperature is sent.
- */
-export function buildMessageParams(req: VisionRequest): Anthropic.MessageCreateParamsNonStreaming {
-  return {
-    model: req.model,
-    max_tokens: req.maxTokens,
-    output_config: { effort: 'low' },
-    ...(req.system ? { system: req.system } : {}),
-    ...(req.disableThinking ? { thinking: thinkingOffFor(req.model) } : {}),
-    messages: [
-      {
-        role: 'user',
-        content: [
-          {
-            type: 'image',
-            source: { type: 'base64', media_type: 'image/jpeg', data: req.imageBase64 },
-          },
-          { type: 'text', text: req.prompt },
-        ],
-      },
-    ],
-  };
-}
-
-/**
- * The Anthropic Messages API through the official SDK. `output_config.effort` is "low" (the
- * measured setting); no temperature is sent. Images and answers are never logged or stored.
- * `fetchImpl` lets tests prove the request shape without any network.
- */
-export function createAnthropicProvider(apiKey: string, fetchImpl?: typeof fetch): VisionProvider {
-  const client = new Anthropic({
-    apiKey,
-    maxRetries: 0,
-    ...(fetchImpl ? { fetch: fetchImpl } : {}),
-  });
-  return {
-    async read(req) {
-      const started = Date.now();
-      const elapsed = () => Date.now() - started;
-      try {
-        const message = await client.messages.create(buildMessageParams(req), {
-          timeout: req.timeoutMs,
-        });
-        if (message.stop_reason === 'refusal') {
-          return {
-            ok: false,
-            kind: 'refusal',
-            message: 'The model declined to read this image',
-            latencyMs: elapsed(),
-          };
-        }
-        if (message.stop_reason === 'max_tokens') {
-          return {
-            ok: false,
-            kind: 'error',
-            message: 'The answer was cut off',
-            latencyMs: elapsed(),
-          };
-        }
-        const text = message.content
-          .map((b) => (b.type === 'text' ? b.text : ''))
-          .join('')
-          .trim();
-        if (!text) {
-          return {
-            ok: false,
-            kind: 'error',
-            message: 'The model returned no text',
-            latencyMs: elapsed(),
-          };
-        }
-        return { ok: true, text, latencyMs: elapsed() };
-      } catch (err) {
-        if (err instanceof Anthropic.APIConnectionTimeoutError) {
-          return {
-            ok: false,
-            kind: 'timeout',
-            message: 'The model took too long',
-            latencyMs: elapsed(),
-          };
-        }
-        // Never pass the provider's error text on: it can name the account or the key's tail.
-        const status = err instanceof Anthropic.APIError ? err.status : undefined;
-        return {
-          ok: false,
-          kind: 'error',
-          message: status
-            ? `The model service answered ${String(status)}`
-            : 'The model service could not be reached',
-          latencyMs: elapsed(),
-        };
-      }
-    },
-  };
-}
-
-/** The first `{ ... }` object in a model answer (it may arrive in a code fence). Null if none. */
-export function extractJsonObject(text: string): Record<string, unknown> | null {
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed: unknown = JSON.parse(text.slice(start, end + 1));
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
+export { extractJsonObject } from './json-object.js';

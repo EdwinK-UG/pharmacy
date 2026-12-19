@@ -9,6 +9,7 @@ import {
 } from '@dawa/core';
 import type { CustomersTable } from '@dawa/db';
 import { getAppLedger } from '../db/client.js';
+import { barcodeFromScan } from '../products/scan-code.js';
 
 export interface WsProduct extends OrderProductInput {
   genericName: string;
@@ -16,22 +17,89 @@ export interface WsProduct extends OrderProductInput {
   dosageForm: string;
   haystack: string;
   sellableBase: number;
+  /** The product's barcodes, so a scanner on the desk's search box finds it (review R4-S4). */
+  barcodes: readonly string[];
 }
 
 export type WsCustomer = CustomersTable;
 
-/** Loads every active product with its units and batches (stock from the movement projection). */
+/**
+ * Batches that hold stock, with their level: the only ones an invoice can take from. Empty and
+ * historical batches were read too, with every column: 21 MB of rows on a 20,000-product ledger,
+ * after every invoice and every sync (review R4-P5).
+ */
+async function loadStockedBatches(): Promise<Map<string, BatchCandidate[]>> {
+  const { db } = await getAppLedger();
+  const rows = await db
+    .selectFrom('batches as b')
+    .innerJoin('stock_levels as s', 's.batch_id', 'b.id')
+    .select([
+      'b.id',
+      'b.product_id',
+      'b.batch_no',
+      'b.expiry_date',
+      'b.status',
+      'b.cost_per_base_unit',
+      's.qty_base',
+    ])
+    .where('s.qty_base', '>', 0)
+    .execute();
+  const byProduct = new Map<string, BatchCandidate[]>();
+  for (const b of rows) {
+    const list = byProduct.get(b.product_id) ?? [];
+    list.push({
+      id: b.id,
+      productId: b.product_id,
+      batchNo: b.batch_no,
+      expiryDate: b.expiry_date,
+      status: b.status as BatchStatus,
+      qtyBase: baseQty(b.qty_base),
+      costPerBaseUnit: ugx(b.cost_per_base_unit),
+    });
+    byProduct.set(b.product_id, list);
+  }
+  return byProduct;
+}
+
+function sellableOf(batches: readonly BatchCandidate[], todayIso: string): number {
+  return batches
+    .filter((b) => checkBatchSellable(b, todayIso).sellable)
+    .reduce((acc, b) => acc + (b.qtyBase as number), 0);
+}
+
+/** Loads every active product with its units and stocked batches (stock from the movement projection). */
 export async function loadWholesaleCatalogue(todayIso: string): Promise<WsProduct[]> {
   const { db } = await getAppLedger();
-  const [products, generics, units, batches, levels] = await Promise.all([
-    db.selectFrom('products').selectAll().where('active', '=', 1).execute(),
-    db.selectFrom('generics').selectAll().execute(),
-    db.selectFrom('product_units').selectAll().execute(),
-    db.selectFrom('batches').selectAll().execute(),
-    db.selectFrom('stock_levels').selectAll().execute(),
+  // Only the columns the desk reads (review R4-P5): the rows cross from the SQLite worker by copy.
+  const [products, generics, units, barcodeRows, batchesByProduct] = await Promise.all([
+    db
+      .selectFrom('products')
+      .select([
+        'id',
+        'brand_name',
+        'generic_id',
+        'strength_value',
+        'strength_unit',
+        'dosage_form',
+        'reg_class',
+      ])
+      .where('active', '=', 1)
+      .execute(),
+    db.selectFrom('generics').select(['id', 'inn_name', 'synonyms']).execute(),
+    db
+      .selectFrom('product_units')
+      .select(['product_id', 'level', 'name', 'base_qty', 'sell_price', 'splittable'])
+      .execute(),
+    db.selectFrom('product_barcodes').select(['code', 'product_id']).execute(),
+    loadStockedBatches(),
   ]);
   const genericById = new Map(generics.map((g) => [g.id, g]));
-  const stockByBatch = new Map(levels.map((l) => [l.batch_id, l.qty_base]));
+  const barcodesByProduct = new Map<string, string[]>();
+  for (const b of barcodeRows) {
+    const list = barcodesByProduct.get(b.product_id) ?? [];
+    list.push(b.code);
+    barcodesByProduct.set(b.product_id, list);
+  }
 
   const unitsByProduct = new Map<string, WsProduct['units'][number][]>();
   for (const u of units) {
@@ -45,28 +113,11 @@ export async function loadWholesaleCatalogue(todayIso: string): Promise<WsProduc
     });
     unitsByProduct.set(u.product_id, list);
   }
-  const batchesByProduct = new Map<string, BatchCandidate[]>();
-  for (const b of batches) {
-    const list = batchesByProduct.get(b.product_id) ?? [];
-    list.push({
-      id: b.id,
-      productId: b.product_id,
-      batchNo: b.batch_no,
-      expiryDate: b.expiry_date,
-      status: b.status as BatchStatus,
-      qtyBase: baseQty(stockByBatch.get(b.id) ?? 0),
-      costPerBaseUnit: ugx(b.cost_per_base_unit),
-    });
-    batchesByProduct.set(b.product_id, list);
-  }
 
   return products.map((p) => {
     const g = p.generic_id ? genericById.get(p.generic_id) : undefined;
     const pUnits = (unitsByProduct.get(p.id) ?? []).sort((a, b) => b.baseQty - a.baseQty);
     const pBatches = batchesByProduct.get(p.id) ?? [];
-    const sellableBase = pBatches
-      .filter((b) => checkBatchSellable(b, todayIso).sellable)
-      .reduce((acc, b) => acc + (b.qtyBase as number), 0);
     const strengthLabel = p.strength_value
       ? `${p.strength_value} ${p.strength_unit ?? ''}`.trim()
       : '';
@@ -81,7 +132,8 @@ export async function loadWholesaleCatalogue(todayIso: string): Promise<WsProduc
       genericName: g?.inn_name ?? '',
       strengthLabel,
       dosageForm: p.dosage_form ?? '',
-      sellableBase,
+      sellableBase: sellableOf(pBatches, todayIso),
+      barcodes: barcodesByProduct.get(p.id) ?? [],
       haystack: [p.brand_name, g?.inn_name ?? '', ...synonyms, strengthLabel, p.dosage_form ?? '']
         .join(' ')
         .toLowerCase(),
@@ -89,7 +141,49 @@ export async function loadWholesaleCatalogue(todayIso: string): Promise<WsProduc
   });
 }
 
-/** Simple all-terms substring search (wholesale desk; the 20k retail search lives in the POS worker). */
+/**
+ * After a change that only moved stock (an invoice, a return, another device's sale): only the
+ * stocked batches are read again; names, units and prices are kept (review R4-P5).
+ */
+export async function reloadWholesaleStock(
+  products: readonly WsProduct[],
+  todayIso: string,
+): Promise<WsProduct[]> {
+  const batchesByProduct = await loadStockedBatches();
+  return products.map((p) => {
+    const batches = batchesByProduct.get(p.id) ?? [];
+    return { ...p, batches, sellableBase: sellableOf(batches, todayIso) };
+  });
+}
+
+const barcodeIndexes = new WeakMap<readonly WsProduct[], Map<string, WsProduct[]>>();
+
+/**
+ * The products a scanned code belongs to (a GS1 pack code is read down to its GTIN, as on the
+ * Products screen). Usually one; empty when no product has that barcode.
+ */
+export function productsByBarcode(products: readonly WsProduct[], scanned: string): WsProduct[] {
+  const code = barcodeFromScan(scanned);
+  if (!code) return [];
+  let index = barcodeIndexes.get(products);
+  if (!index) {
+    index = new Map();
+    for (const p of products) {
+      for (const bc of p.barcodes) {
+        const list = index.get(bc) ?? [];
+        list.push(p);
+        index.set(bc, list);
+      }
+    }
+    barcodeIndexes.set(products, index);
+  }
+  return index.get(code) ?? [];
+}
+
+/**
+ * Simple all-terms substring search (wholesale desk; the 20k retail search lives in the POS worker).
+ * A whole barcode, typed or from a USB scanner, finds its product first (review R4-S4).
+ */
 export function searchProducts(
   products: readonly WsProduct[],
   query: string,
@@ -97,6 +191,10 @@ export function searchProducts(
 ): WsProduct[] {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (terms.length === 0) return [];
+  if (terms.length === 1) {
+    const scanned = productsByBarcode(products, query);
+    if (scanned.length > 0) return scanned.slice(0, limit);
+  }
   const hits: { p: WsProduct; score: number }[] = [];
   for (const p of products) {
     if (!terms.every((t) => p.haystack.includes(t))) continue;

@@ -6,7 +6,7 @@ import { installMockDrive, newMockDrive } from './drive-mock.js';
 import { issueForRequest } from './licence-helpers.js';
 
 const PASS = 'correct horse battery staple';
-const NEW_OWNER = { pin: '7788', password: 'brand-new-pass-9' } as const;
+const NEW_OWNER = { pin: '778899', password: 'brand-new-pass-9' } as const;
 /** Cheap Argon2 for the browser tests only; the cost is stored in every backup header. */
 const CHEAP_KDF = { m: 64, t: 1, p: 1 };
 
@@ -81,7 +81,10 @@ async function digestNow(page: Page): Promise<string> {
 /** Opens the restore screen on a fresh install and returns to the wizard. */
 async function openRestoreOnFreshInstall(page: Page): Promise<void> {
   await page.goto('/');
-  await expect(page.getByTestId('activation-screen')).toBeVisible();
+  // A fresh install first creates its ledger ("Opening the ledger…"): about 4 s of the default
+  // 5 s on a dev machine, over 5 s with the page at half speed. openApp gives the same first start
+  // 30 s (activateThroughScreen); a reload of an existing install takes about 0.5 s.
+  await expect(page.getByTestId('activation-screen')).toBeVisible({ timeout: 30_000 });
   await page.getByTestId('restore-from-backup-open').click();
   await expect(page.getByTestId('restore-wizard')).toBeVisible();
 }
@@ -197,7 +200,7 @@ test.describe('M12 backup & restore', () => {
     await fresh.getByTestId('user-reset-save').click();
     await expect(fresh.getByTestId('users-ok')).toContainText('PIN set');
 
-    // the owner signs in with the NEW pin; the old one (1234) is gone with the old PC
+    // the owner signs in with the NEW pin; the old one (123456) is gone with the old PC
     await fresh.getByTestId('session-lock').click();
     await fresh.getByTestId(`login-user-${OWNER.name}`).click();
     await fresh.getByTestId('login-pin').fill(OWNER.pin);

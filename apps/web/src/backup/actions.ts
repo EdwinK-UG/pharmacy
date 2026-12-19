@@ -1,4 +1,4 @@
-import { saveFile } from '../files/save-file.js';
+import { fileSha256, saveFile } from '../files/save-file.js';
 import { testStamp } from '../test-build.js';
 import {
   AuthService,
@@ -10,7 +10,6 @@ import {
 import {
   createBackupKeys,
   createFileBackup,
-  driveStateAfterRestore,
   driveStateAtHead,
   GDriveTransport,
   repairRestoreRecords,
@@ -23,6 +22,8 @@ import {
   type BackupEnv,
   type DriveCycleResult,
   type RestoreResult,
+  type SnapshotHold,
+  type UploadSessions,
 } from '@dawa/backup';
 import { getCurrentUser } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
@@ -35,7 +36,8 @@ import {
   saveDriveState,
   saveKeyset,
 } from './keystore.js';
-import { publishBackupStatus } from './status.js';
+import { afterRestore } from './after-restore.js';
+import { publishBackupStatus, SNAPSHOT_OWED } from './status.js';
 
 /**
  * Backup and restore actions for the app. Everything runs against the app's own ledger handle;
@@ -100,16 +102,23 @@ export async function setUpBackupKeys(
 }
 
 /** "Back up now": an encrypted `.dawabak` file. Needs no internet. */
-export function backupToFile(): Promise<{
+export function backupToFile(
+  verifyDownload = false,
+  approvedOwnerId?: string,
+): Promise<{
   fileName: string;
   bytes: number;
   opCount: number;
   contentDigest: string;
   /** The full path on this computer (desktop app); null when the browser downloaded it. */
   savedTo: string | null;
+  downloadDigest: string | null;
 }> {
   return serial(async () => {
-    const taken = await createFileBackup(await env('user'));
+    const backup = await env('user');
+    const taken = await createFileBackup(
+      approvedOwnerId ? { ...backup, actorUserId: approvedOwnerId } : backup,
+    );
     const saved = await saveFile(taken.fileName, taken.bytes, 'application/octet-stream');
     publishBackupStatus({ changed: Date.now() });
     return {
@@ -118,6 +127,8 @@ export function backupToFile(): Promise<{
       bytes: taken.bytes.length,
       opCount: taken.meta.opCount,
       contentDigest: taken.meta.contentDigest,
+      downloadDigest:
+        verifyDownload && !saved.savedTo ? await fileSha256(taken.bytes as BufferSource) : null,
     };
   });
 }
@@ -126,10 +137,18 @@ function driveTransport(): GDriveTransport | null {
   const keyset = loadKeyset();
   const link = loadDriveLink();
   if (!keyset || !link) return null;
-  return new GDriveTransport(new RestDriveApi(driveTokens), keyset);
+  return new GDriveTransport(
+    new RestDriveApi(driveTokens, undefined, undefined, driveUploadSessions),
+    keyset,
+  );
 }
 
 const driveTokens = new GoogleTokenProvider();
+/**
+ * Unfinished snapshot uploads, shared by every pass: the next pass carries on from what Drive
+ * already has instead of sending the whole file again (memory only, like the held snapshot).
+ */
+const driveUploadSessions: UploadSessions = new Map();
 
 export function resetDriveTokens(): void {
   driveTokens.invalidate();
@@ -140,8 +159,20 @@ export function isDriveConnected(): boolean {
 }
 
 /**
- * One Google Drive pass: a snapshot when one is due (daily), else an encrypted op segment of the
- * changes since the last upload. Offline it fails quietly and is retried; nothing is lost.
+ * A sealed Drive snapshot whose upload failed (R2-M1). The next attempt re-sends these bytes rather
+ * than reading the whole database again, which would hold the only connection for seconds every
+ * minute while Google cannot be reached. Memory only: a reload just takes a new snapshot.
+ */
+const driveHold: SnapshotHold = { current: null };
+
+/** Forgets a held snapshot (about 10 MB) once Drive is disconnected or switched off. */
+export function dropHeldDriveSnapshot(): void {
+  driveHold.current = null;
+}
+
+/**
+ * One Google Drive pass: the encrypted op segments of the changes since the last upload, and the
+ * daily snapshot when it is due. Offline it fails quietly and is retried; nothing is lost.
  */
 export function runDriveBackup(
   settings: AppSettings['backup']['drive'],
@@ -149,18 +180,26 @@ export function runDriveBackup(
 ): Promise<DriveCycleResult | null> {
   return serial(async () => {
     const transport = driveTransport();
-    if (!transport) return null;
+    if (!transport) {
+      driveHold.current = null;
+      return null;
+    }
     publishBackupStatus({ driveRunning: true });
     try {
       const result = await runDriveCycle(await env('system'), transport, loadDriveState(), {
         segmentMinutes: settings.segmentMinutes,
         snapshotHours: settings.snapshotHours,
         ...(force ? { force } : {}),
+        hold: driveHold,
+        // What went up, and the snapshot back-off, are kept even when the pass then fails.
+        onState: saveDriveState,
       });
       saveDriveState(result.state);
       publishBackupStatus({
         driveRunning: false,
-        driveError: null,
+        // A snapshot that still cannot go up stays on show while segments keep uploading.
+        driveError: result.state.lastError,
+        driveErrorKind: result.state.lastError ? SNAPSHOT_OWED : null,
         drivePending: result.pendingOps,
         driveLastOkMs: result.state.lastOkAtMs,
         changed: Date.now(),
@@ -201,14 +240,19 @@ export async function readLastBackups(): Promise<LastBackups> {
 
 // ---- restore -----------------------------------------------------------------------------------
 
-async function afterRestore(result: RestoreResult, deviceId: string): Promise<RestoreResult> {
-  // This PC carries on backing up under the same passphrase and recovery key.
-  saveKeyset(result.keyset);
-  // What Drive holds is the pre-restore timeline: start a new one (cursor at the restored head,
-  // a fresh snapshot due), so the next ops are uploaded and a Drive restore is never stale.
-  saveDriveState(driveStateAfterRestore(result.meta, deviceId));
-  publishBackupStatus({ changed: Date.now(), driveLastOkMs: null, drivePending: null });
-  return result;
+/** The steps after a restore, on the app's handle (its bus is the one the restore reopened). */
+async function finishRestore(result: RestoreResult): Promise<RestoreResult> {
+  const handle = await getAppLedger();
+  // A Drive snapshot held after a failed upload is of the replaced ledger: never send it (R2-M1).
+  driveHold.current = null;
+  return afterRestore(result, {
+    db: handle.db,
+    bus: handle.bus,
+    deviceId: handle.deviceId,
+    saveKeyset,
+    saveDriveState,
+    publishBackupStatus,
+  });
 }
 
 /**
@@ -235,6 +279,7 @@ export function finishRestoreRecords(): Promise<void> {
       .where('device_id', '=', deviceId)
       .executeTakeFirst();
     saveDriveState(driveStateAtHead(Number(head?.m ?? 0)));
+    driveHold.current = null;
     publishBackupStatus({ changed: Date.now(), driveLastOkMs: null, drivePending: null });
   });
 }
@@ -252,8 +297,9 @@ export function restoreFromFileBytes(
       db: handle.db,
       makeBus: handle.reopenBus,
       deviceId: handle.deviceId,
+      replayRunner: handle.replayRunner,
     });
-    return afterRestore(result, handle.deviceId);
+    return finishRestore(result);
   });
 }
 
@@ -271,8 +317,9 @@ export function restoreFromGoogleDrive(
       db: handle.db,
       makeBus: handle.reopenBus,
       deviceId: handle.deviceId,
+      replayRunner: handle.replayRunner,
     });
-    await afterRestore(result, handle.deviceId);
+    await finishRestore(result);
     return result;
   });
 }

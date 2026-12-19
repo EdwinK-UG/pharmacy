@@ -18,21 +18,30 @@ import {
   type CommandBus,
 } from '@dawa/core';
 import {
+  POLL_QUIET_AFTER_MS,
+  POLL_QUIET_MS,
   SyncEngine,
+  erasureCompacted,
+  erasureCompactionDue,
+  erasureCompactionFailed,
+  erasureCompactionStarted,
   type HeadFinding,
   type OpRelay,
   type PairingStatus,
+  type RemoteOpsSummary,
+  type PendingWipeInfo,
   type RemovalRequestInfo,
   type SyncBlock,
 } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
-import { cartIsOpen, tillIsIdle, watchActivity } from './activity.js';
+import { cartIsOpen, isJoining, quietForMs, tillIsIdle, watchActivity } from './activity.js';
 import {
   REMOVAL_ASK_SKEW_MS,
   verifyRemovalAsk,
   verifyRemovalNotice,
   type Licence,
   type RemovalNotice,
+  type DeviceRemovalReason,
   type RemovalReason,
 } from '@dawa/licensing';
 import { describeHeadFindings, heldBeyondRemoval } from './heads.js';
@@ -97,6 +106,8 @@ export interface SyncStatus {
   keyChangeWarning: string | null;
   /** Pending requests by a newer device to remove an older one (24-hour wait, ADR-026). */
   removalRequests: readonly RemovalRequestInfo[];
+  /** A wipe of the cloud copy that waits (24 hours, any till may cancel), as of the last round. */
+  pendingWipe: PendingWipeInfo | null;
   /** Why this device could not finish a removal it asked for, by device (shown on its row). */
   removalProblems: Record<string, string>;
 }
@@ -162,16 +173,24 @@ export interface LiveRelay extends OpRelay {
   noticesDatedAhead?(): number;
   /** Changes the pharmacy's sync key and hands it to the other remaining devices. */
   rekey?(): Promise<void>;
+  /**
+   * Compacts the relay with the ledger's scrub, purging the originals of erased patient data
+   * (R2-M2, ADR-026). Run by `compactIfDue`.
+   */
+  compactErased?(): Promise<void>;
   /** A newer device asks to remove an older one: removed after 24 hours unless cancelled. */
   requestRemoval?(
     target: { deviceId: string; pubKey: string },
-    reason: Exclude<RemovalReason, 'retired'>,
+    reason: DeviceRemovalReason,
   ): Promise<
     ({ state: 'requested' } & RemovalRequestInfo) | { state: 'removed'; notice: RemovalNotice }
   >;
   cancelRemovalRequest?(deviceId: string): Promise<'cancelled' | 'removed' | 'none'>;
   /** Pending requests to remove an older device, as of the last round. */
   removalRequests?(): readonly RemovalRequestInfo[];
+  /** A wipe of the cloud copy that waits, as of the last round. */
+  pendingWipe?(): PendingWipeInfo | null;
+  cancelWipe?(): Promise<'cancelled' | 'none'>;
   /**
    * This relay reached through the pharmacy's hub PC (ADR-027 §5): only this device's own pushes,
    * whose answers are provisional (`SyncEngine.pushThrough`).
@@ -196,6 +215,7 @@ const OFF: SyncStatus = {
   clockWarning: null,
   keyChangeWarning: null,
   removalRequests: [],
+  pendingWipe: null,
   removalProblems: {},
 };
 
@@ -208,7 +228,7 @@ const NUDGE_MS = 1_500;
 
 let status: SyncStatus = OFF;
 const listeners = new Set<() => void>();
-const changeListeners = new Set<() => void>();
+const changeListeners = new Set<(change: RemoteOpsSummary | null) => void>();
 
 function publish(next: Partial<SyncStatus>): void {
   status = { ...status, ...next };
@@ -230,15 +250,18 @@ export function useSyncStatus(): SyncStatus {
   );
 }
 
-/** Called after a round brought other devices' changes in (screens refresh stock and catalogue). */
-export function onRemoteChanges(listener: () => void): () => void {
+/**
+ * Called after other devices' changes commit to the local projections. `change` says what a pulled
+ * page touched (op types, products, batches); null when unknown (a replay rebuilt everything).
+ */
+export function onRemoteChanges(listener: (change: RemoteOpsSummary | null) => void): () => void {
   changeListeners.add(listener);
   return () => changeListeners.delete(listener);
 }
 
-/** Another relay's round (the local network, ADR-027) brought other devices' changes in. */
-export function notifyRemoteChanges(): void {
-  for (const l of changeListeners) l();
+/** Refresh listeners once the cloud or LAN pull (or a deferred replay) applies changes locally. */
+export function notifyRemoteChanges(change: RemoteOpsSummary | null = null): void {
+  for (const l of changeListeners) l(change ?? null);
 }
 
 /** Device ids that must never sync: the fixed fallback used when the browser keeps no data. */
@@ -259,6 +282,8 @@ export interface SyncServiceDeps {
   manual?: boolean;
   /** When a deferred replay may run (default: the till is idle, `activity.ts`). */
   isIdle?: () => boolean;
+  /** How long nobody has used this device (default: `activity.ts`), R2-P7. */
+  quietMs?: () => number;
   /**
    * The cloud refused this device's licence as an older revision than one it has seen (the vendor
    * re-issued it, e.g. to add a phone). Fetch and install the newest; true when it did.
@@ -297,6 +322,20 @@ function finishRefusal(err: unknown): string | null {
 function batchError(err: unknown): { code: string } | null {
   const e = err as { name?: string; reason?: { code?: unknown } };
   return e?.name === 'SyncBatchError' ? { code: String(e.reason?.code ?? 'unknown') } : null;
+}
+
+/**
+ * An erasure compaction's refusal that only another day can change: the relay's day's allowance
+ * is used (`daily_limit`, or 429 `quota_exceeded` for the base bytes), or the line is too slow to
+ * finish one (review #183). A key change counts its own refusals (`rekeyIfDue`).
+ */
+function compactionBudgetRefusal(err: unknown): boolean {
+  const e = err as { name?: unknown; code?: unknown; status?: unknown };
+  if (e?.name === 'CompactionTooSlowError') return true;
+  return (
+    e?.name === 'SyncHttpError' &&
+    (e.code === 'daily_limit' || (e.status === 429 && e.code === 'quota_exceeded'))
+  );
 }
 
 /** An HTTP refusal from the relay (`SyncHttpError` of the cloud transport), told apart by shape. */
@@ -364,6 +403,17 @@ export const UNPROVEN_REMOVAL_MESSAGE =
 export const REMOVED_DEVICE_MESSAGE =
   "This device is no longer on the pharmacy's licence, so it cannot sync. Changes made here and not yet sent stay on this device. To use it again, add it from another device with Add a phone or another computer, or ask DawaTill.";
 
+/**
+ * Whether the background timer starts a round now. On a device nobody has used for
+ * `POLL_QUIET_AFTER_MS`, a round every `POLL_QUIET_MS` is enough: every request costs the relay
+ * row writes (R2-P7). News from another device still comes at once (the relay's message or a
+ * nudge), and a local change nudges a round of its own.
+ */
+export function timedRoundDue(now: number, quietMs: number, lastRoundAt: number | null): boolean {
+  if (quietMs < POLL_QUIET_AFTER_MS || lastRoundAt === null) return true;
+  return now - lastRoundAt >= POLL_QUIET_MS;
+}
+
 export class SyncService {
   readonly engine: SyncEngine;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -377,11 +427,16 @@ export class SyncService {
   /** The key change this device owes after a removal, as kept on disk (S8, N15–N17). */
   private keyChange: KeyChangeState | null = null;
   private headsCheckedAt: number | null = null;
+  /** When the last round started (the timer skips rounds on an unattended device, R2-P7). */
+  private roundStartedAt: number | null = null;
+  /** An erasure's compaction is running (one at a time). */
+  private compacting = false;
 
   constructor(private readonly deps: SyncServiceDeps) {
     this.engine = new SyncEngine(deps.db, deps.bus, deps.deviceId, deps.relay, {
       ...(deps.now ? { now: deps.now } : {}),
       onProgress: ({ pulled }) => publish({ received: pulled }),
+      onProjectionsCommitted: notifyRemoteChanges,
     });
   }
 
@@ -392,14 +447,19 @@ export class SyncService {
     if (this.deps.manual) return;
     watchActivity();
     this.timer = setInterval(() => {
-      if (document.visibilityState === 'visible' && navigator.onLine) void this.run();
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      const now = (this.deps.now ?? Date.now)();
+      if (!timedRoundDue(now, (this.deps.quietMs ?? quietForMs)(), this.roundStartedAt)) return;
+      void this.run();
     }, INTERVAL_MS);
     // A due replay is checked often: it waits for the till to be free, not for the next round.
     const replayTimer = setInterval(() => {
       // A failure here (a busy database, a closed tab) is retried 5 s later: never unhandled.
       void this.replayIfIdle()
         .then((ran) => (ran ? undefined : this.checkpointIfIdle()))
-        .catch(() => undefined);
+        .catch(() => undefined)
+        // An erasure's compaction, when one is owed: it runs on its own (it takes a while).
+        .then(() => void this.compactIfDue().catch(() => undefined));
     }, 5_000);
     this.stopFns.push(() => clearInterval(replayTimer));
     const onOnline = () => void this.run();
@@ -463,6 +523,7 @@ export class SyncService {
   }
 
   async run(): Promise<void> {
+    this.roundStartedAt = (this.deps.now ?? Date.now)();
     try {
       await this.round();
     } finally {
@@ -481,6 +542,7 @@ export class SyncService {
       removalRequests: listed
         ? all.filter((r) => listed.some((d) => d.deviceId === r.deviceId && d.pubKey === r.pubKey))
         : all,
+      pendingWipe: this.deps.relay.pendingWipe?.() ?? null,
     });
   }
 
@@ -503,7 +565,6 @@ export class SyncService {
         replayPending,
         ...(report.blocked ? {} : { lastSyncedAt: (this.deps.now ?? Date.now)() }),
       });
-      if (report.inserted > 0 && !replayPending) for (const l of changeListeners) l();
       if (!report.blocked && this.deps.relay.removalRequested?.()) {
         // Only once it verifies (signed by an older device, for this key, in time): see there.
         if (await this.answerRemoval()) return;
@@ -603,7 +664,17 @@ export class SyncService {
         // its own key that verifies here: a relay cannot stop a till selling on its own word.
         const own = this.verifiedOwnNotice(refusal.notice);
         if (own) {
-          this.markRemoved(own.by === this.deps.deviceId ? 'retired' : 'removed');
+          if (own.reason === 'pharmacy_started_over') {
+            const row = await this.deps.db
+              .selectFrom('ops')
+              .select((eb) => eb.fn.countAll<number>().as('n'))
+              .where('device_id', '=', this.deps.deviceId)
+              .where('seq', '>', own.lastSeq)
+              .executeTakeFirst();
+            this.markRemoved('pharmacy_started_over', own.at, Number(row?.n ?? 0));
+          } else {
+            this.markRemoved(own.by === this.deps.deviceId ? 'retired' : 'removed');
+          }
           publish({
             state: 'idle',
             offline: false,
@@ -742,12 +813,52 @@ export class SyncService {
       ran = await this.deps.bus.replayIfDue((done, total) =>
         publish({ replayProgress: { done, total } }),
       );
-      if (ran) for (const l of changeListeners) l();
+      if (ran) notifyRemoteChanges();
       return ran;
     } finally {
       // Still pending if it did not run (another caller ran it meanwhile, or it failed).
       const pending = ran ? false : await this.deps.bus.replayDue().catch(() => due);
       publish({ replaying: false, replayPending: pending, replayProgress: null });
+    }
+  }
+
+  /**
+   * Purges erased patient data from the relay (R2-M2, ADR-026): once a `patient.erased` written
+   * here has been quiet for a couple of minutes (another till's erasure only as a fallback, see
+   * `erasureCompactionDue`), compacts the relay with the ledger's scrub at an idle moment. One at
+   * a time. It never crowds out a key change (review #183): not while one is owed, not offline,
+   * a refusal for the day's allowance or a line too slow to finish waits for tomorrow (UTC), other
+   * failures back off, and only a couple are begun a day. True when it compacted.
+   */
+  async compactIfDue(): Promise<boolean> {
+    const relay = this.deps.relay;
+    if (this.stopped || this.compacting || !relay.compactErased) return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    if (!(this.deps.isIdle ?? tillIsIdle)()) return false;
+    // A key change owed after a removal goes first: it scrubs too, and needs the day's allowance.
+    if ((await this.keyChangeState()).due) return false;
+    const now = (this.deps.now ?? Date.now)();
+    const { pullCursor } = await this.engine.position();
+    const due = await erasureCompactionDue(this.deps.db, now, {
+      deviceId: this.deps.deviceId,
+      epoch: pullCursor?.includes(':') ? (pullCursor.split(':')[0] ?? null) : null,
+      joining: isJoining(),
+      downloaded: await this.engine.historyDownload(),
+    });
+    if (due === null) return false;
+    this.compacting = true;
+    try {
+      await erasureCompactionStarted(this.deps.db, now);
+      await relay.compactErased();
+      await erasureCompacted(this.deps.db, due);
+      return true;
+    } catch (err) {
+      await erasureCompactionFailed(this.deps.db, now, compactionBudgetRefusal(err)).catch(
+        () => undefined,
+      );
+      return false;
+    } finally {
+      this.compacting = false;
     }
   }
 
@@ -824,7 +935,7 @@ export class SyncService {
   }
 
   /** Keeps the "removed" mark on this device's key (a retirement stays a retirement). */
-  private markRemoved(how: RemovedMark['how']): void {
+  private markRemoved(how: RemovedMark['how'], at?: string, unsent?: number): void {
     const licenceId = this.deps.licenceId;
     const pubKey = this.ownKey();
     if (!licenceId || !pubKey || readRemovedMark(licenceId, this.deps.deviceId, pubKey)) return;
@@ -833,7 +944,8 @@ export class SyncService {
       deviceId: this.deps.deviceId,
       pubKey,
       how,
-      at: new Date((this.deps.now ?? Date.now)()).toISOString(),
+      at: at ?? new Date((this.deps.now ?? Date.now)()).toISOString(),
+      ...(unsent === undefined ? {} : { unsent }),
     });
   }
 
@@ -910,7 +1022,7 @@ export class SyncService {
    */
   async removeDevice(
     target: { deviceId: string; pubKey: string },
-    reason: Exclude<RemovalReason, 'retired'>,
+    reason: DeviceRemovalReason,
   ): Promise<RemovalNotice> {
     if (this.stopped || !this.deps.relay.removeDevice) {
       throw new Error('Sync is not running on this device, so it cannot remove another one.');
@@ -1107,8 +1219,10 @@ export class SyncService {
    * S8). Kept on disk until done (N15); dropped once the current key keeps the removed devices out,
    * whoever changed it (#131 review M1, S2). A failure is tried again in a later round, with a
    * backoff (a minute, doubling, at most an hour); a dropped line, a server error or another
-   * till compacting is not counted. The day's key changes used up: tried again tomorrow, counted
-   * (#131 review M2; the relay says so before the history is read).
+   * till compacting (this one's background compaction included) is not counted. The day's key
+   * changes used up: tried again tomorrow, counted (#131 review M2; the relay says so before the
+   * history is read). A line too slow to finish: tried again tomorrow, counted (review #183). The
+   * day's base bytes used up: tried again tomorrow, not counted (review #183).
    * Failing for `REKEY_GIVE_UP_MS` it is given up and the owner is told on this device to change
    * the key by hand (each try re-sends the whole history under a new key, N17); that warning
    * clears once the key changes, on any device (#131 review S3). A TEST licence's key is never
@@ -1146,21 +1260,33 @@ export class SyncService {
     } catch (e) {
       const err = e as { name?: unknown; code?: unknown; status?: unknown };
       const http = err.name === 'SyncHttpError';
-      // The day's key changes (or compactions) are used up: tried again tomorrow (UTC, as the
-      // relay counts), and counted (#131 review M2).
-      const daily = http && err.code === 'daily_limit';
+      const day = new Date(now);
+      const tomorrow = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1);
+      // The day's base bytes are used (by compactions too): tried again tomorrow (UTC, as the
+      // relay counts), and not counted toward giving up, as tomorrow's allowance is fresh
+      // (review #183).
+      if (http && err.status === 429 && err.code === 'quota_exceeded') {
+        await this.saveKeyChange({ ...s, due: { ...due, next: tomorrow } });
+        return;
+      }
+      // The day's key changes (or compaction begins) are used up (#131 review M2), or the line is
+      // too slow to finish one (review #183): tried again tomorrow, and counted, so a line that
+      // stays slow ends in the owner being told.
+      const daily = (http && err.code === 'daily_limit') || err.name === 'CompactionTooSlowError';
       // A dropped line, a server error, another till compacting, too many requests this minute:
       // tried again with a backoff (a minute, doubling, at most an hour), never counted toward
       // giving up.
       const transient =
-        http &&
-        !daily &&
-        (err.status === 0 ||
-          err.code === 'network' ||
-          (typeof err.status === 'number' && err.status >= 500) ||
-          err.code === 'compaction_busy' ||
-          err.code === 'rekey_in_progress' ||
-          err.status === 429);
+        (http &&
+          !daily &&
+          (err.status === 0 ||
+            err.code === 'network' ||
+            (typeof err.status === 'number' && err.status >= 500) ||
+            err.code === 'compaction_busy' ||
+            err.code === 'rekey_in_progress' ||
+            err.status === 429)) ||
+        // This device's own background compaction holds the lock (review #183).
+        err.name === 'CompactionRunningError';
       if (transient) {
         const drops = (due.drops ?? 0) + 1;
         await this.saveKeyChange({
@@ -1171,8 +1297,6 @@ export class SyncService {
       }
       const since = due.since ?? now;
       const tries = due.tries + 1;
-      const day = new Date(now);
-      const tomorrow = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1);
       await this.saveKeyChange(
         now - since >= REKEY_GIVE_UP_MS
           ? { ...s, due: null, failed: kid ?? '' }
@@ -1270,7 +1394,7 @@ export class SyncService {
   /** A newer device asks to remove an older one: removed after 24 hours unless cancelled. */
   async requestRemoval(
     target: { deviceId: string; pubKey: string },
-    reason: Exclude<RemovalReason, 'retired'>,
+    reason: DeviceRemovalReason,
   ): Promise<
     ({ state: 'requested' } & RemovalRequestInfo) | { state: 'removed'; notice: RemovalNotice }
   > {
@@ -1289,6 +1413,17 @@ export class SyncService {
     }
     const done = await this.deps.relay.cancelRemovalRequest(deviceId);
     publish({ removalRequests: status.removalRequests.filter((r) => r.deviceId !== deviceId) });
+    this.nudge();
+    return done;
+  }
+
+  /** Cancels a wipe of the cloud copy that waits. */
+  async cancelWipe(): Promise<'cancelled' | 'none'> {
+    if (this.stopped || !this.deps.relay.cancelWipe) {
+      throw new Error('Sync is not running on this device. Connect and try again.');
+    }
+    const done = await this.deps.relay.cancelWipe();
+    publish({ pendingWipe: null });
     this.nudge();
     return done;
   }

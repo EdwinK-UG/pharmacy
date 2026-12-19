@@ -38,13 +38,13 @@ export default defineConfig({
       url: `http://127.0.0.1:${String(WORKER_PORT)}/v1/sync/heads`,
       // The Worker answers 401 without a licence: that is "up".
       ignoreHTTPSErrors: true,
-      reuseExistingServer: false,
+      reuseExistingServer: process.env['DAWA_REUSE_SYNC_WORKER_SERVERS'] === '1',
       timeout: 120_000,
     },
     {
       command: `DAWA_ENV=preview DAWA_PAGES_BUILD=1 VITE_ENABLE_SPIKES=true VITE_CLOUD_READER_URL=http://127.0.0.1:${String(WORKER_PORT)} pnpm --filter @dawa/web build && pnpm --filter @dawa/web exec vite preview --port ${String(APP_PORT)} --strictPort --host 127.0.0.1`,
       url: `http://127.0.0.1:${String(APP_PORT)}`,
-      reuseExistingServer: false,
+      reuseExistingServer: process.env['DAWA_REUSE_SYNC_WORKER_SERVERS'] === '1',
       timeout: 300_000,
     },
   ],

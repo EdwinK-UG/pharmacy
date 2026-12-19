@@ -26,7 +26,7 @@ const FROM = process.env['DAWA_UPDATE_FROM'] ?? '';
 const TO = process.env['DAWA_UPDATE_TO'] ?? '';
 const FEED_DIR = process.env['DAWA_UPDATE_FEED_DIR'] ?? '';
 const PORT = Number(process.env['DAWA_UPDATE_PORT'] ?? 8099);
-const OWNER = { name: 'Olivia Owner', pin: '1234', password: 'owner-pass-1' } as const;
+const OWNER = { name: 'Olivia Owner', pin: '123456', password: 'owner-pass-1' } as const;
 const PASS = 'a long backup passphrase';
 
 const TYPES: Record<string, string> = {

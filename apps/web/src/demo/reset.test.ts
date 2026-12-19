@@ -59,6 +59,13 @@ describe('demo reset', () => {
     expect(ls.size).toBe(0);
   });
 
+  it('preserves the service worker cache metadata and deletes the pharmacy databases', async () => {
+    const { env, idb } = fakeEnv();
+    idb.add('workbox-expiration');
+    await expect(wipeBrowserData(env)).resolves.toEqual([]);
+    expect(idb).toEqual(new Set(['workbox-expiration']));
+  });
+
   it('retries a file that is still locked by the old page, then succeeds', async () => {
     const { env, files } = fakeEnv({ lockedUntilAttempt: 4 });
     const stuck = await wipeBrowserData(env);
@@ -76,6 +83,34 @@ describe('demo reset', () => {
     const { env, ls, idb } = fakeEnv({ lockedUntilAttempt: 1000 });
     const stuck = await wipeBrowserData(env);
     expect(stuck).toEqual(['.opfs-sahpool']);
+    expect(idb.size).toBe(2);
+    expect(ls.get('a')).toBe('1');
+    expect(ls.get('dawa-demo-reset')).toBe('1');
+  });
+
+  it("removes the keys in the computer's credential store first, keeping those asked for", async () => {
+    const { env, ls, idb } = fakeEnv();
+    const asked: (readonly string[])[] = [];
+    env.clearSecrets = (keep) => {
+      asked.push(keep);
+      return Promise.resolve([]);
+    };
+    await expect(
+      wipeBrowserData(env, {
+        keepFile: 'none',
+        clearLocalStorage: () => ls.clear(),
+        keepSecrets: ['dawa.device.key.v1'],
+      }),
+    ).resolves.toEqual([]);
+    expect(asked).toEqual([['dawa.device.key.v1']]);
+    expect(idb.size).toBe(0);
+    expect(ls.size).toBe(0);
+  });
+
+  it('a key that could not be removed leaves IndexedDB and local storage untouched', async () => {
+    const { env, ls, idb } = fakeEnv();
+    env.clearSecrets = () => Promise.resolve(['dawa.sync.v1']);
+    await runPendingDemoReset(env);
     expect(idb.size).toBe(2);
     expect(ls.get('a')).toBe('1');
     expect(ls.get('dawa-demo-reset')).toBe('1');

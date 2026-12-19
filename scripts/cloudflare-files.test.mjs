@@ -91,6 +91,37 @@ test('security headers apply everywhere, and Content-Type / COOP / COEP are not 
   }
 });
 
+test("the web app has the desktop app's content security policy (same bundle)", () => {
+  const csp = headersFor(rules, '/').filter(([n]) => n === 'content-security-policy');
+  assert.equal(csp.length, 1);
+  const web = Object.fromEntries(
+    csp[0][1].split(';').map((d) => {
+      const [name, ...values] = d.trim().split(/\s+/);
+      return [name, values];
+    }),
+  );
+  const conf = JSON.parse(
+    readFileSync(new URL('../apps/desktop/src-tauri/tauri.conf.json', import.meta.url), 'utf8'),
+  );
+  const desktop = Object.fromEntries(
+    conf.app.security.csp.split(';').map((d) => {
+      const [name, ...values] = d.trim().split(/\s+/);
+      return [name, values];
+    }),
+  );
+  for (const [name, values] of Object.entries(desktop)) {
+    const expected = values.filter((v) => !v.startsWith('ipc:') && !v.includes('ipc.localhost'));
+    assert.deepEqual(
+      web[name]?.filter((v) => !v.includes('reader-staging')),
+      expected,
+      name,
+    );
+  }
+  assert.ok(!web['script-src'].includes("'unsafe-inline'"));
+  assert.ok(!web['script-src'].includes("'unsafe-eval'"));
+  assert.deepEqual(web['frame-ancestors'], ["'none'"]);
+});
+
 test('there is no catch-all redirect, and a top-level 404.html turns the automatic SPA fallback off', () => {
   const redirects = readFileSync(new URL('../apps/web/public/_redirects', import.meta.url), 'utf8');
   const live = redirects.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#'));

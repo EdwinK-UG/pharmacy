@@ -11,6 +11,7 @@ import {
   type StockValuationReport,
   type SupplierPriceReport,
 } from '@dawa/core';
+import { formatKampalaTimestamp } from '@dawa/print';
 import { formatCell, formatDay, formatMonth } from './format.js';
 import type { ReportDocument } from './model.js';
 
@@ -126,7 +127,8 @@ export function dayCloseDocument(r: DayCloseReport): ReportDocument {
       ],
       rows: r.shifts.map((s) => [
         s.userName,
-        s.openedAt.slice(0, 16).replace('T', ' '),
+        // Stored in UTC: shown as the Kampala wall clock, dd/mm/yyyy HH:mm (review R4-M4).
+        formatKampalaTimestamp(s.openedAt),
         s.openingFloatUgx as number,
         s.netSalesUgx as number,
         s.expectedCashUgx as number,
@@ -170,6 +172,34 @@ export function dayCloseDocument(r: DayCloseReport): ReportDocument {
       ]),
     },
   ];
+  const n = r.numbers;
+  tables.push({
+    heading: 'Receipt and invoice numbers',
+    columns: [
+      { header: 'Number', kind: 'text', weight: 2 },
+      { header: 'What', kind: 'text', weight: 3 },
+    ],
+    rows: [
+      ...n.missing.map(
+        (num) => [num, 'Missing: no sale with this number on this device'] as [string, string],
+      ),
+      ...n.repeated.map(
+        (x) =>
+          [x.number, `Given to two sales: the later one is shown as ${x.laterNumber}`] as [
+            string,
+            string,
+          ],
+      ),
+    ],
+    note:
+      n.missingCount === 0 && n.repeated.length === 0
+        ? 'No number is missing or given twice.'
+        : n.missingCount > n.missing.length
+          ? `${String(n.missingCount)} numbers are missing; the first ${String(n.missing.length)} are listed. A number missing from another till's series may only mean that till has not synced yet.`
+          : n.missingCount > 0
+            ? "A number missing from another till's series may only mean that till has not synced yet."
+            : undefined,
+  });
   return {
     kind: 'day-close',
     title: 'Day close (Z-report)',

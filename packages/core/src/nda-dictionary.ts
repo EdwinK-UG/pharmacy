@@ -85,7 +85,7 @@ export function smartCase(s: string): string {
 
 /** One unit level of a pack, smallest first. `baseQty` counts the smallest sellable unit. */
 export interface NdaPackLevel {
-  /** "tablet", "blister", "box", "bottle" ... (a plain word, the user can rename it). */
+  /** "tablet", "strip", "box", "bottle" ... (a plain word, the user can rename it). */
   name: string;
   baseQty: number;
 }
@@ -138,7 +138,8 @@ const MEASURE_UNITS: ReadonlyMap<string, string> = new Map([
 
 /** Containers that read better as the middle level of a counted pack. */
 const CONTAINER_LEVEL_NAMES: ReadonlyMap<string, string> = new Map([
-  ['BLISTER', 'blister'],
+  // The register says BLISTER; at the counter it is a strip (Ed, 2026-12-13).
+  ['BLISTER', 'strip'],
   ['STRIP', 'strip'],
   ['BOTTLE', 'bottle'],
   ['CONTAINER', 'container'],
@@ -849,7 +850,7 @@ export function defaultBaseUnitName(form: string | null): string {
   return DOSAGE_FORMS.find((f) => f.code === form)?.defaultBaseUnitName ?? 'unit';
 }
 
-/** "10 per blister, 120 per box" style summary of a pack for a drop-down. */
+/** "10 per strip, 120 per box" style summary of a pack for a drop-down. */
 export function describePack(p: NdaPack): string {
   const parts = p.levels.slice(1).map((l) => `${String(l.baseQty)} per ${l.name}`);
   const lead = p.content ? `${p.baseUnit} of ${p.content}` : p.baseUnit;

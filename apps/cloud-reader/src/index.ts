@@ -7,17 +7,19 @@ import {
   MAX_PACK_PHOTOS,
   MAX_PRESCRIPTION_PHOTOS,
   type CloudErrorBody,
+  type CloudHealth,
   type CloudErrorCode,
-  type CloudInvoiceResponse,
   type CloudMeta,
   type CloudPackResponse,
   type CloudPrescriptionResponse,
   type CloudReadKind,
+  CLOUD_MATCH_PATH,
   requestBinding,
 } from '@dawa/cloud-reading';
 import { SYNC_PATHS } from '@dawa/sync';
-import { authorize, type Denied, type Granted } from './entitlement.js';
-import { readSettings, type Env, type Settings } from './env.js';
+import { authorize, SESSION_TTL, type Denied, type Granted } from './entitlement.js';
+import { parseMaxReviewer, readSettings, type Env, type Settings } from './env.js';
+import { handleMatch, MAX_WEIGHT, reviewPages } from './max-routes.js';
 import {
   MAX_TOKENS,
   PACK_PROMPT,
@@ -27,29 +29,29 @@ import {
   RX_SYSTEM_PROMPT,
 } from './prompts.js';
 import { mergePrescriptionPages, normalizePrescription } from './rx-sanity.js';
-import { invoicePromptFor, parseInvoiceReply, promptVersionFor } from './invoice-read.js';
+import { freeReaderPromptFor, freeReaderPromptVersion, parseInvoiceReply } from './invoice-read.js';
+import { extractJsonObject, type VisionProvider, type VisionResult } from './provider.js';
 import {
-  createAnthropicProvider,
-  extractJsonObject,
-  type VisionProvider,
-  type VisionResult,
-} from './provider.js';
-import {
-  mergeInvoicePages,
-  mergePackReads,
-  normalizeInvoicePage,
-  normalizePackAnswer,
-  type InvoicePage,
-  type PackPhotoRead,
-} from './sanity.js';
+  buildProviders,
+  parseCloudProviderId,
+  thinkingOf,
+  VENDOR,
+  type CloudProviderId,
+  type ProviderEnv,
+} from './providers.js';
+import { mergePackReads, normalizePackAnswer, type PackPhotoRead } from './sanity.js';
 import { CORS, json } from './http.js';
+import { invoiceBodyFrom, invoiceBodyFromPages, readAll } from './read-pages.js';
 import { handleLink } from './link/routes.js';
 import { handleSync } from './sync/routes.js';
 import { kvUsageStore, unboundUsageStore, type UsageStore } from './usage.js';
 
 /** Everything the handler needs from outside, so a test can replace the provider and the clock. */
 export interface Deps {
-  provider: VisionProvider | null;
+  /** The providers whose key is set (providers.ts). Each read picks one (pickProvider). */
+  providers: Partial<Record<CloudProviderId, VisionProvider>>;
+  /** Used to log each provider's thinking setting. Optional so tests can leave it out. */
+  providerEnv?: ProviderEnv;
   usage: UsageStore;
   now: () => number;
   log: (entry: Record<string, unknown>) => void;
@@ -69,15 +71,6 @@ function denied(d: Denied): Response {
   return fail(d.status, d.code, d.message, d.allowance ? { allowance: d.allowance } : {});
 }
 
-function base64(bytes: Uint8Array): string {
-  let bin = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
-}
-
 const isJpeg = (b: Uint8Array): boolean =>
   b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
 
@@ -85,6 +78,12 @@ interface ParsedRequest {
   licence: string | null;
   sessionId: string | null;
   images: Uint8Array[];
+  /** The cloud reader the app asked for (form field `provider`), when it named one. */
+  asked: string | null;
+  /** Cloud reading Max asked for (form field `mode` = "max"). */
+  max: boolean;
+  /** Who should check a Max read (form field `reviewer`: "same" or "other"), when named. */
+  reviewer: string | null;
 }
 
 function maxImages(kind: CloudReadKind): number {
@@ -111,6 +110,9 @@ async function parse(request: Request, kind: CloudReadKind): Promise<ParsedReque
   }
   const licence = form.get('licence');
   const session = form.get('session');
+  const provider = form.get('provider');
+  const mode = form.get('mode');
+  const reviewer = form.get('reviewer');
   const images: Uint8Array[] = [];
   for (const part of form.getAll('image')) {
     if (typeof part === 'string') return fail(400, 'invalid_request', 'An image is not a file');
@@ -130,11 +132,19 @@ async function parse(request: Request, kind: CloudReadKind): Promise<ParsedReque
   }
   const sessionId =
     typeof session === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(session) ? session : null;
-  return { licence: typeof licence === 'string' ? licence : null, sessionId, images };
+  return {
+    licence: typeof licence === 'string' ? licence : null,
+    sessionId,
+    images,
+    asked: typeof provider === 'string' && provider.trim() !== '' ? provider : null,
+    max: typeof mode === 'string' && mode.trim().toLowerCase() === 'max',
+    reviewer: typeof reviewer === 'string' && reviewer.trim() !== '' ? reviewer : null,
+  };
 }
 
 function metaOf(
   model: string,
+  provider: CloudProviderId,
   started: number,
   now: number,
   images: number,
@@ -143,6 +153,7 @@ function metaOf(
 ): CloudMeta {
   return {
     model,
+    provider,
     latencyMs: Math.max(0, now - started),
     images,
     promptVersion,
@@ -150,39 +161,15 @@ function metaOf(
   };
 }
 
-/** Runs the model on each image (at most `parallel` at a time) and keeps the order. */
-async function readAll(
-  provider: VisionProvider,
-  images: Uint8Array[],
-  model: string,
-  prompt: string,
-  maxTokens: number,
-  timeoutMs: number,
-  parallel: number,
-  disableThinking: boolean,
-  system?: string,
-): Promise<VisionResult[]> {
-  const out: VisionResult[] = new Array<VisionResult>(images.length);
-  for (let i = 0; i < images.length; i += parallel) {
-    const slice = images.slice(i, i + parallel);
-    const results = await Promise.all(
-      slice.map((img) =>
-        provider.read({
-          model,
-          prompt,
-          imageBase64: base64(img),
-          maxTokens,
-          timeoutMs,
-          disableThinking,
-          ...(system ? { system } : {}),
-        }),
-      ),
-    );
-    results.forEach((r, j) => {
-      out[i + j] = r;
-    });
-  }
-  return out;
+/**
+ * A short code for why one image gave nothing usable, for the log: `timeout`, `max_tokens`,
+ * `no_text`, `api_529` (the model service's HTTP status), `unreachable`, `refusal`, or
+ * `unparsable` (the model answered, but not in a shape the reader could use). Never any text.
+ */
+export function failureReason(r: VisionResult): string {
+  if (r.ok) return 'unparsable';
+  if (r.reason === 'api_status' && r.status) return `api_${String(r.status)}`;
+  return r.reason ?? r.kind;
 }
 
 function providerFailure(results: VisionResult[]): Response {
@@ -195,15 +182,104 @@ function providerFailure(results: VisionResult[]): Response {
   );
 }
 
+/** The licence feature that ties a licence (an account type) to one cloud reader. */
+const PROVIDER_FEATURE_PREFIX = 'cloud-provider:';
+
+/** The provider a licence is tied to by a `cloud-provider:<id>` feature, if any. */
+export function licenceProvider(features: readonly string[]): CloudProviderId | undefined {
+  for (const f of features) {
+    if (f.startsWith(PROVIDER_FEATURE_PREFIX)) {
+      const id = parseCloudProviderId(f.slice(PROVIDER_FEATURE_PREFIX.length));
+      if (id) return id;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Which cloud reader reads this request. Prescriptions: RX_PROVIDER only (off by default). Otherwise,
+ * in order: the licence's `cloud-provider:` feature (account types), the app's pick when
+ * PROVIDER_CHOICE is "on", then MODEL_PROVIDER. Null for a prescription when RX_PROVIDER is off.
+ */
+export function pickProvider(
+  kind: CloudReadKind,
+  settings: Settings,
+  asked: CloudProviderId | undefined,
+  features: readonly string[] = [],
+): CloudProviderId | null {
+  if (kind === 'prescription') return settings.rxProvider;
+  return (
+    licenceProvider(features) ??
+    (settings.providerChoice ? asked : undefined) ??
+    settings.defaultProvider
+  );
+}
+
+/** Output budget per image: Gemini counts its thinking against it, so it is larger than before. */
+export function maxTokensFor(kind: CloudReadKind, settings: Settings): number {
+  if (kind === 'invoice') return settings.invoiceMaxTokens;
+  if (kind === 'pack') return Math.max(MAX_TOKENS.pack, 4000);
+  return Math.max(MAX_TOKENS.prescription, 12_000);
+}
+
+/** Tokens of every call, failed ones too (the services bill them the same). */
+export function tokensOf(results: readonly VisionResult[]): {
+  inputTokens: number;
+  outputTokens: number;
+} {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  for (const r of results) {
+    if (r.usage) {
+      inputTokens += r.usage.inputTokens;
+      outputTokens += r.usage.outputTokens;
+    }
+  }
+  return { inputTokens, outputTokens };
+}
+
 async function handleRead(
   request: Request,
   kind: CloudReadKind,
   settings: Settings,
   deps: Deps,
 ): Promise<Response> {
-  if (!deps.provider) return fail(500, 'server', 'The reader is not set up yet');
+  if (kind === 'prescription' && !settings.rxProvider) {
+    return fail(
+      503,
+      'server',
+      'Reading prescriptions online is turned off. Type the prescription in.',
+    );
+  }
+  if (Object.keys(deps.providers).length === 0) {
+    return fail(500, 'server', 'The reader is not set up yet');
+  }
   const parsed = await parse(request, kind);
   if (parsed instanceof Response) return parsed;
+  const asked = parsed.asked === null ? undefined : parseCloudProviderId(parsed.asked);
+  if (parsed.asked !== null && kind !== 'prescription' && settings.providerChoice) {
+    // A pick this Worker cannot honour is refused before anything is counted.
+    if (!asked || !deps.providers[asked]) {
+      return fail(
+        400,
+        'invalid_request',
+        'That cloud reader is not available. Choose another in Settings, or read on this computer.',
+      );
+    }
+  }
+  if (parsed.max) {
+    // Refused before anything is counted: Max is off, or not for this kind of photo.
+    if (kind !== 'invoice') {
+      return fail(400, 'invalid_request', 'Cloud reading Max reads invoices only');
+    }
+    // A distinct code, so the app reads the invoice again with normal cloud reading.
+    if (!settings.maxReading) {
+      return fail(400, 'max_off', 'Cloud reading Max is turned off. Use cloud reading.');
+    }
+    if (!parsed.sessionId) {
+      return fail(400, 'invalid_request', 'Cloud reading Max needs a read session');
+    }
+  }
   const nowMs = deps.now();
   const granted = await authorize({
     licenceJson: parsed.licence,
@@ -211,6 +287,7 @@ async function handleRead(
     kind,
     sessionId: parsed.sessionId,
     pages: parsed.images.length,
+    ...(parsed.max ? { weight: MAX_WEIGHT } : {}),
     bind: await requestBinding(kind, parsed.images),
     nowMs,
     settings,
@@ -220,28 +297,36 @@ async function handleRead(
     deps.log({ kind, status: granted.status, code: granted.code, images: parsed.images.length });
     return denied(granted);
   }
+  const providerId = pickProvider(kind, settings, asked, granted.licence.features);
+  const provider = providerId ? deps.providers[providerId] : undefined;
+  if (!providerId || !provider) {
+    // Its key is not set: nothing was read, so nothing stays counted.
+    await granted.refund();
+    deps.log({ kind, status: 500, code: 'provider_not_set_up', provider: providerId });
+    const which = providerId ? `${VENDOR[providerId]} ` : '';
+    return fail(
+      500,
+      'server',
+      `The ${which}cloud reader is not set up yet. Read on this computer.`,
+    );
+  }
 
   const started = deps.now();
-  const model =
-    kind === 'pack'
-      ? settings.packModel
-      : kind === 'prescription'
-        ? settings.rxModel
-        : settings.invoiceModel;
+  const model = settings.models[providerId];
   const timeoutMs = kind === 'pack' ? CLOUD_TIMEOUT_MS.pack - 1500 : CLOUD_TIMEOUT_MS[kind] - 3000;
   const results = await readAll(
-    deps.provider,
+    provider,
     parsed.images,
     model,
     kind === 'pack'
       ? PACK_PROMPT
       : kind === 'prescription'
         ? RX_PROMPT
-        : invoicePromptFor(settings.invoiceFormat),
-    MAX_TOKENS[kind],
+        : freeReaderPromptFor(settings.invoiceFormat),
+    maxTokensFor(kind, settings),
     timeoutMs,
-    kind === 'pack' ? 3 : 4,
-    kind === 'pack' || (kind === 'invoice' && settings.invoiceThinking === 'disabled'),
+    kind === 'invoice' ? settings.invoiceParallel : 3,
+    kind === 'pack',
     kind === 'prescription' ? RX_SYSTEM_PROMPT : undefined,
   );
   let badRows = 0;
@@ -254,8 +339,24 @@ async function handleRead(
     return reply.answer;
   });
   const usable = answers.filter((a): a is Record<string, unknown> => a !== null);
+  // For each image that gave nothing usable: why (a short code) and how long the model took, so a
+  // fall back on the till can be explained from the Worker logs. Empty when every image was read.
+  const failed = results.flatMap((r, i) =>
+    answers[i] === null
+      ? [
+          {
+            image: i + 1,
+            reason: failureReason(r),
+            ms: r.latencyMs,
+            // The model service's own error type and message (keys removed), so an api_400 says why.
+            ...(!r.ok && r.apiError ? { apiError: r.apiError } : {}),
+          },
+        ]
+      : [],
+  );
   const log = (status: number, extra: Record<string, unknown> = {}) =>
-    // Counts and timings only: never an image, an answer, a licence or a pharmacy.
+    // Counts, timings, failure codes and the service's cleaned error text only: never an image,
+    // an answer, a key, a licence or a pharmacy.
     deps.log({
       kind,
       status,
@@ -263,6 +364,10 @@ async function handleRead(
       okImages: usable.length,
       ms: deps.now() - started,
       model,
+      provider: providerId,
+      ...(deps.providerEnv ? { thinking: thinkingOf(deps.providerEnv, providerId) } : {}),
+      ...tokensOf(results),
+      ...(failed.length > 0 ? { failed, maxTokens: maxTokensFor(kind, settings) } : {}),
       ...extra,
     });
 
@@ -271,19 +376,27 @@ async function handleRead(
     // answered something unusable, the call was paid for, so it stays counted.
     if (results.every((r) => !r.ok)) await granted.refund();
     log(results.some((r) => !r.ok && r.kind === 'refusal') ? 422 : 502, {
-      outcome: results.map((r) => (r.ok ? 'unparsable' : r.kind)).join(','),
+      outcome: results.map(failureReason).join(','),
     });
     return providerFailure(results);
   }
 
-  const meta = metaOf(
+  const baseMeta = metaOf(
     model,
+    providerId,
     started,
     deps.now(),
     parsed.images.length,
     granted,
-    kind === 'prescription' ? RX_PROMPT_VERSION : promptVersionFor(kind, settings.invoiceFormat),
+    kind === 'prescription'
+      ? RX_PROMPT_VERSION
+      : kind === 'pack'
+        ? PROMPT_VERSION
+        : freeReaderPromptVersion(settings.invoiceFormat),
   );
+  // Invoices say whether Max is on here, so the app offers it only where it works.
+  const meta: CloudMeta =
+    kind === 'invoice' ? { ...baseMeta, maxAvailable: settings.maxReading } : baseMeta;
   if (kind === 'pack') {
     const reads: PackPhotoRead[] = usable.map(normalizePackAnswer);
     const merged = mergePackReads(reads, nowMs);
@@ -314,42 +427,79 @@ async function handleRead(
     return json(200, body);
   }
 
-  const failedPages: number[] = [];
-  const pages: InvoicePage[] = [];
-  answers.forEach((a, i) => {
-    if (a === null) failedPages.push(i);
-    else pages.push(normalizeInvoicePage(a, nowMs));
-  });
-  const merged = mergeInvoicePages(pages);
-  const notes = [...merged.notes];
-  if (failedPages.length > 0) {
-    notes.push(
-      `Page ${failedPages.map((p) => String(p + 1)).join(', ')} could not be read. Read it again or read it on this computer.`,
+  if (parsed.max && parsed.sessionId) {
+    const reviewerId = reviewerFor(
+      providerId,
+      settings.providerChoice
+        ? (parseMaxReviewer(parsed.reviewer) ?? settings.maxReviewer)
+        : settings.maxReviewer,
+      deps,
     );
-  }
-  if (badRows > 0) {
-    notes.push(
-      `${String(badRows)} row${badRows === 1 ? '' : 's'} could not be read cleanly. Check the lines marked amber.`,
+    const review = await reviewPages({
+      provider: deps.providers[reviewerId] ?? provider,
+      model: settings.models[reviewerId],
+      images: parsed.images,
+      answers,
+      nowMs,
+      maxTokens: maxTokensFor('invoice', settings),
+      parallel: settings.invoiceParallel,
+    });
+    const body = invoiceBodyFromPages(
+      review.pages,
+      badRows,
+      { ...meta, mode: 'max', promptVersion: `${meta.promptVersion}+${review.promptVersion}` },
+      review.notes,
     );
+    // The product match that follows may run once per page read with Max in this session.
+    await deps.usage.incr(
+      `maxs:${granted.licence.licenceId}:${parsed.sessionId}`,
+      SESSION_TTL,
+      parsed.images.length,
+    );
+    log(200, {
+      lines: body.lines.length,
+      mode: 'max',
+      reviewer: reviewerId,
+      read: tokensOf(results),
+      review: { ...tokensOf(review.results), changed: review.changed, failed: review.failed },
+      ...addTokens(tokensOf(results), tokensOf(review.results)),
+    });
+    return json(200, body);
   }
-  const body: CloudInvoiceResponse = {
-    kind: 'invoice',
-    header: merged.header,
-    lines: merged.lines,
-    totalMatches: merged.totalMatches,
-    failedPages,
-    notes,
-    meta,
-  };
-  log(200, { lines: merged.lines.length });
+
+  const body = invoiceBodyFrom(answers, badRows, nowMs, meta);
+  log(200, { lines: body.lines.length });
   return json(200, body);
+}
+
+/** The reader that checks a Max read: the same one, or the other when asked and its key is set. */
+function reviewerFor(read: CloudProviderId, who: 'same' | 'other', deps: Deps): CloudProviderId {
+  if (who === 'same') return read;
+  const other: CloudProviderId = read === 'gemini' ? 'deepseek' : 'gemini';
+  return deps.providers[other] ? other : read;
+}
+
+function addTokens(
+  a: { inputTokens: number; outputTokens: number },
+  b: { inputTokens: number; outputTokens: number },
+): { inputTokens: number; outputTokens: number } {
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+  };
 }
 
 export async function handleRequest(request: Request, env: Env, deps: Deps): Promise<Response> {
   const url = new URL(request.url);
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   if (request.method === 'GET' && url.pathname === '/health') {
-    return json(200, { ok: true, service: 'dawatill-cloud-reader', promptVersion: PROMPT_VERSION });
+    const health: CloudHealth = {
+      ok: true,
+      service: 'dawatill-cloud-reader',
+      promptVersion: PROMPT_VERSION,
+      maxReading: readSettings(env).maxReading,
+    };
+    return json(200, health);
   }
   const settings = readSettings(env);
   try {
@@ -368,8 +518,18 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
     if (request.method === 'POST' && url.pathname === CLOUD_READ_PATHS.prescription) {
       return await handleRead(request, 'prescription', settings, deps);
     }
-  } catch {
-    deps.log({ status: 500, outcome: 'unhandled' });
+    if (request.method === 'POST' && url.pathname === CLOUD_MATCH_PATH) {
+      return await handleMatch(request, settings, deps, (asked, features) =>
+        pickProvider('invoice', settings, asked, features),
+      );
+    }
+  } catch (err) {
+    // The error's class name only (TypeError, RangeError...), never its message.
+    deps.log({
+      status: 500,
+      outcome: 'unhandled',
+      error: err instanceof Error ? err.name : typeof err,
+    });
     return fail(500, 'server', 'The reader failed. Try again, or read on this computer.');
   }
   return fail(400, 'invalid_request', 'Unknown address');
@@ -378,7 +538,9 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
     const deps: Deps = {
-      provider: env.ANTHROPIC_API_KEY ? createAnthropicProvider(env.ANTHROPIC_API_KEY) : null,
+      // Only the providers whose key is set are built; no other secret is read.
+      providers: buildProviders(env),
+      providerEnv: env,
       // Without a bound KV namespace nothing can be counted (the free trial would be unlimited), so
       // every read fails with a clear "not set up" error until the owner binds USAGE.
       usage: env.USAGE ? kvUsageStore(env.USAGE) : unboundUsageStore(),

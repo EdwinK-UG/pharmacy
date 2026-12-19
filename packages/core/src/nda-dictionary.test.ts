@@ -27,9 +27,10 @@ import {
 } from './nda-dictionary.js';
 
 describe('NDA dictionary: pack size parser', () => {
-  it('reads 1x10x12 tablet blister as 10 blisters of 12 (120 tablets)', () => {
+  it('reads 1x10x12 tablet blister as 10 strips of 12 (120 tablets)', () => {
     // The last number is what one blister holds; the numbers before it count the blisters. The
     // register is consistent about this (Exforge 5/160 "1X2X14" = 28 tablets as 2 blisters of 14).
+    // The register's BLISTER is called a strip in the app, as at the counter.
     const p = parsePackSize('1.0X10.0X12.0 TABLET BLISTER');
     expect(p).toEqual({
       totalBase: 120,
@@ -37,7 +38,7 @@ describe('NDA dictionary: pack size parser', () => {
       content: null,
       levels: [
         { name: 'tablet', baseQty: 1 },
-        { name: 'blister', baseQty: 12 },
+        { name: 'strip', baseQty: 12 },
         { name: 'box', baseQty: 120 },
       ],
     });
@@ -52,7 +53,7 @@ describe('NDA dictionary: pack size parser', () => {
       totalBase: 10,
       levels: [
         { name: 'tablet', baseQty: 1 },
-        { name: 'blister', baseQty: 10 },
+        { name: 'strip', baseQty: 10 },
       ],
     });
     // A tub of 1000 tablets: no strip level.
@@ -109,7 +110,7 @@ describe('NDA dictionary: pack size parser', () => {
 
   it('describes a pack in words', () => {
     const p = parsePackSize('1.0X3.0X10.0 TABLET BLISTER');
-    expect(p && describePack(p)).toBe('tablet: 10 per blister, 30 per box');
+    expect(p && describePack(p)).toBe('tablet: 10 per strip, 30 per box');
     const q = parsePackSize('1.0X100.0 ML BOTTLE');
     expect(q && describePack(q)).toBe('bottle of 100 ml');
   });

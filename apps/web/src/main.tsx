@@ -7,17 +7,21 @@ import { hostProblem } from './demo/host-guard.js';
 import { runPendingDemoReset } from './demo/reset.js';
 import { perfMark } from './perf-marks.js';
 import { isTauriRuntime } from './pwa.js';
+import { installStaleVersionRecovery } from './stale-version.js';
+import { startOverPending } from './start-over/journal.js';
 import { initAppearance } from './ui/appearance.js';
 import { isPhoneCountMode, swapToCountManifest } from './phone-count/mode.js';
 import { isPhoneLinkMode, swapToLinkManifest } from './phone-link/mode.js';
 import {
   awaitingJoin,
   freshStartPending,
+  nativeInvoke,
   runPendingFreshStart,
   setAwaitingJoin,
 } from './sync/fresh-start.js';
+import { loadDeviceSecrets } from './sync/device-secrets.js';
 import {
-  consumeJoinLink,
+  acceptJoinLink,
   joinLinkIncomplete,
   parseJoin,
   pendingJoin,
@@ -25,6 +29,7 @@ import {
   requestEraseAndJoin,
   setPendingJoin,
   takeEraseAndJoin,
+  takeJoinLink,
 } from './sync/sync-key.js';
 import './index.css';
 
@@ -37,6 +42,8 @@ const PhoneLinkApp = lazy(() =>
 );
 
 perfMark('main');
+// Before any lazily loaded code: a till still on an older version moves onto the new one (or says why not).
+installStaleVersionRecovery();
 applyBrandTokens(__DAWA_BRAND__);
 // Theme and "Reduce effects" are set on <html> before the first render, so there is no flash.
 initAppearance();
@@ -98,12 +105,46 @@ if (blocked) {
   // part): say so, before anything opens, rather than start as a device of its own.
   const incompleteJoin = joinLinkIncomplete(window.location.search, window.location.hash);
   if (incompleteJoin) window.history.replaceState(null, '', window.location.pathname || '/');
-  // Opened from an "add a device" QR code (ADR-025 §6): keep the sync key on this device and take
-  // it out of the address bar before anything else runs.
-  consumeJoinLink(window.location, window.history);
+  // Opened from an "add a device" QR code (ADR-025 §6): take it out of the address bar before
+  // anything else runs. It is kept below, once this device's keys are loaded.
+  takeJoinLink(window.location, window.history);
   // Opened from the hub PC's QR code (ADR-027): keep where the hub is, out of the address bar.
   consumeLanLink(window.location, window.history);
   const start = async () => {
+    // This device's keys, from the computer's credential store on the desktop, before anything
+    // uses them (sync/device-secrets.ts).
+    if ((await loadDeviceSecrets(nativeInvoke())) === 'unreadable') {
+      const { KeysUnreadable } = await import('./sync/FreshStartScreens.js');
+      createRoot(rootEl).render(<KeysUnreadable />);
+      return;
+    }
+    // Checked against the pharmacy whose key this device already holds, now that it is loaded.
+    if (scannedJoin) acceptJoinLink(scannedJoin);
+    // This computer's own id, part of its fingerprint for the licence (licence/device.ts).
+    const invoke = nativeInvoke();
+    if (invoke) {
+      const { loadMachineId } = await import('./licence/device.js');
+      await loadMachineId(invoke);
+    }
+    if (startOverPending()) {
+      const { runPendingStartOver, ResetDeclined } = await import('./start-over/start-over.js');
+      try {
+        await runPendingStartOver();
+        window.location.reload();
+      } catch (err) {
+        const { StartOverStuck } = await import('./start-over/StartOverView.js');
+        createRoot(rootEl).render(
+          <StartOverStuck
+            message={err instanceof Error ? err.message : String(err)}
+            declined={err instanceof ResetDeclined && !startOverPending()}
+          />,
+        );
+      }
+      return;
+    }
+    void import('./start-over/start-over.js')
+      .then(({ cleanStartOverOnStartup }) => cleanStartOverOnStartup())
+      .catch((err: unknown) => console.warn('[dawa] start-over snapshot cleanup:', err));
     if (incompleteJoin) {
       const { IncompleteJoinLink } = await import('./sync/JoinLinkScreens.js');
       createRoot(rootEl).render(

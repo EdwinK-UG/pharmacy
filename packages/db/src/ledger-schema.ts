@@ -701,6 +701,10 @@ export interface UsersTable {
   pin_hash: string | null;
   password_hash: string | null;
   created_at: string;
+  /** Ed25519 public key that signs this person's changes to users, roles and settings (ADR-035). */
+  signing_public_key: string | null;
+  /** The secret half, wrapped under their password: unlocked on the till they type it on. */
+  signing_key_wrapped: string | null;
 }
 
 /** The owner's per-role overrides of the built-in permission table (`role.permissions_set`). */
@@ -823,20 +827,82 @@ export interface SyncLocalTable {
 export interface SyncConflictsTable {
   /** The op that lost. */
   op_id: string;
-  kind: 'barcode_code' | 'shelf_code';
-  /** The contested value (the barcode, the shelf code). */
+  /**
+   * `sale_reversal`: one sale voided or refunded on two tills (R1-M1); the first one counts.
+   * `wholesale_return`: the same goods of an invoice taken back on two desks (ADR-031); the later
+   * return keeps its goods but not its money.
+   * `sale_number`: two sales given one receipt or invoice number; the later sale (`loser_id`) is
+   * kept as "<number> (<sale id>)".
+   * `not_signed`: a change that needed its writer's signature and had none that fits (ADR-035).
+   * `signing_key_restored`: a person's signing key set again right after a restore (ADR-035);
+   * `code` is the restore op, `winner_id` the person.
+   */
+  kind:
+    | 'barcode_code'
+    | 'shelf_code'
+    | 'sale_reversal'
+    | 'wholesale_return'
+    | 'not_permitted'
+    | 'sale_number'
+    | 'not_signed'
+    | 'signing_key_restored';
+  /** The contested value (the barcode, the shelf code, the reversed sale's id, the invoice id). */
   code: string;
-  /** The row that keeps the code (barcode id, location id) and its product, if any. */
+  /**
+   * The row that keeps the code (barcode id, location id) and its product, if any. For a sale
+   * reversal: the `voidId` / `refundId` that counts; for a wholesale return: the credit note that
+   * counts.
+   */
   winner_id: string;
   winner_product_id: string | null;
-  /** The row that did not get it. */
+  /**
+   * The row that did not get it (for a sale reversal: the later `voidId` / `refundId`; for a
+   * wholesale return: the later credit note).
+   */
   loser_id: string;
   loser_product_id: string | null;
   device_id: string;
   at_hlc: string;
 }
 
+/**
+ * Wrong sign-in tries, kept on this device only (never in ops, sync or backups: every `local_`
+ * table is left out of them). One row per person being signed in as. The lock counts down by time
+ * the app was running, not by the wall clock, so changing the computer's clock does not end it.
+ */
+export interface LocalSignInAttemptsTable {
+  key: string;
+  failures: number;
+  lock_remaining_ms: number;
+  updated_at: string;
+}
+
+/**
+ * Each person's PIN on this device: kept here only, never in ops, sync or backups. A person sets
+ * their PIN on each till they use. Until they do, sign-in falls back to `users.pin_hash`.
+ */
+export interface LocalPinsTable {
+  user_id: string;
+  pin_hash: string;
+  set_at: string;
+}
+
+/**
+ * Credential ops this device holds with a placeholder payload because it restored them from a
+ * backup (ADR-011 §4), with the placeholder's digest. Written only by a restore on this device,
+ * never by an op, so another device's restore record cannot add to it; a rebuild leaves it alone
+ * and backups skip it (ADR-035).
+ */
+export interface LocalRestoredOpsTable {
+  op_id: string;
+  restore_id: string;
+  payload_digest: string;
+}
+
 export interface LedgerDatabase {
+  local_sign_in_attempts: LocalSignInAttemptsTable;
+  local_pins: LocalPinsTable;
+  local_restored_ops: LocalRestoredOpsTable;
   sync_conflicts: SyncConflictsTable;
   sync_state: SyncStateTable;
   sync_local: SyncLocalTable;
@@ -1922,6 +1988,89 @@ async function addPrescriptions(trx: Trx): Promise<void> {
 }
 
 /**
+ * Indexes for the next receipt or document number (R1-P1). A number is `<TYPE>-<TILL>-<SEQ>`,
+ * SEQ at least six digits, so within one till and one length the text order IS the number order.
+ * `nextDocumentNumber` seeks the highest number of each length in its series through these, one
+ * index step each, instead of reading every receipt the till ever printed. GRN rows carry no
+ * till, so that index has no device column. Only indexes: no data changes, no projection rebuild.
+ */
+async function addDocumentNumberIndexes(trx: Trx): Promise<void> {
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_number_series ON sales (device_id, length(number), number)`.execute(
+    trx,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_documents_number_series ON sales_documents (device_id, length(number), number)`.execute(
+    trx,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_sales_documents_dn_number_series ON sales_documents (device_id, length(delivery_note_no), delivery_note_no)`.execute(
+    trx,
+  );
+  await sql`CREATE INDEX IF NOT EXISTS idx_grns_number_series ON grns (length(grn_no), grn_no)`.execute(
+    trx,
+  );
+}
+
+/**
+ * One sale for each receipt or invoice number. Sales that already share a number are told apart
+ * first, as the projection does from now on: the first in ledger order (hlc, id) keeps the number,
+ * each later one is shown as "<number> (<sale id>)" and listed in `sync_conflicts` (kind
+ * `sale_number`), so no rebuild is needed and a rebuild gives the same rows. Repeatable: a second
+ * run finds no repeats and an index that is already there.
+ */
+async function addUniqueSaleNumbers(trx: Trx): Promise<void> {
+  const repeated = await sql<{
+    id: string;
+    number: string;
+    op_id: string | null;
+    device_id: string | null;
+    hlc: string | null;
+  }>`
+    SELECT s.id, s.number, o.id AS op_id, o.device_id, o.hlc
+    FROM sales s
+    LEFT JOIN ops o
+      ON o.type IN ('sale.completed', 'wholesale.invoice_issued')
+      AND json_extract(o.payload, '$.saleId') = s.id
+    WHERE s.number IN (SELECT number FROM sales GROUP BY number HAVING count(*) > 1)
+    ORDER BY s.number, o.hlc IS NULL, o.hlc, o.id, s.created_at, s.id
+  `.execute(trx);
+  const taken = async (number: string) =>
+    (await sql<{ id: string }>`SELECT id FROM sales WHERE number = ${number}`.execute(trx)).rows
+      .length > 0;
+  let winnerId = '';
+  let winnerNumber: string | null = null;
+  for (const r of repeated.rows) {
+    if (winnerNumber !== r.number) {
+      winnerId = r.id;
+      winnerNumber = r.number;
+      continue;
+    }
+    let number = `${r.number} (${r.id})`;
+    for (let n = 2; await taken(number); n += 1) number = `${r.number} (${r.id}) (${String(n)})`;
+    await sql`UPDATE sales SET number = ${number} WHERE id = ${r.id}`.execute(trx);
+    if (r.op_id && r.device_id && r.hlc) {
+      await sql`
+        INSERT INTO sync_conflicts (op_id, kind, code, winner_id, winner_product_id, loser_id,
+                                    loser_product_id, device_id, at_hlc)
+        VALUES (${r.op_id}, 'sale_number', ${r.number}, ${winnerId}, NULL, ${r.id}, NULL,
+                ${r.device_id}, ${r.hlc})
+        ON CONFLICT (op_id) DO NOTHING
+      `.execute(trx);
+    }
+  }
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS ux_sales_number ON sales (number)`.execute(trx);
+}
+
+/**
+ * The shelf counts in `ops`, by batch (R1-P4). The expression is the one Stock Review's query
+ * joins on (`STOCK_COUNT_BATCH` in core's stock-review.ts): SQLite uses an expression index only
+ * for the same expression, written the same way.
+ */
+async function addStockCountIndex(trx: Trx): Promise<void> {
+  await sql`CREATE INDEX IF NOT EXISTS idx_ops_stock_count_batch ON ops (json_extract(payload, '$.stockCount.batchId')) WHERE json_extract(payload, '$.stockCount.batchId') IS NOT NULL`.execute(
+    trx,
+  );
+}
+
+/**
  * The built-in migrations, in order. To change the schema after the pilot starts: ADD a step at
  * the end (new column, new table, new index, a data backfill). Never edit an earlier step.
  */
@@ -2008,6 +2157,85 @@ export const LEDGER_MIGRATIONS: readonly LedgerMigration[] = [
     // No old op is a prescription op, so those tables start empty either way; the rebuild is for the
     // order-free projection rules sync's step introduced (a no-op rebuild when step 10 just ran).
     rebuildProjections: true,
+  },
+  {
+    id: 12,
+    name: 'indexes for the next receipt and document number (R1-P1)',
+    up: (trx) => addDocumentNumberIndexes(trx),
+  },
+  {
+    id: 13,
+    name: 'drop idx_ops_device_seq, a copy of the UNIQUE(device_id, seq) index (R1-P7)',
+    // The UNIQUE constraint's own index holds the same columns in the same order, so every query
+    // that used this one uses that one instead; each op written updated both. No data changes.
+    up: async (trx) => {
+      await sql`DROP INDEX IF EXISTS idx_ops_device_seq`.execute(trx);
+    },
+  },
+  {
+    id: 14,
+    name: 'index of the shelf counts in ops by batch (R1-P4)',
+    // Only ops that carry a shelf count are in it (a partial index), so it stays small and a sale
+    // writes nothing to it. Stock Review finds a batch's counts by a seek on it. No data changes.
+    up: (trx) => addStockCountIndex(trx),
+  },
+  {
+    id: 15,
+    name: 'local_sign_in_attempts: wrong sign-in tries kept on this device',
+    // Device-local, not a projection: a rebuild leaves it alone and backups skip it. No data changes.
+    up: async (trx) => {
+      await sql`
+        CREATE TABLE IF NOT EXISTS local_sign_in_attempts (
+          key TEXT PRIMARY KEY NOT NULL,
+          failures INTEGER NOT NULL,
+          lock_remaining_ms INTEGER NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `.execute(trx);
+    },
+  },
+  {
+    id: 16,
+    name: 'local_pins: PINs kept on this device',
+    // Device-local, not a projection: a rebuild leaves it alone and backups skip it. No data changes.
+    up: async (trx) => {
+      await sql`
+        CREATE TABLE IF NOT EXISTS local_pins (
+          user_id TEXT PRIMARY KEY NOT NULL,
+          pin_hash TEXT NOT NULL,
+          set_at TEXT NOT NULL
+        )
+      `.execute(trx);
+    },
+  },
+  {
+    id: 17,
+    name: 'sales.number unique: one sale for each receipt or invoice number',
+    // Adds an index and tells apart old repeats as the projection would: no rebuild needed.
+    up: addUniqueSaleNumbers,
+  },
+  {
+    id: 18,
+    name: 'users signing keys: people sign their changes to users, roles and settings',
+    // No op written before this step carries a key, so the empty columns are already right.
+    up: async (trx) => {
+      const cols = await sql<{ name: string }>`PRAGMA table_info(users)`.execute(trx);
+      const has = (name: string) => cols.rows.some((c) => c.name === name);
+      if (!has('signing_public_key')) {
+        await sql`ALTER TABLE users ADD COLUMN signing_public_key TEXT`.execute(trx);
+      }
+      if (!has('signing_key_wrapped')) {
+        await sql`ALTER TABLE users ADD COLUMN signing_key_wrapped TEXT`.execute(trx);
+      }
+      // Device-local, like local_pins: what this device restored with a placeholder payload.
+      await sql`
+        CREATE TABLE IF NOT EXISTS local_restored_ops (
+          op_id TEXT PRIMARY KEY NOT NULL,
+          restore_id TEXT NOT NULL,
+          payload_digest TEXT NOT NULL
+        )
+      `.execute(trx);
+    },
   },
 ];
 

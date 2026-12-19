@@ -36,6 +36,26 @@ export interface PackFields {
   expiryField: string | null;
   /** The code also carried a serial number; it is ignored (it is per pack, not per batch). */
   hadSerial: boolean;
+  /**
+   * The scanner sent the code without its separators and the batch / expiry were split by a guess:
+   * show them as "check it" (review R5-S6).
+   */
+  guessed: boolean;
+}
+
+/**
+ * The words for a batch or expiry split by a guess (the scanner sent the code without its
+ * separators, review R5-S6), shared by Receive, Sell and the count screens.
+ */
+export const GUESSED_NOTE = 'from the pack code: check it';
+export const GUESSED_NOTE_TITLE =
+  'The scanner sent the 2D code without its separators, so this was worked out by a guess. Check it against the printing; you can change it.';
+
+/** One sentence for a message that names a batch number or expiry the scanner's code gave. */
+export function guessedSentence(field: 'batch' | 'expiry'): string {
+  return `The scanner sent this code without its separators, so the ${
+    field === 'batch' ? 'batch number' : 'expiry date'
+  } was worked out by a guess: check it against the pack.`;
 }
 
 /** GS1 allows at most 20 characters in AI(10). Longer means a separator was lost: do not trust it. */
@@ -88,5 +108,6 @@ export function packFieldsFromScan(raw: string): PackFields | null {
         : `${d[3] ?? ''}/${d[2] ?? ''}/${d[1] ?? ''}`
       : null,
     hadSerial: parsed.serialNo !== null,
+    guessed: parsed.separatorsGuessed,
   };
 }

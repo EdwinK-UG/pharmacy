@@ -176,6 +176,16 @@ describe('base segments (compaction)', () => {
     const opened = await openBatch(keys, seg, deviceKeysFrom(DEVICES));
     expect(opened.ops).toEqual(scrubbed);
     expect(opened.atts).toHaveLength(2);
+    // Its size without the attestations bounds its ops' JSON, and leaves the attestations out,
+    // so a compaction that carries them on counts them once (review #159).
+    const opsJson = JSON.stringify(scrubbed).length;
+    const attsJson = JSON.stringify(opened.atts).length;
+    expect(opened.opsBytes).toBeGreaterThanOrEqual(opsJson);
+    expect(opened.opsBytes).toBeLessThan(opsJson + 64);
+    expect(opened.opsBytes + attsJson).toBeLessThan(opsJson + attsJson + 64);
+    // A batch: the same without its signature.
+    expect(b1.opsBytes).toBeGreaterThanOrEqual(JSON.stringify(b1.ops).length);
+    expect(b1.opsBytes).toBeLessThan(JSON.stringify(b1.ops).length + 64);
     // Attestations that leave a hole, or one made by another till, are refused.
     await expect(
       openBatch(

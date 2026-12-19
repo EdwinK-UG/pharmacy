@@ -1,31 +1,54 @@
 # DawaTill cloud reader (ADR-022). Deployed from the Cloudflare dashboard or `wrangler deploy`
 # under the dawatill.app account; the steps are in docs/hosting/CLOUDFLARE.md.
 #
-# NO SECRET IS EVER WRITTEN HERE. ANTHROPIC_API_KEY is a Worker secret that the owner sets in the
-# dashboard (Settings > Variables and Secrets > Add > Secret). The real vendor licence PUBLIC key
-# is not a secret and goes in LICENCE_PUBLIC_KEYS (dashboard variable), not in git.
+# NO SECRET IS EVER WRITTEN HERE. GEMINI_API_KEY (Google AI Studio) and DEEPSEEK_API_KEY (DeepSeek
+# platform) are Worker secrets that the owner sets in the dashboard (Settings > Variables and
+# Secrets > Add > Secret), on this Worker AND on the staging one. A reader whose key is missing is
+# simply not offered; MODEL_PROVIDER below says which one is used by default. The real
+# vendor licence PUBLIC key is not a secret and goes in LICENCE_PUBLIC_KEYS (dashboard variable),
+# not in git.
 name = "dawatill-cloud-reader"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
-# The Anthropic SDK references node:* modules for optional helpers; Cloudflare provides them.
+# Kept on: Cloudflare provides node:* modules if a dependency asks for one.
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 # Keep plain variables added ONLY in the dashboard (not declared under [vars]) when GitHub
 # redeploys. Variables declared under [vars] below are reset to these values on every deploy.
 keep_vars = true
 
+# Workers Logs: keep every request's log line (head_sampling_rate 1 = all of them), so a read that
+# fell back to the offline reader can be explained in the dashboard (Workers > this Worker > Logs).
+# The Worker logs counts, timings and short failure codes only, never an image, an answer, a
+# licence or a pharmacy. Declared here because a deploy replaces the dashboard setting with this
+# file; the staging environment inherits `observability`, so the staging Worker keeps its logs too.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
 [vars]
-# Models (ADR-022): the latest Haiku for pack photos, Sonnet 5.5 for invoices. Never an older model.
-PACK_MODEL = "claude-haiku-5-5"
-INVOICE_MODEL = "claude-sonnet-5-5"
-# Prescriptions (ADR-024): Sonnet 5.5 as well.
-RX_MODEL = "claude-sonnet-5-5"
-# How an invoice page is asked for and read back (output tokens are ~90% of the cost). "compact"
-# was chosen after the A/B exam (ADR-022, "Invoice reply format"): about half the errors and 27%
-# lower cost than "json". Set back to "json" to return to the old reply at any time.
-# INVOICE_THINKING stays "adaptive": "disabled" saved nothing and read expiry dates worse.
-INVOICE_FORMAT = "compact"
-INVOICE_THINKING = "adaptive"
+# Which cloud reader reads (the same Gemini and DeepSeek readers as the free Invoice Reader):
+# "gemini" (secret GEMINI_API_KEY) or "deepseek" (secret DEEPSEEK_API_KEY). A licence feature
+# "cloud-provider:gemini" or "cloud-provider:deepseek" overrides it per pharmacy (account types).
+MODEL_PROVIDER = "gemini"
+# "on": the app may ask for Gemini or DeepSeek per read (Settings > Reading), for testing. Anything
+# else: the app's pick is ignored and MODEL_PROVIDER (or the licence feature) decides.
+PROVIDER_CHOICE = "on"
+# Prescriptions stay OFF until the owner names a reader here ("gemini" or "deepseek"): they carry
+# patient details, and the patient notice must name the new service first.
+# RX_PROVIDER = ""
+# Models: optional overrides; the defaults are gemini-4-hydrogen and deepseek-flash.
+# GEMINI_MODEL = "gemini-4-hydrogen"
+# DEEPSEEK_MODEL = "deepseek-flash"
+# How an invoice page is asked for and read back: "json", as the free Invoice Reader sends it, so a
+# figure measured on one holds for the other.
+INVOICE_FORMAT = "json"
+# Cloud reading Max (ADR-040): each invoice page is read, then checked against the photo, and the
+# lines the app's own product search could not settle are matched to the pharmacy's own products.
+# Counts as 3 pages. OFF here until it is tried on staging: set "on" to allow it (each till still
+# turns it on in Settings > Reading). MAX_REVIEWER: "same" (default) or "other" reader checks.
+# MAX_READING = "on"
+# MAX_REVIEWER = "same"
 # Free trial allowance per licence per calendar month (UTC), for licences without "cloud-reading".
 TRIAL_INVOICES_PER_MONTH = "20"
 TRIAL_PACKS_PER_MONTH = "100"
@@ -124,11 +147,11 @@ namespace_id = "2602"
 simple = { limit = 20, period = 60 }
 
 [env.staging.vars]
-PACK_MODEL = "claude-haiku-5-5"
-INVOICE_MODEL = "claude-sonnet-5-5"
-RX_MODEL = "claude-sonnet-5-5"
-INVOICE_FORMAT = "compact"
-INVOICE_THINKING = "adaptive"
+MODEL_PROVIDER = "gemini"
+PROVIDER_CHOICE = "on"
+INVOICE_FORMAT = "json"
+# Cloud reading Max is allowed on staging to try it; a till uses it only once it is ticked there.
+MAX_READING = "on"
 TRIAL_INVOICES_PER_MONTH = "10"
 TRIAL_PACKS_PER_MONTH = "30"
 RATE_LIMIT_PER_MINUTE = "20"

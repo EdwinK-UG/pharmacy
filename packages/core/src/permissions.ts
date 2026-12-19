@@ -1,4 +1,5 @@
 import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
+import { isStockReviewResolution } from './stock-review-metadata.js';
 
 /**
  * Roles and permissions (PLAN §2.1, §13). Pure data and functions: no database, no UI.
@@ -69,6 +70,14 @@ export const PASSWORD_ROLES: readonly Role[] = ['owner', 'pharmacist'];
 /** Roles that count as a registered pharmacist for the pharmacist-on-duty rule. */
 export const PHARMACIST_ROLES: readonly Role[] = ['pharmacist'];
 
+/** Roles that may change a medicine's class once it is set (Ed, 2026-12-13). */
+export const CLASS_CHANGE_ROLES: readonly Role[] = ['owner', 'pharmacist'];
+
+/** True when someone with this role may change a medicine's class that is already set. */
+export function mayChangeSetClass(role: Role | null | undefined): boolean {
+  return role !== null && role !== undefined && CLASS_CHANGE_ROLES.includes(role);
+}
+
 export const PERMISSIONS = [
   'sale.create',
   'sale.discount',
@@ -122,7 +131,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'catalogue.remove': 'Remove, discontinue or reactivate a product',
   'stock.receive': 'Receive stock (GRN)',
   'stock.adjust': 'Count and adjust stock, quarantine batches',
-  'stock.writeoff': 'Write off expired or damaged stock',
+  'stock.writeoff': 'Write off expired or damaged stock, or return it to the supplier',
   'stock.release': 'Release a recalled, quarantined, expired or damaged batch back to sale',
   'wholesale.invoice': 'Issue wholesale invoices and delivery notes',
   'wholesale.payment': 'Record payments on account',
@@ -273,7 +282,16 @@ export function selfTarget(type: LedgerOpType, payload: unknown): string | null 
   }
 }
 
-const WRITEOFF_MOVEMENTS: ReadonlySet<string> = new Set(['expire_writeoff', 'damage', 'dispose']);
+/**
+ * Stock that leaves the pharmacy without a sale needs `stock.writeoff`. A return to the supplier
+ * is one too (R1-M3): with only `stock.adjust` a stock clerk could send any amount away unapproved.
+ */
+const WRITEOFF_MOVEMENTS: ReadonlySet<string> = new Set([
+  'expire_writeoff',
+  'damage',
+  'dispose',
+  'return_supplier',
+]);
 
 /**
  * The permissions an op needs, derived from its type and payload. An empty list means any active
@@ -307,10 +325,16 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'product_barcode.upserted': () => [need('catalogue.edit', 'Edit the catalogue')],
     'supplier.upserted': () => [need('catalogue.edit', 'Edit suppliers')],
     'location.upserted': () => [need('catalogue.edit', 'Edit locations')],
-    'batch.received': () => [need('stock.receive', 'Receive stock')],
+    'batch.received': () =>
+      (payload as LedgerOpPayloadMap['batch.received']).stockCount
+        ? [need('stock.adjust', 'Record found stock')]
+        : [need('stock.receive', 'Receive stock')],
     'batch.status_changed': () => [need('stock.adjust', 'Change a batch status')],
     'stock.moved': () => {
       const p = payload as LedgerOpPayloadMap['stock.moved'];
+      if (p.movementType === 'return_supplier') {
+        return [need('stock.writeoff', 'Return stock to the supplier')];
+      }
       return WRITEOFF_MOVEMENTS.has(p.movementType)
         ? [need('stock.writeoff', 'Write off stock')]
         : [need('stock.adjust', 'Adjust stock')];
@@ -352,6 +376,9 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     },
     'patient.consent_recorded': () => [need('patients.edit', "Record a patient's consent")],
     'patient.accessed': () => [need('patients.view', 'View patient health details or history')],
+    // The record of how the counter guide was used on a sale the same person just made.
+    'guided_sale.recorded': () => [need('sale.create', 'Record a guided sale')],
+    'receipt.reprinted': () => [need('sale.create', 'Reprint a receipt')],
     'sync.device_code_shown': () => [need('settings.manage', 'Add a phone or another computer')],
     // Owner only on top of this (`guardUserOp`): the owner role is the root of trust.
     'sync.device_removed': () => [need('settings.manage', 'Remove a device')],
@@ -369,6 +396,9 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
       const p = payload as LedgerOpPayloadMap['wholesale.invoice_issued'];
       const out = [need('wholesale.invoice', 'Issue a wholesale invoice')];
       if (p.discountUgx > 0) out.push(need('sale.discount', 'Discount on this invoice'));
+      // A unit price below the usual price or the minimum margin needs `sale.discount` too. That
+      // needs the ledger (price list, unit prices, batch cost), so `authorizeOp` adds it
+      // (refineWholesalePriceRequirements, review R4-M1).
       return out;
     },
     'wholesale.payment_received': () => [need('wholesale.payment', 'Record a payment')],
@@ -377,7 +407,10 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'alert_rule.set': () => [need('alerts.configure', 'Set an alert rule')],
     'alert_rule.removed': () => [need('alerts.configure', 'Remove an alert rule')],
     'alert.raised': () => [need('alerts.use', 'Raise an alert')],
-    'alert.resolved': () => [need('alerts.use', 'Resolve an alert')],
+    'alert.resolved': () =>
+      isStockReviewResolution(payload)
+        ? [need('stock.adjust', 'Confirm the shelf count')]
+        : [need('alerts.use', 'Resolve an alert')],
     'alert.read': () => [],
     'alert.dismissed': () => [],
     // Answering the expiry banner is a stock decision, like quarantining a batch.
@@ -393,6 +426,7 @@ export function requiredPermissions(type: LedgerOpType, payload: unknown): Permi
     'duty.ended': () => [],
     'backup.completed': () => [need('backup.manage', 'Record a backup')],
     'ledger.restored': () => [need('backup.manage', 'Restore from a backup')],
+    'ledger.started_over': () => [need('backup.manage', 'Start over')],
     'licence.installed': () => [need('settings.manage', 'Install or renew the licence')],
     'eula.accepted': () => [need('settings.manage', 'Accept the licence agreement')],
   };

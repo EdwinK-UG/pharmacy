@@ -21,21 +21,42 @@ export interface DurableObjectNamespaceLike {
   get(id: unknown): DurableObjectStubLike;
 }
 
-export interface Env {
-  /** SECRET. Set only in the Cloudflare dashboard. Never read except by the provider. */
-  ANTHROPIC_API_KEY?: string;
+export interface Env extends ProviderEnv {
+  /**
+   * The cloud reader used when the app does not pick one (and the only one when PROVIDER_CHOICE is
+   * not "on"): "gemini" (the default) or "deepseek". Its key (GEMINI_API_KEY or DEEPSEEK_API_KEY,
+   * Worker secrets set only in the Cloudflare dashboard) must be set.
+   */
+  MODEL_PROVIDER?: string;
+  /**
+   * "on" lets the app pick Gemini or DeepSeek for each read (the owner is comparing them). Anything
+   * else: every read uses MODEL_PROVIDER, whatever the app asks for. A licence feature
+   * `cloud-provider:gemini` or `cloud-provider:deepseek` always wins over both (account types).
+   */
+  PROVIDER_CHOICE?: string;
+  /**
+   * Prescriptions (ADR-024) carry patient details, and patients agreed to online reading under a
+   * named processor. Off unless set to "gemini" or "deepseek": a prescription read answers "not set
+   * up" and the pharmacist types it in.
+   */
+  RX_PROVIDER?: string;
+  /**
+   * Cloud reading Max (ADR-040): "on" lets the app ask for a checked read of an invoice and a
+   * product match. Anything else (the default): Max is refused and only the normal read runs.
+   */
+  MAX_READING?: string;
+  /** Who checks a Max read: "same" (default, the reader that read it) or "other" (the other one). */
+  MAX_REVIEWER?: string;
+  /** Output tokens per invoice page (default 16000: Gemini counts its thinking against it). */
+  INVOICE_MAX_TOKENS?: string;
+  /** Invoice pages read at the same time (default 2; a free-tier key allows only a few a minute). */
+  INVOICE_PARALLEL?: string;
   /** Vendor licence public key(s), 64 hex characters each, comma separated. Public, not secret. */
   LICENCE_PUBLIC_KEYS?: string;
   /** "true" only on a staging Worker: the public test licence key is then trusted. */
   ALLOW_TEST_LICENCE?: string;
-  PACK_MODEL?: string;
-  INVOICE_MODEL?: string;
-  /** Prescriptions (PT1 part B). Defaults to Sonnet 5.5, like invoices. */
-  RX_MODEL?: string;
   /** "json" (default) or "compact": the shape of the model's invoice reply. */
   INVOICE_FORMAT?: string;
-  /** "adaptive" (default) or "disabled": whether the invoice read may think. */
-  INVOICE_THINKING?: string;
   TRIAL_INVOICES_PER_MONTH?: string;
   TRIAL_PACKS_PER_MONTH?: string;
   RATE_LIMIT_PER_MINUTE?: string;
@@ -62,23 +83,39 @@ export interface Env {
   SYNC_RATE_PER_TENANT_MINUTE?: string;
 }
 
+import { MAX_TOKENS } from './prompts.js';
 import {
-  parseInvoiceFormat,
-  parseInvoiceThinking,
-  type InvoiceFormat,
-  type InvoiceThinking,
-} from './invoice-read.js';
+  parseCloudProviderId,
+  providerModels,
+  type CloudProviderId,
+  type ProviderEnv,
+} from './providers.js';
+import { parseInvoiceFormat, type InvoiceFormat } from './invoice-read.js';
 
-export const DEFAULT_PACK_MODEL = 'claude-haiku-5-5';
-export const DEFAULT_INVOICE_MODEL = 'claude-sonnet-5-5';
-export const DEFAULT_RX_MODEL = 'claude-sonnet-5-5';
+export const DEFAULT_PROVIDER: CloudProviderId = 'gemini';
+
+export type MaxReviewer = 'same' | 'other';
+export const parseMaxReviewer = (v: string | null | undefined): MaxReviewer | undefined => {
+  const t = v?.trim().toLowerCase();
+  return t === 'same' || t === 'other' ? t : undefined;
+};
 
 export interface Settings {
-  packModel: string;
-  invoiceModel: string;
-  rxModel: string;
+  /** The cloud reader used unless the app's pick or the licence says otherwise (MODEL_PROVIDER). */
+  defaultProvider: CloudProviderId;
+  /** True when the app may pick the provider for each read (PROVIDER_CHOICE = "on"). */
+  providerChoice: boolean;
+  /** Prescriptions' provider, or null: prescriptions are not read in the cloud (RX_PROVIDER). */
+  rxProvider: CloudProviderId | null;
+  /** True when cloud reading Max may run (MAX_READING = "on"). */
+  maxReading: boolean;
+  /** Who checks a Max read by default; the app may ask for "other" when PROVIDER_CHOICE is on. */
+  maxReviewer: MaxReviewer;
+  /** The model each provider uses (GEMINI_MODEL, DEEPSEEK_MODEL). */
+  models: Record<CloudProviderId, string>;
+  invoiceMaxTokens: number;
+  invoiceParallel: number;
   invoiceFormat: InvoiceFormat;
-  invoiceThinking: InvoiceThinking;
   trialInvoices: number;
   trialPacks: number;
   ratePerMinute: number;
@@ -88,18 +125,22 @@ export interface Settings {
   licenceKeys: string[];
 }
 
-function int(v: string | undefined, fallback: number): number {
+function int(v: string | undefined, fallback: number, min = 0): number {
   const n = v === undefined ? NaN : Number.parseInt(v, 10);
-  return Number.isInteger(n) && n >= 0 ? n : fallback;
+  return Number.isInteger(n) && n >= min ? n : fallback;
 }
 
 export function readSettings(env: Env): Settings {
   return {
-    packModel: env.PACK_MODEL?.trim() || DEFAULT_PACK_MODEL,
-    invoiceModel: env.INVOICE_MODEL?.trim() || DEFAULT_INVOICE_MODEL,
-    rxModel: env.RX_MODEL?.trim() || DEFAULT_RX_MODEL,
+    defaultProvider: parseCloudProviderId(env.MODEL_PROVIDER) ?? DEFAULT_PROVIDER,
+    providerChoice: env.PROVIDER_CHOICE?.trim().toLowerCase() === 'on',
+    rxProvider: parseCloudProviderId(env.RX_PROVIDER) ?? null,
+    maxReading: env.MAX_READING?.trim().toLowerCase() === 'on',
+    maxReviewer: parseMaxReviewer(env.MAX_REVIEWER) ?? 'same',
+    models: providerModels(env),
+    invoiceMaxTokens: int(env.INVOICE_MAX_TOKENS, 16_000, MAX_TOKENS.invoice),
+    invoiceParallel: Math.min(8, int(env.INVOICE_PARALLEL, 2, 1)),
     invoiceFormat: parseInvoiceFormat(env.INVOICE_FORMAT),
-    invoiceThinking: parseInvoiceThinking(env.INVOICE_THINKING),
     trialInvoices: int(env.TRIAL_INVOICES_PER_MONTH, 20),
     trialPacks: int(env.TRIAL_PACKS_PER_MONTH, 100),
     ratePerMinute: int(env.RATE_LIMIT_PER_MINUTE, 20),

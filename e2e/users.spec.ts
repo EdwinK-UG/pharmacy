@@ -141,6 +141,11 @@ test.describe('M10 users, roles & audit', () => {
     await expect(rows.first()).toContainText('discount UGX 500');
     await page.getByTestId('audit-verify').click();
     await expect(page.getByTestId('audit-integrity')).toContainText('Intact');
+    // The full check rebuilds every total from the records in the database worker and compares.
+    await page.getByTestId('audit-full-check').click();
+    await expect(page.getByTestId('audit-full-check-result')).toContainText(
+      'matches what is saved',
+    );
 
     expect(external).toEqual([]);
   });
@@ -205,6 +210,10 @@ test.describe('M10 users, roles & audit', () => {
 
     await switchTo(page, CASHIER.name, CASHIER.pin);
     await page.getByTestId('nav-retail-pos').click();
+    // F9 needs the till to have read its shift: before that it answers "The till is still loading
+    // its shift. Try again in a moment." and sells nothing. The line can reach the cart first (it
+    // comes from memory, the shift from the database), so wait for the shift, not only the line.
+    await expect(page.getByTestId('shift-zreport-btn')).toContainText('Shift Open');
     const search = page.getByTestId('pos-search-input');
     await addToCart(page, 'amoxyl forte');
     // F9 pays what is in the cart: wait until the line is in it (it was racing the add)

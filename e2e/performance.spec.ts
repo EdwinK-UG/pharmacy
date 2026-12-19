@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, openShiftOnPos, signInOwner, waitForSearchReady } from './auth-helpers.js';
+import { scanLikeAScanner } from './scanner-helpers.js';
 
 /**
  * PLAN §4.1 performance budgets, measured in the REAL POS screen on the reference pharmacy
@@ -36,6 +37,7 @@ declare global {
       products: number;
       days: number;
       salesPerDay: number;
+      soldOutBatches?: number;
     }) => Promise<{ name: string; barcode: string }[]>;
     __DAWA_TEST_SYNC_REPLAY__?: () => Promise<{
       ops: number;
@@ -55,8 +57,33 @@ declare global {
       onP95Ms: number;
     }>;
     __perfSearch?: (terms: string[]) => Promise<number[]>;
-    __perfScan?: (codes: string[]) => Promise<number[]>;
+    __perfArmScan?: (until?: 'line' | 'qty') => void;
+    __perfArmLines?: (n: number) => void;
+    __perfLines?: () => Promise<{ at: number[]; rescan: boolean }>;
+    __DAWA_TEST_POS_STORE__?: {
+      fullLoads: () => number;
+      remoteChange: (change: {
+        opTypes: string[];
+        productIds: string[];
+        batchIds: string[];
+      }) => void;
+      productIdOfBarcode: (code: string) => string | null;
+    };
+    __perfScanResult?: () => Promise<ScanTiming>;
   }
+}
+
+/** One scan, timed inside the page (see `__perfArmScan`). */
+interface ScanTiming {
+  ok: boolean;
+  /** First key's hardware time to the new cart line on screen (a repeat scan: its new total). */
+  fromFirstKeyMs: number;
+  /** The Enter key's hardware time to the new cart line on screen. */
+  fromEnterMs: number;
+  /** Largest gap between two keys of the scan, by hardware time (a USB scanner: a few ms). */
+  maxKeyGapMs: number;
+  /** What the till said when no line came (a refused or truncated scan). */
+  alert: string | null;
 }
 
 /** PERF1: cold-start budgets in CI (PLAN §4.1). */
@@ -64,6 +91,11 @@ const COLD_SIGN_IN_BUDGET_MS = 1_800;
 const COLD_READY_BUDGET_MS = 4_000;
 const THROTTLE = Number(process.env['DAWA_PERF_THROTTLE'] ?? 4);
 const PRODUCTS = Number(process.env['DAWA_PERF_PRODUCTS'] ?? 20_000);
+/**
+ * Older deliveries per product, long sold out: a pharmacy trading for years holds them, and the
+ * till must not read them at start (review R3 T2, R3-P6).
+ */
+const SOLD_OUT_BATCHES = Number(process.env['DAWA_PERF_SOLD_OUT_BATCHES'] ?? 2);
 
 const p95 = (xs: number[]): number => {
   const s = [...xs].sort((a, b) => a - b);
@@ -123,39 +155,94 @@ async function installTimers(page: Page): Promise<void> {
       return out;
     };
 
-    // scan -> line added: a scanner types the code and presses Enter; the cart list must change
-    window.__perfScan = async (codes) => {
-      const out: number[] = [];
-      for (const code of codes) {
-        const el = input();
-        el.focus();
-        setValue(el, code);
-        await idle();
-        // the cart list does not exist while the cart is empty: watch the page for one more row
-        const rows = () => document.querySelectorAll('[data-testid="pos-cart-lines"] > li').length;
-        const before = rows();
-        const changed = new Promise<boolean>((resolve) => {
-          const obs = new MutationObserver(() => {
-            if (rows() > before) {
-              obs.disconnect();
-              resolve(true);
-            }
-          });
-          obs.observe(document.body, { childList: true, subtree: true });
-          setTimeout(() => {
+    // scan -> line added (R3 T1: per key, as a USB scanner types). Armed before the keys are sent:
+    // the hardware time of the first key and of Enter, the gaps between keys, and the moment the
+    // cart has one more line. A scan the till refuses (or reads short) has no new line: its alert.
+    // The keydown listener stays until the result is read: the till adds the line in the Enter's
+    // own dispatch (microtasks run between listeners), before this listener's turn on that key.
+    // `until: 'qty'` times a repeat scan of a product already in the cart: it adds to that line
+    // (no new line), so the moment is the cart's new total, with the same number of lines.
+    let pending: Promise<ScanTiming> | null = null;
+    window.__perfArmScan = (until = 'line') => {
+      const rows = () => document.querySelectorAll('[data-testid="pos-cart-lines"] > li').length;
+      const total = () => document.querySelector('[data-testid="cart-total"]')?.textContent ?? '';
+      const before = rows();
+      const totalBefore = total();
+      const done = () =>
+        until === 'line' ? rows() > before : rows() === before && total() !== totalBefore;
+      const stamps: number[] = [];
+      let enterAt = NaN;
+      const onKey = (e: KeyboardEvent) => {
+        stamps.push(e.timeStamp);
+        if (e.key === 'Enter') enterAt = e.timeStamp;
+      };
+      window.addEventListener('keydown', onKey, true);
+      const lineAt = new Promise<number | null>((resolve) => {
+        const obs = new MutationObserver(() => {
+          if (done()) {
             obs.disconnect();
-            resolve(false);
-          }, 2_000);
+            clearTimeout(timer);
+            resolve(performance.now());
+          }
         });
-        const t0 = performance.now();
-        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-        const ok = await changed;
-        const t1 = performance.now();
-        if (!ok) throw new Error(`scan of ${code} added no line within 2 s`);
-        out.push(t1 - t0);
+        obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+        const timer = setTimeout(() => {
+          obs.disconnect();
+          resolve(null);
+        }, 3_000);
+      });
+      pending = lineAt.then(async (t1) => {
         await idle();
-      }
-      return out;
+        window.removeEventListener('keydown', onKey, true);
+        const gaps = stamps.slice(1).map((t, i) => t - (stamps[i] ?? t));
+        return {
+          ok: t1 !== null,
+          fromFirstKeyMs: t1 === null ? NaN : t1 - (stamps[0] ?? t1),
+          fromEnterMs: t1 === null ? NaN : t1 - enterAt,
+          maxKeyGapMs: gaps.length ? Math.max(...gaps) : 0,
+          alert:
+            t1 === null
+              ? (document.querySelector('[data-testid="pos-safety-alert"]')?.textContent ?? null)
+              : null,
+        };
+      });
+    };
+    // R3-M4: the moments the cart gains each of the next `n` lines, from the moment armed.
+    let linesPending: Promise<{ at: number[]; rescan: boolean }> | null = null;
+    window.__perfArmLines = (n) => {
+      const rows = () => document.querySelectorAll('[data-testid="pos-cart-lines"] > li').length;
+      const before = rows();
+      const t0 = performance.now();
+      const at: number[] = [];
+      linesPending = new Promise((resolve) => {
+        const finish = () => {
+          obs.disconnect();
+          clearTimeout(timer);
+          resolve({
+            at,
+            rescan: document.querySelector('[data-testid="pos-rescan-reminder"]') !== null,
+          });
+        };
+        const obs = new MutationObserver(() => {
+          while (rows() - before > at.length) at.push(performance.now() - t0);
+          if (at.length >= n) finish();
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+        const timer = setTimeout(finish, 6_000);
+      });
+    };
+    window.__perfLines = async () => {
+      if (!linesPending) throw new Error('lines not armed');
+      const r = await linesPending;
+      linesPending = null;
+      await idle();
+      return r;
+    };
+    window.__perfScanResult = async () => {
+      if (!pending) throw new Error('scan not armed');
+      const r = await pending;
+      pending = null;
+      return r;
     };
   });
 }
@@ -182,13 +269,29 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
 
   // ---- the reference pharmacy ------------------------------------------------------------
   const t0 = Date.now();
-  const probes = await page.evaluate((n) => {
-    if (!window.__DAWA_TEST_SEED_20K__) throw new Error('perf seed hook missing');
-    return window.__DAWA_TEST_SEED_20K__({ products: n, days: 730, salesPerDay: 5 });
-  }, PRODUCTS);
+  const probes = await page.evaluate(
+    ({ n, soldOut }) => {
+      if (!window.__DAWA_TEST_SEED_20K__) throw new Error('perf seed hook missing');
+      return window.__DAWA_TEST_SEED_20K__({
+        products: n,
+        days: 730,
+        salesPerDay: 5,
+        soldOutBatches: soldOut,
+      });
+    },
+    { n: PRODUCTS, soldOut: SOLD_OUT_BATCHES },
+  );
   const seedMs = Date.now() - t0;
-  console.log('[PERF_SEED]', JSON.stringify({ products: PRODUCTS, seedMs, probes: probes.length }));
-  expect(probes.length).toBeGreaterThanOrEqual(20);
+  console.log(
+    '[PERF_SEED]',
+    JSON.stringify({
+      products: PRODUCTS,
+      soldOutBatches: SOLD_OUT_BATCHES,
+      seedMs,
+      probes: probes.length,
+    }),
+  );
+  expect(probes.length).toBeGreaterThanOrEqual(40);
 
   // Sync (ADR-025, SY4): a late op from another device that does not commute replays every
   // projection in one write transaction. Measured first (before any budget can fail) and printed,
@@ -261,7 +364,23 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
   ).toBeLessThan(2_000);
 
   // Numbers are taken twice, unthrottled and at THROTTLE x; the BUDGETS are asserted at THROTTLE x.
-  for (const rate of [1, THROTTLE]) {
+  // Each pass scans products that are NOT in the cart yet. The second pass starts with the cart the
+  // first one left (restored at sign-in), so its size still counts; but another scan of a product
+  // already in the cart adds to that line (review of #189) and makes no new line, which is what the
+  // scan-to-line timer waits for. So the passes use different products. (`probes` 20-23 are the
+  // sale and the next scan above.)
+  const range = (from: number, to: number) => probes.slice(from, to + 1).map((p) => p.barcode);
+  const passes = [
+    { scans: range(0, 11), remoteSale: range(30, 32), behind: range(33, 34) },
+    {
+      scans: [...range(12, 19), ...range(24, 27)],
+      remoteSale: range(35, 37),
+      behind: range(38, 39),
+    },
+  ];
+  for (const [pass, rate] of [1, THROTTLE].entries()) {
+    const codes = passes[pass];
+    if (!codes) throw new Error('no products for this pass');
     await cdp.send('Emulation.setCPUThrottlingRate', { rate });
     await page.goto('/');
     await signInOwner(page);
@@ -286,10 +405,65 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
     ];
     // first call warms the worker's first query; it is measured too (a cold start counts)
     const searchTimes = await page.evaluate((t) => window.__perfSearch?.(t) ?? [], terms);
-    const scanTimes = await page.evaluate(
-      (codes) => window.__perfScan?.(codes) ?? [],
-      probes.slice(0, 12).map((p) => p.barcode),
+    const scans: ScanTiming[] = [];
+    await page.getByTestId('pos-search-input').focus();
+    for (const code of codes.scans) {
+      await page.evaluate(() => window.__perfArmScan?.());
+      await scanLikeAScanner(cdp, code);
+      const r = await page.evaluate(() => window.__perfScanResult?.());
+      if (!r) throw new Error('scan timer missing');
+      scans.push(r);
+    }
+    console.log(`[PERF_SCANS_X${String(rate)}]`, JSON.stringify(scans));
+    // The same pack scanned again (a second box for the customer): it adds to its line, which
+    // plans the whole request again. Same budget as a new line.
+    const repeats: ScanTiming[] = [];
+    for (const code of codes.scans.slice(0, 4)) {
+      await page.evaluate(() => window.__perfArmScan?.('qty'));
+      await scanLikeAScanner(cdp, code);
+      const r = await page.evaluate(() => window.__perfScanResult?.());
+      if (!r) throw new Error('scan timer missing');
+      repeats.push(r);
+    }
+    console.log(`[PERF_REPEAT_SCANS_X${String(rate)}]`, JSON.stringify(repeats));
+
+    // ---- another till's sale arrives while this till's cart is open (review R3-M4) ------------
+    // The app's own "other devices' changes" path, as a sync pull calls it, for a sale of three
+    // products; two packs are scanned at once behind it. Before: the whole catalogue was read again
+    // (1.5 to 2 s on this shelf), the first scan waited for it and the second was thrown away.
+    const remoteIds = await page.evaluate(
+      (codes) => codes.map((c) => window.__DAWA_TEST_POS_STORE__?.productIdOfBarcode(c) ?? ''),
+      codes.remoteSale,
     );
+    const loadsBefore = await page.evaluate(() => window.__DAWA_TEST_POS_STORE__?.fullLoads());
+    await page.evaluate((ids) => {
+      window.__perfArmLines?.(2);
+      window.__DAWA_TEST_POS_STORE__?.remoteChange({
+        opTypes: ['sale.completed'],
+        productIds: ids,
+        batchIds: [],
+      });
+    }, remoteIds);
+    await scanLikeAScanner(cdp, codes.behind[0] ?? '');
+    await scanLikeAScanner(cdp, codes.behind[1] ?? '');
+    const lines = await page.evaluate(() => window.__perfLines?.());
+    // A full load can start a moment after the notice: give it the time it would take.
+    await page.waitForTimeout(3_000);
+    const loadsAfter = await page.evaluate(() => window.__DAWA_TEST_POS_STORE__?.fullLoads());
+    const remoteSale = {
+      firstLineMs: Math.round(lines?.at[0] ?? NaN),
+      secondLineMs: Math.round(lines?.at[1] ?? NaN),
+      linesAdded: lines?.at.length ?? 0,
+      rescanReminder: lines?.rescan ?? null,
+      fullLoads: (loadsAfter ?? NaN) - (loadsBefore ?? NaN),
+    };
+    results[`remoteSaleX${String(rate)}`] = remoteSale;
+    console.log(`[PERF_REMOTE_SALE_X${String(rate)}]`, JSON.stringify(remoteSale));
+    expect(remoteSale.linesAdded, 'both scans behind a remote sale add their line').toBe(2);
+    expect(remoteSale.fullLoads, 'a remote sale reads no whole catalogue').toBe(0);
+    const refused = scans.filter((r) => !r.ok);
+    const scanTimes = scans.filter((r) => r.ok).map((r) => r.fromFirstKeyMs);
+    const repeatTimes = repeats.filter((r) => r.ok).map((r) => r.fromFirstKeyMs);
     const row = {
       searchP95Ms: Math.round(p95(searchTimes)),
       searchMedianMs: Math.round(median(searchTimes)),
@@ -297,10 +471,24 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
       searchSamples: searchTimes.length,
       scanMaxMs: Math.round(Math.max(...scanTimes)),
       scanMedianMs: Math.round(median(scanTimes)),
+      scanFromEnterMaxMs: Math.round(
+        Math.max(...scans.filter((r) => r.ok).map((r) => r.fromEnterMs)),
+      ),
+      scanKeyGapMaxMs: Math.round(Math.max(...scans.map((r) => r.maxKeyGapMs))),
       scanSamples: scanTimes.length,
+      scanRefused: refused.length,
+      repeatScanMaxMs: Math.round(Math.max(...repeatTimes)),
+      repeatScanMedianMs: Math.round(median(repeatTimes)),
+      repeatScanMissed: repeats.length - repeatTimes.length,
     };
     results[`x${String(rate)}`] = row;
     console.log(`[PERF_BUDGETS_X${String(rate)}]`, JSON.stringify(row));
+    // Every scan adds its line: a refused or truncated scan (R3-M6) fails the run, with what it said.
+    expect(refused, 'scans the till refused or read short').toEqual([]);
+    expect(
+      repeats.filter((r) => !r.ok),
+      'repeat scans that did not add to their line',
+    ).toEqual([]);
     if (rate === 1) {
       // The uniform upper bound: as if the workers were slowed THROTTLE x as well.
       const bound = {
@@ -322,6 +510,10 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
       expect(row.scanMaxMs, 'scan to line, main thread throttled (budget 100 ms)').toBeLessThan(
         100,
       );
+      expect(
+        row.repeatScanMaxMs,
+        'repeat scan, main thread throttled (budget 100 ms)',
+      ).toBeLessThan(100);
     }
   }
 
@@ -354,6 +546,19 @@ test('PLAN §4.1 budgets on the 20k-product / 2-year pharmacy (main thread throt
     '[PERF_COLD]',
     JSON.stringify({ x1: coldUnthrottled, [`x${String(THROTTLE)}`]: coldThrottled }),
   );
+  // First open includes the lazy dashboard chunk, a one-day ledger read and the rendered cards.
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
+  const dashboardButton = page.getByTestId('nav-dashboard');
+  await expect(dashboardButton).toBeVisible();
+  const dashboardStart = Date.now();
+  await dashboardButton.click();
+  await expect(page.getByRole('region', { name: 'Net sales' })).toContainText(/UGX [\d,]+/);
+  const dashboardMs = Date.now() - dashboardStart;
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  results[`dashboardX${String(THROTTLE)}Ms`] = dashboardMs;
+  console.log('[PERF_DASHBOARD]', JSON.stringify({ throttle: THROTTLE, dashboardMs }));
+  expect(dashboardMs, 'dashboard first open, main thread throttled').toBeLessThan(1_500);
+
   // Budgets. Ready-to-sell stays at the PLAN's 4 s: the last 8 CI runs of this job (before PERF1)
   // gave 2.7 to 3.9 s at 4x (median about 3.0 s), so a lower figure would fail on noise alone. The
   // sign-in screen budget (PERF1) is new: those runs gave 0.5 to 1.2 s at 4x, so 1.8 s catches a real

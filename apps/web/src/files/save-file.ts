@@ -45,6 +45,11 @@ export function browserDownload(fileName: string, bytes: Uint8Array, mime: strin
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+export async function fileSha256(bytes: BufferSource): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 function defaultEnv(): SaveEnv {
   return {
     invoke: getTauriInvoke() as unknown as RawInvoke | null,
@@ -53,12 +58,34 @@ function defaultEnv(): SaveEnv {
   };
 }
 
+/** What the desktop app saves (the same list as the shell's `SAVED_EXTENSIONS`, savefile.rs). */
+export const SAVED_EXTENSIONS = [
+  'pdf',
+  'csv',
+  'xlsx',
+  'xls',
+  'json',
+  'dawabak',
+  'txt',
+  'png',
+  'jpg',
+];
+
+export function isSavedKind(fileName: string): boolean {
+  const dot = fileName.lastIndexOf('.');
+  return dot > 0 && SAVED_EXTENSIONS.includes(fileName.slice(dot + 1).toLowerCase());
+}
+
 export async function saveFile(
   fileName: string,
   data: Uint8Array | string,
   mime: string,
   env: SaveEnv = defaultEnv(),
 ): Promise<SavedFile> {
+  // The desktop app never writes any other kind of file, by its own save or the fallback below.
+  if (env.isDesktop && !isSavedKind(fileName)) {
+    throw new Error('DawaTill does not save this kind of file');
+  }
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
   let fallbackReason: string | undefined;
   if (env.isDesktop && env.invoke) {

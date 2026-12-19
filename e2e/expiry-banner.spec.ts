@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { goTo } from './nav-helpers.js';
 import { openApp } from './auth-helpers.js';
+import { OWNER } from './test-users.js';
 
 /**
  * EX1: the expiry warning on every screen, coloured by the most urgent tier, until someone with the
@@ -92,7 +93,7 @@ test.describe('EX1 expiry banner', () => {
     await expect(banner(page)).toHaveCount(0);
     await page.reload();
     await page.getByTestId('login-user-Olivia Owner').click();
-    await page.getByTestId('login-pin').fill('1234');
+    await page.getByTestId('login-pin').fill(OWNER.pin);
     await page.getByTestId('login-submit').click();
     await expect(page.getByTestId('pos-search-input')).toBeVisible();
     await page.waitForTimeout(2500);

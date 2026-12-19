@@ -1,13 +1,15 @@
-import { ROLE_LABELS, type SignInUser } from '@dawa/core';
+import { currentDutySessions, DUTY_HOURS_LIMIT, ROLE_LABELS, type SignInUser } from '@dawa/core';
 import { useCallback, useEffect, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { Button, Modal, Pill } from '../ui/components.js';
 import { useAuth } from './context.js';
+import { dutyReminder } from './duty-reminder.js';
 
 interface OpenDuty {
   id: string;
   userId: string;
   name: string;
+  startedAt: string;
 }
 
 /**
@@ -24,21 +26,25 @@ export function DutyControl() {
   const [who, setWho] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
+  // Duty ends at shift close on this till or after DUTY_HOURS_LIMIT hours (the bus applies the
+  // same rule), so the list is read again every minute.
   const load = useCallback(async () => {
     const { db, deviceId } = await getAppLedger();
-    const rows = await db
-      .selectFrom('duty_sessions')
-      .innerJoin('users', 'users.id', 'duty_sessions.user_id')
-      .select(['duty_sessions.id as id', 'users.id as user_id', 'users.display_name as name'])
-      .where('duty_sessions.device_id', '=', deviceId)
-      .where('duty_sessions.ended_at', 'is', null)
-      .execute();
-    setOpen(rows.map((r) => ({ id: r.id, userId: r.user_id, name: r.name })));
+    const at = Date.now();
+    const rows = await currentDutySessions(db, deviceId, at);
+    setNow(at);
+    setOpen(
+      rows.map((r) => ({ id: r.id, userId: r.userId, name: r.name, startedAt: r.startedAt })),
+    );
   }, []);
 
   useEffect(() => {
-    if (dutyMode !== 'off') void load();
+    if (dutyMode === 'off') return;
+    void load();
+    const timer = window.setInterval(() => void load(), 60_000);
+    return () => window.clearInterval(timer);
   }, [dutyMode, load]);
 
   if (dutyMode === 'off') return null;
@@ -113,7 +119,13 @@ export function DutyControl() {
     <div className="flex items-center gap-2 text-xs" data-testid="duty-control">
       {open.length > 0 ? (
         open.map((d) => (
-          <Pill key={d.id} tone="ok" dot data-testid="duty-on">
+          <Pill
+            key={d.id}
+            tone="ok"
+            dot
+            data-testid="duty-on"
+            title={`Duty ends at shift close or after ${String(DUTY_HOURS_LIMIT)} hours.`}
+          >
             Pharmacist on duty: {d.name}
             <button
               type="button"
@@ -126,7 +138,11 @@ export function DutyControl() {
           </Pill>
         ))
       ) : (
-        <Pill tone="low" data-testid="duty-off">
+        <Pill
+          tone="low"
+          data-testid="duty-off"
+          title={`Duty ends at shift close or after ${String(DUTY_HOURS_LIMIT)} hours.`}
+        >
           No pharmacist on duty
         </Pill>
       )}
@@ -140,6 +156,16 @@ export function DutyControl() {
           Pharmacist sign-in
         </Button>
       )}
+      {open.map((d) => {
+        const reminder = dutyReminder(d.startedAt, now);
+        return (
+          reminder && (
+            <span key={d.id} data-testid="duty-ends-soon" className="font-medium text-amber-700">
+              {open.length > 1 ? `${d.name}: ${reminder}` : reminder}
+            </span>
+          )
+        );
+      })}
       {error && (
         <span role="alert" className="font-medium text-st-expired-ink">
           {error}

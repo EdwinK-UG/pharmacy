@@ -13,17 +13,26 @@ export type WorkerRequestPayload =
   | { kind: 'commit' }
   | { kind: 'rollback' }
   | { kind: 'pragmas' }
-  | { kind: 'close' };
+  | { kind: 'close' }
+  /**
+   * Replay the ledger's projections inside the worker, in the transaction already open on its
+   * connection (R1-P2 (d)): one message instead of one per statement. The worker answers with
+   * progress messages and then the number of ops replayed.
+   */
+  | { kind: 'replay'; fromCheckpoint: boolean };
 
 export type WorkerRequest = WorkerRequestPayload & { id: number };
 
 export type WorkerResponse =
   | { id: number; ok: true; data: unknown }
-  | { id: number; ok: false; error: string };
+  | { id: number; ok: false; error: string }
+  /** How far a `replay` request is; the final answer follows as an `ok` response. */
+  | { id: number; progress: { done: number; total: number } };
 
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
+  onProgress?: (done: number, total: number) => void;
 }
 
 export interface SqliteWasmWorkerOptions {
@@ -52,6 +61,10 @@ export class SqliteWasmWorkerExecutor implements SqliteExecutor {
       const msg = event.data;
       const entry = this.pending.get(msg.id);
       if (!entry) return;
+      if ('progress' in msg) {
+        entry.onProgress?.(msg.progress.done, msg.progress.total);
+        return;
+      }
       this.pending.delete(msg.id);
       if (msg.ok) {
         entry.resolve(msg.data);
@@ -70,15 +83,34 @@ export class SqliteWasmWorkerExecutor implements SqliteExecutor {
     this.worker.addEventListener('error', this.onError);
   }
 
-  private call<T>(req: WorkerRequestPayload): Promise<T> {
+  private call<T>(
+    req: WorkerRequestPayload,
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, {
         resolve: (v) => resolve(v as T),
         reject,
+        ...(onProgress ? { onProgress } : {}),
       });
       this.worker.postMessage({ ...req, id });
     });
+  }
+
+  /**
+   * Runs the projection replay inside the worker, where the database lives, in the transaction the
+   * caller holds open on this connection (core's `ReplayRunner`, R1-P2 (d)). Returns the number of
+   * ops replayed. Statements never cross the worker boundary one by one.
+   */
+  replayProjections(options: {
+    fromCheckpoint: boolean;
+    onProgress?: (done: number, total: number) => void;
+  }): Promise<number> {
+    return this.call<number>(
+      { kind: 'replay', fromCheckpoint: options.fromCheckpoint },
+      options.onProgress,
+    );
   }
 
   async open(dbName = '/dawa-spike.sqlite3'): Promise<SqlitePragmaStatus> {

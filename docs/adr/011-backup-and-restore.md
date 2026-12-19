@@ -64,7 +64,9 @@ a backup. Backups hold every customer, sale and price, so they are always encryp
   checksum, so a mistyped word is caught and named) and as a **QR code** of the same text. It is
   displayed ONCE, on a printable sheet; only its public id is kept. Set-up is not finished until
   the owner ticks that they have stored it.
-- **The data key and wraps live on this PC** (`localStorage`, like the licence device key), so the
+- **The data key and wraps live on this PC** (with the licence device key: in the computer's
+  credential store in the desktop app, Windows Credential Manager or the macOS keychain, and in
+  `localStorage` in a browser or where there is no such store; see `sync/device-secrets.ts`), so the
   scheduler can back up without asking for the passphrase. They never enter the ledger, a backup
   or Drive. Whoever can read the profile can already read the database, so this adds no exposure;
   BitLocker is recommended in the runbook. A restored PC takes the keyset from the backup header,
@@ -185,8 +187,19 @@ A wrong passphrase, a damaged file or an unsupported version fails before the fi
   every 15 minutes would be noise) and only after the upload succeeded, so "last backup" never
   claims what Drive lacks.
 - **Offline.** Segments are derived from the ledger past a device-local cursor, so "the queue" is
-  just the cursor not advancing. A failed pass changes nothing, the status line says why, and the
-  next pass (one minute later, or the `online` event) uploads everything accumulated.
+  just the cursor not advancing. The status line says why a pass failed, and the next pass (one
+  minute later, or the `online` event) uploads everything accumulated.
+- **A snapshot that cannot go up (review R2-M1).** A snapshot dump holds the only database
+  connection for seconds, so a pass never re-dumps the ledger just because Drive is out of reach:
+  the scheduler skips while the browser reports itself offline; a pass with work to do first
+  makes a cheap probe (an access token and the folder lookup) and stops there when offline or
+  signed out; segments go up before the snapshot and independently of it (except the first
+  snapshot of a timeline, which they chain onto); a failed snapshot upload keeps the sealed bytes
+  in memory and re-sends them, backing off 5 minutes doubling to 2 hours ("Back up to Drive now"
+  does not wait). A held snapshot is dropped after a restore, under other keys, or once it is a
+  snapshot period old. When it does go up, segments restart from its head so a restore from it
+  finds the ops written meanwhile. The error stays on the status line until a snapshot is in
+  Drive.
 - **Restore from Drive.** The newest snapshot that opens, then the segments after it, applied
   through `CommandBus.ingestRemoteOps` (chain-verified per device). A segment that does not
   continue the chain stops the replay there and the screen says how far it got.

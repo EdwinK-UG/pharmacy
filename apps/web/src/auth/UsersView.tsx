@@ -1,10 +1,9 @@
 import {
   buildCredentialPayload,
-  buildUserCreatedPayload,
   PASSWORD_ROLES,
   PERMISSION_LABELS,
   PERMISSIONS,
-  pinProblem,
+  pinProblemFor,
   passwordProblem,
   ROLE_LABELS,
   ROLES,
@@ -18,6 +17,9 @@ import { ReadingSettings } from '../reading/ReadingSettings.js';
 import { getAppLedger } from '../db/client.js';
 import { useAuth } from './context.js';
 import { hashCosts } from './storage.js';
+import { confirmPassword, keyForNewPassword } from './signing.js';
+import { clearShortPin } from './short-pin.js';
+import { addUserHere, changePinHere } from './device-pins.js';
 
 type Mode = 'allow' | 'request' | 'deny';
 
@@ -34,28 +36,17 @@ function MyAccount() {
 
   const save = async () => {
     setNote(null);
-    const problem = pinProblem(pin) ?? (pin === pin2 ? null : 'The two PINs do not match');
+    const problem =
+      pinProblemFor(pin, user.role) ?? (pin === pin2 ? null : 'The two PINs do not match');
     if (problem) return setNote(problem);
     const check = await service.verifyPin(user.id, current);
     if (!check.ok) return setNote('Your current PIN is wrong.');
     try {
-      const { bus } = await getAppLedger();
-      await bus.dispatch(
-        {
-          type: 'user.credential_set',
-          payload: await buildCredentialPayload(
-            user.id,
-            'pin',
-            pin,
-            new Date().toISOString(),
-            hashCosts(),
-          ),
-        },
-        await context(),
-      );
+      await changePinHere(user.id, pin, await context());
       setCurrent('');
       setPin('');
       setPin2('');
+      clearShortPin();
       setNote('PIN changed.');
     } catch (err) {
       setNote(msg(err));
@@ -169,10 +160,10 @@ function Admin() {
     run('User added.', async () => {
       const problem =
         (nu.name.trim() ? null : 'Enter a name') ??
-        pinProblem(nu.pin) ??
+        pinProblemFor(nu.pin, nu.role) ??
         (PASSWORD_ROLES.includes(nu.role) ? passwordProblem(nu.pw) : null);
       if (problem) throw new Error(problem);
-      const payload = await buildUserCreatedPayload(
+      await addUserHere(
         {
           userId: `usr-${crypto.randomUUID().slice(0, 8)}`,
           displayName: nu.name.trim(),
@@ -182,9 +173,8 @@ function Admin() {
           password: PASSWORD_ROLES.includes(nu.role) ? nu.pw : null,
           createdAt: new Date().toISOString(),
         },
-        hashCosts(),
+        await context(),
       );
-      await dispatch({ type: 'user.created', payload });
       setNu({ name: '', role: 'cashier', initials: '', pin: '', pw: '' });
     });
 
@@ -194,20 +184,30 @@ function Admin() {
   ) => run('Saved.', () => dispatch({ type: 'user.updated', payload: { userId: id, fields } }));
 
   const applyReset = () =>
-    run(reset?.kind === 'pin' ? 'PIN set.' : 'Password set.', async () => {
+    run(reset?.kind === 'pin' ? 'PIN set on this till.' : 'Password set.', async () => {
       if (!reset) return;
-      const problem = reset.kind === 'pin' ? pinProblem(reset.value) : passwordProblem(reset.value);
+      const role = users.find((u) => u.id === reset.id)?.role ?? 'cashier';
+      const problem =
+        reset.kind === 'pin' ? pinProblemFor(reset.value, role) : passwordProblem(reset.value);
       if (problem) throw new Error(problem);
-      await dispatch({
-        type: 'user.credential_set',
-        payload: await buildCredentialPayload(
-          reset.id,
-          reset.kind,
-          reset.value,
-          new Date().toISOString(),
-          hashCosts(),
-        ),
-      });
+      if (reset.kind === 'pin') {
+        await changePinHere(reset.id, reset.value, await context());
+      } else {
+        await dispatch({
+          type: 'user.credential_set',
+          payload: {
+            ...(await buildCredentialPayload(
+              reset.id,
+              'password',
+              reset.value,
+              new Date().toISOString(),
+              hashCosts(),
+            )),
+            // Their own key goes with them under the new password; anyone else gets a new key.
+            signingKey: await keyForNewPassword(reset.id, reset.value, user?.id ?? null),
+          },
+        });
+      }
       setReset(null);
     });
 
@@ -304,7 +304,9 @@ function Admin() {
               data-testid="user-reset-value"
               type="password"
               inputMode={reset.kind === 'pin' ? 'numeric' : 'text'}
-              placeholder={reset.kind === 'pin' ? 'New PIN (4-6 digits)' : 'New password (8+)'}
+              placeholder={
+                reset.kind === 'pin' ? 'New PIN for this till (4-6 digits)' : 'New password (8+)'
+              }
               value={reset.value}
               onChange={(e) =>
                 setReset({
@@ -518,7 +520,7 @@ export function UsersView() {
 
   const unlock = async () => {
     if (!user) return;
-    const res = await service.verifyPassword(user.id, pw);
+    const res = await confirmPassword(service, getAppLedger, user.id, pw);
     if (res.ok) {
       setUnlocked(true);
       setError(null);

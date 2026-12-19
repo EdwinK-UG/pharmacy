@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { createDawaDb } from './kysely-dialect.js';
 import { NodeSqliteExecutor } from './node-executor.js';
@@ -59,6 +60,35 @@ describe('@dawa/db Kysely dialect', () => {
     } finally {
       await db.destroy();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a full disk as a full disk, not as a failed rollback', async () => {
+    const db = createDawaDb<SpikeDatabase>(new NodeSqliteExecutor(':memory:'));
+    try {
+      await runSpikeMigrations(db);
+      await sql`CREATE TABLE filler (x BLOB)`.execute(db);
+      const pages = await sql<{ page_count: number }>`PRAGMA page_count`.execute(db);
+      await sql.raw(`PRAGMA max_page_count = ${pages.rows[0]?.page_count ?? 0}`).execute(db);
+
+      // SQLite rolls this transaction back itself when the disk fills.
+      await expect(
+        db.transaction().execute(async (trx) => {
+          for (;;) await sql`INSERT INTO filler VALUES (zeroblob(1024))`.execute(trx);
+        }),
+      ).rejects.toThrow(/database or disk is full/);
+
+      // Nothing was kept, and the next transaction runs normally.
+      const kept = await sql<{ n: number }>`SELECT count(*) AS n FROM filler`.execute(db);
+      expect(kept.rows[0]?.n).toBe(0);
+      await sql.raw('PRAGMA max_page_count = 1073741823').execute(db);
+      await db.transaction().execute(async (trx) => {
+        await sql`INSERT INTO filler VALUES (zeroblob(16))`.execute(trx);
+      });
+      const after = await sql<{ n: number }>`SELECT count(*) AS n FROM filler`.execute(db);
+      expect(after.rows[0]?.n).toBe(1);
+    } finally {
+      await db.destroy();
     }
   });
 

@@ -5,6 +5,7 @@ import { formatUgx, ugx } from './money.js';
 import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
 import { patientRef, healthFieldsIn, CONSENT_LABELS, rxRef } from './patients.js';
 import { ROLE_LABELS, isRole } from './permissions.js';
+import { StockCountSchema } from './stock-review-metadata.js';
 
 /**
  * The audit viewer is GENERATED FROM OPS (PLAN §13): there is no separate audit table to forget
@@ -65,6 +66,8 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'sale.completed': 'sales',
   'sale.refunded': 'sales',
   'sale.voided': 'sales',
+  'guided_sale.recorded': 'sales',
+  'receipt.reprinted': 'sales',
   'shift.opened': 'sales',
   'shift.closed': 'sales',
   'customer.upserted': 'wholesale',
@@ -103,6 +106,7 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'eula.accepted': 'licence',
   'backup.completed': 'backup',
   'ledger.restored': 'backup',
+  'ledger.started_over': 'backup',
 };
 
 /** Alert engine chatter is hidden from the default view (it is still in the ledger). */
@@ -117,6 +121,21 @@ const money = (n: number): string => formatUgx(ugx(n));
 /** One short human line per op. Never prints a credential hash. */
 export function describeOp(type: string, payload: unknown): string {
   const p = payload as Record<string, unknown>;
+  const count = StockCountSchema.safeParse(p?.stockCount);
+  if (count.success) {
+    const {
+      productName,
+      batchNo,
+      beforeQtyBase,
+      afterQtyBase,
+      reason,
+      note,
+      review,
+      approvedByActor,
+    } = count.data;
+    const action = review ? 'Confirmed shelf count' : 'Adjusted stock';
+    return `${action}: ${productName}, batch ${batchNo}, ${String(beforeQtyBase)} → ${String(afterQtyBase)} (${reason})${note ? ` · ${note}` : ''}${approvedByActor ? ' · Approved by the acting user' : ''}`;
+  }
   switch (type as LedgerOpType) {
     case 'sale.completed': {
       const s = p as LedgerOpPayloadMap['sale.completed'];
@@ -240,6 +259,10 @@ export function describeOp(type: string, payload: unknown): string {
       const b = p as LedgerOpPayloadMap['backup.completed'];
       return `Backup finished (${b.destination === 'gdrive' ? 'Google Drive' : 'file'}), ${String(b.opCount)} records, ${String(b.bytes)} bytes`;
     }
+    case 'ledger.started_over': {
+      const r = p as LedgerOpPayloadMap['ledger.started_over'];
+      return `Data erased and started over by ${r.ownerName} on ${r.at}. Backup checksum ${r.backupChecksum}.`;
+    }
     case 'ledger.restored': {
       const r = p as LedgerOpPayloadMap['ledger.restored'];
       return `Restored from a ${r.source.destination === 'gdrive' ? 'Google Drive' : 'file'} backup made ${r.source.createdAt} (${String(r.opCount)} records). PINs and passwords were not part of the backup and were set again`;
@@ -262,6 +285,15 @@ export function describeOp(type: string, payload: unknown): string {
     case 'patient.accessed': {
       const v = p as LedgerOpPayloadMap['patient.accessed'];
       return `Opened ${v.scope === 'health' ? 'health details' : v.scope === 'history' ? 'purchase history' : v.scope === 'export' ? 'the exported record' : 'prescriptions'} of patient ${patientRef(v.patientId)}`;
+    }
+    case 'receipt.reprinted': {
+      const r = p as LedgerOpPayloadMap['receipt.reprinted'];
+      return `Printed receipt ${r.receiptNumber} again${r.labels ? ', with its labels' : ''}`;
+    }
+    case 'guided_sale.recorded': {
+      const g = p as LedgerOpPayloadMap['guided_sale.recorded'];
+      const added = g.suggestions.filter((x) => x.outcome === 'added').length;
+      return `Guided sale ${g.saleId}${g.referred ? ' (referred)' : ''}: ${String(added)} suggestion${added === 1 ? '' : 's'} added`;
     }
     case 'sync.device_code_shown': {
       const c = p as LedgerOpPayloadMap['sync.device_code_shown'];
@@ -350,12 +382,23 @@ export async function listAuditEntries(
   const users = await db.selectFrom('users').select(['id', 'display_name']).execute();
   const names = new Map(users.map((u) => [u.id, u.display_name]));
   const nameOf = (id: string): string => names.get(id) ?? id;
+  const reset = await db
+    .selectFrom('ops')
+    .select(['device_id', 'seq'])
+    .where('type', '=', 'ledger.started_over')
+    .orderBy('hlc', 'desc')
+    .executeTakeFirst();
 
-  const wantedTypes = (Object.keys(CATEGORY_BY_TYPE) as LedgerOpType[]).filter((t) => {
-    const c = CATEGORY_BY_TYPE[t];
-    if (filter.categories && filter.categories.length > 0) return filter.categories.includes(c);
-    return filter.hideQuiet === false || !QUIET_CATEGORIES.includes(c);
-  });
+  const includesCategory = (category: AuditCategory) => {
+    if (filter.categories && filter.categories.length > 0)
+      return filter.categories.includes(category);
+    return filter.hideQuiet === false || !QUIET_CATEGORIES.includes(category);
+  };
+  const wantedTypes = (Object.keys(CATEGORY_BY_TYPE) as LedgerOpType[]).filter(
+    (type) =>
+      includesCategory(CATEGORY_BY_TYPE[type]) ||
+      (type === 'alert.resolved' && includesCategory('stock')),
+  );
 
   const entries: AuditEntry[] = [];
   let cursor = filter.before ?? null;
@@ -370,6 +413,11 @@ export async function listAuditEntries(
       .orderBy('hlc', 'desc')
       .orderBy('id', 'desc')
       .limit(PAGE);
+    if (reset) {
+      q = q.where((eb) =>
+        eb.or([eb('device_id', '!=', reset.device_id), eb('seq', '>=', reset.seq)]),
+      );
+    }
     if (filter.actorUserId) q = q.where('actor_user_id', '=', filter.actorUserId);
     if (filter.approvedOnly) q = q.where('approver_user_id', 'is not', null);
     if (cursor) {
@@ -388,7 +436,13 @@ export async function listAuditEntries(
       if (filter.fromMs !== undefined && atMs < filter.fromMs) {
         return { entries, nextBefore: null };
       }
-      const summary = describeOp(row.type, JSON.parse(row.payload) as unknown);
+      const payload = JSON.parse(row.payload) as Record<string, unknown>;
+      const category =
+        row.type === 'alert.resolved' && StockCountSchema.safeParse(payload.stockCount).success
+          ? 'stock'
+          : auditCategoryOf(row.type);
+      if (!category || !includesCategory(category)) continue;
+      const summary = describeOp(row.type, payload);
       if (needle && !summary.toLowerCase().includes(needle)) continue;
       entries.push({
         opId: row.id,
@@ -401,7 +455,7 @@ export async function listAuditEntries(
         approverUserId: row.approver_user_id,
         approverName: row.approver_user_id ? nameOf(row.approver_user_id) : null,
         type: row.type,
-        category: auditCategoryOf(row.type),
+        category,
         summary,
       });
       if (entries.length >= limit) return { entries, nextBefore: cursor };

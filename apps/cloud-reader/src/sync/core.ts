@@ -12,12 +12,17 @@ import {
   toB64u,
   type HeadsResponse,
   type PullResponse,
+  type RawPulledBatch,
   type PulledBatch,
   type PushResponse,
   type SyncErrorCode,
 } from '@dawa/sync';
 import {
   REMOVAL_QUEUE_MS,
+  REMOVAL_NOTICE_SKEW_MS,
+  PHARMACY_RESET_MAX_AGE_MS,
+  verifyRemovalNotice,
+  type PharmacyReset,
   REMOVAL_REQUEST_TTL_MS,
   REMOVAL_UNSEEN_FALLBACK_MS,
   REMOVAL_WAIT_MS,
@@ -68,8 +73,16 @@ export interface SyncQuotas {
 export const UNAUTH_PER_MINUTE = 10;
 /** Large values are split so each stored row stays under the 2 MB row limit. */
 export const CHUNK_BYTES = 1024 * 1024;
-/** Batch rows a pull looks at per page (own batches are skipped, so this bounds the work). */
-const PULL_SCAN = 256;
+/**
+ * Batches a pull may skip in one page, on top of a full page (R2-P8): the rows it lists are then a
+ * full page, one more to know it is full, and this many skipped. A page that ran out of rows says
+ * `more`, so a long run of skipped batches just takes more pages. Normally the skipped batches are
+ * the caller's own; on an `only=own` pull (nothing in the app sends one today) they are the other
+ * devices' batches, so such a scan reads fewer rows per page and takes more pages (review #159).
+ */
+export const PULL_OWN_SKIP = 64;
+/** Row with the envelope version each device last said it reads (R2-P2). */
+const READERS_KEY = 'rv';
 /** A WebSocket ticket is good for this long, once. */
 export const TICKET_TTL_MS = 60_000;
 /** A pairing token (in the pairing QR) lets a newly added device fetch its licence this long. */
@@ -116,6 +129,7 @@ export const MAX_ERASED_RANGES = 20_000;
 export const COMMIT_BODY_BYTES = 1024 * 1024;
 /** Deleting an abandoned epoch: rows per alarm run, and the pause between runs. */
 const GC_BATCH = 512;
+export const RESET_RESULT_TTL_MS = 30 * 24 * 60 * 60_000;
 /** Keys per storage delete call (the KV API's limit). */
 const DELETE_BATCH = 128;
 const GC_STEP_MS = 1_000;
@@ -130,6 +144,24 @@ export const REMOVAL_FREEZE_MS = 60 * 60 * 1000;
 
 /** Housekeeping (expired counters, nonces, tickets, pairings) runs at most this often. */
 const PURGE_EVERY_MS = 15 * 60_000;
+
+/** How long a requested wipe of the cloud copy waits, so any till can still cancel it. */
+export const WIPE_WAIT_MS = 24 * 60 * 60 * 1000;
+
+/** A wipe asked for and not yet run (row `V`). */
+export interface PendingWipe {
+  /** When it was asked for, and when it runs (ms). */
+  at: number;
+  due: number;
+  /** The device that asked. */
+  by: string;
+  forgetKey: boolean;
+}
+
+interface PendingWipeRow extends PendingWipe {
+  /** The sync key id when it was asked for: it does not run once that key has changed. */
+  kid: string | null;
+}
 /** The shared KV revision mark is read at most this often per object. */
 const MIRROR_EVERY_MS = 5 * 60_000;
 
@@ -152,6 +184,8 @@ interface Meta {
   cday?: { day: string; begins: number; bytes: number; rekeys?: number };
   /** True once a compaction recorded an erased op (kept across compactions and wipes). */
   erased?: boolean;
+  /** Separates a new ledger from erasure ranges keyed by device and sequence in the old one. */
+  erasureGeneration?: string;
   /** The last committed compaction: a retried commit (a lost reply) gets the same answer. */
   lastCommit?: { id: string; cursor: string; epoch: string };
   /** Ids of the last compactions dropped for running out of time (`compaction_expired`). */
@@ -187,8 +221,8 @@ function mergeRanges(list: readonly (readonly [number, number])[]): [number, num
   return out;
 }
 
-const erasedKey = (d: string, block: number): string =>
-  `E:${d}\u0000${String(block).padStart(10, '0')}`;
+const erasedKey = (d: string, block: number, generation?: string): string =>
+  `${generation === undefined ? 'E' : `E/${generation}`}:${d}\u0000${String(block).padStart(10, '0')}`;
 
 /** A compaction (or rekey) being uploaded: its base goes straight into `epoch`, unseen. */
 interface StagingRow {
@@ -340,6 +374,10 @@ interface RemovalRequestRow {
  * May a request be finished now (ADR-026)? 24 hours over, and either the target pulled since
  * (it could see the banner and cancel) or a week has passed (it stayed offline); not lapsed.
  */
+function pendingOf(r: PendingWipeRow): PendingWipe {
+  return { at: r.at, due: r.due, by: r.by, forgetKey: r.forgetKey };
+}
+
 function requestMatured(r: RemovalRequestRow, now: number): boolean {
   return now >= maturesAt(r) && now < r.from + REMOVAL_REQUEST_TTL_MS;
 }
@@ -438,6 +476,12 @@ const fail = (
   ...(highHash !== undefined ? { highHash } : {}),
 });
 
+class ResetRefused extends Error {
+  constructor(readonly failure: Fail) {
+    super(failure.message);
+  }
+}
+
 /** The last few expired compaction ids, with `id` added. */
 const expiredWith = (meta: Meta, id: string): string[] => [...(meta.expired ?? []), id].slice(-8);
 
@@ -512,10 +556,14 @@ export class TenantSyncCore {
   hit(device: string, now: number): boolean {
     this.tick(now);
     const d = (this.rate.get(`d:${device}`) ?? 0) + 1;
-    const t = (this.rate.get('t') ?? 0) + 1;
     this.rate.set(`d:${device}`, d);
-    this.rate.set('t', t);
-    return d <= this.quotas.perDeviceMinute && t <= this.quotas.perTenantMinute;
+    // Only requests the device may make count toward the pharmacy's total, and only accepted ones:
+    // one busy device cannot use up what the others may do.
+    if (d > this.quotas.perDeviceMinute) return false;
+    const t = this.rate.get('t') ?? 0;
+    if (t >= this.quotas.perTenantMinute) return false;
+    this.rate.set('t', t + 1);
+    return true;
   }
 
   /**
@@ -560,7 +608,11 @@ export class TenantSyncCore {
 
   /** Whether any op was ever recorded as erased (the flag, or the first form of the record). */
   private async anyErased(tx: SyncStorage, meta: Meta): Promise<boolean> {
-    return meta.erased === true || ((await tx.get<LegacyErasedRow>('E'))?.list.length ?? 0) > 0;
+    return (
+      meta.erased === true ||
+      (meta.erasureGeneration === undefined &&
+        ((await tx.get<LegacyErasedRow>('E'))?.list.length ?? 0) > 0)
+    );
   }
 
   /** The recorded erased ranges of `device`, clipped to `f..to`. */
@@ -571,12 +623,14 @@ export class TenantSyncCore {
     to: number,
   ): Promise<[number, number][]> {
     const out: [number, number][] = [];
+    const generation = (await tx.get<Meta>('m'))?.erasureGeneration;
     for (let b = Math.floor(f / ERASED_BLOCK); b <= Math.floor(to / ERASED_BLOCK); b++) {
-      for (const [x, y] of rangesOf(await tx.get<ErasedBlock>(erasedKey(device, b)))) {
+      for (const [x, y] of rangesOf(await tx.get<ErasedBlock>(erasedKey(device, b, generation)))) {
         if (y >= f && x <= to) out.push([Math.max(x, f), Math.min(y, to)]);
       }
     }
-    for (const [d, seq] of (await tx.get<LegacyErasedRow>('E'))?.list ?? []) {
+    const legacy = generation === undefined ? await tx.get<LegacyErasedRow>('E') : undefined;
+    for (const [d, seq] of legacy?.list ?? []) {
       if (d === device && seq >= f && seq <= to) out.push([seq, seq]);
     }
     return out;
@@ -598,7 +652,8 @@ export class TenantSyncCore {
     };
     for (const [d, f, t] of ranges) add(d, f, t);
     // The first, single-row form is folded in once.
-    const legacy = await tx.get<LegacyErasedRow>('E');
+    const generation = (await tx.get<Meta>('m'))?.erasureGeneration;
+    const legacy = generation === undefined ? await tx.get<LegacyErasedRow>('E') : undefined;
     if (legacy) {
       for (const [d, q] of legacy.list) add(d, q, q);
       await tx.delete('E');
@@ -607,7 +662,7 @@ export class TenantSyncCore {
     for (const [d, list] of perDevice) {
       for (const [x, y] of mergeRanges(list)) {
         for (let b = Math.floor(x / ERASED_BLOCK); b <= Math.floor(y / ERASED_BLOCK); b++) {
-          const k = erasedKey(d, b);
+          const k = erasedKey(d, b, generation);
           const lo = Math.max(x, b * ERASED_BLOCK);
           const hi = Math.min(y, (b + 1) * ERASED_BLOCK - 1);
           blocks.set(k, [...(blocks.get(k) ?? []), [lo, hi]]);
@@ -809,7 +864,7 @@ export class TenantSyncCore {
     afterText: string,
     now: number,
     options: { limit?: number; ownAfter?: number; onlyOwn?: boolean } = {},
-  ): Promise<PullResponse | Fail> {
+  ): Promise<(Omit<PullResponse, 'batches'> & { batches: RawPulledBatch[] }) | Fail> {
     const meta = await this.meta(now);
     const head = formatCursor(meta.epoch, meta.head);
     const after = parseCursor(afterText);
@@ -823,9 +878,9 @@ export class TenantSyncCore {
     const rows = await this.store.list<BatchRow>({
       prefix: `b:${meta.epoch}:`,
       start: batchKey(meta.epoch, after.n + 1),
-      limit: PULL_SCAN,
+      limit: SYNC_LIMITS.pullPageBatches + 1 + PULL_OWN_SKIP,
     });
-    const batches: PulledBatch[] = [];
+    const batches: RawPulledBatch[] = [];
     let bytes = 0;
     let ops = 0;
     let next = after.n;
@@ -850,11 +905,8 @@ export class TenantSyncCore {
         row.size,
         row.chunks,
       );
-      batches.push({
-        cursor: formatCursor(meta.epoch, row.cursor),
-        device: row.d,
-        data: toB64u(data),
-      });
+      // Raw: the route sends a binary page, or base64 in JSON for a client that did not ask.
+      batches.push({ cursor: formatCursor(meta.epoch, row.cursor), device: row.d, bytes: data });
       bytes += row.size;
       ops += row.to - row.f + 1;
     }
@@ -908,7 +960,23 @@ export class TenantSyncCore {
       hashes: { ...meta.hashes },
       usedBytes: meta.usedBytes,
       quotaBytes: this.quotas.tenantMaxBytes,
+      readers: { ...((await this.store.get<Record<string, number>>(READERS_KEY)) ?? {}) },
     };
+  }
+
+  /**
+   * The envelope version `device` says it reads, from its `heads` request (R2-P2): `rv`, or 1
+   * when it does not say (an older app, perhaps reinstalled). Written only when it changes. A
+   * device that went back to an older app makes the others write NEW batches as version 1 again
+   * (after up to `COMPRESSION_CHECK_MS`), but it cannot read the version 2 batches already here:
+   * going back to an older app is not supported for cloud sync once any till writes version 2
+   * (ADR-026).
+   */
+  async noteReader(device: string, version: number): Promise<void> {
+    const readers = (await this.store.get<Record<string, number>>(READERS_KEY)) ?? {};
+    if (readers[device] === version) return;
+    readers[device] = version;
+    await this.store.put(READERS_KEY, readers);
   }
 
   /**
@@ -1353,39 +1421,214 @@ export class TenantSyncCore {
    * from their ledgers rebuilds the copy.
    */
   async wipe(now: number, forgetKey = false): Promise<{ epoch: string }> {
-    const r = await this.store.transaction(async (tx) => {
-      const meta = await this.meta(now, tx);
-      const garbage = [...(meta.garbage ?? []), meta.epoch];
-      const st = await tx.get<StagingRow>('S');
-      if (st && st.next > 1) garbage.push(st.epoch);
-      await tx.delete('S');
-      await this.deleteAllBlobs(tx);
-      if (forgetKey) {
-        // Every till is paired again with a new key: no handoff leads anywhere any more.
-        const handoffs = [...(await tx.list({ prefix: 'K:' })).keys()];
-        if (handoffs.length > 0) await tx.delete(handoffs);
-      }
-      const pairings = [...(await tx.list({ prefix: 'P:' })).keys()];
-      for (let i = 0; i < pairings.length; i += DELETE_BATCH) {
-        await tx.delete(pairings.slice(i, i + DELETE_BATCH));
-      }
-      const fresh: Meta = {
-        epoch: newEpoch(),
-        head: 0,
-        heads: {},
-        usedBytes: 0,
-        kid: forgetKey ? null : meta.kid,
-        day: meta.day,
-        dayBytes: meta.dayBytes,
-        garbage,
-        ...(meta.cday ? { cday: meta.cday } : {}),
-        ...(meta.erased ? { erased: true } : {}),
-      };
-      await tx.put('m', fresh);
-      return { epoch: fresh.epoch };
-    });
+    const result = await this.store.transaction(async (tx) =>
+      this.wipeInTransaction(tx, await this.meta(now, tx), forgetKey),
+    );
     await this.scheduleGc(now);
-    return r;
+    return result;
+  }
+
+  /**
+   * Asks for a wipe: it runs `WIPE_WAIT_MS` later (from the alarm), unless a till cancels it
+   * first. Every till sees it on its pulls meanwhile. Asking again while one waits changes nothing
+   * and answers the one that waits.
+   */
+  async requestWipe(device: string, now: number, forgetKey = false): Promise<PendingWipe> {
+    const row = await this.store.transaction(async (tx) => {
+      const held = await tx.get<PendingWipeRow>('V');
+      if (held) return held;
+      const fresh: PendingWipeRow = {
+        at: now,
+        due: now + WIPE_WAIT_MS,
+        by: device,
+        forgetKey,
+        kid: (await this.meta(now, tx)).kid,
+      };
+      await tx.put('V', fresh);
+      return fresh;
+    });
+    const cur = await this.store.getAlarm();
+    if (cur === null || cur > row.due) await this.store.setAlarm(row.due);
+    return pendingOf(row);
+  }
+
+  /** The wipe that waits, if any (shown on every till's pulls). */
+  async pendingWipe(): Promise<PendingWipe | null> {
+    const row = await this.store.get<PendingWipeRow>('V');
+    return row ? pendingOf(row) : null;
+  }
+
+  /** Cancels the wipe that waits. Says whether there was one. */
+  async cancelWipe(): Promise<'cancelled' | 'none'> {
+    return this.store.transaction(async (tx) => {
+      if (!(await tx.get<PendingWipeRow>('V'))) return 'none';
+      await tx.delete('V');
+      return 'cancelled';
+    });
+  }
+
+  /**
+   * From the alarm: runs the wipe that waits once it is due. One asked for under a sync key that
+   * has since changed is dropped (its till was on a key the pharmacy no longer uses).
+   */
+  async runDueWipe(now: number): Promise<{ epoch: string } | null> {
+    const row = await this.store.get<PendingWipeRow>('V');
+    if (!row || now < row.due) return null;
+    const result = await this.store.transaction(async (tx) => {
+      const held = await tx.get<PendingWipeRow>('V');
+      if (!held || now < held.due) return null;
+      const meta = await this.meta(now, tx);
+      if (held.kid !== null && held.kid !== meta.kid) {
+        await tx.delete('V');
+        return null;
+      }
+      return this.wipeInTransaction(tx, meta, held.forgetKey);
+    });
+    if (result) await this.scheduleGc(now);
+    return result;
+  }
+
+  /** When the wipe that waits is due (for the alarm), or null. */
+  async wipeDue(): Promise<number | null> {
+    return (await this.store.get<PendingWipeRow>('V'))?.due ?? null;
+  }
+
+  private async wipeInTransaction(
+    tx: SyncStorage,
+    meta: Meta,
+    forgetKey: boolean,
+    reset?: PharmacyReset,
+  ): Promise<{ epoch: string }> {
+    // Whatever wipes the copy settles a wipe that was waiting.
+    await tx.delete('V');
+    const garbage = [...(meta.garbage ?? []), meta.epoch];
+    const st = await tx.get<StagingRow>('S');
+    if (st && st.next > 1) garbage.push(st.epoch);
+    await tx.delete('S');
+    await this.deleteAllBlobs(tx);
+    if (forgetKey || reset) {
+      // Every till is paired again with a new key: no handoff leads anywhere any more.
+      const handoffs = [...(await tx.list({ prefix: 'K:' })).keys()];
+      if (handoffs.length > 0) await tx.delete(handoffs);
+    }
+    const pairings = [...(await tx.list({ prefix: 'P:' })).keys()];
+    for (let i = 0; i < pairings.length; i += DELETE_BATCH) {
+      await tx.delete(pairings.slice(i, i + DELETE_BATCH));
+    }
+    const fresh: Meta = {
+      epoch: newEpoch(),
+      head: 0,
+      heads: {},
+      usedBytes: 0,
+      kid: reset?.newKid ?? (forgetKey ? null : meta.kid),
+      day: meta.day,
+      dayBytes: meta.dayBytes,
+      garbage,
+      ...(meta.cday ? { cday: meta.cday } : {}),
+      ...(!reset && meta.erased ? { erased: true } : {}),
+      ...(reset || meta.erasureGeneration
+        ? { erasureGeneration: reset?.id ?? meta.erasureGeneration }
+        : {}),
+    };
+    await tx.put('m', fresh);
+    return { epoch: fresh.epoch };
+  }
+
+  /** A completed request can be read using its old key, but can never wipe a second time. */
+  async resetPharmacy(
+    reset: PharmacyReset,
+    licence: Licence,
+    pubKey: string,
+    now: number,
+  ): Promise<{ ok: true; epoch: string; duplicate: boolean } | Fail> {
+    try {
+      const result = await this.store.transaction(async (tx) => {
+        const resultKey = `reset:${reset.id}`;
+        const prior = await tx.get<{ sig: string; pubKey: string; epoch: string }>(resultKey);
+        if (prior) {
+          return prior.sig === reset.sig && prior.pubKey === pubKey
+            ? { ok: true as const, epoch: prior.epoch, duplicate: true }
+            : fail(409, 'invalid_request', 'This reset ID was already used');
+        }
+
+        const age = reset.at === undefined ? Infinity : now - Date.parse(reset.at);
+        if (age > PHARMACY_RESET_MAX_AGE_MS) {
+          return fail(
+            409,
+            'reset_expired',
+            "Nothing was erased. Start over again when you're online.",
+          );
+        }
+        if (age < -REMOVAL_NOTICE_SKEW_MS) {
+          return fail(
+            403,
+            'removal_refused',
+            'Check the date and time on this device before starting over.',
+          );
+        }
+
+        const meta = await this.meta(now, tx);
+        if (meta.kid !== null && meta.kid !== reset.oldKid) {
+          return fail(409, 'wrong_key', 'This device uses a different sync key. Pair it again.');
+        }
+        const removed = await tx.get<RemovalRow>(`X:${reset.by}`);
+        if (removed?.pubKey === pubKey) return removedFail(removed.json);
+
+        const targets = new Set<string>();
+        for (const notice of reset.notices) {
+          const verified = verifyRemovalNotice(notice, licence);
+          if (now - Date.parse(notice.at) > REMOVAL_NOTICE_SKEW_MS) {
+            throw new ResetRefused(
+              fail(
+                409,
+                'reset_expired',
+                "Nothing was erased. Start over again when you're online.",
+              ),
+            );
+          }
+          if (
+            !verified.ok ||
+            notice.by !== reset.by ||
+            notice.deviceId === reset.by ||
+            notice.reason !== 'pharmacy_started_over' ||
+            targets.has(notice.deviceId) ||
+            Math.abs(Date.parse(notice.at) - now) > REMOVAL_NOTICE_SKEW_MS
+          ) {
+            throw new ResetRefused(fail(403, 'removal_refused', 'A reset notice is not valid'));
+          }
+          targets.add(notice.deviceId);
+          const result = await this.recordRemovalInTransaction(
+            tx,
+            notice,
+            JSON.stringify(notice),
+            licence.devices,
+            now,
+          );
+          if (!result.ok) throw new ResetRefused(result);
+        }
+        for (const device of licence.devices) {
+          if (
+            device.deviceId !== reset.by &&
+            !(await this.removedKey(device.deviceId, device.pubKey, tx))
+          ) {
+            throw new ResetRefused(
+              fail(403, 'removal_refused', 'The reset must remove every other device'),
+            );
+          }
+        }
+
+        // Forget the old key and reserve the replacement immediately. An old in-flight owner push
+        // must not re-pin the old key or let its old sequence claim a slot in the new ledger.
+        const { epoch } = await this.wipeInTransaction(tx, meta, true, reset);
+        await tx.put(resultKey, { sig: reset.sig, pubKey, epoch, exp: now + RESET_RESULT_TTL_MS });
+        return { ok: true as const, epoch, duplicate: false };
+      });
+      if (result.ok && !result.duplicate) await this.scheduleGc(now);
+      return result;
+    } catch (error) {
+      if (error instanceof ResetRefused) return error.failure;
+      throw error;
+    }
   }
 
   private async deleteAllBlobs(tx: SyncStorage): Promise<void> {
@@ -1466,7 +1709,27 @@ export class TenantSyncCore {
         ...(expired ? { expired } : {}),
       });
     }
-    return garbage.length > 0;
+    if (garbage.length > 0) return true;
+
+    // A reset opens a new erasure namespace. Check which is active in the same transaction
+    // that deletes the old ones, so a concurrent reset cannot switch the namespace underneath it.
+    if (meta.erasureGeneration === undefined) return false;
+    return this.store.transaction(async (tx) => {
+      const generation = (await tx.get<Meta>('m'))?.erasureGeneration;
+      if (generation === undefined) return false;
+      const active = `E/${generation}:`;
+      const keys = [
+        ...((await tx.get('E')) !== undefined ? ['E'] : []),
+        ...(await tx.list({ prefix: 'E:', limit: GC_BATCH })).keys(),
+        ...(await tx.list({ prefix: 'E/', end: active, limit: GC_BATCH })).keys(),
+        ...(await tx.list({ prefix: 'E/', start: `${active}￿`, limit: GC_BATCH })).keys(),
+      ];
+      const batch = keys.slice(0, GC_BATCH);
+      for (let i = 0; i < batch.length; i += DELETE_BATCH) {
+        await tx.delete(batch.slice(i, i + DELETE_BATCH));
+      }
+      return keys.length > GC_BATCH;
+    });
   }
 
   // ------------------------------------------------------------ newest licence revision
@@ -1584,56 +1847,74 @@ export class TenantSyncCore {
     listed: ReadonlyArray<{ deviceId: string; pubKey: string }>,
     now: number,
   ): Promise<{ ok: true; notice: string; duplicate: boolean } | Fail> {
-    return this.store.transaction(async (tx) => {
-      const held = await tx.get<RemovalRow>(`X:${notice.deviceId}`);
-      if (held && held.pubKey === notice.pubKey) {
-        return { ok: true as const, notice: held.json, duplicate: true };
-      }
-      if (notice.waitFrom !== undefined) {
-        // A newer device removing an older one: the request this relay stamped, by that device,
-        // for that key, not cancelled, and the 24 hours over by this relay's clock.
-        const req = await tx.get<RemovalRequestRow>(`W:${notice.deviceId}`);
-        if (!req || !sameRequest(req, notice) || !requestMatured(req, now)) {
-          return fail(
-            409,
-            'removal_refused',
-            'The 24-hour wait is not over, or the request was cancelled',
-          );
-        }
-      }
-      let staying = 0;
-      for (const d of listed) {
-        if (d.deviceId === notice.deviceId) continue;
-        const gone = await tx.get<RemovalRow>(`X:${d.deviceId}`);
-        if (!gone || gone.pubKey !== d.pubKey) staying += 1;
-      }
-      if (staying === 0) {
+    return this.store.transaction((tx) =>
+      this.recordRemovalInTransaction(tx, notice, json, listed, now),
+    );
+  }
+
+  private async recordRemovalInTransaction(
+    tx: SyncStorage,
+    notice: {
+      deviceId: string;
+      pubKey: string;
+      lastSeq: number;
+      lastHash: string;
+      by: string;
+      waitFrom?: string;
+      request?: unknown;
+    },
+    json: string,
+    listed: ReadonlyArray<{ deviceId: string; pubKey: string }>,
+    now: number,
+  ): Promise<{ ok: true; notice: string; duplicate: boolean } | Fail> {
+    const held = await tx.get<RemovalRow>(`X:${notice.deviceId}`);
+    if (held && held.pubKey === notice.pubKey) {
+      return { ok: true as const, notice: held.json, duplicate: true };
+    }
+    if (notice.waitFrom !== undefined) {
+      // A newer device removing an older one: the request this relay stamped, by that device,
+      // for that key, not cancelled, and the 24 hours over by this relay's clock.
+      const req = await tx.get<RemovalRequestRow>(`W:${notice.deviceId}`);
+      if (!req || !sameRequest(req, notice) || !requestMatured(req, now)) {
         return fail(
           409,
           'removal_refused',
-          'This is the only device left on the pharmacy, so it cannot be removed',
+          'The 24-hour wait is not over, or the request was cancelled',
         );
       }
-      const meta = await this.meta(now, tx);
-      const seq = meta.heads[notice.deviceId] ?? 0;
-      const hash = seq > 0 ? (meta.hashes?.[notice.deviceId] ?? '') : '';
-      if (notice.lastSeq !== seq || notice.lastHash !== hash) {
-        return fail(
-          409,
-          'removal_bound',
-          'The device sent more changes meanwhile: sign the removal again with its last one',
-          seq,
-          hash,
-        );
-      }
-      await tx.put<RemovalRow>(`X:${notice.deviceId}`, { pubKey: notice.pubKey, json, at: now });
-      // Requests this device made lapse with it (a removed thief's request leaves no banner).
-      const made = [...(await tx.list<RemovalRequestRow>({ prefix: 'W:' }))]
-        .filter(([, r]) => r.by === notice.deviceId)
-        .map(([k]) => k);
-      await tx.delete([`Y:${notice.deviceId}`, `W:${notice.deviceId}`, ...made]);
-      return { ok: true as const, notice: json, duplicate: false };
-    });
+    }
+    let staying = 0;
+    for (const d of listed) {
+      if (d.deviceId === notice.deviceId) continue;
+      const gone = await tx.get<RemovalRow>(`X:${d.deviceId}`);
+      if (!gone || gone.pubKey !== d.pubKey) staying += 1;
+    }
+    if (staying === 0) {
+      return fail(
+        409,
+        'removal_refused',
+        'This is the only device left on the pharmacy, so it cannot be removed',
+      );
+    }
+    const meta = await this.meta(now, tx);
+    const seq = meta.heads[notice.deviceId] ?? 0;
+    const hash = seq > 0 ? (meta.hashes?.[notice.deviceId] ?? '') : '';
+    if (notice.lastSeq !== seq || notice.lastHash !== hash) {
+      return fail(
+        409,
+        'removal_bound',
+        'The device sent more changes meanwhile: sign the removal again with its last one',
+        seq,
+        hash,
+      );
+    }
+    await tx.put<RemovalRow>(`X:${notice.deviceId}`, { pubKey: notice.pubKey, json, at: now });
+    // Requests this device made lapse with it (a removed thief's request leaves no banner).
+    const made = [...(await tx.list<RemovalRequestRow>({ prefix: 'W:' }))]
+      .filter(([, r]) => r.by === notice.deviceId)
+      .map(([k]) => k);
+    await tx.delete([`Y:${notice.deviceId}`, `W:${notice.deviceId}`, ...made]);
+    return { ok: true as const, notice: json, duplicate: false };
   }
 
   /**
@@ -2084,7 +2365,12 @@ export class TenantSyncCore {
 
   private async schedulePurge(now: number): Promise<void> {
     const cur = await this.store.getAlarm();
-    if (cur === null || cur <= now) await this.store.setAlarm(now + PURGE_EVERY_MS);
+    if (cur !== null && cur > now) return;
+    // Never past a wipe that waits: the alarm runs it.
+    const due = await this.wipeDue();
+    await this.store.setAlarm(
+      due === null ? now + PURGE_EVERY_MS : Math.min(now + PURGE_EVERY_MS, due),
+    );
   }
 
   /**
@@ -2103,6 +2389,23 @@ export class TenantSyncCore {
       }
       for (let i = 0; i < dead.length; i += DELETE_BATCH) {
         await this.store.delete(dead.slice(i, i + DELETE_BATCH));
+      }
+    }
+    // Older reset receipts have no expiry. Give them a full retry window from first cleanup.
+    const receipts = await this.store.list<{
+      sig: string;
+      pubKey: string;
+      epoch: string;
+      exp?: number;
+    }>({ prefix: 'reset:' });
+    for (const [key, receipt] of receipts) {
+      if (receipt.exp !== undefined && receipt.exp <= now) {
+        await this.store.delete(key);
+      } else {
+        if (receipt.exp === undefined) {
+          await this.store.put(key, { ...receipt, exp: now + RESET_RESULT_TTL_MS });
+        }
+        left = true;
       }
     }
     return left ? now + PURGE_EVERY_MS : null;

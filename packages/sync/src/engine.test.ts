@@ -5,6 +5,8 @@ import {
   canonicalJson,
   CommandBus,
   computeOpHash,
+  listAuditEntries,
+  listStockReviews,
   patientScrubDigest,
   rebuildProjections,
   scrubbedUpsertPayload,
@@ -17,7 +19,7 @@ import { createDawaDb, runLedgerMigrations, type LedgerDatabase } from '@dawa/db
 import { NodeSqliteExecutor } from '@dawa/db/node';
 import { sql, type Kysely } from 'kysely';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SyncEngine } from './engine.js';
+import { SyncEngine, summariseRemoteOps, type RemoteOpsSummary } from './engine.js';
 import type { ChainedSyncOp } from './index.js';
 import { MemoryRelay } from './memory-relay.js';
 
@@ -87,6 +89,18 @@ async function seedShop(d: Device): Promise<void> {
     await run(d, {
       type: 'product.upserted',
       payload: { productId: p, fields: { brandName: `Sim ${p}`, regClass: 'OTC' } },
+    });
+    // The unit `sell` uses (the bus checks qty x unit size = qtyBase since R1-S1).
+    await run(d, {
+      type: 'product_unit.upserted',
+      payload: {
+        productId: p,
+        level: 'tab',
+        name: 'Tablet',
+        baseQty: 1,
+        sellPriceUgx: 500,
+        splittable: false,
+      },
     });
     await run(d, {
       type: 'batch.received',
@@ -179,15 +193,349 @@ async function expectSame(a: Device, b: Device): Promise<void> {
 }
 
 describe('SyncEngine (ADR-025)', () => {
+  it('syncs counted and found stock from one till to another', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('adjust-pc', relay);
+    const phone = await device('adjust-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    pc.clockMs += 1_000;
+    const moves = await pc.bus.adjustStock(
+      {
+        productId: 'prod-a',
+        reason: 'counted',
+        batches: [{ batchId: 'b-prod-a', expectedQtyBase: 100, countedQtyBase: 95 }],
+        found: [{ batchNo: 'FOUND-01', expiryDate: '2029-08-31', countedQtyBase: 3 }],
+      },
+      ctx(pc),
+    );
+    expect(await pc.engine.syncOnce()).toMatchObject({ pushed: 2, blocked: null });
+    expect(await phone.engine.syncOnce()).toMatchObject({ inserted: 2, blocked: null });
+    expect(await stockOf(phone, 'b-prod-a')).toBe(95);
+    expect(await stockOf(phone, moves[1]?.payload.stockCount?.batchId ?? '')).toBe(3);
+  });
+
+  it('reconciles two offline found receipts for the same physical batch without rewriting either', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('found-pc', relay);
+    const phone = await device('found-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    pc.clockMs += 2_000;
+    phone.clockMs = pc.clockMs + 1_000;
+    const input = {
+      productId: 'prod-a',
+      reason: 'found' as const,
+      batches: [],
+      found: [{ batchNo: 'FOUND-07', expiryDate: '2029-10-01', countedQtyBase: 6 }],
+    };
+    const originals = [
+      ...(await pc.bus.adjustStock(input, ctx(pc))),
+      ...(await phone.bus.adjustStock(
+        {
+          ...input,
+          found: [
+            { batchNo: ' found-07 ', expiryDate: '2029-10-01', countedQtyBase: 6 },
+            { batchNo: 'FOUND-07', expiryDate: '2029-11-01', countedQtyBase: 4 },
+          ],
+        },
+        ctx(phone),
+      )),
+    ];
+    expect(originals).toHaveLength(3);
+    expect(originals.every((op) => op.type === 'batch.received' && op.schemaVersion === 1)).toBe(
+      true,
+    );
+    const [first, second, differentExpiry] = originals.map(
+      (op) => op.payload.stockCount?.batchId ?? '',
+    );
+    if (!first || !second || !differentExpiry)
+      throw new Error('Expected three found receipt records');
+    expect(first).not.toBe(second);
+
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await pc.engine.syncOnce();
+    await pc.bus.replayIfDue();
+    await phone.bus.replayIfDue();
+
+    const [row] = await listStockReviews(pc.db);
+    if (!row) throw new Error('Expected one physical batch in Stock Review');
+    expect(row).toMatchObject({
+      batchIds: [first, second].sort(),
+      observedQtyBase: 6,
+      ledgerQtyBase: 12,
+      activity: [{ opId: originals[0]?.id, countedQtyBase: 6 }],
+    });
+    expect(await listStockReviews(phone.db)).toEqual([row]);
+    expect(await listStockReviews(pc.db, second)).toEqual([row]);
+    expect(await listStockReviews(pc.db, { productId: 'prod-a' })).toEqual([row]);
+    expect(await pc.engine.syncOnce()).toMatchObject({ inserted: 0, blocked: null });
+    expect(await phone.engine.syncOnce()).toMatchObject({ inserted: 0, blocked: null });
+    expect(await listStockReviews(pc.db)).toEqual([row]);
+
+    pc.clockMs += 2_000;
+    const correction = await pc.bus.adjustStock(
+      {
+        productId: 'prod-a',
+        reason: 'counted',
+        note: 'Checked the physical shelf',
+        batches: [{ batchId: row.batchId, expectedQtyBase: 12, countedQtyBase: 6 }],
+        found: [],
+        review: { batchId: row.batchId, token: row.token },
+      },
+      ctx(pc),
+    );
+    expect(correction).toMatchObject([
+      { type: 'stock.moved', schemaVersion: 1, payload: { qtyBase: -6 } },
+      {
+        type: 'alert.resolved',
+        schemaVersion: 1,
+        payload: {
+          stockCount: { beforeQtyBase: 12, afterQtyBase: 6, reviewBatchIds: row.batchIds },
+        },
+      },
+    ]);
+
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await phone.bus.replayIfDue();
+    for (const till of [pc, phone]) {
+      expect((await stockOf(till, first)) + (await stockOf(till, second))).toBe(6);
+      expect(await stockOf(till, differentExpiry)).toBe(4);
+      const stored = await till.db
+        .selectFrom('ops')
+        .select(['id', 'hash', 'schema_version'])
+        .where(
+          'id',
+          'in',
+          originals.map((op) => op.id),
+        )
+        .orderBy('id')
+        .execute();
+      expect(stored).toEqual(
+        originals
+          .map((op) => ({ id: op.id, hash: op.hash, schema_version: 1 }))
+          .sort((a, b) => a.id.localeCompare(b.id)),
+      );
+      expect((await verifyLedgerIntegrity(till.db)).valid).toBe(true);
+      expect(await listStockReviews(till.db)).toEqual([]);
+      expect(await till.engine.syncOnce()).toMatchObject({ inserted: 0, blocked: null });
+      expect(await listStockReviews(till.db)).toEqual([]);
+      const audit = await listAuditEntries(till.db, { categories: ['stock'] });
+      expect(audit.entries.find((entry) => entry.opId === correction[1]?.id)?.summary).toContain(
+        '12 → 6 (Counted (stock take)) · Checked the physical shelf',
+      );
+    }
+  });
+
+  it('keeps both offline counts and updates one Stock Review row through repeated sync', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('count-pc', relay);
+    const phone = await device('count-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    const count = {
+      productId: 'prod-a',
+      reason: 'counted' as const,
+      batches: [{ batchId: 'b-prod-a', expectedQtyBase: 100, countedQtyBase: 40 }],
+      found: [],
+    };
+    phone.clockMs = pc.clockMs + 1_000;
+    pc.clockMs += 2_000;
+    await pc.bus.adjustStock(count, ctx(pc));
+    await phone.bus.adjustStock(count, ctx(phone));
+    expect(await stockOf(pc, 'b-prod-a')).toBe(40);
+    expect(await stockOf(phone, 'b-prod-a')).toBe(40);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await pc.engine.syncOnce();
+    await pc.bus.replayIfDue();
+    await phone.bus.replayIfDue();
+
+    const [row] = await listStockReviews(pc.db);
+    expect(row).toMatchObject({
+      batchId: 'b-prod-a',
+      observedQtyBase: 40,
+      ledgerQtyBase: -20,
+      activity: [{ deviceId: phone.id, qtyBase: -60, countedQtyBase: 40 }],
+    });
+    expect(await listStockReviews(phone.db)).toEqual([row]);
+    expect(await listStockReviews(pc.db, { productId: 'prod-a' })).toEqual([row]);
+    expect(await pc.engine.syncOnce()).toMatchObject({ inserted: 0, blocked: null });
+    expect(await phone.engine.syncOnce()).toMatchObject({ inserted: 0, blocked: null });
+    expect(await listStockReviews(pc.db)).toEqual([row]);
+
+    // A plain count cannot skip past a batch that is waiting in Stock Review.
+    await expect(
+      pc.bus.adjustStock(
+        { ...count, batches: [{ batchId: 'b-prod-a', expectedQtyBase: -20, countedQtyBase: 40 }] },
+        ctx(pc),
+      ),
+    ).rejects.toThrow('Check this batch in Stock Review before adjusting it.');
+
+    // A later review confirmation supersedes the two original observations.
+    pc.clockMs += 1_000;
+    const corrections = await pc.bus.adjustStock(
+      {
+        ...count,
+        review: { batchId: 'b-prod-a', token: row?.token ?? '' },
+        batches: [{ batchId: 'b-prod-a', expectedQtyBase: -20, countedQtyBase: 40 }],
+        note: 'Shelf recounted',
+      },
+      ctx(pc),
+    );
+    expect(corrections).toMatchObject([{ schemaVersion: 1, payload: { qtyBase: 60 } }]);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    expect(await listStockReviews(pc.db)).toEqual([]);
+    expect(await listStockReviews(phone.db)).toEqual([]);
+    expect(await stockOf(phone, 'b-prod-a')).toBe(40);
+    const audit = await listAuditEntries(phone.db, { categories: ['stock'] });
+    expect(
+      audit.entries.filter((entry) => entry.summary.startsWith('Adjusted stock')),
+    ).toHaveLength(2);
+    expect(audit.entries.find((entry) => entry.opId === corrections[0]?.id)?.summary).toContain(
+      '-20 → 40 (Counted (stock take)) · Shelf recounted',
+    );
+  });
+
+  it('flags an offline sale against a count and stays quiet for sales that have seen it', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('adjust-pc', relay);
+    const phone = await device('sale-phone', relay);
+    await seedShop(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    pc.clockMs += 1_000;
+    await pc.bus.adjustStock(
+      {
+        productId: 'prod-a',
+        reason: 'counted',
+        batches: [{ batchId: 'b-prod-a', expectedQtyBase: 100, countedQtyBase: 90 }],
+        found: [],
+      },
+      ctx(pc),
+    );
+    phone.clockMs = pc.clockMs + 1_000;
+    await openShift(phone);
+    const sale = await sell(phone, 'prod-a', 10, 'b-prod-a');
+    expect(sale).not.toBeNull();
+    await phone.engine.syncOnce();
+    await pc.engine.syncOnce();
+    const [initial] = await listStockReviews(pc.db);
+    expect(initial).toMatchObject({
+      observedQtyBase: 90,
+      ledgerQtyBase: 80,
+      activity: [{ opId: sale?.id, type: 'sale.completed', qtyBase: -10 }],
+    });
+
+    const secondSale = await sell(phone, 'prod-a', 5, 'b-prod-a');
+    expect(secondSale).not.toBeNull();
+    await phone.engine.syncOnce();
+    await pc.engine.syncOnce();
+    const [row] = await listStockReviews(pc.db);
+    expect(row).toMatchObject({
+      ledgerQtyBase: 75,
+      activity: [{ opId: sale?.id }, { opId: secondSale?.id, qtyBase: -5 }],
+    });
+    expect(await listStockReviews(phone.db)).toEqual([row]);
+    await expect(
+      pc.bus.adjustStock(
+        {
+          productId: 'prod-a',
+          reason: 'counted',
+          batches: [{ batchId: 'b-prod-a', expectedQtyBase: 75, countedQtyBase: 75 }],
+          found: [],
+          review: { batchId: 'b-prod-a', token: initial?.token ?? '' },
+        },
+        ctx(pc),
+      ),
+    ).rejects.toThrow('Stock review has changed');
+
+    const confirmation = await pc.bus.adjustStock(
+      {
+        productId: 'prod-a',
+        reason: 'counted',
+        batches: [{ batchId: 'b-prod-a', expectedQtyBase: 75, countedQtyBase: 75 }],
+        found: [],
+        review: { batchId: 'b-prod-a', token: row?.token ?? '' },
+      },
+      ctx(pc),
+    );
+    expect(confirmation).toMatchObject([{ type: 'alert.resolved', schemaVersion: 1 }]);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await phone.bus.replayIfDue();
+    expect(await listStockReviews(phone.db)).toEqual([]);
+    const audit = await listAuditEntries(phone.db, { categories: ['stock'] });
+    expect(audit.entries.find((entry) => entry.opId === confirmation[0]?.id)?.summary).toContain(
+      '75 → 75',
+    );
+
+    const subsequent = await sell(phone, 'prod-a', 2, 'b-prod-a');
+    expect(subsequent).not.toBeNull();
+    await phone.engine.syncOnce();
+    await pc.engine.syncOnce();
+    expect(await stockOf(pc, 'b-prod-a')).toBe(73);
+    expect(await listStockReviews(pc.db)).toEqual([]);
+  });
+
+  it('tells the screens which products and batches a pulled page touched (R3-M4)', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 333);
+    await seedShop(pc);
+    await openShift(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await openShift(phone);
+    await phone.engine.syncOnce();
+    await pc.engine.syncOnce();
+
+    const seen: (RemoteOpsSummary | null)[] = [];
+    const listening = new SyncEngine(pc.db, pc.bus, pc.id, relay.view(pc.id), {
+      pageSize: 7,
+      now: () => pc.clockMs,
+      onProjectionsCommitted: (change) => seen.push(change),
+    });
+    await sell(phone, 'prod-b', 2, 'b-prod-b');
+    await phone.engine.syncOnce();
+    await listening.syncOnce();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.opTypes).toEqual(['sale.completed']);
+    expect(seen[0]?.productIds).toEqual(['prod-b']);
+    expect(seen[0]?.batchIds).toEqual(['b-prod-b']);
+  });
+
+  it('summariseRemoteOps reads product and batch ids at any depth, each once', () => {
+    expect(
+      summariseRemoteOps([
+        { type: 'sale.completed', payload: { lines: [{ productId: 'p1', batchId: 'b1' }] } },
+        { type: 'batch.status_changed', payload: { batchId: 'b2', status: 'recalled' } },
+        { type: 'sale.completed', payload: { lines: [{ productId: 'p1', batchId: null }] } },
+        { type: 'patient.upserted', payload: { patientId: 'x', name: 'Synthetic Person' } },
+      ]),
+    ).toEqual({
+      opTypes: ['sale.completed', 'batch.status_changed', 'patient.upserted'],
+      productIds: ['p1'],
+      batchIds: ['b1', 'b2'],
+    });
+  });
+
   it('a phone joins, both sell offline, both sync: identical stock and sales, nothing waiting', async () => {
     const relay = new MemoryRelay();
     const pc = await device('dev-pc', relay);
     const phone = await device('dev-phone', relay, T0 + 333);
     await seedShop(pc);
     await openShift(pc);
-    expect((await pc.engine.syncOnce()).pushed).toBe(5);
+    // The seed's 6 ops (2 products, their units and batches) and the shift.
+    expect((await pc.engine.syncOnce()).pushed).toBe(7);
     const first = await phone.engine.syncOnce();
-    expect(first).toMatchObject({ pulled: 5, inserted: 5, blocked: null });
+    expect(first).toMatchObject({ pulled: 7, inserted: 7, blocked: null });
     await openShift(phone);
 
     relay.offline = true;
@@ -299,7 +647,7 @@ describe('SyncEngine (ADR-025)', () => {
     relay.log.push({ ...last, id: 'op-future', seq: last.seq + 1, type: 'future.thing' });
     const rep = await phone.engine.syncOnce();
     expect(rep.blocked).toMatchObject({ reason: 'update_app', opId: 'op-future' });
-    expect(rep.inserted).toBe(4);
+    expect(rep.inserted).toBe(6);
     expect((await phone.engine.position()).pullCursor).toBeNull();
     // Again: the same stop, nothing new, nothing skipped.
     const again = await phone.engine.syncOnce();
@@ -363,7 +711,7 @@ describe('SyncEngine (ADR-025)', () => {
     await expect(pc.engine.syncOnce()).rejects.toThrow(/reset/);
     expect((await pc.engine.position()).pushedSeq).toBe(5);
     await pc.engine.syncOnce();
-    expect(relay.log.map((o) => o.seq)).toEqual(Array.from({ length: 13 }, (_, i) => i + 1));
+    expect(relay.log.map((o) => o.seq)).toEqual(Array.from({ length: 15 }, (_, i) => i + 1));
     expect(await pc.engine.pendingCount()).toBe(0);
   });
 
@@ -383,13 +731,13 @@ describe('SyncEngine (ADR-025)', () => {
     );
     const rep = await back.engine.syncOnce();
     expect(rep.blocked).toBeNull();
-    expect(rep.inserted).toBe(4);
-    // Its next op continues the chain the relay holds (seq 7), it does not fork it.
+    expect(rep.inserted).toBe(6);
+    // Its next op continues the chain the relay holds (seq 9), it does not fork it.
     const next = await run(back, {
       type: 'product.upserted',
       payload: { productId: 'prod-a', fields: { dosageForm: 'tablet' } },
     });
-    expect(next.seq).toBe(7);
+    expect(next.seq).toBe(9);
     const after = await back.engine.syncOnce();
     expect(after).toMatchObject({ pushed: 1, blocked: null });
     expect(relay.log[relay.log.length - 1]?.id).toBe(next.id);
@@ -408,7 +756,7 @@ describe('SyncEngine (ADR-025)', () => {
     const rep = await twin.engine.syncOnce();
     expect(rep.blocked?.reason).toBe('fork');
     // Nothing of the twin's was accepted by the relay.
-    expect(relay.log.filter((o) => o.deviceId === 'dev-pc')).toHaveLength(4);
+    expect(relay.log.filter((o) => o.deviceId === 'dev-pc')).toHaveLength(6);
   });
 
   it('a restored device whose credential ops are placeholders does not resend what the relay holds', async () => {
@@ -429,8 +777,8 @@ describe('SyncEngine (ADR-025)', () => {
       .execute();
     const rep = await pc.engine.syncOnce();
     expect(rep.blocked).toBeNull();
-    expect((await pc.engine.position()).pushedSeq).toBe(4);
-    expect(relay.log).toHaveLength(4);
+    expect((await pc.engine.position()).pushedSeq).toBe(6);
+    expect(relay.log).toHaveLength(6);
   });
 
   it('a placeholder op the relay never received blocks the push (it cannot be verified elsewhere)', async () => {
@@ -496,6 +844,45 @@ describe('SyncEngine (ADR-025)', () => {
     expect(await snapshot(pc.db)).toEqual(before);
   });
 
+  it('a page that made a replay rebuild everything is reported as "anything may have changed" (review of #185)', async () => {
+    const relay = new MemoryRelay();
+    const pc = await device('dev-pc', relay);
+    const phone = await device('dev-phone', relay, T0 + 100);
+    await seedShop(pc);
+    await openShift(pc);
+    await pc.engine.syncOnce();
+    await phone.engine.syncOnce();
+    await openShift(phone);
+    relay.offline = true;
+    await sell(phone, 'prod-a', 3, null);
+    pc.clockMs += 60_000;
+    await tryRun(pc, {
+      type: 'batch.received',
+      payload: {
+        batchId: 'b-late',
+        productId: 'prod-a',
+        batchNo: 'BN-LATE',
+        expiryDate: '2029-01-31',
+        costPerBaseUnit: 100,
+        receivedAt: new Date(pc.clockMs).toISOString(),
+        qtyBase: 10,
+        movementId: 'm-late',
+      },
+    });
+    relay.offline = false;
+    await phone.engine.syncOnce();
+    const seen: (RemoteOpsSummary | null)[] = [];
+    const now = new SyncEngine(pc.db, pc.bus, pc.id, relay.view(pc.id), {
+      pageSize: 7,
+      now: () => pc.clockMs,
+      replay: 'now',
+      onProjectionsCommitted: (change) => seen.push(change),
+    });
+    const rep = await now.syncOnce();
+    expect(rep.replays).toBeGreaterThan(0);
+    expect(seen).toContain(null);
+  });
+
   it('an op dated more than a day ahead stops the pull with a clock block naming the device', async () => {
     const relay = new MemoryRelay();
     const pc = await device('dev-pc', relay, T0 + 3 * 24 * 3600_000);
@@ -516,7 +903,7 @@ describe('SyncEngine (ADR-025)', () => {
     relay.log.splice(2, 0, relay.log[1] as ChainedSyncOp);
     const rep = await phone.engine.syncOnce();
     expect(rep.blocked).toBeNull();
-    expect(rep.inserted).toBe(4);
+    expect(rep.inserted).toBe(6);
   });
 
   it('a relay that takes part of a push (a size cap) is not reported as a fork', async () => {
@@ -527,7 +914,7 @@ describe('SyncEngine (ADR-025)', () => {
     relay.push = (deviceId, ops) => real(deviceId, ops.slice(0, 2));
     const rep = await pc.engine.syncOnce();
     expect(rep.blocked).toBeNull();
-    expect(relay.log).toHaveLength(4);
+    expect(relay.log).toHaveLength(6);
   });
 });
 
@@ -559,7 +946,7 @@ describe('relay rebuilt or lost data (ADR-026 reset and gap)', () => {
     const phone = await device('dev-phone', relay);
     await seedShop(pc);
     await pc.engine.syncOnce();
-    expect((await pc.engine.position()).pushedSeq).toBe(4);
+    expect((await pc.engine.position()).pushedSeq).toBe(6);
     // The relay comes back from its own backup holding only the PC's first two ops.
     relay.rebuild((o) => o.seq <= 2);
     await run(pc, {
@@ -568,7 +955,7 @@ describe('relay rebuilt or lost data (ADR-026 reset and gap)', () => {
     });
     const rep = await pc.engine.syncOnce();
     expect(rep.blocked).toBeNull();
-    expect(relay.log.map((o) => o.seq)).toEqual([1, 2, 3, 4, 5]);
+    expect(relay.log.map((o) => o.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect((await phone.engine.syncOnce()).blocked).toBeNull();
     expect(await snapshot(phone.db)).toEqual(await snapshot(pc.db));
   });

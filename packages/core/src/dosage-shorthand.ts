@@ -1,3 +1,5 @@
+import { pluralUnitWord } from './unit-words.js';
+
 export interface ParsedDosageShorthand {
   shorthand: string;
   dosePerAdmin: number;
@@ -56,17 +58,6 @@ export const DOSAGE_SHORTHAND_PRESETS: readonly DosagePreset[] = [
   },
 ];
 
-/** Measures that are written the same in singular and plural ("5 ml", never "5 mls"). */
-const INVARIANT_UNITS = new Set(['ml', 'mg', 'g', 'mcg', 'iu', 'cc']);
-
-function pluralizeUnit(unitName: string, count: number): string {
-  if (count === 1) return unitName;
-  if (unitName.endsWith('s')) return unitName;
-  if (INVARIANT_UNITS.has(unitName.toLowerCase())) return unitName;
-  if (unitName === 'suppository') return 'suppositories';
-  return `${unitName}s`;
-}
-
 function formatFrequency(timesPerDay: number): string {
   if (timesPerDay === 1) return 'once a day';
   if (timesPerDay === 2) return 'twice a day';
@@ -102,7 +93,7 @@ export function parseDosageShorthand(
   }
 
   const suggestedBaseQty = dosePerAdmin * timesPerDay * days;
-  const unitLabel = pluralizeUnit(unitName.trim() || 'tablet', dosePerAdmin);
+  const unitLabel = pluralUnitWord(unitName.trim() || 'tablet', dosePerAdmin);
   const dayLabel = days === 1 ? '1 day' : `${String(days)} days`;
   const instructions = `Take ${String(dosePerAdmin)} ${unitLabel} ${formatFrequency(timesPerDay)} for ${dayLabel}`;
 

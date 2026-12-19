@@ -4,6 +4,7 @@ export {
   resolveReportAccess,
   type ReportAccess,
 } from './access.js';
+export { readDashboardAccess, type DashboardAccess } from './dashboard-access.js';
 export {
   addDaysIso,
   addMonthsToMonth,
@@ -23,14 +24,21 @@ export {
   type DayCloseShift,
   type DayCloseUserRow,
 } from './day-close.js';
+export { checkDayNumbers, MISSING_LISTED, type DayNumberCheck } from './sale-numbers.js';
 export {
+  dailySalesSummary,
   productLabel,
   salesReport,
+  salesTrendReport,
+  topSalesProductsReport,
+  TOP_SALES_PRODUCTS,
+  type DailySalesSummary,
   type SalesChannelFilter,
   type SalesGroupBy,
   type SalesReport,
   type SalesReportParams,
   type SalesReportRow,
+  type SalesTrend,
 } from './sales.js';
 export {
   expiryLossesReport,
@@ -57,6 +65,7 @@ export {
   AGEING_BUCKETS,
   ageingBucket,
   receivablesAgeingReport,
+  receivablesAgeingTotals,
   type AgeingBucket,
   type AgeingCustomerRow,
   type AgeingInvoice,

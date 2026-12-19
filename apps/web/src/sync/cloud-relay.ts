@@ -20,6 +20,8 @@ import {
   asOpRelay,
   createCloudTransport,
   deriveSyncKeys,
+  compactWithLedgerScrub,
+  rekeyWithLedgerScrub,
   fetchLicenceForDevice,
   lanProxyFetch,
   memoryStateStore,
@@ -46,11 +48,12 @@ import {
 import { getAppLedger } from '../db/client.js';
 import { getDeviceKeys } from '../licence/device.js';
 import { relayBaseUrl } from '../phone-link/relay-url.js';
+import { quietForMs } from './activity.js';
 import { setRelayFactory, type RelayContext } from './relay.js';
 import { fromB64url } from './sync-key.js';
 import type { LiveRelay } from './service.js';
 
-function signerFor(deviceId: string, licenceId: string): DeviceProofSigner {
+export function signerFor(deviceId: string, licenceId: string): DeviceProofSigner {
   return (purpose, bind) =>
     Promise.resolve(
       createDeviceProof({
@@ -153,6 +156,8 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // Bound: a browser refuses `fetch` called on another object ("Illegal invocation").
     fetch: (request) => fetch(request),
     webSocket: (url) => new WebSocket(url) as never,
+    // Polling slows down on a device nobody is using (R2-P7).
+    quietMs: () => quietForMs(),
     // A compaction or rekey buffers its parts on disk (OPFS), not in memory: the sealed history
     // can reach 256 MB (#98).
     spool: opfsOrMemorySpool,
@@ -170,6 +175,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     // The current revision's removal bounds: a removed key's ops beyond its bound are refused,
     // the same on every till (ADR-026).
     removedBounds: ctx.licence.removed ?? [],
+    historyReset: ctx.historyReset,
     hasHistoryBound: (device, seq, hash) => hasRemovedHistoryBound(db, device, seq, hash),
     readHistoryErases: (opId) => readPatientScrubWitnesses(db, opId),
     readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
@@ -209,6 +215,7 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
           signer: signerFor(ctx.deviceId, ctx.licence.licenceId),
           formerDevices: ctx.formerDevices ?? [],
           removedBounds: ctx.licence.removed ?? [],
+          historyReset: ctx.historyReset,
           readOwnOps: (afterSeq, limit) => readOwnOps(ctx.deviceId, afterSeq, limit),
           isScrubbed: (op) => op.type === 'patient.upserted' && isScrubPlaceholder(op.payload),
           retiredKids: ctx.retiredKids ?? [],
@@ -306,9 +313,10 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
     followRekey: () => transport.followRekey(),
     keyRemovals: () => transport.keyRemovals(),
     keyId: () => transport.kid,
-    rekey: async () => {
-      await transport.rekey(newSyncKey());
-    },
+    // A rekey is a compaction under a new key: every op goes through the ledger's scrub, so an
+    // erased patient's original is never re-sealed and the relay records it as erased (R2-M2).
+    rekey: () => rekeyWithLedgerScrub(db, transport, newSyncKey()),
+    compactErased: () => compactWithLedgerScrub(db, transport),
     // Signed here (owner PIN taken in the dialog), bound to the licence, dated by the relay's
     // clock; the relay keeps it, and the notice that finishes it carries it.
     requestRemoval: (target, reason) =>
@@ -329,6 +337,8 @@ export async function createCloudRelay(ctx: RelayContext): Promise<LiveRelay> {
       ),
     cancelRemovalRequest: (deviceId) => transport.cancelRemovalRequest(deviceId),
     removalRequests: () => transport.removalRequests,
+    pendingWipe: () => transport.pendingWipe,
+    cancelWipe: () => transport.cancelWipe(),
   };
 }
 

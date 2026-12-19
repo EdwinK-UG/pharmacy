@@ -5,22 +5,64 @@ import {
   type SalesGroupBy,
   type ValuationGroupBy,
 } from '@dawa/core';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useAuth } from '../auth/context.js';
+import { saveDashboardChartPin } from '../dashboard/chart-pins.js';
 import { getAppLedger } from '../db/client.js';
 import { useTenantIdentity } from '../tenant.js';
+import {
+  CHART_METRICS,
+  REPORT_CHART_METRICS,
+  SALES_CHART_METRICS,
+  type ReportChart,
+  type TrendStyle,
+} from './chart-model.js';
 import { formatCell } from './format.js';
-import type { ExportIdentity, ReportDocument, ReportKind, ReportTable } from './model.js';
+import { DATE_SETTLE_MS, usableReportParams, visibleRows } from './report-inputs.js';
+import type { ExportIdentity, ReportKind, ReportTable } from './model.js';
 import { describeSaved } from '../files/save-file.js';
-import { defaultParams, defaultRange, REPORTS, runReport, type ReportParams } from './runner.js';
+import {
+  defaultParams,
+  defaultRange,
+  REPORTS,
+  runReport,
+  type ReportParams,
+  type ReportRun,
+} from './runner.js';
+
+const ReportChartView = lazy(() =>
+  import('./ReportChartView.js').then((module) => ({ default: module.ReportChartView })),
+);
 
 const PAGE_ROWS = 200;
+type SalesChartMetric = (typeof SALES_CHART_METRICS)[number];
 
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function Presets({ today, onPick }: { today: string; onPick: (from: string, to: string) => void }) {
+function Presets({
+  today,
+  from,
+  to,
+  sales,
+  onPick,
+}: {
+  today: string;
+  from: string;
+  to: string;
+  sales: boolean;
+  onPick: (from: string, to: string) => void;
+}) {
   const month = today.slice(0, 7);
   const monthStart = `${month}-01`;
   const lastMonthEnd = addDaysIso(monthStart, -1);
@@ -29,6 +71,9 @@ function Presets({ today, onPick }: { today: string; onPick: (from: string, to: 
     { id: 'yesterday', label: 'Yesterday', from: addDaysIso(today, -1), to: addDaysIso(today, -1) },
     { id: '7', label: 'Last 7 days', from: addDaysIso(today, -6), to: today },
     { id: '30', label: 'Last 30 days', from: addDaysIso(today, -29), to: today },
+    ...(sales
+      ? [{ id: '90', label: 'Last 90 days', from: addDaysIso(today, -89), to: today }]
+      : []),
     { id: 'month', label: 'This month', from: monthStart, to: today },
     {
       id: 'lastmonth',
@@ -45,8 +90,9 @@ function Presets({ today, onPick }: { today: string; onPick: (from: string, to: 
           key={p.id}
           type="button"
           data-testid={`rpt-preset-${p.id}`}
+          aria-pressed={from === p.from && to === p.to}
           onClick={() => onPick(p.from, p.to)}
-          className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-50"
+          className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-50 aria-pressed:border-accent aria-pressed:bg-[var(--selected)] aria-pressed:text-accent-ink"
         >
           {p.label}
         </button>
@@ -55,15 +101,50 @@ function Presets({ today, onPick }: { today: string; onPick: (from: string, to: 
   );
 }
 
+type ReportAnswer =
+  | { table: ReportRun; tookMs: number }
+  | { chart: ReportChart }
+  | { error: string };
+
+/** Height of the scrolling box once every row is shown (review R4-P1). */
+const ALL_ROWS_VIEW_PX = 560;
+/** Row height before the first row is measured: text-sm with py-1.5. */
+const ROW_PX_GUESS = 33;
+
 function TableView({ table, index }: { table: ReportTable; index: number }) {
   const [all, setAll] = useState(false);
-  const rows = all ? table.rows : table.rows.slice(0, PAGE_ROWS);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [rowPx, setRowPx] = useState(ROW_PX_GUESS);
+  const firstRow = useRef<HTMLTableRowElement | null>(null);
+  const windowed = all && table.rows.length > PAGE_ROWS;
+  const win = windowed
+    ? visibleRows(table.rows.length, scrollTop, ALL_ROWS_VIEW_PX, rowPx)
+    : { start: 0, end: Math.min(table.rows.length, PAGE_ROWS), padTop: 0, padBottom: 0 };
+  const rows = table.rows.slice(win.start, win.end);
+  useLayoutEffect(() => {
+    if (!windowed || !firstRow.current) return;
+    const h = firstRow.current.getBoundingClientRect().height;
+    if (h > 0 && Math.abs(h - rowPx) > 0.5) setRowPx(h);
+  }, [windowed, rowPx, win.start]);
+  // While every row is shown, cells keep to one line so every row has the measured height.
+  const cell = windowed ? 'whitespace-nowrap ' : '';
+  const spacer = (px: number, key: string) =>
+    px > 0 ? (
+      <tr key={key} aria-hidden="true" style={{ height: px }}>
+        <td colSpan={table.columns.length} className="p-0" />
+      </tr>
+    ) : null;
   return (
     <section className="space-y-1" data-testid={`rpt-table-${String(index)}`}>
       {table.heading && <h4 className="text-sm font-semibold text-slate-800">{table.heading}</h4>}
-      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+      <div
+        className="overflow-x-auto rounded-lg border border-slate-200 bg-white"
+        data-testid={windowed ? 'rpt-all-rows' : undefined}
+        style={windowed ? { maxHeight: ALL_ROWS_VIEW_PX, overflowY: 'auto' } : undefined}
+        onScroll={windowed ? (e) => setScrollTop(e.currentTarget.scrollTop) : undefined}
+      >
         <table className="w-full text-sm">
-          <thead>
+          <thead className={windowed ? 'sticky top-0 z-10' : undefined}>
             <tr className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
               {table.columns.map((c, j) => (
                 <th
@@ -76,19 +157,26 @@ function TableView({ table, index }: { table: ReportTable; index: number }) {
             </tr>
           </thead>
           <tbody>
+            {spacer(win.padTop, 'pad-top')}
             {rows.map((r, i) => (
-              <tr key={i} data-testid="rpt-row" className="border-b border-slate-100 last:border-0">
+              <tr
+                key={win.start + i}
+                ref={i === 0 ? firstRow : undefined}
+                data-testid="rpt-row"
+                className="border-b border-slate-100 last:border-0"
+              >
                 {table.columns.map((c, j) => (
                   <td
                     key={j}
-                    className={`px-3 py-1.5 ${c.kind === 'text' ? 'text-left' : 'text-right font-mono'}`}
+                    className={`${cell}px-3 py-1.5 ${c.kind === 'text' ? 'text-left' : 'text-right font-mono'}`}
                   >
                     {formatCell(c.kind, r[j] ?? null)}
                   </td>
                 ))}
               </tr>
             ))}
-            {rows.length === 0 && (
+            {spacer(win.padBottom, 'pad-bottom')}
+            {table.rows.length === 0 && (
               <tr>
                 <td colSpan={table.columns.length} className="px-3 py-4 text-center text-slate-500">
                   Nothing to show for these dates.
@@ -105,7 +193,7 @@ function TableView({ table, index }: { table: ReportTable; index: number }) {
                 {table.columns.map((c, j) => (
                   <td
                     key={j}
-                    className={`px-3 py-2 ${c.kind === 'text' ? 'text-left' : 'text-right font-mono'}`}
+                    className={`${cell}px-3 py-2 ${c.kind === 'text' ? 'text-left' : 'text-right font-mono'}`}
                   >
                     {formatCell(c.kind, table.totals?.[j] ?? null)}
                   </td>
@@ -137,68 +225,126 @@ function TableView({ table, index }: { table: ReportTable; index: number }) {
 export function ReportsView() {
   const { user, can } = useAuth();
   const tenant = useTenantIdentity();
-  const today = useMemo(() => toKampalaIsoDate(Date.now()), []);
+  const today = toKampalaIsoDate(Date.now());
   const canCosts = can('costs.view');
   const available = REPORTS.filter((r) => !r.costOnly || canCosts);
   const [kind, setKind] = useState<ReportKind>(available[0]?.kind ?? 'day-close');
   const [params, setParams] = useState<ReportParams>(() => defaultParams(today));
-  const [doc, setDoc] = useState<ReportDocument | null>(null);
-  const [rangeSlug, setRangeSlug] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // What the report runs with. A typed date waits until typing settles, and a year still being
+  // typed (0002, 0202) is never run (review R4-S7).
+  const [queryParams, setQueryParams] = useState<ReportParams>(params);
+  const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (settle.current) clearTimeout(settle.current);
+    },
+    [],
+  );
+  const apply = (next: ReportParams, typed = false) => {
+    setParams(next);
+    if (settle.current) clearTimeout(settle.current);
+    settle.current = null;
+    if (!usableReportParams(next, today)) return;
+    if (!typed) {
+      setQueryParams(next);
+      return;
+    }
+    settle.current = setTimeout(() => {
+      settle.current = null;
+      setQueryParams(next);
+    }, DATE_SETTLE_MS);
+  };
+  const datesUsable = usableReportParams(params, today);
+  const [showChart, setShowChart] = useState(false);
+  const [salesChartMetric, setSalesChartMetric] = useState<SalesChartMetric | null>(null);
+  const [trendStyle, setTrendStyle] = useState<TrendStyle>('line');
   const [exporting, setExporting] = useState<'xlsx' | 'pdf' | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [tookMs, setTookMs] = useState<number | null>(null);
+  const [pinNotice, setPinNotice] = useState<{
+    query: typeof query;
+    message: string;
+    saved: boolean;
+  } | null>(null);
   const [tick, setTick] = useState(0);
 
   const def = REPORTS.find((r) => r.kind === kind) ?? REPORTS[0];
   const actorId = user?.id ?? null;
+  const metrics = REPORT_CHART_METRICS[kind];
+  const salesMetric =
+    salesChartMetric ?? (queryParams.salesGroupBy === 'product' ? 'top-products' : 'net-sales');
+  const metric = kind === 'sales' ? salesMetric : metrics?.[0];
+  const chartMetric = showChart ? metric : undefined;
+  const query = useMemo(
+    () => ({ kind, params: queryParams, actorId, chartMetric, canCosts, tick }),
+    [kind, queryParams, actorId, chartMetric, canCosts, tick],
+  );
+  const [result, setResult] = useState<{ query: typeof query; answer: ReportAnswer } | null>(null);
+  const [exportError, setExportError] = useState<{ query: typeof query; text: string } | null>(
+    null,
+  );
+  // While a typed date settles, or is not a usable date, the old result is not shown under it.
+  const settling = params !== queryParams;
+  const answer = !settling && result?.query === query ? result.answer : null;
+  const table = answer && 'table' in answer ? answer.table : null;
+  const doc = table?.doc;
+  // A new run starts its tables at the first page again, even after "Show all" (review R4-P1).
+  const viewKey = useMemo(() => JSON.stringify([query.kind, query.params, query.tick]), [query]);
+  const chart = answer && 'chart' in answer ? answer.chart : null;
+  const error = !datesUsable
+    ? `Pick dates from the year 2000 to ${String(Number(today.slice(0, 4)) + 5)}.`
+    : answer && 'error' in answer
+      ? answer.error
+      : exportError?.query === query
+        ? exportError.text
+        : null;
 
   const pickReport = (k: ReportKind) => {
     setKind(k);
-    setDoc(null);
+    if (!REPORT_CHART_METRICS[k]) setShowChart(false);
     // Stock valuation, expiry exposure and receivables ageing read the position as it stands now:
     // a day in the past (left over from the day-close report) is moved to today.
     const asOfReport = REPORTS.find((r) => r.kind === k)?.inputs.includes('asOf') ?? false;
-    setParams((p) => ({
-      ...p,
+    apply({
+      ...params,
       ...defaultRange(k, today),
-      ...(asOfReport && p.day < today ? { day: today } : {}),
-    }));
+      ...(asOfReport && params.day < today ? { day: today } : {}),
+    });
   };
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     void (async () => {
+      let answer: ReportAnswer;
       try {
         const { db } = await getAppLedger();
-        const t0 = performance.now();
-        const run = await runReport(db, kind, params, actorId);
         if (cancelled) return;
-        setDoc(run.doc);
-        setRangeSlug(run.rangeSlug);
-        setTookMs(Math.round(performance.now() - t0));
-      } catch (e) {
-        if (!cancelled) {
-          setDoc(null);
-          setError(errorMessage(e));
+        const t0 = performance.now();
+        if (query.chartMetric) {
+          const { runReportChart } = await import('./chart-runner.js');
+          if (cancelled) return;
+          answer = {
+            chart: await runReportChart(db, query.chartMetric, query.params, query.actorId),
+          };
+        } else {
+          const run = await runReport(db, query.kind, query.params, query.actorId);
+          answer = { table: run, tookMs: Math.round(performance.now() - t0) };
         }
-      } finally {
-        if (!cancelled) setLoading(false);
+      } catch (e) {
+        answer = { error: errorMessage(e) };
       }
+      if (!cancelled) setResult({ query, answer });
     })();
     return () => {
       cancelled = true;
     };
-  }, [kind, params, actorId, tick]);
+  }, [query]);
 
   const doExport = useCallback(
     async (format: 'xlsx' | 'pdf') => {
-      if (!doc) return;
+      if (!table && !chart) return;
       setExporting(format);
       setNotice(null);
+      setExportError(null);
       try {
         const identity: ExportIdentity = {
           tradingName: tenant.tradingName,
@@ -208,21 +354,50 @@ export function ReportsView() {
         };
         // The writers are loaded only now, on the first export.
         const { exportReport, saveExportedFile } = await import('./export/index.js');
-        const file = await exportReport(doc, format, identity, rangeSlug);
+        const run =
+          table ?? (await runReport((await getAppLedger()).db, kind, queryParams, actorId));
+        const file = await exportReport(run.doc, format, identity, run.rangeSlug);
         const saved = await saveExportedFile(file);
         setNotice(`Saved ${describeSaved(saved)}`);
       } catch (e) {
-        setError(`Export failed: ${errorMessage(e)}`);
+        setExportError({ query, text: `Export failed: ${errorMessage(e)}` });
       } finally {
         setExporting(null);
       }
     },
-    [doc, rangeSlug, tenant],
+    [table, chart, kind, queryParams, actorId, tenant, query],
   );
 
   const set = <K extends keyof ReportParams>(key: K, value: ReportParams[K]) =>
-    setParams((p) => ({ ...p, [key]: value }));
+    apply({ ...params, [key]: value });
+  const typeDate = (key: 'fromDay' | 'toDay' | 'day', value: string) =>
+    apply({ ...params, [key]: value }, true);
   const uses = (i: (typeof REPORTS)[number]['inputs'][number]) => def?.inputs.includes(i) ?? false;
+  function pinChart() {
+    if (!actorId || !can('reports.view')) return;
+    if (chartMetric === 'net-sales' || chartMetric === 'completed-transactions') {
+      const { fromDay, toDay, channel } = queryParams;
+      const saved = saveDashboardChartPin(actorId, {
+        id: 'sales-trend',
+        metric: chartMetric,
+        fromDay,
+        toDay,
+        channel,
+        style: trendStyle,
+      });
+      setPinNotice({ query, saved, message: 'Sales trend pinned to Dashboard.' });
+    } else if (chartMetric === 'expiry-batches') {
+      const { day, horizonMonths } = queryParams;
+      const saved = saveDashboardChartPin(actorId, {
+        id: 'near-expiry',
+        metric: chartMetric,
+        day,
+        horizonMonths,
+      });
+      setPinNotice({ query, saved, message: 'Near-expiry batches pinned to Dashboard.' });
+    }
+  }
+
   const dateInput = 'rounded border border-slate-300 px-2 py-1 text-sm';
 
   return (
@@ -257,9 +432,64 @@ export function ReportsView() {
         </nav>
 
         <div className="space-y-3">
-          <p className="text-sm text-slate-600">{def?.blurb}</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-slate-600">{def?.blurb}</p>
+            {metrics && (
+              <div
+                aria-label="Report view"
+                role="group"
+                className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-sm"
+              >
+                <button
+                  type="button"
+                  aria-pressed={!showChart}
+                  onClick={() => setShowChart(false)}
+                  className="rounded-md px-3 py-1 aria-pressed:bg-[var(--selected)] aria-pressed:font-semibold aria-pressed:text-accent-ink"
+                >
+                  Table
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={showChart}
+                  onClick={() => setShowChart(true)}
+                  className="rounded-md px-3 py-1 aria-pressed:bg-[var(--selected)] aria-pressed:font-semibold aria-pressed:text-accent-ink"
+                >
+                  Chart
+                </button>
+              </div>
+            )}
+          </div>
 
           <div className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-white p-3">
+            {chartMetric && kind === 'sales' && (
+              <label className="text-xs text-slate-600">
+                Metric
+                <select
+                  className={`${dateInput} block max-w-full`}
+                  value={salesMetric}
+                  onChange={(e) => setSalesChartMetric(e.target.value as SalesChartMetric)}
+                >
+                  {SALES_CHART_METRICS.map((option) => (
+                    <option key={option} value={option}>
+                      {CHART_METRICS[option].label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {chartMetric && CHART_METRICS[chartMetric].trend && (
+              <label className="text-xs text-slate-600">
+                Chart type
+                <select
+                  className={`${dateInput} block`}
+                  value={trendStyle}
+                  onChange={(e) => setTrendStyle(e.target.value as TrendStyle)}
+                >
+                  <option value="line">Line</option>
+                  <option value="columns">Columns</option>
+                </select>
+              </label>
+            )}
             {uses('range') && (
               <>
                 <label className="text-xs text-slate-600">
@@ -270,7 +500,7 @@ export function ReportsView() {
                     className={`${dateInput} block`}
                     value={params.fromDay}
                     max={params.toDay}
-                    onChange={(e) => e.target.value && set('fromDay', e.target.value)}
+                    onChange={(e) => e.target.value && typeDate('fromDay', e.target.value)}
                   />
                 </label>
                 <label className="text-xs text-slate-600">
@@ -281,12 +511,15 @@ export function ReportsView() {
                     className={`${dateInput} block`}
                     value={params.toDay}
                     min={params.fromDay}
-                    onChange={(e) => e.target.value && set('toDay', e.target.value)}
+                    onChange={(e) => e.target.value && typeDate('toDay', e.target.value)}
                   />
                 </label>
                 <Presets
                   today={today}
-                  onPick={(from, to) => setParams((p) => ({ ...p, fromDay: from, toDay: to }))}
+                  from={params.fromDay}
+                  to={params.toDay}
+                  sales={kind === 'sales'}
+                  onPick={(from, to) => apply({ ...params, fromDay: from, toDay: to })}
                 />
               </>
             )}
@@ -299,7 +532,7 @@ export function ReportsView() {
                   className={`${dateInput} block`}
                   value={params.day}
                   min={uses('asOf') ? today : undefined}
-                  onChange={(e) => e.target.value && set('day', e.target.value)}
+                  onChange={(e) => e.target.value && typeDate('day', e.target.value)}
                 />
                 {uses('asOf') && (
                   <span
@@ -312,7 +545,7 @@ export function ReportsView() {
                 )}
               </label>
             )}
-            {uses('groupBy') && (
+            {uses('groupBy') && !chartMetric && (
               <label className="text-xs text-slate-600">
                 Group by
                 <select
@@ -375,7 +608,19 @@ export function ReportsView() {
                 </select>
               </label>
             )}
-            <div className="ml-auto flex gap-2">
+            <div className="ml-auto flex flex-wrap gap-2">
+              {(chartMetric === 'net-sales' ||
+                chartMetric === 'completed-transactions' ||
+                chartMetric === 'expiry-batches') && (
+                <button
+                  type="button"
+                  disabled={!chart}
+                  onClick={pinChart}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm disabled:opacity-50"
+                >
+                  Pin to Dashboard
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="rpt-refresh"
@@ -387,7 +632,7 @@ export function ReportsView() {
               <button
                 type="button"
                 data-testid="rpt-export-xlsx"
-                disabled={!doc || exporting !== null}
+                disabled={(!doc && !chart) || exporting !== null}
                 onClick={() => void doExport('xlsx')}
                 className="rounded-lg border border-teal-700 px-3 py-1.5 text-sm font-medium text-teal-800 disabled:opacity-50"
               >
@@ -396,7 +641,7 @@ export function ReportsView() {
               <button
                 type="button"
                 data-testid="rpt-export-pdf"
-                disabled={!doc || exporting !== null}
+                disabled={(!doc && !chart) || exporting !== null}
                 onClick={() => void doExport('pdf')}
                 className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
               >
@@ -414,6 +659,11 @@ export function ReportsView() {
               {error}
             </div>
           )}
+          {pinNotice?.query === query && (
+            <p role={pinNotice.saved ? 'status' : 'alert'} className="text-sm">
+              {pinNotice.saved ? pinNotice.message : 'Could not pin the chart.'}
+            </p>
+          )}
           {notice && (
             <div
               data-testid="rpt-notice"
@@ -430,7 +680,7 @@ export function ReportsView() {
                 <p className="text-sm text-slate-600">{doc.subtitle}</p>
               </header>
               {doc.tables.map((t, i) => (
-                <TableView key={`${doc.kind}-${String(i)}`} table={t} index={i} />
+                <TableView key={`${viewKey}-${String(i)}`} table={t} index={i} />
               ))}
               <ul
                 data-testid="rpt-notes"
@@ -440,12 +690,27 @@ export function ReportsView() {
                   <li key={n}>{n}</li>
                 ))}
               </ul>
-              {tookMs !== null && (
-                <p className="text-xs text-slate-400">Calculated in {tookMs} ms.</p>
+              {answer && 'tookMs' in answer && (
+                <p className="text-xs text-slate-400">Calculated in {answer.tookMs} ms.</p>
               )}
             </article>
           )}
-          {loading && !doc && <p className="text-sm text-slate-500">Working it out…</p>}
+          {chart && (
+            <Suspense
+              fallback={
+                <p role="status" className="text-sm text-slate-500">
+                  Drawing chart…
+                </p>
+              }
+            >
+              <ReportChartView key={chart.metric} chart={chart} style={trendStyle} />
+            </Suspense>
+          )}
+          {!answer && datesUsable && (
+            <p role="status" className="text-sm text-slate-500">
+              Working it out…
+            </p>
+          )}
         </div>
       </div>
     </div>

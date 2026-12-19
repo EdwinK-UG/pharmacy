@@ -21,6 +21,7 @@ describe('no model key ships inside an app (ADR-022)', () => {
     ...sources(join(root, 'apps/web/src')),
     ...sources(join(root, 'packages/cloud-reading/src')),
     ...sources(join(root, 'packages/ingest/src')),
+    ...sources(join(root, 'packages/reader-kit/src')),
     ...sources(join(root, 'apps/desktop/src-tauri/src')),
   ];
 
@@ -35,7 +36,13 @@ describe('no model key ships inside an app (ADR-022)', () => {
   });
 
   it('the web app and the shared packages do not depend on the SDK', () => {
-    for (const pkg of ['apps/web', 'apps/desktop', 'packages/cloud-reading', 'packages/ingest']) {
+    for (const pkg of [
+      'apps/web',
+      'apps/desktop',
+      'packages/cloud-reading',
+      'packages/ingest',
+      'packages/reader-kit',
+    ]) {
       const json = readFileSync(join(root, pkg, 'package.json'), 'utf8');
       expect(json, pkg).not.toMatch(/anthropic/i);
     }

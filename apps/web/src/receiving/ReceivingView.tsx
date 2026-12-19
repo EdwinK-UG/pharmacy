@@ -28,9 +28,7 @@ import {
   normalizeDescriptionKey,
   normalizeExpiry,
   normalizePack,
-  parseCsvText,
   parsePhotoLayout,
-  parseXlsxBuffer,
   PHOTO_COLUMN_KEYS,
   rowNumberRemovedFrom,
   serializePhotoLayout,
@@ -70,6 +68,8 @@ import {
   choiceKey,
   type StaffChoice,
 } from './batch-merge-plan.js';
+import { applyLineEdit } from './line-edit.js';
+import { readInvoiceTable } from './read-table.js';
 import { appendPhotoPageLines, dropLineConfidences, newPageConfidences } from './photo-append.js';
 import { resolveReaderFlags } from './reader-flags.js';
 import {
@@ -87,12 +87,15 @@ import { PackPhotoButton, PackPhotoPanel } from '../packscan/PackPhoto.js';
 import { usePackPhoto } from '../packscan/use-pack-photo.js';
 import type { CloudInvoiceResponse } from '@dawa/cloud-reading';
 import { ReadingToggle } from '../reading/ReadingToggle.js';
-import { readInvoiceInCloud } from '../reading/cloud-client.js';
+import { matchInvoiceInCloud, readInvoiceInCloud } from '../reading/cloud-client.js';
+import { cloudMaxWanted } from '../reading/mode.js';
+import { headerCheckFrom, headerNeedsCheck, type HeaderCheck } from './header-check.js';
+import { applyCloudPicks, planCloudMatch } from './cloud-match.js';
 import { loadCloudIdentity } from '../reading/identity.js';
 import { CloudReadError } from '../reading/policy.js';
 import { newReadSessionId } from '../reading/session-id.js';
 import { useReadingFlow } from '../reading/useReadingFlow.js';
-import { packFieldsFromScan } from '../products/scan-code.js';
+import { GUESSED_NOTE, GUESSED_NOTE_TITLE, packFieldsFromScan } from '../products/scan-code.js';
 import { noExpiryAfterRematch, showNoExpiryTick } from './no-expiry.js';
 import {
   buildNewBatchLine,
@@ -102,6 +105,7 @@ import {
   type ScanTickScan,
 } from './scan-to-tick.js';
 import { InfoTip } from '../ui/InfoTip.js';
+import { isStaleModuleError, markUnsavedWork } from '../stale-version.js';
 
 interface SupplierOption {
   id: string;
@@ -147,6 +151,18 @@ const PHOTO_COLUMN_LABELS: Record<PhotoColumnKey, string> = {
   ignore: 'Ignore',
 };
 
+/**
+ * The banner text for a failed step. A screen part that could not load means the till is on an
+ * older version than the site: say that plainly (the app moves onto the new version, or its notice
+ * says what to do) instead of the browser's message about a module.
+ */
+function errorText(err: unknown): string {
+  if (isStaleModuleError(err)) {
+    return 'Part of this screen could not load because DawaTill was updated. The till moves onto the new version by itself; if it does not, follow the notice at the top of the screen.';
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 function emptyDraft(): DraftInvoice {
   return {
     sourceTier: 'MANUAL',
@@ -170,6 +186,26 @@ function emptyDraft(): DraftInvoice {
 function fit(value: string | number | null | undefined, min: number, max: number): CSSProperties {
   const n = Math.min(max, Math.max(min, String(value ?? '').length + 1));
   return { '--fit': n, '--fit-min': min, '--fit-max': max } as CSSProperties;
+}
+
+/**
+ * "from the pack code" under a batch or expiry a scanned pack filled. When the scanner left out the
+ * code's separators the split was a guess, so the note turns amber and asks for a check (R5-S6).
+ */
+function FromPackNote({ testId, guessed }: { testId: string; guessed: boolean }) {
+  return guessed ? (
+    <div
+      data-testid={testId}
+      className="mt-0.5 text-[11px] text-amber-800"
+      title={GUESSED_NOTE_TITLE}
+    >
+      {GUESSED_NOTE}
+    </div>
+  ) : (
+    <div data-testid={testId} className="mt-0.5 text-[11px] text-slate-500">
+      from the pack code
+    </div>
+  );
 }
 
 /** Product description: wraps onto as many lines as the name needs instead of hiding its end. */
@@ -251,6 +287,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     sources: Array<string | null | undefined>;
   } | null>(null);
   // An invoice read by the cloud reader: its pages share one id so they count once (ADR-022).
+  // Cloud reading Max: invoice details the check changed (shown amber with the reason).
+  const [headerCheck, setHeaderCheck] = useState<HeaderCheck | null>(null);
   const [cloudSession, setCloudSession] = useState<{ sessionId: string; pages: number } | null>(
     null,
   );
@@ -293,8 +331,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [captureConsent, setCaptureConsent] = useState(false);
 
   // Lines whose batch / expiry came from a GS1 pack code (by row id), until the person edits them.
+  // `guessed`: the scanner sent that code without its separators, so the split was a guess (R5-S6).
   const [packFilled, setPackFilled] = useState<
-    Record<string, { batch?: boolean; expiry?: boolean } | undefined>
+    Record<string, { batch?: boolean; expiry?: boolean; guessed?: boolean } | undefined>
   >({});
   // "Read batch & expiry from a photo": one reading at a time, for the line it was taken for.
   const readingFlow = useReadingFlow();
@@ -306,12 +345,23 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [scanConflict, setScanConflict] = useState<{
     outcome: Extract<ScanTickOutcome, { kind: 'conflict' }>;
     scan: ScanTickScan;
+    guessed: boolean;
   } | null>(null);
 
   // Status / error banners
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  // Invoice lines being entered are lost by a reload: the till must not reload to update while they
+  // are open. A chosen photo alone is not (it is picked again in a moment).
+  const unsavedDraft = draft.lines.length > 0 || draft.invoiceNo.trim() !== '';
+  useEffect(() => {
+    markUnsavedWork('receiving', unsavedDraft);
+  }, [unsavedDraft]);
+  useEffect(() => () => markUnsavedWork('receiving', false), []);
+  /** A GRN post is under way: the button waits, and a second click does nothing. */
+  const [posting, setPosting] = useState(false);
+  const postingRef = useRef(false);
 
   const csvInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
@@ -580,6 +630,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
 
   const isLowConf = (lineIndex: number, field: CellFieldName): boolean =>
     lowConfKeySet.has(`${String(lineIndex)}:${field}`);
+  /** Border for a number cell: amber when the reader was unsure of it (PR #170 review). */
+  const numBorder = (lineIndex: number, field: CellFieldName): string =>
+    isLowConf(lineIndex, field) ? 'border-amber-400 bg-amber-50' : 'border-slate-300';
 
   /** What each description was read as, by line (for the "was: ..." hint). */
   const readDescriptions = useMemo(() => {
@@ -627,9 +680,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const isXlsx = /\.xlsx?$/i.test(file.name);
-      const rows = isXlsx
-        ? parseXlsxBuffer(bytes)
-        : parseCsvText(new TextDecoder('utf-8').decode(bytes));
+      const rows = await readInvoiceTable(bytes, isXlsx);
       if (rows.length < 2) {
         setErrorBanner('File needs a header row and at least one invoice line.');
         return;
@@ -650,7 +701,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setWizardSourceTier(isXlsx ? 'T0_XLSX' : 'T0_CSV');
       setWizardRows(rows);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     }
   }
 
@@ -665,6 +716,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     });
     const matched = applyAutoMatching(extracted, selectedSupplierId);
     setDraft(matched);
+    setHeaderCheck(null);
     setConfidences(extracted.confidences);
     setWizardRows(null);
 
@@ -718,10 +770,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       const extracted = await extractInvoiceFromPdfFile(file);
       const matched = applyAutoMatching(extracted, selectedSupplierId);
       setDraft(matched);
+      setHeaderCheck(null);
       setConfidences(extracted.confidences);
       setStatusBanner(`Extracted ${String(matched.lines.length)} line(s) from digital PDF (T0).`);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     } finally {
       setBusyMessage(null);
     }
@@ -742,12 +795,17 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     const append = appendPage && cloudSession !== null;
     const sessionId = append && cloudSession ? cloudSession.sessionId : newReadSessionId();
     try {
+      const max = cloudMaxWanted();
       const outcome = await readingFlow.read<CloudInvoiceResponse, undefined>({
         cloud: async () => {
-          setBusyMessage('Reading the invoice with cloud reading...');
+          setBusyMessage(
+            max
+              ? 'Reading the invoice with cloud reading Max (read, then checked)...'
+              : 'Reading the invoice with cloud reading...',
+          );
           const identity = await loadCloudIdentity();
           if (!identity) throw new CloudReadError('licence_invalid', 'No licence on this computer');
-          return readInvoiceInCloud([file], sessionId, identity);
+          return readInvoiceInCloud([file], sessionId, identity, max ? { max: true } : {});
         },
         offline: async () => {
           await (append ? runOfflineNextPage(file) : runOfflinePhoto(file, false));
@@ -756,13 +814,19 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       });
       if (outcome.source === 'cancelled') return;
       if (outcome.source === 'cloud') {
-        await applyCloudInvoice(file, outcome.value, sessionId, append);
+        const added = await applyCloudInvoice(file, outcome.value, sessionId, append);
+        if (outcome.value.meta.mode === 'max') await runCloudMatch(added, sessionId);
+        else if (max) {
+          const note =
+            'Cloud reading Max is off on the reader, so this invoice was read with normal cloud reading.';
+          setStatusBanner((prev) => (prev ? `${note} ${prev}` : note));
+        }
       } else if (outcome.fellBack) {
         const note = outcome.fellBack.message;
         setStatusBanner((prev) => (prev ? `${note} ${prev}` : note));
       }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     } finally {
       setBusyMessage(null);
     }
@@ -780,7 +844,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     scanToTick: handleScanToTick,
     readPack: photo.read,
   };
-  // The line a pack photo from the phone is for: set by "Use my phone" on that line.
+  // The line a pack photo from the phone is for: set by the phone photo button on that line.
   const phonePackRow = useRef<string | null>(null);
   const phoneInvoiceChain = useRef<Promise<void>>(Promise.resolve());
   useEffect(
@@ -819,13 +883,50 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     });
   }
 
-  /** Puts a cloud-read invoice (or its next page) into the grid; amber cells need confirming. */
+  /**
+   * Cloud reading Max, step 3 (ADR-040): for the lines just added that this pharmacy's own product
+   * search did not settle, the cloud picks one of the search's own top five products, or none. Only
+   * product names, strength, form and pack sizes are sent. The pick fills the product cell; staff
+   * still check and tick every line. If matching fails, the lines stay as the search left them.
+   */
+  async function runCloudMatch(added: readonly DraftInvoiceLine[], sessionId: string) {
+    const plan = planCloudMatch({
+      lines: added,
+      fromIndex: 0,
+      catalogue,
+      aliases,
+      supplierId: selectedSupplierId || null,
+    });
+    if (plan.lines.length === 0) return;
+    setBusyMessage('Matching the lines to your products...');
+    try {
+      const identity = await loadCloudIdentity();
+      if (!identity) return;
+      const resp = await matchInvoiceInCloud(plan.lines, sessionId, identity);
+      setDraft((prev) => ({ ...prev, lines: applyCloudPicks(prev.lines, plan, resp.picks).lines }));
+      const asked = resp.picks.filter((p) => plan.byLine.has(p.line));
+      const picked = asked.filter((p) => p.pick !== null).length;
+      const none = asked.length - picked;
+      const note = `Cloud check picked a product for ${String(picked)} line(s)${
+        none > 0 ? ` and found none of your products fits ${String(none)}` : ''
+      }. Check each product before you tick the line.`;
+      setStatusBanner((prev) => (prev ? `${prev} ${note}` : note));
+    } catch (err) {
+      const note = `Product matching did not run (${errorText(err)}). Match those lines by hand.`;
+      setStatusBanner((prev) => (prev ? `${prev} ${note}` : note));
+    }
+  }
+
+  /**
+   * Puts a cloud-read invoice (or its next page) into the grid; amber cells need confirming.
+   * Returns the lines it added, after the product search.
+   */
   async function applyCloudInvoice(
     file: File,
     resp: CloudInvoiceResponse,
     sessionId: string,
     append: boolean,
-  ) {
+  ): Promise<DraftInvoiceLine[]> {
     const extracted = draftFromCloudInvoice(resp);
     const matched = applyAutoMatchingRef.current(extracted, selectedSupplierId);
     const notes = resp.notes.length > 0 ? ` ${resp.notes.join(' ')}` : '';
@@ -838,20 +939,23 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         invoiceDate: prev.invoiceDate ?? matched.invoiceDate,
       }));
       setConfidences((prev) => [...prev, ...newPageConfidences(extracted.confidences, 0, base)]);
+      setHeaderCheck((prev) => headerCheckFrom(resp.header, prev));
       setStatusBanner(
         `Cloud reading: page ${String((cloudSession?.pages ?? 0) + 1)} added ${String(matched.lines.length)} line(s). Check amber cells and tick each line.${notes}`,
       );
-      return;
+      return matched.lines;
     }
     await attachInvoicePhoto(file);
     setPhotoSession(null);
     setPhotoLayoutDraft(null);
     setPhotoOverride(null);
     setDraft(matched);
+    setHeaderCheck(headerCheckFrom(resp.header));
     setConfidences(extracted.confidences);
     setStatusBanner(
       `Cloud reading found ${String(matched.lines.length)} line(s). Amber cells need checking; tick each line when the goods are counted.${notes}`,
     );
+    return matched.lines;
   }
 
   /** The next page of a cloud-read invoice, read on this computer (cloud unavailable or declined). */
@@ -936,6 +1040,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         );
       } else {
         setDraft(matched);
+        setHeaderCheck(null);
         setConfidences(extracted.draft.confidences);
         setStatusBanner(
           extracted.draft.templateRejected
@@ -944,7 +1049,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         );
       }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     } finally {
       setBusyMessage(null);
     }
@@ -1002,7 +1107,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       await loadReferenceData();
       setStatusBanner(`Photo columns remembered for ${supplierObj?.name ?? 'this supplier'}.`);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     }
   }
 
@@ -1030,14 +1135,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
 
   function updateLine(index: number, patch: Partial<DraftInvoiceLine>) {
     setDraft((prev) => {
-      const lines = prev.lines.map((l, idx) => {
-        if (idx !== index) return l;
-        const updated = { ...l, ...patch };
-        if (patch.invoicedQty !== undefined || patch.unitCostUgx !== undefined) {
-          updated.lineTotalUgx = updated.invoicedQty * updated.unitCostUgx;
-        }
-        return updated;
-      });
+      const lines = prev.lines.map((l, idx) => (idx === index ? applyLineEdit(l, patch) : l));
       const subtotalUgx = lines.reduce((s, l) => s + l.lineTotalUgx, 0);
       return {
         ...prev,
@@ -1129,9 +1227,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
 
   /**
    * Apply a scan's patch to a line and remember which of batch / expiry it changed, so the line
-   * says "from the pack code" until the person edits that field.
+   * says "from the pack code" until the person edits that field ("check it" when `guessed`).
    */
-  function applyPackPatch(index: number, patch: Partial<DraftInvoiceLine>) {
+  function applyPackPatch(index: number, patch: Partial<DraftInvoiceLine>, guessed: boolean) {
     const line = draft.lines[index];
     if (!line) return;
     const rowId = line.rowId ?? generateUlid();
@@ -1144,6 +1242,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         [rowId]: {
           batch: batch || prev[rowId]?.batch === true,
           expiry: expiry || prev[rowId]?.expiry === true,
+          guessed,
         },
       }));
     }
@@ -1186,6 +1285,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       batchNo: packFieldsFromScan(trimmed)?.batchNo ?? null,
       expiryDateIso: parsed.kind === 'gs1' ? parsed.expiryDateIso : null,
     };
+    const guessed = parsed.kind === 'gs1' && parsed.separatorsGuessed;
     setScanConflict(null);
     const outcome = resolveScanToTick(draft.lines, scan);
 
@@ -1196,10 +1296,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     if (outcome.kind === 'conflict') {
       setStatusBanner(null);
       setErrorBanner(`Scan-to-tick: ${outcome.message} Nothing was changed; choose below.`);
-      setScanConflict({ outcome, scan });
+      setScanConflict({ outcome, scan, guessed });
       return;
     }
-    applyPackPatch(outcome.lineIndex, outcome.patch);
+    applyPackPatch(outcome.lineIndex, outcome.patch, guessed);
     setErrorBanner(null);
     setStatusBanner(
       outcome.alreadyVerified
@@ -1216,9 +1316,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setStatusBanner('Scan-to-tick: kept the invoice line unchanged.');
       return;
     }
-    const { outcome, scan } = pending;
+    const { outcome, scan, guessed } = pending;
     if (choice === 'use-scanned' && outcome.lineIndex !== null) {
-      applyPackPatch(outcome.lineIndex, buildUseScannedPatch(scan));
+      applyPackPatch(outcome.lineIndex, buildUseScannedPatch(scan), guessed);
       setStatusBanner(
         `Scan-to-tick: line ${String(outcome.lineIndex + 1)} now uses the scanned batch and expiry.`,
       );
@@ -1236,7 +1336,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       }));
       setPackFilled((prev) => ({
         ...prev,
-        [newRowId]: { batch: !!scan.batchNo, expiry: !!scan.expiryDateIso },
+        [newRowId]: { batch: !!scan.batchNo, expiry: !!scan.expiryDateIso, guessed },
       }));
       setStatusBanner(
         'Scan-to-tick: added a new line for the scanned batch. Enter the received quantity.',
@@ -1245,6 +1345,20 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   }
 
   async function handlePostGrn() {
+    // One post at a time (R3-S7): a double click used to post the delivery, then try again, be
+    // refused as a duplicate invoice, and replace the "Posted" message with that error.
+    if (postingRef.current) return;
+    postingRef.current = true;
+    setPosting(true);
+    try {
+      await postGrn();
+    } finally {
+      postingRef.current = false;
+      setPosting(false);
+    }
+  }
+
+  async function postGrn() {
     setErrorBanner(null);
     setStatusBanner(null);
 
@@ -1388,6 +1502,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         ctx,
       );
 
+      onGrnPosted?.();
+
       // Learn supplier description aliases for every matched line (PLAN §5.3 step 4)
       for (const l of draft.lines) {
         if (!l.matchedProductId || !l.description.trim()) continue;
@@ -1422,6 +1538,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         `Posted ${grnNo} (${String(grnLines.length)} batch(es) received, payable ${formatUgx(ugx(draft.totalUgx))} recorded).`,
       );
       setDraft(emptyDraft());
+      setHeaderCheck(null);
       setConfidences([]);
       setBatchChoices({});
       setAcceptedSellPrices({});
@@ -1430,9 +1547,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setPhotoLayoutDraft(null);
       setPhotoOverride(null);
       await loadReferenceData();
-      onGrnPosted?.();
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     }
   }
 
@@ -1465,7 +1581,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         `Exported consented Data Capture Kit bundle ${describeSaved(saved)} (save into git-ignored data/fixtures-private/).`,
       );
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      setErrorBanner(errorText(err));
     }
   }
 
@@ -1544,7 +1660,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           >
             Read invoice photo
           </button>
-          <PhoneLinkButton size="sm" testId="grn-phone-link" label="Use my phone" />
+          <PhoneLinkButton
+            size="sm"
+            testId="grn-phone-link"
+            label="Send invoice photo from phone"
+          />
           <ReadingToggle testId="grn-reading" />
           {(photoSession || cloudSession) && (
             <>
@@ -1626,7 +1746,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               ? '(this supplier\u2019s remembered layout)'
               : photoSession.sources[0] === 'override'
                 ? '(set by you)'
-                : '(found in the table header)'}
+                : photoSession.sources[0] === 'data'
+                  ? '(worked out from the figures)'
+                  : '(found in the table header)'}
             {photoSession.pages.length > 1
               ? ` \u2022 ${String(photoSession.pages.length)} pages`
               : ''}
@@ -1737,6 +1859,24 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         </div>
       )}
 
+      {headerCheck && headerCheck.notes.length > 0 && (
+        <div
+          data-testid="grn-header-review"
+          role="status"
+          className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900"
+        >
+          <p className="font-medium">
+            The cloud check changed the invoice details marked amber. Check them against the invoice
+            before you save:
+          </p>
+          <ul className="mt-1 list-disc pl-5">
+            {headerCheck.notes.map((n, i) => (
+              <li key={i}>Cloud check: {n}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Invoice header metadata */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-50 rounded-lg p-3.5 border border-slate-200">
         <div>
@@ -1746,7 +1886,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               data-testid="grn-supplier-select"
               value={selectedSupplierId}
               onChange={(e) => setSelectedSupplierId(e.target.value)}
-              className="flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              data-check={headerNeedsCheck(headerCheck, 'supplier') ? 'amber' : undefined}
+              className={`flex-1 rounded-md border px-2.5 py-1.5 text-xs ${headerNeedsCheck(headerCheck, 'supplier') ? 'border-amber-400 bg-amber-50' : 'border-slate-300 bg-white'}`}
             >
               <option value="">-- Select Supplier --</option>
               {suppliers.map((s) => (
@@ -1794,7 +1935,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             placeholder="e.g. INV-2026-0418"
             value={draft.invoiceNo}
             onChange={(e) => setDraft((p) => ({ ...p, invoiceNo: e.target.value }))}
-            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            data-check={headerNeedsCheck(headerCheck, 'invoiceNo') ? 'amber' : undefined}
+            className={`w-full rounded-md border px-2.5 py-1.5 text-xs ${headerNeedsCheck(headerCheck, 'invoiceNo') ? 'border-amber-400 bg-amber-50' : 'border-slate-300 bg-white'}`}
           />
         </div>
 
@@ -1802,21 +1944,28 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           <label className="block text-xs font-medium text-slate-600 mb-1.5">Invoice Date</label>
           <input
             type="date"
+            data-testid="grn-invoice-date"
             value={draft.invoiceDate ?? asOfDateIso}
             onChange={(e) => setDraft((p) => ({ ...p, invoiceDate: e.target.value }))}
-            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            data-check={headerNeedsCheck(headerCheck, 'invoiceDate') ? 'amber' : undefined}
+            className={`w-full rounded-md border px-2.5 py-1.5 text-xs ${headerNeedsCheck(headerCheck, 'invoiceDate') ? 'border-amber-400 bg-amber-50' : 'border-slate-300 bg-white'}`}
           />
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1.5">
+          <label
+            htmlFor="grn-scan-tick"
+            className="block text-xs font-medium text-slate-600 mb-1.5"
+          >
             Scan-to-Tick (GS1 / Barcode)
           </label>
           <div className="ds-scanrow flex items-stretch gap-2" data-dense="">
             <input
+              id="grn-scan-tick"
               type="text"
               data-testid="grn-scan-tick"
-              placeholder="Scan a box barcode"
+              placeholder="Scan a box with a USB scanner"
+              title="Click here to scan with a USB or Bluetooth barcode scanner in keyboard mode."
               value={scanTickInput}
               onChange={(e) =>
                 setScanTickInput(
@@ -1836,15 +1985,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             <CameraScanButton
               testId="grn-scan-camera"
               iconOnlyOnPhone
-              label="Scan with camera"
-              shortLabel="Camera"
+              shortLabel="This camera"
               onDetected={(text) => handleScanToTick(text)}
             />
-            <PhoneLinkButton
-              testId="grn-scan-phone"
-              label="Scan with my phone"
-              shortLabel="Phone"
-            />
+            <PhoneLinkButton testId="grn-scan-phone" shortLabel="Other phone" />
           </div>
         </div>
       </div>
@@ -1949,7 +2093,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               />
               % &middot; Amber cells = low OCR confidence (&lt;85%)
             </div>
-            <div className="text-xs font-mono font-semibold text-slate-800">
+            <div
+              data-testid="grn-total"
+              data-check={headerNeedsCheck(headerCheck, 'total') ? 'amber' : undefined}
+              className={`text-xs font-mono font-semibold text-slate-800 ${headerNeedsCheck(headerCheck, 'total') ? 'rounded bg-amber-100 px-1.5 ring-1 ring-amber-400' : ''}`}
+            >
               Total: {formatUgx(ugx(draft.totalUgx))}
             </div>
           </div>
@@ -2003,6 +2151,16 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             lowConf={isLowConf(idx, 'description')}
                             onChange={(v) => updateLine(idx, { description: v })}
                           />
+                          {line.reviewNotes && line.reviewNotes.length > 0 && (
+                            <ul
+                              data-testid={`grn-line-review-${String(idx)}`}
+                              className="text-[11px] text-amber-800 list-disc pl-4"
+                            >
+                              {line.reviewNotes.map((n) => (
+                                <li key={n}>Cloud check: {n}</li>
+                              ))}
+                            </ul>
+                          )}
                           {was !== null && (
                             <div
                               data-testid={`grn-line-was-${String(idx)}`}
@@ -2126,7 +2284,17 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                           )}
                           {line.matchSource && (
                             <div className="text-[10px] text-teal-700">
-                              Matched via {line.matchSource}
+                              {line.matchSource === 'cloud'
+                                ? 'Matched by the cloud check: confirm it is the right product'
+                                : `Matched via ${line.matchSource}`}
+                            </div>
+                          )}
+                          {line.matchNote && (
+                            <div
+                              data-testid={`grn-line-match-note-${String(idx)}`}
+                              className="text-[10px] text-slate-600"
+                            >
+                              {line.matchNote}
                             </div>
                           )}
                         </td>
@@ -2167,12 +2335,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             }`}
                           />
                           {line.rowId && packFilled[line.rowId]?.batch === true && (
-                            <div
-                              data-testid={`grn-line-batch-frompack-${String(idx)}`}
-                              className="mt-0.5 text-[11px] text-slate-500"
-                            >
-                              from the pack code
-                            </div>
+                            <FromPackNote
+                              testId={`grn-line-batch-frompack-${String(idx)}`}
+                              guessed={packFilled[line.rowId]?.guessed === true}
+                            />
                           )}
                           <label
                             className="mt-1 flex items-center gap-1 text-[11px] text-slate-600"
@@ -2271,12 +2437,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             }
                           />
                           {line.rowId && packFilled[line.rowId]?.expiry === true && (
-                            <div
-                              data-testid={`grn-line-expiry-frompack-${String(idx)}`}
-                              className="mt-0.5 text-[11px] text-slate-500"
-                            >
-                              from the pack code
-                            </div>
+                            <FromPackNote
+                              testId={`grn-line-expiry-frompack-${String(idx)}`}
+                              guessed={packFilled[line.rowId]?.guessed === true}
+                            />
                           )}
                           {showNoExpiryTick(line, expiryOptionalIds) && (
                             <label
@@ -2309,7 +2473,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                                 const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
                                 updateLine(idx, { invoicedQty: n, receivedQty: n });
                               }}
-                              className="rcv-fit rcv-num rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                              data-testid={`grn-line-qty-${String(idx)}`}
+                              className={`rcv-fit rcv-num rounded border px-1 py-1 text-xs font-mono ${numBorder(idx, 'invoicedQty')}`}
                             />
                             <input
                               type="number"
@@ -2333,7 +2498,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                                 const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
                                 updateLine(idx, { freeQty: n });
                               }}
-                              className="rcv-fit rcv-num rounded border border-slate-300 px-1 py-1 text-xs font-mono"
+                              data-testid={`grn-line-free-${String(idx)}`}
+                              className={`rcv-fit rcv-num rounded border px-1 py-1 text-xs font-mono ${numBorder(idx, 'freeQty')}`}
                             />
                           </div>
                           {line.receivedQty !== line.invoicedQty && (
@@ -2367,9 +2533,17 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               })
                             }
                             style={fit(line.unitCostUgx, 7, 14)}
-                            className="rcv-fit rcv-num rounded border border-slate-300 px-1.5 py-1 text-xs font-mono"
+                            data-testid={`grn-line-cost-${String(idx)}`}
+                            className={`rcv-fit rcv-num rounded border px-1.5 py-1 text-xs font-mono ${numBorder(idx, 'unitCostUgx')}`}
                           />
-                          <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                          <div
+                            data-testid={`grn-line-amount-${String(idx)}`}
+                            className={`text-[10px] font-mono mt-0.5 ${
+                              isLowConf(idx, 'lineTotalUgx')
+                                ? 'rounded bg-amber-50 px-0.5 text-amber-800'
+                                : 'text-slate-400'
+                            }`}
+                          >
                             = {formatUgx(ugx(line.lineTotalUgx))}
                           </div>
                         </td>
@@ -2504,11 +2678,13 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         <button
           type="button"
           data-testid="grn-post-btn"
-          disabled={!validation.canPost || !selectedSupplierId || !draft.invoiceNo.trim()}
+          disabled={
+            posting || !validation.canPost || !selectedSupplierId || !draft.invoiceNo.trim()
+          }
           onClick={() => void handlePostGrn()}
           className="rounded-lg bg-[var(--brand-primary-700)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40 hover:opacity-95"
         >
-          Post GRN &amp; Receive Stock
+          {posting ? 'Posting…' : 'Post GRN & Receive Stock'}
         </button>
       </div>
 

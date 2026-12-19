@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Proves the Worker bundles the way Cloudflare will bundle it (esbuild, worker conditions): every
- * import resolves (including the built @dawa/licensing and the Anthropic SDK) and no Node-only
+ * import resolves (including the built @dawa/licensing) and no Node-only
  * module is needed. Also proves no secret-looking key text is in the bundle.
  */
 import { readFileSync } from 'node:fs';
@@ -22,8 +22,8 @@ const result = await esbuild.build({
   platform: 'neutral',
   mainFields: ['module', 'main'],
   conditions: ['worker', 'browser'],
-  // Cloudflare's nodejs_compat flag (wrangler.toml) provides node:* for the SDK's optional
-  // credential helpers; the bundle may reference them but must not need anything else.
+  // Cloudflare's nodejs_compat flag (wrangler.toml) provides node:*; the bundle may reference them
+  // but must not need anything else.
   external: ['node:*'],
   logLevel: 'silent',
 });
@@ -86,11 +86,50 @@ if (!/^SYNC_ENABLED\s*=\s*"false"/m.test(prodPart)) {
   );
   process.exit(1);
 }
+// The per-IP limit for sync calls without a licence must be the real (shared) one in both Workers:
+// without the binding, only a per-isolate counter applies (routes.ts ipAllowed).
+if (!/^\[\[ratelimits\]\]\s*\nname\s*=\s*"SYNC_UNAUTH_LIMIT"/m.test(prodPart)) {
+  console.error('[cloud-reader] FAILED: production must declare the SYNC_UNAUTH_LIMIT rate limit');
+  process.exit(1);
+}
+if (!/^\[\[env\.staging\.ratelimits\]\]\s*\nname\s*=\s*"SYNC_UNAUTH_LIMIT"/m.test(stagingPart)) {
+  console.error('[cloud-reader] FAILED: staging must declare the SYNC_UNAUTH_LIMIT rate limit');
+  process.exit(1);
+}
 if (/pattern\s*=\s*"reader\.dawatill\.app"/.test(stagingPart)) {
   console.error('[cloud-reader] FAILED: staging claims the production address');
   process.exit(1);
 }
-if (/sk-ant-[A-Za-z0-9_-]{10,}/.test(code)) {
+// Workers Logs must stay on: a deploy replaces the dashboard setting with this file, so without
+// it every deploy would switch the logs off again. Staging inherits it and must not undo it.
+if (!/^\[observability\]\s*\nenabled\s*=\s*true\s*$/m.test(prodPart)) {
+  console.error('[cloud-reader] FAILED: wrangler.toml must set [observability] enabled = true');
+  process.exit(1);
+}
+if (/^\[env\.staging\.observability/m.test(stagingPart) || /observability\s*=/.test(stagingPart)) {
+  console.error('[cloud-reader] FAILED: staging must inherit [observability], not override it');
+  process.exit(1);
+}
+// Each Worker names its cloud reader on purpose, so a missing or misspelt value can't quietly
+// change which service is called.
+const PROVIDER = /^MODEL_PROVIDER\s*=\s*"(gemini|deepseek)"/m;
+for (const [where, part] of [
+  ['production', prodPart],
+  ['staging', stagingPart],
+]) {
+  if (!PROVIDER.test(part)) {
+    console.error(`[cloud-reader] FAILED: ${where} must set MODEL_PROVIDER (gemini, deepseek)`);
+    process.exit(1);
+  }
+}
+// An Amazon Bedrock API key (ABSK...) is a secret too: never in the bundle or in wrangler.toml.
+if (/ABSK[A-Za-z0-9+/=]{20,}/.test(code) || /ABSK[A-Za-z0-9+/=]{20,}/.test(wranglerToml)) {
+  console.error('[cloud-reader] FAILED: something that looks like a Bedrock API key is committed');
+  process.exit(1);
+}
+// Google API keys start AIza; DeepSeek and Anthropic keys start sk-. Never in the bundle or here.
+const KEY = /AIza[0-9A-Za-z_-]{30,}|sk-ant-[A-Za-z0-9_-]{10,}|\bsk-[0-9a-f]{32}\b/;
+if (KEY.test(code) || KEY.test(wranglerToml)) {
   console.error('[cloud-reader] FAILED: the bundle contains something that looks like an API key');
   process.exit(1);
 }

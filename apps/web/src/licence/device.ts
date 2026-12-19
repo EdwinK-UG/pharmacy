@@ -5,22 +5,24 @@ import {
   publicKeyFromSecret,
   type DeviceKeyPair,
 } from '@dawa/licensing';
+import { getSecret, setSecret, type SecretName } from '../sync/device-secrets.js';
+import type { NativeInvoke } from '../sync/fresh-start.js';
 
 /**
  * This installation's device key pair (PLAN §14.3 layer 2). It proves, in the activation request,
  * that the device holds the private key the vendor signs into the licence.
  *
- * Phase 1 keeps the key in browser/app storage on this device (never in the ledger, never in a
- * backup, never synced). Holding it in the OS keystore or TPM (Windows Credential Manager from
- * the Tauri shell) is the Phase 3 hardening step with the online activation service; ADR-010.
+ * The key stays on this device (never in the ledger, never in a backup, never synced): in the
+ * desktop app in the computer's credential store, in a browser in its storage
+ * (sync/device-secrets.ts). ADR-010.
  */
-const KEY_STORAGE = 'dawa.device.key.v1';
+const KEY_STORAGE = 'dawa.device.key.v1' satisfies SecretName;
 let memoryKey: DeviceKeyPair | null = null;
 
 export function getDeviceKeys(): DeviceKeyPair {
   if (memoryKey) return memoryKey;
   try {
-    const stored = window.localStorage.getItem(KEY_STORAGE);
+    const stored = getSecret(KEY_STORAGE);
     if (stored) {
       const parsed = JSON.parse(stored) as DeviceKeyPair;
       if (parsed.secretKeyHex && parsed.publicKeyHex === publicKeyFromSecret(parsed.secretKeyHex)) {
@@ -34,7 +36,7 @@ export function getDeviceKeys(): DeviceKeyPair {
   const fresh = generateDeviceKeyPair();
   memoryKey = fresh;
   try {
-    window.localStorage.setItem(KEY_STORAGE, JSON.stringify(fresh));
+    setSecret(KEY_STORAGE, JSON.stringify(fresh));
   } catch {
     // Storage unavailable (private window): the key lives for this session only.
   }
@@ -45,17 +47,61 @@ export function getDevicePublicKey(): string {
   return getDeviceKeys().publicKeyHex;
 }
 
-/** Browser/platform facts. The desktop shell can add a machine id later (a stronger binding). */
-export function getFingerprintHash(): string {
+/**
+ * A hash of this computer's own id, from the desktop shell (`machine.rs`), or null in a browser and
+ * wherever the shell cannot read one. Loaded once at start-up, before anything makes a request code.
+ */
+let machineHash: string | null = null;
+
+export async function loadMachineId(invoke: NativeInvoke | null): Promise<void> {
+  machineHash = null;
+  if (!invoke) return;
+  try {
+    const got = await invoke('machine_id_hash');
+    if (typeof got === 'string' && /^[0-9a-f]{64}$/.test(got)) machineHash = got;
+  } catch {
+    // An older shell without the command: keep the browser facts alone.
+  }
+}
+
+/** For tests. */
+export function setMachineIdForTests(hash: string | null): void {
+  machineHash = hash;
+}
+
+function browserFacts(): string[] {
   const n = typeof navigator === 'undefined' ? null : navigator;
   const s = typeof screen === 'undefined' ? null : screen;
-  return computeFingerprintHash([
+  return [
     n?.platform ?? 'unknown-platform',
     String(n?.hardwareConcurrency ?? 0),
     String(s?.width ?? 0),
     String(s?.height ?? 0),
     Intl.DateTimeFormat().resolvedOptions().timeZone,
-  ]);
+  ];
+}
+
+/**
+ * Browser/platform facts, and on the desktop this computer's own id, which ties the fingerprint to
+ * the computer rather than to a copy of the app's files.
+ */
+export function getFingerprintHash(): string {
+  const facts = browserFacts();
+  return computeFingerprintHash(machineHash ? [...facts, `machine:${machineHash}`] : facts);
+}
+
+/**
+ * Whether THIS computer looks like the one the licence lists for this device. Only answered where
+ * the computer's own id is known (the desktop app): browser facts alone change with a new screen,
+ * so a browser is not checked (null). A licence set up before the id was part of the fingerprint
+ * lists the browser facts alone, and those are accepted too.
+ */
+export function sameComputerAsLicence(listedFingerprint: string): boolean | null {
+  if (!machineHash) return null;
+  return (
+    listedFingerprint === getFingerprintHash() ||
+    listedFingerprint === computeFingerprintHash(browserFacts())
+  );
 }
 
 function randomNonceHex(): string {

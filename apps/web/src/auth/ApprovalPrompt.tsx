@@ -1,10 +1,17 @@
-import { PERMISSION_LABELS, ROLE_LABELS, type Permission, type SignInUser } from '@dawa/core';
+import {
+  PERMISSION_LABELS,
+  ROLE_LABELS,
+  type Permission,
+  type Role,
+  type SignInUser,
+} from '@dawa/core';
 import { useEffect, useRef, useState } from 'react';
 import { useRestoreFocus } from '../ui/use-restore-focus.js';
 import { useAuth } from './context.js';
 
 export interface ApprovalRequest {
   permission: Permission;
+  roles?: readonly Role[];
   title: string;
   detail: string;
   requireReason?: boolean;
@@ -34,8 +41,10 @@ export function ApprovalPrompt({
   onCancel: () => void;
   onApproved: (o: ApprovalOutcome) => void;
 }) {
-  const { user, can, service } = useAuth();
-  const selfHolds = can(request.permission);
+  const { user, can, service, roleTable } = useAuth();
+  const selfHolds =
+    can(request.permission) &&
+    (!request.roles || (user !== null && request.roles.includes(user.role)));
   const [approvers, setApprovers] = useState<SignInUser[]>([]);
   const [approverId, setApproverId] = useState('');
   const [pin, setPin] = useState('');
@@ -49,11 +58,18 @@ export function ApprovalPrompt({
 
   useEffect(() => {
     if (selfHolds) return;
-    void service.listApprovers(request.permission, user?.id).then((list) => {
+    let active = true;
+    void service.listApprovers(request.permission, user?.id, request.roles).then((list) => {
+      if (!active) return;
       setApprovers(list);
-      setApproverId((cur) => cur || list[0]?.id || '');
+      setApproverId((cur) =>
+        list.some((approver) => approver.id === cur) ? cur : (list[0]?.id ?? ''),
+      );
     });
-  }, [selfHolds, service, request.permission, user?.id]);
+    return () => {
+      active = false;
+    };
+  }, [selfHolds, service, roleTable, request.permission, request.roles, user?.id]);
 
   // Focus the first field once the dialog is ready, but never take focus from a field the person
   // is already typing in (the approver list loads a moment after the dialog opens).
@@ -100,7 +116,13 @@ export function ApprovalPrompt({
       }
       setBusy(true);
       try {
-        const res = await service.approve(approverId, pin, request.permission, user?.id);
+        const res = await service.approve(
+          approverId,
+          pin,
+          request.permission,
+          user?.id,
+          request.roles,
+        );
         if (!res.ok) {
           setPin('');
           pinRef.current?.focus();

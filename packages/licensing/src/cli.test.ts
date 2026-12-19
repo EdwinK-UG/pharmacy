@@ -1,13 +1,19 @@
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCli, runCliAsync } from './cli-main.js';
 import {
   computeFingerprintHash,
   createActivationRequestCode,
+  evaluateLicence,
   generateDeviceKeyPair,
+  generateKeyPair,
+  issueLicence,
+  reissue,
+  verifyLicence,
 } from './index.js';
+import { TENANT } from './testing.js';
 
 const NOW = Date.UTC(2026, 1, 1, 9);
 
@@ -258,6 +264,147 @@ describe('licence issuer CLI (offline)', () => {
     expect(viaEnv.code).toBe(0);
     expect(cli(['issue', '--type', 'perpetual']).code).toBe(1);
     expect(cli(['nonsense']).code).toBe(2);
+  });
+});
+
+describe('update-details', () => {
+  const issuer = generateKeyPair();
+  const deviceKey = generateDeviceKeyPair();
+  const issuedAt = '2026-01-01T09:00:00.000Z';
+  const issued = issueLicence(
+    {
+      type: 'subscription',
+      tenant: { ...TENANT, tin: 'TIN-EXAMPLE-001' },
+      licenceProfile: 'wholesale_and_retail',
+      branches: 2,
+      seats: 3,
+      features: ['pos', 'cloud-sync', 'cloud-reading'],
+      validUntil: '2026-12-01',
+      brandPackHash: `sha256:${'ab'.repeat(32)}`,
+      showAttribution: false,
+      nowMs: Date.parse(issuedAt),
+    },
+    issuer.secretKeyHex,
+  );
+  const licence = reissue(
+    issued,
+    {
+      devices: [
+        {
+          deviceId: 'dev-example',
+          pubKey: deviceKey.publicKeyHex,
+          fingerprintHash: computeFingerprintHash(['example-device']),
+          activatedAt: issuedAt,
+        },
+      ],
+      removed: [
+        {
+          deviceId: 'dev-retired-example',
+          pubKey: generateDeviceKeyPair().publicKeyHex,
+          lastSeq: 1,
+          lastHash: 'cd'.repeat(32),
+          removedAt: issuedAt,
+        },
+      ],
+    },
+    issuer.secretKeyHex,
+    Date.parse(issuedAt),
+  );
+  let dir: string;
+  let source: string;
+  let output: string;
+  let secret: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'dawa-licence-update-'));
+    source = join(dir, 'current.json');
+    output = join(dir, 'updated.json');
+    secret = join(dir, 'secret.hex');
+    writeFileSync(source, JSON.stringify(licence));
+    writeFileSync(secret, issuer.secretKeyHex, { mode: 0o600 });
+  });
+
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  function update(flags: string[]) {
+    return cli(['update-details', '--key', secret, '--licence', source, '--out', output, ...flags]);
+  }
+
+  function readUpdated() {
+    const verification = verifyLicence(readFileSync(output, 'utf8'), [issuer.publicKeyHex]);
+    expect(verification.ok).toBe(true);
+    if (!verification.ok) throw new Error(verification.detail);
+    return verification;
+  }
+
+  it('keeps the existing activation and all other signed fields when premises details change', () => {
+    const result = update([
+      '--premises-licence-no',
+      'NDA/PRE/TEST/0002',
+      '--address',
+      '  2 Example Road  ',
+    ]);
+    expect(result).toMatchObject({ code: 0, err: '' });
+    const verification = readUpdated();
+    const { sig, ...body } = verification.licence;
+    const { sig: oldSig, ...oldBody } = licence;
+    expect(sig).not.toBe(oldSig);
+    expect(body).toEqual({
+      ...oldBody,
+      tenant: {
+        ...licence.tenant,
+        premisesLicenceNo: 'NDA/PRE/TEST/0002',
+        address: '2 Example Road',
+      },
+      revision: licence.revision + 1,
+      issuedAt: new Date(NOW).toISOString(),
+    });
+    expect(readFileSync(source, 'utf8')).toBe(JSON.stringify(licence));
+    expect(
+      evaluateLicence({
+        verification,
+        nowMs: NOW,
+        deviceId: 'dev-example',
+        devicePublicKey: deviceKey.publicKeyHex,
+      }),
+    ).toMatchObject({ state: 'active', canSell: true, identity: body.tenant });
+  });
+
+  it.each([
+    { flags: ['--tin', 'TIN-EXAMPLE-002'], tin: 'TIN-EXAMPLE-002' },
+    { flags: ['--clear-tin'], tin: null },
+  ])('can set the TIN to $tin independently', ({ flags, tin }) => {
+    expect(update(flags)).toMatchObject({ code: 0, err: '' });
+    expect(readUpdated().licence.tenant).toEqual({ ...licence.tenant, tin });
+  });
+
+  it.each([
+    { flags: [], error: /Supply at least one of/ },
+    { flags: ['--premises-licence-no', ' '], error: /--premises-licence-no is required/ },
+    { flags: ['--address='], error: /--address is required/ },
+    { flags: ['--tin', ' '], error: /--tin is required/ },
+    { flags: ['--tin', 'X'.repeat(41)], error: /Too big/ },
+    { flags: ['--tin', 'TIN-EXAMPLE-002', '--clear-tin'], error: /Use either/ },
+    { flags: ['--legal-name', 'Different Pharmacy'], error: /Unknown option/ },
+  ])('rejects invalid flags $flags without writing a licence', ({ flags, error }) => {
+    expect(update(flags)).toMatchObject({ code: 1, err: expect.stringMatching(error) });
+    expect(existsSync(output)).toBe(false);
+  });
+
+  it('refuses to reissue a licence with the wrong signing key', () => {
+    writeFileSync(secret, generateKeyPair().secretKeyHex, { mode: 0o600 });
+    const result = update(['--address', '2 Example Road']);
+    expect(result.code).toBe(1);
+    expect(result.err).toMatch(/Licence file is not valid/);
+    expect(existsSync(output)).toBe(false);
+  });
+
+  it('refuses to reissue a licence whose signed contents were edited', () => {
+    writeFileSync(source, JSON.stringify({ ...licence, seats: licence.seats + 1 }));
+    const result = update(['--address', '2 Example Road']);
+    expect(result.code).toBe(1);
+    expect(result.err).toMatch(/The licence has been changed or its signature is wrong/);
+    expect(existsSync(output)).toBe(false);
   });
 });
 

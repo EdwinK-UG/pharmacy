@@ -537,10 +537,13 @@ export async function moversReport(
       WHERE s.status = 'completed' AND s.created_at >= ${fromIso} AND s.created_at < ${toExclusiveIso}
       GROUP BY sl.product_id
     ),
+    -- Sales first, then their lines (review R4-P3): left to itself, SQLite walks every sale line
+    -- in product order to skip the GROUP BY sort and looks each sale up by its text id, about
+    -- three times slower on a 2-year ledger. CROSS JOIN keeps this order.
     last_sale AS (
       SELECT sl.product_id AS product_id, MAX(s.created_at) AS last_sold,
              SUM(CASE WHEN s.created_at >= ${deadFromIso} AND s.created_at < ${toExclusiveIso} THEN 1 ELSE 0 END) AS sold_recent
-      FROM sale_lines sl JOIN sales s ON s.id = sl.sale_id
+      FROM sales s CROSS JOIN sale_lines sl ON sl.sale_id = s.id
       WHERE s.status = 'completed' AND s.created_at < ${toExclusiveIso}
       GROUP BY sl.product_id
     ),

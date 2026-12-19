@@ -31,6 +31,7 @@ import {
   syncLicence,
   syncRig,
   type SyncRig,
+  wipeAfterWait,
 } from './test-sync.js';
 
 /**
@@ -123,6 +124,8 @@ function clientVia(
     const body = r.body ? new Uint8Array(await r.arrayBuffer()) : null;
     const headers = new Headers(r.headers);
     if (body) headers.set('content-length', String(body.length));
+    // This relay rewrites JSON pages: it asks the real one for JSON, not the binary page.
+    headers.delete('accept');
     const init: RequestInit = { method: r.method, headers };
     if (body) init.body = body as Uint8Array<ArrayBuffer>;
     const res = await rig.send(new Request(r.url, init));
@@ -136,16 +139,55 @@ function clientVia(
   return rig.client(deviceId, KEY, opts.licence ?? syncLicence(), { fetch }, opts.init ?? {});
 }
 
+describe('starting a new ledger after removing the other devices', () => {
+  it('accepts a different sequence 1 from the surviving device after the wipe and new key', async () => {
+    const rig = syncRig();
+    const oldKey = newSyncKey();
+    const owner = await rig.client('dev-1', oldKey);
+    const phone = await rig.client('dev-2', oldKey);
+    const oldOwnerOps = await chain('dev-1', 1, 3);
+    const phoneOps = await chain('dev-2', 1, 2);
+    await owner.push(oldOwnerOps);
+    await phone.push(phoneOps);
+    await owner.postRemoval(
+      signedBy(device.secretKeyHex, { lastSeq: 2, lastHash: phoneOps[1]!.hash }),
+    );
+
+    await wipeAfterWait(rig, owner, { forgetKey: true });
+    const fresh = await rig.client('dev-1', newSyncKey());
+    const newOwnerOps = await chain('dev-1', 1, 1, undefined, 'ten-reset-fixture');
+    expect(newOwnerOps[0]!.hash).not.toBe(oldOwnerOps[0]!.hash);
+    await expect(fresh.pushOnce(newOwnerOps)).resolves.toEqual({ acceptedSeq: 1 });
+    expect((await fresh.heads()).devices).toEqual({ 'dev-1': 1 });
+
+    await expect(
+      phone.pushOnce(await chain('dev-2', 3, 1, phoneOps[1]!.hash)),
+    ).rejects.toMatchObject({ status: 423, code: 'device_removed' });
+  });
+});
+
 describe('the owner removes a device in the app (ADR-026)', () => {
   it('blocks the device at once; the other tills get the notice and keep syncing', async () => {
     const rig = syncRig();
     const phone = await rig.client('dev-2', KEY);
     const ops = await chain('dev-2', 1, 3, undefined, TENANT);
     expect(await asOpRelay(phone).push('dev-2', ops)).toEqual({ acceptedSeq: 3 });
+    // The phone has its notification socket open.
+    const { ticket } = (await (
+      await rig.send(await rig.req({ method: 'POST', path: '/v1/sync/ticket', deviceId: 'dev-2' }))
+    ).json()) as { ticket: string };
+    await rig.send(
+      new Request(`https://reader.test/v1/sync/ws?ticket=${ticket}`, {
+        headers: { upgrade: 'websocket' },
+      }),
+    );
+    const phoneSocket = rig.ns.states.get(`tenant:${TENANT}`)!.sockets.at(-1)!;
+    expect(phoneSocket.closed).toBeNull();
 
     const pc = await rig.client('dev-1', KEY);
     const n = signedBy(device.secretKeyHex, { lastSeq: 3, lastHash: ops[2]!.hash });
     expect(await pc.postRemoval(n)).toEqual({ notice: n, duplicate: false });
+    expect(phoneSocket.closed).toBe('removed'); // it hears nothing more
     // Sent again (a lost reply): the same answer, nothing changes.
     expect(await pc.postRemoval(n)).toEqual({ notice: n, duplicate: true });
 

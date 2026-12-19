@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { PDF_ROW_LIMIT, salesDocument } from './documents.js';
 import { buildPdf, pdfSafe } from './export/pdf.js';
 import { buildXlsx } from './export/xlsx.js';
+import { buildXlsxOffThread, type XlsxWorkerResponse } from './export/xlsx-off-thread.js';
 import { formatBps, formatCell, formatDay, groupDigits, reportFileName } from './format.js';
 import type { ExportIdentity, ReportDocument } from './model.js';
 
@@ -276,5 +277,61 @@ describe('the TEST stamp on exports (ADR-016)', () => {
     );
     const re = await PDFDocument.load(await buildPdf(salesDocument(SALES), IDENTITY, META, 'x'));
     expect(re.getTitle()).toBe('Sales and gross profit');
+  });
+});
+
+/** A stand-in for the export worker: answers each request with `reply`, or fails to load. */
+function fakeWorker(reply: (req: unknown) => XlsxWorkerResponse | 'load-error') {
+  const w = {
+    terminated: false,
+    posted: [] as unknown[],
+    onmessage: null as ((e: { data: XlsxWorkerResponse }) => void) | null,
+    onerror: null as ((e: { preventDefault: () => void }) => void) | null,
+    postMessage(req: unknown) {
+      this.posted.push(req);
+      const answer = reply(req);
+      queueMicrotask(() => {
+        if (answer === 'load-error') this.onerror?.({ preventDefault: () => undefined });
+        else this.onmessage?.({ data: answer });
+      });
+    },
+    terminate() {
+      this.terminated = true;
+    },
+  };
+  return w;
+}
+
+describe('Excel export away from the screen (review R4-P2)', () => {
+  const req = { doc: salesDocument(SALES), identity: IDENTITY, meta: META, stamp: 'now' };
+
+  it('hands the workbook to the worker and returns its bytes', async () => {
+    const bytes = new Uint8Array([80, 75, 3, 4]);
+    const w = fakeWorker(() => ({ ok: true, bytes }));
+    const out = await buildXlsxOffThread(req, () => w as unknown as Worker);
+    expect(out).toBe(bytes);
+    expect(w.posted).toEqual([req]);
+    expect(w.terminated).toBe(true);
+  });
+
+  it('reports an error from the workbook itself', async () => {
+    const w = fakeWorker(() => ({ ok: false, message: 'too many sheets' }));
+    await expect(buildXlsxOffThread(req, () => w as unknown as Worker)).rejects.toThrow(
+      'too many sheets',
+    );
+    expect(w.terminated).toBe(true);
+  });
+
+  it('builds the same file here when the worker cannot load or start', async () => {
+    const expected = unzipSync(await buildXlsx(req.doc, IDENTITY, META, 'now'));
+    const w = fakeWorker(() => 'load-error');
+    for (const start of [() => w as unknown as Worker, () => null]) {
+      const files = unzipSync(await buildXlsxOffThread(req, start));
+      expect(Object.keys(files).sort()).toEqual(Object.keys(expected).sort());
+      expect(strFromU8(files['docProps/custom.xml'] ?? new Uint8Array())).toContain(
+        META.watermark.licenceId,
+      );
+    }
+    expect(w.terminated).toBe(true);
   });
 });

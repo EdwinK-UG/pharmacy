@@ -157,8 +157,9 @@ export function useReadingFlow(): ReadingFlow {
         <h2 className="text-lg font-semibold">Cloud reading, online</h2>
         <p className="mt-2 text-sm">
           The photo is sent over the internet to the DawaTill cloud reader to be read. It is
-          processed by Anthropic and is not stored by us. Your sales, stock and customers are not
-          sent.
+          processed by Google (Gemini) or DeepSeek and is not stored by us. On Google&apos;s free
+          service, Google may use the photo to improve its products. Your sales, stock and customers
+          are not sent.
         </p>
         <p className="mt-2 text-sm">
           You can read on this computer instead at any time.{' '}

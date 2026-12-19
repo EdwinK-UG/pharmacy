@@ -2,8 +2,8 @@
 
 This is the vendor's guide to licences for **DawaTill**.
 
-How the vendor issues, activates and renews licences offline, and how a branded installer is
-built. Design background: [ADR-010](../adr/010-licensing-and-branding.md), PLAN §14.
+How the vendor issues, activates, renews and updates licences offline, and how a branded installer
+is built. Design background: [ADR-010](../adr/010-licensing-and-branding.md), PLAN §14.
 
 > **Test builds (Cloudflare staging and previews)** use a built-in test licence whose key is public by
 > design. Every production build and installer **rejects** it ([ADR-016](../adr/016-cloudflare-hosting-and-test-licence.md)),
@@ -171,6 +171,22 @@ are opened online (have each one opened once). The tool prints this reminder. If
 to an hour; run the command again at once. The other devices keep syncing meanwhile. Renew with
 `renew --maintenance-until D` (perpetual) or `renew --valid-until D` (subscription), then send the
 new file: the owner installs it on the **Licence** page (works even when read-only).
+
+## Update premises licence number, address or TIN
+
+Start with the latest signed licence for the pharmacy and the vendor key that signed it.
+
+```bash
+node packages/licensing/dist/cli.js update-details \
+  --key ~/dawa-vendor-keys/licence-signing.secret.hex \
+  --licence pharmacy.licence.json --out pharmacy.updated.licence.json \
+  --premises-licence-no "NDA/EXAMPLE/002" --address "2 Example Road"
+```
+
+Supply the fields to change. Use `--tin <value>` to set the TIN or `--clear-tin` to remove it.
+Omitted fields keep their current values. Send the new revision to the owner to install on the
+**Licence** page. The same licence ID and device activations carry forward, so existing devices
+can use the new file without another activation request.
 
 ## Check a licence
 

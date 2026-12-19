@@ -14,7 +14,7 @@ let sharedSearchWorker: Worker | null = null;
 
 function getSharedSqliteWorker(): Worker {
   if (!sharedSqliteWorker) {
-    sharedSqliteWorker = new Worker(new URL('./sqlite.worker.ts', import.meta.url), {
+    sharedSqliteWorker = new Worker(new URL('../db/sqlite.worker.ts', import.meta.url), {
       type: 'module',
     });
   }

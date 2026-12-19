@@ -5,6 +5,7 @@ import { fromUtf8, utf8 } from './bytes.js';
 import { BackupFormatError, RestoreUnfinishedError } from './errors.js';
 import { redactOpForBackup } from './redaction.js';
 import { unknownOpTypes, updateAppMessage } from './snapshot.js';
+import { keepRestoredOpHere } from './restore.js';
 
 type Runner = Kysely<LedgerDatabase>;
 
@@ -156,6 +157,7 @@ export async function applySegments(
               .values({ op_id: opId, restore_id: restoreId, payload_digest: digest })
               .onConflict((oc) => oc.column('op_id').doNothing())
               .execute();
+            await keepRestoredOpHere(trx, opId, restoreId, digest);
           }
         },
       });

@@ -11,11 +11,15 @@ import {
   SYNC_LICENCE_HEADER,
   SYNC_LIMITS,
   SYNC_PATHS,
+  PHARMACY_RESET_MAX_BYTES,
   SYNC_LICENCE_PURPOSE,
   SYNC_PROOF_PURPOSE,
+  PULL_BINARY_TYPE,
+  encodePullBody,
   fromB64u,
   sha256Hex,
   syncRequestBinding,
+  toB64u,
   type SyncErrorCode,
 } from '@dawa/sync';
 import {
@@ -23,10 +27,10 @@ import {
   REMOVAL_QUEUE_MS,
   TEST_KEY_ID,
   verifyDeviceProof,
-  verifyLicence,
   mayRemoveDevice,
   verifyRemovalAsk,
   verifyRemovalNotice,
+  verifyPharmacyReset,
   verifyRemovalRequest,
   type Licence,
 } from '@dawa/licensing';
@@ -43,6 +47,7 @@ import {
   type SyncStorage,
 } from './core.js';
 import { signTicket, ticketSecret, verifyTicket } from './ticket.js';
+import { verifyLicenceOnce } from '../licence-check.js';
 
 /** Set by the Worker on the way in (a Durable Object is reachable only through the Worker). */
 export const TENANT_HEADER = 'x-dawa-sync-tenant';
@@ -86,6 +91,8 @@ export interface SyncDurableObjectState {
 declare const WebSocketPair: new () => { 0: SyncSocketLike; 1: SyncSocketLike };
 
 const MAX_SOCKETS = 32;
+/** A device needs one live socket (two while it reconnects): a new one replaces its own oldest. */
+const MAX_SOCKETS_PER_DEVICE = 2;
 
 function int(v: string | undefined, fallback: number): number {
   const n = v === undefined ? NaN : Number.parseInt(v, 10);
@@ -295,6 +302,7 @@ export class TenantSync {
       (isBlob && request.method === 'PUT') ||
       op.startsWith('compact/') ||
       op === 'wipe' ||
+      op === 'reset' ||
       op === 'removal' ||
       op === 'removal/ask' ||
       op === 'removal/request' ||
@@ -318,7 +326,29 @@ export class TenantSync {
       allowReadOnly: !writes && (op !== 'held' || url.searchParams.has('device')),
       mismatchMessage: 'The device signature does not match this request',
     });
-    if (!who.ok) return refuse(401, 'licence_invalid', who.message);
+    if (!who.ok) {
+      const stale = who.staleDevice;
+      if (
+        stale?.licenceId === core.tenant &&
+        request.method === 'GET' &&
+        claimed ===
+          (await syncRequestBinding(request.method, url.pathname + url.search, new Uint8Array()))
+      ) {
+        if (!core.hit(stale.deviceId, now))
+          return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
+        const text = await core.removalNoticeOf(stale.deviceId, stale.pubKey);
+        const notice = text ? (JSON.parse(text) as { reason?: unknown }) : null;
+        if (notice?.reason === 'pharmacy_started_over') {
+          return failure({
+            status: 423,
+            code: 'device_removed',
+            message: 'The owner started the pharmacy over.',
+            notice,
+          });
+        }
+      }
+      return refuse(401, 'licence_invalid', who.message);
+    }
     if (who.licence.licenceId !== core.tenant) {
       return refuse(403, 'wrong_tenant', 'This licence is for another pharmacy');
     }
@@ -357,20 +387,22 @@ export class TenantSync {
       return refuse(429, 'rate_limited', 'Too many requests. Wait a minute.');
 
     const limit =
-      op === 'push' || op === 'compact/part'
-        ? SYNC_LIMITS.maxBatchBytes
-        : isBlob && writes
-          ? SYNC_LIMITS.maxBlobBytes
-          : op === 'pairing' || op === 'pairing/status' || op === 'compact/begin' || op === 'wipe'
-            ? 256
-            : // A notice, an ask or a request may carry the signed request a 24-hour wait began with.
-              op === 'removal' || op === 'removal/ask' || op === 'removal/request'
-              ? 2048
-              : op === 'removal/status' || op === 'removal/cancel'
-                ? 512
-                : op === 'compact/commit'
-                  ? COMMIT_BODY_BYTES
-                  : 0;
+      op === 'reset'
+        ? PHARMACY_RESET_MAX_BYTES
+        : op === 'push' || op === 'compact/part'
+          ? SYNC_LIMITS.maxBatchBytes
+          : isBlob && writes
+            ? SYNC_LIMITS.maxBlobBytes
+            : op === 'pairing' || op === 'pairing/status' || op === 'compact/begin' || op === 'wipe'
+              ? 256
+              : // A notice, an ask or a request may carry the signed request a 24-hour wait began with.
+                op === 'removal' || op === 'removal/ask' || op === 'removal/request'
+                ? 2048
+                : op === 'removal/status' || op === 'removal/cancel'
+                  ? 512
+                  : op === 'compact/commit'
+                    ? COMMIT_BODY_BYTES
+                    : 0;
     const body = await readLimited(request, limit);
     if (body === null) return refuse(413, 'too_large', 'The request is too large');
     const bind = await syncRequestBinding(request.method, url.pathname + url.search, body);
@@ -379,7 +411,7 @@ export class TenantSync {
     }
     // A call after the pull that carried a request to remove this device: it got that reply.
     // Counted only once the request is fully proven (its body matches what the proof signed).
-    await core.confirmRequestSeen(device, pubKey, now);
+    if (op !== 'reset') await core.confirmRequestSeen(device, pubKey, now);
 
     if (op === 'push' && request.method === 'POST') {
       const r = await core.push(device, body, now, pubKey);
@@ -415,14 +447,41 @@ export class TenantSync {
       // This device pulled: a request to remove it could be seen (the finish may then go ahead).
       await core.markRequestShown(device, pubKey, now);
       const removalRequests = await core.removalRequests(now, who.licence.devices);
-      return reply(200, {
-        ...r,
+      const wipe = await core.pendingWipe();
+      const { batches, ...rest } = r;
+      const page = {
+        ...rest,
+        ...(wipe !== null ? { wipe } : {}),
         ...(removals.length > 0 ? { removals } : {}),
         ...(removing !== null ? { removing } : {}),
         ...(removalRequests.length > 0 ? { removalRequests } : {}),
+      };
+      // A binary page for a client that asks (R2-P4): no base64, no big JSON string.
+      if ((request.headers.get('accept') ?? '').includes(PULL_BINARY_TYPE)) {
+        return new Response(encodePullBody(page, batches) as Uint8Array<ArrayBuffer>, {
+          status: 200,
+          headers: { 'content-type': PULL_BINARY_TYPE, 'cache-control': 'no-store' },
+        });
+      }
+      return reply(200, {
+        ...page,
+        batches: batches.map((b) => ({
+          cursor: b.cursor,
+          device: b.device,
+          data: toB64u(b.bytes),
+        })),
       });
     }
-    if (op === 'heads' && request.method === 'GET') return reply(200, await core.heads(now));
+    if (op === 'heads' && request.method === 'GET') {
+      // Which envelope version this device reads (R2-P2): writers compress only once every till
+      // reads version 2. No `rv`: an app from before, which reads 1.
+      const rv = url.searchParams.get('rv');
+      if (rv !== null && !/^[1-9]\d{0,2}$/.test(rv)) {
+        return refuse(400, 'invalid_request', 'Bad reader version');
+      }
+      await core.noteReader(device, rv === null ? 1 : Number(rv));
+      return reply(200, await core.heads(now));
+    }
     if (op === 'rekey' && request.method === 'GET') {
       // The signed key handoffs from a key id on (ADR-026, part c), whatever key id this till is
       // on: a till left behind by a rekey asks here, and checks each one itself.
@@ -481,6 +540,9 @@ export class TenantSync {
       }
       const v = verifyRemovalNotice(parsed, who.licence);
       if (!v.ok) return refuse(403, 'removal_refused', removalRefusal(v.reason));
+      if (v.notice.reason === 'pharmacy_started_over') {
+        return refuse(400, 'invalid_request', 'Use the pharmacy reset to send these notices');
+      }
       if (v.notice.by !== device) {
         return refuse(403, 'removal_refused', 'A device sends only the removals it signed');
       }
@@ -499,6 +561,8 @@ export class TenantSync {
       }
       const r = await core.recordRemoval(v.notice, text, who.licence.devices, now);
       if (!r.ok) return failure(r);
+      // A removed device gets no more notices: its next request is refused with the notice.
+      this.closeDeviceSockets(v.notice.deviceId, 4003, 'removed');
       // The seat frees only with the vendor's revision: queue it (never for the test licence,
       // whose devices re-sign it themselves).
       // A duplicate enqueues again (idempotent): a lost index write is repaired by the retry.
@@ -759,14 +823,40 @@ export class TenantSync {
         return reply(200, { cursor: r.cursor, epoch: r.epoch });
       }
     }
+    if (op === 'reset' && request.method === 'POST') {
+      const reset = verifyPharmacyReset(jsonOf(body), who.licence);
+      if (
+        !pubKey ||
+        !reset ||
+        reset.by !== device ||
+        reset.oldKid !== request.headers.get(SYNC_KID_HEADER)
+      ) {
+        return refuse(403, 'removal_refused', 'The pharmacy reset signature is not valid');
+      }
+      const result = await core.resetPharmacy(reset, who.licence, pubKey, now);
+      if (!result.ok) return failure(result);
+      if (!result.duplicate) this.announce(`${result.epoch}:0`, null);
+      if (!who.viaTestKey) await this.enqueueForVendor(core, request, now);
+      return reply(200, { epoch: result.epoch });
+    }
     if (op === 'wipe' && request.method === 'POST') {
       const req = jsonOf(body) as { confirm?: unknown; forgetKey?: unknown } | null;
       if (!req || req.confirm !== core.tenant) {
         return refuse(400, 'invalid_request', 'Confirm with the licence id');
       }
-      const { epoch } = await core.wipe(now, req.forgetKey === true);
-      this.announce(`${epoch}:0`, null);
-      return reply(200, { epoch });
+      // The public test licence holds made-up data only: its wipe runs at once (staging checks).
+      if (who.viaTestKey) {
+        const { epoch } = await core.wipe(now, req.forgetKey === true);
+        this.announce(`${epoch}:0`, null);
+        return reply(200, { epoch });
+      }
+      // Otherwise it waits a day, and every till sees it and can cancel it (ADR-026, Wipe).
+      const pending = await core.requestWipe(device, now, req.forgetKey === true);
+      return reply(202, { pending });
+    }
+    if (op === 'wipe/cancel' && request.method === 'POST') {
+      // Any listed device may cancel (the owner PIN is asked there): cancelling only protects.
+      return reply(200, { outcome: await core.cancelWipe() });
     }
     if (op === 'blobs' && request.method === 'GET') {
       const prefix = url.searchParams.get('prefix') ?? '';
@@ -852,7 +942,7 @@ export class TenantSync {
 
     if (byLicence) {
       // A till whose copy is older: its own copy authenticates it.
-      const held = verifyLicence(req.current as string, settings.licenceKeys, {
+      const held = verifyLicenceOnce(req.current as string, settings.licenceKeys, {
         allowTestLicence: settings.allowTestLicence,
       });
       if (!held.ok || held.licence.licenceId !== core.tenant) return notFound();
@@ -867,7 +957,7 @@ export class TenantSync {
       if ((await usage.incr(`nonce:${core.tenant}:${proof.nonce}`, 600)) > 1) return notFound();
       const json = await core.newestLicence();
       if (!json) return notFound();
-      const v = verifyLicence(json, settings.licenceKeys, {
+      const v = verifyLicenceOnce(json, settings.licenceKeys, {
         allowTestLicence: settings.allowTestLicence,
       });
       if (!v.ok || !v.licence.devices.some((d) => d.deviceId === deviceId)) return notFound();
@@ -905,7 +995,7 @@ export class TenantSync {
     const { row } = claim;
     const json = await core.newestLicence();
     if (!json) return notFound();
-    const v = verifyLicence(json, settings.licenceKeys, {
+    const v = verifyLicenceOnce(json, settings.licenceKeys, {
       allowTestLicence: settings.allowTestLicence,
     });
     // Not listed yet (the vendor has not added it), or listed with another key: 404, the claim
@@ -967,7 +1057,7 @@ export class TenantSync {
     if (!body) return refuse(413, 'too_large', 'The request is too large');
     const json = new TextDecoder().decode(body);
     const settings = readSettings(this.env);
-    const v = verifyLicence(json, settings.licenceKeys, {
+    const v = verifyLicenceOnce(json, settings.licenceKeys, {
       allowTestLicence: settings.allowTestLicence,
     });
     if (!v.ok || v.licence.licenceId !== core.tenant) {
@@ -1106,6 +1196,23 @@ export class TenantSync {
     }
   }
 
+  private socketsOf(deviceId: string): SyncSocketLike[] {
+    return this.ctx.getWebSockets().filter((ws) => {
+      const a = ws.deserializeAttachment() as Attachment | null;
+      return a?.d === deviceId;
+    });
+  }
+
+  private closeDeviceSockets(deviceId: string, code: number, reason: string): void {
+    for (const ws of this.socketsOf(deviceId)) {
+      try {
+        ws.close(code, reason);
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
   private closeSockets(code: number, reason: string): void {
     for (const ws of this.ctx.getWebSockets()) {
       try {
@@ -1137,10 +1244,15 @@ export class TenantSync {
     ) {
       return refuse(401, 'licence_invalid', 'The ticket is not valid');
     }
+    // A device's new socket replaces its own oldest first, so a device that keeps reconnecting
+    // never pushes other devices off.
+    const own = this.socketsOf(claims.d);
     const open = this.ctx.getWebSockets();
-    if (open.length >= MAX_SOCKETS) {
+    const evict =
+      own.length >= MAX_SOCKETS_PER_DEVICE ? own[0] : open.length >= MAX_SOCKETS ? open[0] : null;
+    if (evict) {
       try {
-        open[0]?.close(1013, 'replaced');
+        evict.close(1013, 'replaced');
       } catch {
         // Already closed.
       }
@@ -1167,10 +1279,15 @@ export class TenantSync {
   }
 
   async alarm(): Promise<void> {
-    // Only counters, tickets and pairings expire; purging them does not need to know the tenant.
+    // Cleanup uses only the storage keys and does not need to know the tenant.
     const core =
       this.core ?? new TenantSyncCore(wrapStorage(this.ctx.storage), '', readQuotas(this.env));
-    const next = await core.purge(this.now());
-    if (next !== null) await this.ctx.storage.setAlarm(next);
+    const now = this.now();
+    const wiped = await core.runDueWipe(now);
+    if (wiped) this.announce(`${wiped.epoch}:0`, null);
+    const next = await core.purge(now);
+    const due = await core.wipeDue();
+    const at = next === null ? due : due === null ? next : Math.min(next, due);
+    if (at !== null) await this.ctx.storage.setAlarm(at);
   }
 }

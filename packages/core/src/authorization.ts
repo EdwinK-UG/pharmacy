@@ -1,6 +1,6 @@
 import type { LedgerDatabase } from '@dawa/db';
 import { evaluatePharmacistOnDuty } from '@dawa/rules';
-import type { Kysely, Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import { hasUsableCredentialHash } from './credentials.js';
 import type { LedgerOpPayloadMap, LedgerOpType } from './ops.js';
 import {
@@ -9,6 +9,7 @@ import {
   isSystemPrincipal,
   PASSWORD_ROLES,
   PHARMACIST_ROLES,
+  mayChangeSetClass,
   requiredPermissions,
   resolveRolePermissions,
   roleCan,
@@ -23,7 +24,8 @@ import {
   type RolePermissionSet,
   type RolePermissionTable,
 } from './permissions.js';
-import type { AppSettings } from './settings.js';
+import { loadSettings, type AppSettings } from './settings.js';
+import { findWholesalePriceCuts } from './wholesale-guards.js';
 
 type Trx = Transaction<LedgerDatabase>;
 
@@ -45,6 +47,7 @@ export class PermissionDeniedError extends Error {
     message: string,
     readonly permission: Permission | null = null,
     readonly approvalPermission: Permission | null = null,
+    readonly approvalRoles?: readonly Role[],
   ) {
     super(message);
     this.name = 'PermissionDeniedError';
@@ -115,7 +118,12 @@ export async function loadUser(trx: Trx, userId: string): Promise<AuthUser | nul
 export async function loadRoleTable(
   trx: Trx | Kysely<LedgerDatabase>,
 ): Promise<RolePermissionTable> {
-  const rows = await trx.selectFrom('role_permissions').selectAll().execute();
+  return roleTableFrom(await trx.selectFrom('role_permissions').selectAll().execute());
+}
+
+function roleTableFrom(
+  rows: ReadonlyArray<{ role: string; allow_json: string; request_json: string }>,
+): RolePermissionTable {
   const overrides = new Map<string, RolePermissionSet>();
   for (const r of rows) {
     try {
@@ -127,6 +135,54 @@ export async function loadRoleTable(
     }
   }
   return resolveRolePermissions(overrides);
+}
+
+/** What `authorizeOp` reads: how many users there are, the role table and the users' rows. */
+export interface AuthFacts {
+  userCount: number;
+  table: RolePermissionTable;
+  users: ReadonlyMap<string, AuthUser | null>;
+}
+
+/**
+ * Reads the users and roles in one round trip (R1-P5: each statement is an IPC hop on the PWA and
+ * the desktop): the rows of `userIds` only, or every user when it is not given.
+ */
+export async function loadAuthFacts(trx: Trx, userIds?: readonly string[]): Promise<AuthFacts> {
+  const who = userIds ? sql`WHERE id IN (${sql.join(userIds.map((id) => sql`${id}`))})` : sql``;
+  const { rows } = await sql<{
+    k: 'n' | 'role' | 'user';
+    a: string | null;
+    b: string | null;
+    c: string | null;
+    d: number | null;
+  }>`
+    SELECT 'n' AS k, NULL AS a, NULL AS b, NULL AS c, (SELECT COUNT(*) FROM users) AS d
+    UNION ALL
+    SELECT 'role', role, allow_json, request_json, NULL FROM role_permissions
+    UNION ALL
+    SELECT 'user', id, display_name, role, active FROM users ${who}
+  `.execute(trx);
+  const userCount = Number(rows.find((r) => r.k === 'n')?.d ?? 0);
+  const table = roleTableFrom(
+    rows
+      .filter((r) => r.k === 'role')
+      .map((r) => ({ role: r.a ?? '', allow_json: r.b ?? '[]', request_json: r.c ?? '[]' })),
+  );
+  const users = new Map(
+    rows
+      .filter((r) => r.k === 'user')
+      .map((r) => [
+        r.a ?? '',
+        toAuthUser({
+          id: r.a ?? '',
+          display_name: r.b ?? '',
+          role: r.c ?? '',
+          active: Number(r.d),
+        }),
+      ]),
+  );
+  return { userCount, table, users };
 }
 
 /**
@@ -142,14 +198,16 @@ export async function authorizeOp(
   type: LedgerOpType,
   payload: unknown,
   ctx: AuthorizationContext,
+  /** Users and roles already read (a replay keeps them until a user or role op changes them). */
+  facts?: AuthFacts,
 ): Promise<AuthorizationResult> {
-  const countRow = await trx
-    .selectFrom('users')
-    .select((eb) => eb.fn.countAll<number>().as('n'))
-    .executeTakeFirst();
-  const table = await loadRoleTable(trx);
+  const {
+    userCount,
+    table,
+    users: userRows,
+  } = facts ?? (await loadAuthFacts(trx, [ctx.actorUserId, ctx.approverUserId ?? ctx.actorUserId]));
 
-  if (Number(countRow?.n ?? 0) === 0) {
+  if (userCount === 0) {
     return {
       bootstrap: true,
       actor: null,
@@ -170,7 +228,7 @@ export async function authorizeOp(
     return { bootstrap: false, actor: null, approver: null, table, holds: () => false };
   }
 
-  const actor = await loadUser(trx, ctx.actorUserId);
+  const actor = userRows.get(ctx.actorUserId) ?? null;
   if (!actor) {
     throw new PermissionDeniedError('unknown_actor', 'Sign in to continue: this user is not known');
   }
@@ -180,7 +238,7 @@ export async function authorizeOp(
 
   let approver: AuthUser | null = null;
   if (ctx.approverUserId) {
-    approver = await loadUser(trx, ctx.approverUserId);
+    approver = userRows.get(ctx.approverUserId) ?? null;
     if (!approver || !approver.active || approver.id === actor.id) {
       throw new PermissionDeniedError(
         'invalid_approver',
@@ -211,8 +269,15 @@ export async function authorizeOp(
     }
   }
 
-  requirements = await refinePriceRequirements(trx, type, payload, requirements);
+  // Whether a pack price is a change only matters to someone who may not change prices; for
+  // anyone else it reads nothing (pack prices are also checked again on every device, ADR-033).
+  const holdsAll = requirements.every(
+    (r) => roleDecision(table, actor.role, r.permission) === 'allow',
+  );
+  if (!(type === 'product_unit.upserted' && holdsAll))
+    requirements = await refinePriceRequirements(trx, type, payload, requirements);
   requirements = await refineReleaseRequirements(trx, type, payload, requirements);
+  requirements = await refineWholesalePriceRequirements(trx, type, payload, requirements);
 
   for (const req of requirements) {
     const decision = roleDecision(table, actor.role, req.permission);
@@ -324,6 +389,36 @@ async function refineReleaseRequirements(
     ...requirements,
     { permission: 'stock.release', reason: `Release a ${batch.status} batch back to sale` },
   ];
+}
+
+/**
+ * A unit price typed below what the wholesale desk would charge, or below the owner's minimum
+ * margin, is a discount by another name (review R4-M1): it needs `sale.discount`, exactly as a
+ * discount on the line does, so a sales rep or dispenser asks for a PIN. The prices are read from
+ * the ledger (`findWholesalePriceCuts`). Like everything here this runs for a new local invoice
+ * only: a synced op or a replay never comes through `authorizeOp`.
+ */
+async function refineWholesalePriceRequirements(
+  trx: Trx,
+  type: LedgerOpType,
+  payload: unknown,
+  requirements: PermissionRequirement[],
+): Promise<PermissionRequirement[]> {
+  if (type !== 'wholesale.invoice_issued') return requirements;
+  const settings = await loadSettings(trx);
+  const cuts = await findWholesalePriceCuts(
+    trx,
+    payload as LedgerOpPayloadMap['wholesale.invoice_issued'],
+    settings.wholesale.minMarginPercent,
+  );
+  const out = [...requirements];
+  if (cuts.some((c) => c.kind === 'below_list')) {
+    out.push({ permission: 'sale.discount', reason: 'Price lower than the usual price' });
+  }
+  if (cuts.some((c) => c.kind === 'below_margin')) {
+    out.push({ permission: 'sale.discount', reason: 'Price below the minimum margin' });
+  }
+  return out;
 }
 
 // ---- user-management guards --------------------------------------------------------------
@@ -455,15 +550,76 @@ async function lineRegClasses(trx: Trx, productIds: readonly string[]): Promise<
   return rows.map((r) => r.reg_class);
 }
 
-async function openDutyPharmacistExists(trx: Trx, deviceId: string): Promise<boolean> {
-  const rows = await trx
+/** A pharmacist's duty at a till lasts at most this long; signing in on duty again starts a new one. */
+export const DUTY_HOURS_LIMIT = 12;
+
+export interface CurrentDuty {
+  id: string;
+  userId: string;
+  name: string;
+  role: string;
+  active: boolean;
+  startedAt: string;
+}
+
+/**
+ * The duty sessions that still count at this till now: not signed out, started less than
+ * `DUTY_HOURS_LIMIT` hours ago, and no shift closed on this till since they started (duty ends at
+ * shift close). An older session stays open in the records until someone signs it out, but no
+ * longer covers sales.
+ */
+export async function currentDutySessions(
+  db: Pick<Kysely<LedgerDatabase>, 'selectFrom'>,
+  deviceId: string,
+  nowMs: number,
+): Promise<CurrentDuty[]> {
+  const rows = await db
     .selectFrom('duty_sessions')
     .innerJoin('users', 'users.id', 'duty_sessions.user_id')
-    .select(['users.role as role', 'users.active as active'])
+    .select([
+      'duty_sessions.id as id',
+      'duty_sessions.started_at as started_at',
+      'users.id as user_id',
+      'users.display_name as name',
+      'users.role as role',
+      'users.active as active',
+    ])
     .where('duty_sessions.device_id', '=', deviceId)
     .where('duty_sessions.ended_at', 'is', null)
     .execute();
-  return rows.some((r) => r.active === 1 && isRole(r.role) && PHARMACIST_ROLES.includes(r.role));
+  if (rows.length === 0) return [];
+  const lastClose = await db
+    .selectFrom('shifts')
+    .select((eb) => eb.fn.max('closed_at').as('closed_at'))
+    .where('device_id', '=', deviceId)
+    .where('closed_at', 'is not', null)
+    .executeTakeFirst();
+  const lastCloseMs = lastClose?.closed_at ? Date.parse(lastClose.closed_at) : Number.NaN;
+  const limitMs = DUTY_HOURS_LIMIT * 60 * 60 * 1000;
+  return rows
+    .filter((r) => {
+      const startMs = Date.parse(r.started_at);
+      if (!Number.isFinite(startMs) || nowMs - startMs >= limitMs) return false;
+      return !(Number.isFinite(lastCloseMs) && lastCloseMs > startMs);
+    })
+    .map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      name: r.name,
+      role: r.role,
+      active: r.active === 1,
+      startedAt: r.started_at,
+    }));
+}
+
+/** Is a pharmacist on duty at this till now (see `currentDutySessions`)? */
+export async function dutyPharmacistPresent(
+  db: Pick<Kysely<LedgerDatabase>, 'selectFrom'>,
+  deviceId: string,
+  nowMs: number,
+): Promise<boolean> {
+  const rows = await currentDutySessions(db, deviceId, nowMs);
+  return rows.some((r) => r.active && isRole(r.role) && PHARMACIST_ROLES.includes(r.role));
 }
 
 /**
@@ -478,13 +634,14 @@ export async function guardPharmacistOnDuty(
   auth: AuthorizationResult,
   deviceId: string,
   settings: AppSettings,
+  nowMs: number,
 ): Promise<void> {
   const mode = settings.compliance.pharmacistOnDuty;
   if (mode === 'off') return;
   const actingPharmacist = [auth.actor, auth.approver].some(
     (u) => u !== null && PHARMACIST_ROLES.includes(u.role),
   );
-  const present = actingPharmacist || (await openDutyPharmacistExists(trx, deviceId));
+  const present = actingPharmacist || (await dutyPharmacistPresent(trx, deviceId, nowMs));
   const finding = evaluatePharmacistOnDuty({
     mode,
     scope: settings.compliance.pharmacistOnDutyScope,
@@ -553,4 +710,125 @@ export async function guardDutyOp(
       'Only that pharmacist (or an owner) can end their duty',
     );
   }
+}
+
+// ---- medicine class ----------------------------------------------------------------------
+
+/**
+ * A medicine's class can be given freely while it is not set yet ('Unclassified'). Once set, only
+ * an owner or a pharmacist (acting or approving) may change it (Ed, 2026-12-13).
+ */
+export async function guardProductClassChange(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['product.upserted'],
+  auth: AuthorizationResult,
+  /**
+   * Whether a new product is compared with the same medicine already in the catalogue. Off when
+   * an op from another device is checked again (ADR-033): that comparison reads products by name,
+   * which op footprints cannot name.
+   */
+  sameMedicine = true,
+): Promise<void> {
+  const next = payload.fields.regClass;
+  if (auth.bootstrap) return;
+  // An owner or a pharmacist may give any class: nothing to read (it is also checked again on
+  // every device, ADR-033, so it is kept cheap).
+  if (mayChangeSetClass(auth.actor?.role) || mayChangeSetClass(auth.approver?.role)) return;
+  if (next === undefined && !sameMedicine) return;
+  const row = await trx
+    .selectFrom('products')
+    .select('reg_class')
+    .where('id', '=', payload.productId)
+    .executeTakeFirst();
+  if (!row) {
+    if (sameMedicine) await guardNewProductClass(trx, payload, auth);
+    return;
+  }
+  if (next === undefined || row.reg_class === 'Unclassified' || row.reg_class === next) return;
+  throw new PermissionDeniedError(
+    'denied',
+    "Only an owner or a pharmacist can change a medicine's class once it is set",
+    'catalogue.edit',
+  );
+}
+
+const CLASS_WORDS: Record<string, string> = {
+  OTC: 'OTC (General Sale)',
+  ClassC: 'Class C (Pharmacy Only)',
+  ClassB: 'Class B (Prescription)',
+  ClassA: 'Class A (Restricted)',
+  Controlled: 'a controlled drug',
+};
+
+/** Name, strength and form compared loosely: case, spaces and punctuation do not count. */
+function sameProductKey(value: string | null | undefined): string {
+  return (value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * A new product that is the same medicine (same name, strength and form) as one already in the
+ * catalogue takes that medicine's class, unless an owner or a pharmacist gives it another.
+ */
+async function guardNewProductClass(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['product.upserted'],
+  auth: AuthorizationResult,
+): Promise<void> {
+  if (auth.bootstrap) return;
+  if (mayChangeSetClass(auth.actor?.role) || mayChangeSetClass(auth.approver?.role)) return;
+  const f = payload.fields;
+  const name = sameProductKey(f.brandName);
+  if (!name) return;
+  const cls = f.regClass ?? 'OTC';
+  const rows = await trx
+    .selectFrom('products')
+    .select(['brand_name', 'strength_value', 'strength_unit', 'dosage_form', 'reg_class'])
+    .where('reg_class', '!=', 'Unclassified')
+    .where('reg_class', '!=', cls)
+    .execute();
+  const twin = rows.find(
+    (r) =>
+      sameProductKey(r.brand_name) === name &&
+      sameProductKey(r.strength_value) === sameProductKey(f.strengthValue) &&
+      sameProductKey(r.strength_unit) === sameProductKey(f.strengthUnit) &&
+      sameProductKey(r.dosage_form) === sameProductKey(f.dosageForm),
+  );
+  if (!twin) return;
+  throw new PermissionDeniedError(
+    'denied',
+    `${twin.brand_name} is already in the catalogue as ${CLASS_WORDS[twin.reg_class] ?? twin.reg_class}. Use that product, or ask an owner or a pharmacist to add this one`,
+    'catalogue.edit',
+  );
+}
+
+/**
+ * Moving a barcode to another product whose class differs from the one it is on now needs an
+ * owner or a pharmacist: scanning it would sell under the other class.
+ */
+export async function guardBarcodeMove(
+  trx: Trx,
+  payload: LedgerOpPayloadMap['product_barcode.upserted'],
+  auth: AuthorizationResult,
+): Promise<void> {
+  if (auth.bootstrap) return;
+  if (mayChangeSetClass(auth.actor?.role) || mayChangeSetClass(auth.approver?.role)) return;
+  const current = await trx
+    .selectFrom('product_barcodes')
+    .innerJoin('products', 'products.id', 'product_barcodes.product_id')
+    .select(['product_barcodes.product_id as productId', 'products.reg_class as regClass'])
+    .where('product_barcodes.id', '=', payload.barcodeId)
+    .executeTakeFirst();
+  if (!current || current.productId === payload.productId) return;
+  if (current.regClass === 'Unclassified') return;
+  const target = await trx
+    .selectFrom('products')
+    .select('reg_class')
+    .where('id', '=', payload.productId)
+    .executeTakeFirst();
+  if (target?.reg_class === current.regClass) return;
+  throw new PermissionDeniedError(
+    'denied',
+    'Only an owner or a pharmacist can move this barcode to a product of another class',
+    'catalogue.edit',
+  );
 }

@@ -1,5 +1,6 @@
 import {
   baseQty,
+  batchNosEqual,
   isNonMedicine,
   checkBatchSellable,
   toKampalaIsoDate,
@@ -44,7 +45,8 @@ export interface SearchPort {
   /** Start restoring a saved index in the background (optional; the build below falls back safely). */
   restore?(): void;
   build(products: IndexedProduct[]): Promise<void>;
-  updateStock(updates: Array<{ id: string; inStock: boolean }>): Promise<void>;
+  /** In-stock flags, and (after a sale) the products' sales frequency (see `salesFreqOf`). */
+  updateStock(updates: Array<{ id: string; inStock: boolean; salesFreq?: number }>): Promise<void>;
   search(query: string, limit: number): Promise<SearchHit[]>;
   dispose(): void;
 }
@@ -64,8 +66,7 @@ function chunk<T>(xs: readonly T[], n: number): T[][] {
 
 /**
  * Batches with their stock level, one row per batch (`stock_levels.batch_id` is its primary key),
- * in one read: half the rows to move and decode compared with two reads and a map. The same
- * query serves the full load and the per-product refresh, so the two always agree.
+ * in one read: half the rows to move and decode compared with two reads and a map.
  */
 function batchesWithStock(db: Db) {
   return db
@@ -83,6 +84,20 @@ function batchesWithStock(db: Db) {
     .orderBy('b.id', 'asc');
 }
 type BatchRow = Awaited<ReturnType<ReturnType<typeof batchesWithStock>['execute']>>[number];
+
+/**
+ * The batches the till works from: those holding stock, plus any batch set aside by hand
+ * (recalled, quarantined, damaged, marked expired), which are few and keep "all stock of X is
+ * recalled" exact. Not the years of sold-out deliveries (review R3-P6): the rows read at start and
+ * on every refresh are bounded by the stock on the shelf, not by history. A scanned GS1 lot that
+ * is not here is looked up on demand (`findBatch`). The same query serves the full load and the
+ * per-product refresh, so the two always agree.
+ */
+function liveBatches(db: Db) {
+  return batchesWithStock(db).where((eb) =>
+    eb.or([eb('s.qty_base', '>', 0), eb('b.status', '!=', 'available')]),
+  );
+}
 
 function batchCandidate(b: BatchRow): BatchCandidate {
   return {
@@ -102,6 +117,57 @@ function sellableBase(batches: readonly BatchCandidate[], todayIso: string): num
     .reduce((acc, b) => acc + (b.qtyBase as number), 0);
 }
 
+/** How far back the search's "best seller" ranking looks (review R3-S5). */
+const SALES_FREQ_DAYS = 90;
+
+/**
+ * How many sales (not voided) included each product in the last 90 days: the search ranks a best
+ * seller first among equal text matches (PLAN §4.2, review R3-S5). Sales, not base units: 1 bottle
+ * and 100 tablets are both one sale at the counter. One grouped query (sales are indexed by date).
+ */
+async function salesPerProduct(
+  db: Db,
+  todayIso: string,
+  productIds?: readonly string[],
+): Promise<Map<string, number>> {
+  const since = new Date(
+    Date.parse(`${todayIso}T00:00:00.000Z`) - SALES_FREQ_DAYS * 86_400_000,
+  ).toISOString();
+  const rows = productIds
+    ? // A few products (the refresh after a sale): from their lines (indexed by product).
+      await db
+        .selectFrom('sale_lines as l')
+        .innerJoin('sales as s', 's.id', 'l.sale_id')
+        .select((eb) => ['l.product_id', eb.fn.count<number>('l.sale_id').distinct().as('n')])
+        .where('l.product_id', 'in', productIds)
+        .where('s.created_at', '>=', since)
+        .where('s.status', '!=', 'voided')
+        .groupBy('l.product_id')
+        .execute()
+    : // Every product (the full load): from the last 90 days of sales (indexed by date), then
+      // their lines. A CROSS JOIN keeps SQLite from starting at every line ever sold instead:
+      // 15 ms rather than 210 ms on two years at 100 sales a day (measured in the PR).
+      await db
+        .selectFrom('sales as s')
+        .crossJoin('sale_lines as l')
+        .whereRef('l.sale_id', '=', 's.id')
+        .select((eb) => ['l.product_id', eb.fn.count<number>('l.sale_id').distinct().as('n')])
+        .where('s.created_at', '>=', since)
+        .where('s.status', '!=', 'voided')
+        .groupBy('l.product_id')
+        .execute();
+  return new Map(rows.map((r) => [r.product_id, Number(r.n)]));
+}
+
+/**
+ * The frequency the search index is given: the count rounded down to a power of two (0, 1, 2, 4,
+ * 8...). The ranking already reads it on a log scale, and the saved index (whose fingerprint
+ * includes it) stays reusable from one start to the next until a product moves a whole step.
+ */
+export function salesFreqOf(sales: number): number {
+  return sales < 1 ? 0 : 2 ** Math.floor(Math.log2(sales));
+}
+
 /** Everything the POS shows and searches, from the database, for ALL products. */
 export async function loadWholeCatalogue(
   db: Db,
@@ -109,7 +175,7 @@ export async function loadWholeCatalogue(
 ): Promise<{ catalogue: PosCatalogue; searchable: IndexedProduct[] }> {
   // Only the columns the POS reads: the rows cross from the SQLite worker by structured clone and
   // are decoded on the main thread, so unused columns cost start-up time on a 20,000-product shelf.
-  const [products, generics, units, barcodes, batches, inactive] = await Promise.all([
+  const [products, generics, units, barcodes, batches, inactive, sales] = await Promise.all([
     db
       .selectFrom('products')
       .select([
@@ -131,13 +197,14 @@ export async function loadWholeCatalogue(
       .execute(),
     db.selectFrom('product_barcodes').select(['code', 'product_id']).execute(),
     // Same query as `loadBatchesOf`, so an incremental refresh equals a full load.
-    batchesWithStock(db).execute(),
+    liveBatches(db).execute(),
     // Discontinued products (a removed one has no barcodes left): only their names, to answer a scan of their barcode.
     db
       .selectFrom('products')
       .select(['id', 'brand_name'])
       .where('lifecycle', '=', 'discontinued')
       .execute(),
+    salesPerProduct(db, todayIso),
   ]);
 
   const inactiveName = new Map(inactive.map((p) => [p.id, p.brand_name]));
@@ -209,7 +276,7 @@ export async function loadWholeCatalogue(
       dosageForm: p.dosage_form ?? (isNonMedicine(p.kind) ? '' : 'tablet'),
       barcodes: pBarcodes,
       inStock: totalSellableBase > 0,
-      salesFreq: 1,
+      salesFreq: salesFreqOf(sales.get(p.id) ?? 0),
     });
   }
   return {
@@ -225,7 +292,7 @@ async function loadBatchesOf(
 ): Promise<Map<string, BatchCandidate[]>> {
   const out = new Map<string, BatchCandidate[]>();
   for (const ids of chunk(productIds, ID_CHUNK)) {
-    const batches = await batchesWithStock(db).where('b.product_id', 'in', ids).execute();
+    const batches = await liveBatches(db).where('b.product_id', 'in', ids).execute();
     for (const b of batches) {
       const list = out.get(b.product_id) ?? [];
       list.push(batchCandidate(b));
@@ -244,20 +311,26 @@ export interface SoldLine {
 
 export class PosCatalogueStore {
   private current: PosCatalogue = EMPTY;
-  private loaded: Promise<PosCatalogue> | null = null;
+  private loading: Promise<PosCatalogue> | null = null;
   /** Bumps on every change; `useSyncExternalStore` reads `snapshot()` which changes with it. */
   private readonly listeners = new Set<() => void>();
   /** The last catalogue version (AppShell's counter) a full load was made for. */
   private fullFor = -1;
-  /** Stock moved somewhere other than this screen (wholesale desk, returns): reload on next use. */
-  private stale = false;
+  private revision = 0;
+  private loadedRevision = 0;
   private search_: SearchPort | null = null;
   private chain: Promise<unknown> = Promise.resolve();
+  /** Full loads made in this session (tests and measurements: a remote sale must not cause one). */
+  private fullLoadCount = 0;
+  /** Another device edited the catalogue: a full load is owed, at a moment with no cart open. */
+  private remoteEdit = false;
+  /** Counts `markRemoteEdit` calls: a full load clears the owed one only if none came during it. */
+  private remoteEditSeq = 0;
 
   constructor(
     private readonly deps: {
       getDb: () => Promise<Db>;
-      createSearch: () => SearchPort;
+      createSearch: (onFailure: () => void) => SearchPort;
       today?: () => string;
     },
   ) {}
@@ -267,8 +340,18 @@ export class PosCatalogueStore {
   }
 
   private port(): SearchPort {
-    this.search_ ??= this.deps.createSearch();
+    if (!this.search_) {
+      const port = this.deps.createSearch(() => this.discardSearch(port));
+      this.search_ = port;
+    }
     return this.search_;
+  }
+
+  private discardSearch(port: SearchPort): void {
+    if (this.search_ !== port) return;
+    this.search_ = null;
+    this.markStale();
+    port.dispose();
   }
 
   private set(next: PosCatalogue): void {
@@ -294,37 +377,43 @@ export class PosCatalogueStore {
   }
 
   private async loadAll(version: number): Promise<PosCatalogue> {
-    // Cleared BEFORE reading: a change that lands while this load runs marks it stale again.
-    this.stale = false;
+    // A change that lands during the read must also reach the next snapshot.
+    const revision = this.revision;
+    const remoteEditSeq = this.remoteEditSeq;
     const db = await this.deps.getDb();
     perfMark('catalogue-load-start');
     // The saved search index (if any) is restored and built in the search worker WHILE the database
     // is read below; `build` then keeps it only if the documents read are identical (PERF1). Worth
     // it only when the worker can really run beside the main thread (measured: it saves 50 to
     // 100 ms on 4+ threads and costs about as much on one busy core).
-    if ((navigator.hardwareConcurrency ?? 1) >= 4) this.port().restore?.();
+    const port = this.port();
+    if ((navigator.hardwareConcurrency ?? 1) >= 4) port.restore?.();
     const { catalogue, searchable } = await loadWholeCatalogue(db, this.today());
     perfMark('catalogue-read');
-    await this.port().build(searchable);
+    try {
+      await port.build(searchable);
+    } catch (error) {
+      this.discardSearch(port);
+      throw error;
+    }
     perfMark('index-built');
+    this.fullLoadCount += 1;
     this.fullFor = version;
+    this.loadedRevision = revision;
+    // This load read every remote edit made before it started: none is owed any more.
+    if (this.remoteEditSeq === remoteEditSeq) this.remoteEdit = false;
     this.set(catalogue);
     return catalogue;
   }
 
   /**
-   * Starts the first load (idempotent) and returns the shared promise: whoever asks later gets
-   * the same load, finished or not. A failed load is forgotten so the next call tries again.
+   * Starts the first load or joins an ongoing one. A failed load is forgotten so the next call
+   * can retry.
    */
   ensureLoaded(version = 0): Promise<PosCatalogue> {
-    if (!this.loaded) {
-      const p = this.enqueue(() => this.loadAll(version));
-      this.loaded = p;
-      p.catch(() => {
-        if (this.loaded === p) this.loaded = null;
-      });
-    }
-    return this.loaded;
+    return (
+      this.loading ?? (this.fullFor < 0 ? this.reloadAll(version) : Promise.resolve(this.current))
+    );
   }
 
   /**
@@ -333,10 +422,14 @@ export class PosCatalogueStore {
    * added, a price changed). Mounting the screen again with the same version does nothing.
    */
   async ensureCurrent(version: number): Promise<PosCatalogue> {
-    await this.ensureLoaded(version).catch(() => undefined);
-    if (version > this.fullFor || this.stale)
-      return this.reloadAll(Math.max(version, this.fullFor));
+    while (!this.isCurrent(version)) {
+      await (this.loading ?? this.reloadAll(Math.max(version, this.fullFor)));
+    }
     return this.current;
+  }
+
+  isCurrent(version: number): boolean {
+    return this.loading === null && version <= this.fullFor && !this.isStale;
   }
 
   /**
@@ -345,17 +438,72 @@ export class PosCatalogueStore {
    * for stock, it reads everything again. Cheap to call; reads nothing now.
    */
   markStale(): void {
-    this.stale = true;
+    this.revision += 1;
   }
 
   get isStale(): boolean {
-    return this.stale;
+    return this.revision !== this.loadedRevision;
+  }
+
+  /** How many full loads this session has made. */
+  get fullLoads(): number {
+    return this.fullLoadCount;
+  }
+
+  /**
+   * Another device edited the catalogue (a product, a unit or price, a barcode, a generic). The
+   * snapshot stays in use, so a cart in progress keeps selling (the command bus checks stock and
+   * the product again when the sale is written); the full load is owed until `applyRemoteEdit`,
+   * which the Sell screen calls when its cart is empty (review R3-M4).
+   */
+  markRemoteEdit(): void {
+    this.remoteEdit = true;
+    this.remoteEditSeq += 1;
+  }
+
+  get remoteEditOwed(): boolean {
+    return this.remoteEdit;
+  }
+
+  /** Makes the owed full load due now: the next `ensureCurrent` reads everything again. */
+  applyRemoteEdit(): void {
+    if (!this.remoteEdit) return;
+    this.remoteEdit = false;
+    this.markStale();
+  }
+
+  /**
+   * Another device moved stock (a sale, a receipt, a count, a status change): only the products it
+   * names, and the products of the batches it names, are read again. A full load of a 20,000-product
+   * shelf took 1.5 to 2 s and held up every scan (review R3-M4); this is one query per 400 products.
+   */
+  async refreshStock(change: {
+    productIds: readonly string[];
+    batchIds: readonly string[];
+  }): Promise<PosCatalogue> {
+    const ids = new Set(change.productIds);
+    if (change.batchIds.length > 0) {
+      const db = await this.deps.getDb();
+      for (const batch of chunk([...new Set(change.batchIds)], ID_CHUNK)) {
+        const rows = await db
+          .selectFrom('batches')
+          .select('product_id')
+          .where('id', 'in', batch)
+          .execute();
+        for (const r of rows) ids.add(r.product_id);
+      }
+    }
+    return this.refreshProducts([...ids]);
   }
 
   /** Reads everything again (after a catalogue edit, a void or a refund). */
   reloadAll(version = Math.max(this.fullFor, 0)): Promise<PosCatalogue> {
     const p = this.enqueue(() => this.loadAll(version));
-    this.loaded = p;
+    this.loading = p;
+    const finished = () => {
+      if (this.loading === p) this.loading = null;
+    };
+    void p.then(finished, finished);
     return p;
   }
 
@@ -387,10 +535,19 @@ export class PosCatalogueStore {
   private pushStock(
     map: ReadonlyMap<string, PosProductRecord>,
     ids: readonly string[],
+    sales?: ReadonlyMap<string, number>,
   ): Promise<void> {
-    return this.port()
-      .updateStock(ids.map((id) => ({ id, inStock: (map.get(id)?.totalSellableBase ?? 0) > 0 })))
-      .catch(() => undefined);
+    return (
+      this.search_
+        ?.updateStock(
+          ids.map((id) => ({
+            id,
+            inStock: (map.get(id)?.totalSellableBase ?? 0) > 0,
+            ...(sales ? { salesFreq: salesFreqOf(sales.get(id) ?? 0) } : {}),
+          })),
+        )
+        .catch(() => undefined) ?? Promise.resolve()
+    );
   }
 
   /**
@@ -403,8 +560,13 @@ export class PosCatalogueStore {
     if (ids.length === 0) return Promise.resolve(this.current);
     return this.enqueue(async () => {
       const db = await this.deps.getDb();
-      const batches = await loadBatchesOf(db, ids);
       const today = this.today();
+      const batches = await loadBatchesOf(db, ids);
+      // Their sales too: a product that just sold climbs the search as it does (review R3-S5).
+      const sales = new Map<string, number>();
+      for (const part of chunk(ids, ID_CHUNK)) {
+        for (const [id, n] of await salesPerProduct(db, today, part)) sales.set(id, n);
+      }
       const next = new Map(this.current.productsById);
       for (const id of ids) {
         const prod = next.get(id);
@@ -413,9 +575,21 @@ export class PosCatalogueStore {
         next.set(id, { ...prod, batches: b, totalSellableBase: sellableBase(b, today) });
       }
       this.set({ ...this.current, productsById: next });
-      await this.pushStock(next, ids);
+      await this.pushStock(next, ids, sales);
       return this.current;
     });
+  }
+
+  /**
+   * A batch of this product by its number (as printed on the pack, compared the forgiving way),
+   * from the database: for a scanned GS1 lot that the snapshot does not hold because it has no
+   * stock (review R3-P6). Null when the product has no batch of that number.
+   */
+  async findBatch(productId: string, batchNo: string): Promise<BatchCandidate | null> {
+    const db = await this.deps.getDb();
+    const rows = await batchesWithStock(db).where('b.product_id', '=', productId).execute();
+    const row = rows.find((b) => batchNosEqual(b.batch_no, batchNo));
+    return row ? batchCandidate(row) : null;
   }
 
   search(query: string, limit: number): Promise<SearchHit[]> {
@@ -425,17 +599,34 @@ export class PosCatalogueStore {
   dispose(): void {
     this.search_?.dispose();
     this.search_ = null;
-    this.loaded = null;
+    this.loading = null;
     this.fullFor = -1;
+    this.remoteEdit = false;
+    this.loadedRevision = this.revision;
     this.current = EMPTY;
   }
 }
 
 /** The search index in a dedicated Web Worker (PLAN §4.1, ADR-003), created on first use. */
-export function createWorkerSearchPort(): SearchPort {
+export function createWorkerSearchPort(onFailure: () => void = () => undefined): SearchPort {
   const worker = new Worker(new URL('./pos-search.worker.ts', import.meta.url), { type: 'module' });
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   let nextId = 1;
+  let closed: Error | undefined;
+  const close = (error: Error) => {
+    if (closed) return;
+    closed = error;
+    worker.terminate();
+    for (const entry of pending.values()) entry.reject(error);
+    pending.clear();
+  };
+  const fail = () => {
+    if (closed) return;
+    close(new Error('The search worker could not load or stopped responding.'));
+    onFailure();
+  };
+  worker.addEventListener('error', fail);
+  worker.addEventListener('messageerror', fail);
   worker.addEventListener('message', (ev: MessageEvent<PosSearchWorkerResponse>) => {
     const msg = ev.data;
     const entry = pending.get(msg.id);
@@ -445,10 +636,15 @@ export function createWorkerSearchPort(): SearchPort {
     else entry.reject(new Error(msg.error));
   });
   const call = <T>(req: PosSearchWorkerPayload): Promise<T> => {
+    if (closed) return Promise.reject(closed);
     const id = nextId++;
     return new Promise<T>((resolve, reject) => {
       pending.set(id, { resolve: (v) => resolve(v as T), reject });
-      worker.postMessage({ ...req, id });
+      try {
+        worker.postMessage({ ...req, id });
+      } catch {
+        fail();
+      }
     });
   };
   return {
@@ -456,9 +652,6 @@ export function createWorkerSearchPort(): SearchPort {
     build: async (products) => void (await call({ kind: 'build', products })),
     updateStock: async (updates) => void (await call({ kind: 'updateStock', updates })),
     search: (query, limit) => call<SearchHit[]>({ kind: 'search', query, limit }),
-    dispose: () => {
-      worker.terminate();
-      pending.clear();
-    },
+    dispose: () => close(new Error('The search worker was closed.')),
   };
 }

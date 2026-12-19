@@ -1,13 +1,19 @@
 import {
   AuthService,
   AttemptLimiter,
+  buildCredentialPayload,
   checkpointPosition,
   CommandBus,
   hasUsableCredentialHash,
   hashSecret,
   loadPrescriptionImage,
   LOCKED_CREDENTIAL_HASH,
+  LOCKED_SIGNING_KEY_WRAP,
+  listSyncConflicts,
+  makeSigningKey,
   rebuildProjections,
+  SignatureNeededError,
+  signOpMessage,
   storePrescriptionImage,
   scrubbedUpsertPayload,
   takeCheckpoint,
@@ -208,6 +214,27 @@ describe('restore on a fresh install', () => {
     const result = await restoreInto(target, taken.bytes, { passphrase: PASS });
     expect(result.summary.integrity.valid).toBe(true);
     expect(await checkpointPosition(target.db)).toBeNull();
+  });
+
+  it('device-only tables stay on their device: not backed up, not cleared by a restore', async () => {
+    const { l, keys } = await source();
+    const row = {
+      key: 'u-1',
+      failures: 2,
+      lock_remaining_ms: 0,
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+    await l.db.insertInto('local_sign_in_attempts').values(row).execute();
+    expect((await listTables(l.db)).some((t) => t.name.startsWith('local_'))).toBe(false);
+    const taken = await backupOf(l, keys);
+    expect(Object.keys(taken.meta.tables)).not.toContain('local_sign_in_attempts');
+    const target = await freshInstall();
+    const own = { ...row, key: 'u-2', failures: 4 };
+    await target.db.insertInto('local_sign_in_attempts').values(own).execute();
+    await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect(await target.db.selectFrom('local_sign_in_attempts').selectAll().execute()).toEqual([
+      own,
+    ]);
   });
 
   it("a restore never copies the replaced ledger's rows into the checkpoint journal (privacy)", async () => {
@@ -515,6 +542,24 @@ describe('restoring an older backup into a newer schema', () => {
       .select((eb) => eb.fn.countAll<number>().as('n'))
       .executeTakeFirstOrThrow();
     expect(Number(n.n)).toBe(Number(m.n));
+  });
+
+  it('the rebuild goes to the replay runner when one is given (the PWA worker, review #164)', async () => {
+    const { l, keys } = await source();
+    const taken = await backupOf(l, keys);
+    const snap = parseSnapshot((await openBackup(taken.bytes, { passphrase: PASS })).plaintext);
+    for (const t of ['backup_status', 'ledger_restores', 'redacted_ops']) snap.tables.delete(t);
+    const target = await freshInstall();
+    const calls: Array<{ fromCheckpoint: boolean }> = [];
+    // A runner that refuses: the rebuild must have handed the replay to it, not run it here.
+    const runner = (options: { fromCheckpoint: boolean }) => {
+      calls.push({ fromCheckpoint: options.fromCheckpoint });
+      return Promise.reject(new Error('replayed in the worker'));
+    };
+    await expect(
+      replaceDatabase(target.db, snap, undefined, { replayRunner: runner }),
+    ).rejects.toThrow('replayed in the worker');
+    expect(calls).toEqual([{ fromCheckpoint: false }]);
   });
 });
 
@@ -1197,5 +1242,105 @@ describe('prescriptions in a backup (PT1 part B)', () => {
       expect(b.rows).toHaveLength(1);
     }
     expect(await loadPrescriptionImage(target.db, 'usr-owner', sha)).toBe(jpeg);
+  });
+});
+
+describe('signing keys in a backup (ADR-035)', () => {
+  it('leaves the wrapped key behind; after a restore the owner sets a new key once, listed', async () => {
+    const { l, keys } = await source();
+    const cheap = { N: 2 ** 10, r: 8, p: 1 };
+    const first = await makeSigningKey('owner-pass-1', cheap);
+    await l.bus.dispatch(
+      {
+        type: 'user.credential_set',
+        payload: {
+          ...(await buildCredentialPayload('usr-owner', 'password', 'owner-pass-1', 'x', {
+            pin: cheap,
+            password: cheap,
+          })),
+          signingKey: first.record,
+        },
+      },
+      l.ctx(),
+    );
+    const sign = (secret: string) => ({ signOp: (m: Uint8Array) => signOpMessage(secret, m) });
+    await l.bus.dispatch(
+      { type: 'setting.changed', payload: { key: 'security.autoLockMinutes', value: 9 } },
+      l.ctx(sign(first.secretKey)),
+    );
+    // A signed PIN change: the backup carries it with a stand-in payload.
+    await l.bus.dispatch(
+      {
+        type: 'user.credential_set',
+        payload: await buildCredentialPayload('usr-owner', 'pin', '4321', 'z', { pin: cheap }),
+      },
+      l.ctx(sign(first.secretKey)),
+    );
+
+    const snap = await createSnapshot(l.db, {
+      deviceId: 'dev-old',
+      nowMs: Date.now(),
+      backupId: 'bk-k',
+    });
+    const wrapped =
+      fromUtf8(snap.plaintext).match(
+        /scrypt\$\d+\$\d+\$\d+\$[A-Za-z0-9_-]+\$[A-Za-z0-9_-]+\$[A-Za-z0-9_-]+/g,
+      ) ?? [];
+    expect(wrapped.length).toBeGreaterThan(0);
+    expect(new Set(wrapped)).toEqual(new Set([LOCKED_SIGNING_KEY_WRAP]));
+
+    const taken = await backupOf(l, keys);
+    const target = await freshInstall();
+    await restoreInto(target, taken.bytes, { passphrase: PASS });
+    expect((await verifyLedgerIntegrity(target.db)).valid).toBe(true);
+    const owner = await target.db
+      .selectFrom('users')
+      .select(['signing_public_key', 'signing_key_wrapped'])
+      .where('id', '=', 'usr-owner')
+      .executeTakeFirstOrThrow();
+    expect(owner).toEqual({
+      signing_public_key: first.record.publicKey,
+      signing_key_wrapped: LOCKED_SIGNING_KEY_WRAP,
+    });
+    // The old key's signed changes still count after a rebuild, the PIN change's stand-in too.
+    await rebuildProjections(target.db);
+    expect(await listSyncConflicts(target.db)).toEqual([]);
+    const lockAfter = async () =>
+      (
+        await target.db
+          .selectFrom('settings')
+          .select('value_json')
+          .where('key', '=', 'security.autoLockMinutes')
+          .executeTakeFirst()
+      )?.value_json;
+    expect(await lockAfter()).toBe('9');
+
+    // The owner's new key, signed by itself, right after the restore on this device.
+    const bus = await CommandBus.open(target.db, target.deviceId, 'unenforced');
+    const next = await makeSigningKey('owner-pass-2', cheap);
+    const newKey = async (record: typeof next.record) => ({
+      type: 'user.credential_set' as const,
+      payload: {
+        ...(await buildCredentialPayload('usr-owner', 'password', 'owner-pass-2', 'y', {
+          pin: cheap,
+          password: cheap,
+        })),
+        signingKey: record,
+      },
+    });
+    await bus.dispatch(await newKey(next.record), target.ctx(sign(next.secretKey)));
+    expect(
+      (await listSyncConflicts(target.db)).map((c) => [c.kind, c.winner_id, c.device_id]),
+    ).toEqual([['signing_key_restored', 'usr-owner', target.deviceId]]);
+    await bus.dispatch(
+      { type: 'setting.changed', payload: { key: 'security.autoLockMinutes', value: 11 } },
+      target.ctx(sign(next.secretKey)),
+    );
+    expect(await lockAfter()).toBe('11');
+    // Once only: a further new key needs the current key's signature.
+    const third = await makeSigningKey('owner-pass-3', cheap);
+    await expect(
+      bus.dispatch(await newKey(third.record), target.ctx(sign(third.secretKey))),
+    ).rejects.toBeInstanceOf(SignatureNeededError);
   });
 });

@@ -1,5 +1,7 @@
 import { goTo } from './nav-helpers.js';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 import { generateKeyPair, issueLicence } from '../packages/licensing/src/index.js';
 import { CASHIER, openApp, OWNER, seedUsers, signInOwner, switchTo } from './auth-helpers.js';
@@ -76,7 +78,9 @@ test.describe('M11 licensing, activation and branding', () => {
     });
     await page.goto('/');
     const screen = page.getByTestId('activation-screen');
-    await expect(screen).toBeVisible();
+    // A fresh install first creates its ledger (about 4 s here, more on a slower CI runner): the
+    // same 30 s first start that openApp allows.
+    await expect(screen).toBeVisible({ timeout: 30_000 });
     await expect(
       screen.getByRole('heading', { name: 'This computer is not activated yet' }),
     ).toBeVisible();
@@ -101,7 +105,8 @@ test.describe('M11 licensing, activation and branding', () => {
     page,
   }) => {
     await page.goto('/');
-    await expect(page.getByTestId('activation-screen')).toBeVisible();
+    // Fresh install: the ledger is created first (see the test above).
+    await expect(page.getByTestId('activation-screen')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('licence-state-message')).toContainText(
       'No licence is installed',
     );
@@ -200,6 +205,55 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(page.getByTestId('licence-banner-maintenance_lapsed')).toContainText(
       'Selling is not affected',
     );
+    await seedPos(page);
+    await sellOnePanadol(page);
+    await expect(page.getByTestId('pos-status-banner')).toContainText('completed');
+  });
+
+  test('an activated till installs the vendor CLI details update and can still sell', async ({
+    page,
+  }, testInfo) => {
+    const licence = await openApp(page, '/', {
+      tenant: {
+        legalName: 'EXAMPLE PHARMACY LIMITED',
+        tradingName: 'Example Pharmacy',
+        premisesLicenceNo: 'TEST/PRE/0001',
+        address: '1 Example Road',
+        tin: null,
+      },
+    });
+    const original = testInfo.outputPath('original.licence.json');
+    const updated = testInfo.outputPath('updated.licence.json');
+    mkdirSync(testInfo.outputDir, { recursive: true });
+    writeFileSync(original, JSON.stringify(licence));
+    execFileSync(process.execPath, [
+      fileURLToPath(new URL('../packages/licensing/dist/cli.js', import.meta.url)),
+      'update-details',
+      '--key',
+      fileURLToPath(new URL('./.keys/secret.hex', import.meta.url)),
+      '--licence',
+      original,
+      '--premises-licence-no',
+      'TEST/PRE/0002',
+      '--address',
+      '2 Example Road',
+      '--tin',
+      '0000000000',
+      '--out',
+      updated,
+    ]);
+
+    await goTo(page, 'nav-licence');
+    await page.getByTestId('licence-input').fill(readFileSync(updated, 'utf8'));
+    await page.getByTestId('licence-install').click();
+    const panel = page.getByTestId('licence-panel');
+    await expect(panel.getByText('TEST/PRE/0002', { exact: true })).toBeVisible();
+    await expect(panel.getByText('2 Example Road', { exact: true })).toBeVisible();
+    await expect(panel.getByText('0000000000', { exact: true })).toBeVisible();
+    await expect(panel.getByTestId('licence-id')).toHaveText(licence.licenceId);
+    await expect(panel).toContainText('Accepted');
+
+    await page.getByTestId('nav-retail-pos').click();
     await seedPos(page);
     await sellOnePanadol(page);
     await expect(page.getByTestId('pos-status-banner')).toContainText('completed');
@@ -325,6 +379,12 @@ test.describe('M11 licensing, activation and branding', () => {
     await expect(page.getByTestId('licence-state-message')).toContainText(
       'No licence is installed',
     );
+    // A PIN alone does not open the licence or the export: the owner types the password too.
+    await expect(page.getByTestId('licence-input')).toHaveCount(0);
+    await expect(page.getByTestId('export-data')).toHaveCount(0);
+    await page.getByTestId('owner-confirm-password').fill(OWNER.password);
+    await page.getByTestId('owner-confirm-submit').click();
+    await expect(page.getByTestId('export-data')).toBeVisible();
     await page.getByTestId('licence-input').fill(JSON.stringify(licence));
     await page.getByTestId('licence-install').click();
 

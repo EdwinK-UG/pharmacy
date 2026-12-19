@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { barcodeFromScan, packFieldsFromScan } from './scan-code.js';
+import { barcodeFromScan, guessedSentence, packFieldsFromScan } from './scan-code.js';
 
 describe('barcodeFromScan', () => {
   it('keeps a plain barcode as it is', () => {
@@ -31,6 +31,7 @@ describe('packFieldsFromScan', () => {
       expiryMmYyyy: '06/2028',
       expiryField: '06/2028',
       hadSerial: true,
+      guessed: false,
     });
   });
 
@@ -93,13 +94,27 @@ describe('packFieldsFromScan: lost separators and exact expiry days', () => {
     expect(packFieldsFromScan('(01)06161100123456(17)280600(10)L')?.expiryField).toBe('06/2028');
   });
 
-  it('AI(10) before AI(17) with the separator lost: the batch swallowed the expiry, so no batch', () => {
-    const f = packFieldsFromScan('010616110012345610B2401717280615');
-    expect(f).toBeNull(); // neither a trustworthy batch nor a parsed expiry
-    // With the separator present the same order is read correctly.
+  it('AI(10) before AI(17) with the separator lost: the expiry is split off and marked as a guess', () => {
+    // Review R5-S6: this used to give neither batch nor expiry. Now both are read, marked "check it".
+    expect(packFieldsFromScan('010616110012345610B2401717280615')).toMatchObject({
+      batchNo: 'B24017',
+      expiryIso: '2028-06-15',
+      guessed: true,
+    });
+    // With the separator present the same order is read correctly, and it is not a guess.
     expect(packFieldsFromScan('010616110012345610B24017\u001d17280615')).toMatchObject({
       batchNo: 'B24017',
       expiryIso: '2028-06-15',
+      guessed: false,
     });
+  });
+});
+
+describe('guessedSentence (R5-S6 follow-up on Receive and Sell)', () => {
+  it('names the field that was split by a guess and asks for a check against the pack', () => {
+    expect(guessedSentence('batch')).toBe(
+      'The scanner sent this code without its separators, so the batch number was worked out by a guess: check it against the pack.',
+    );
+    expect(guessedSentence('expiry')).toContain('the expiry date was worked out by a guess');
   });
 });

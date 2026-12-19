@@ -16,6 +16,7 @@ import type {
   DraftInvoice,
   DraftInvoiceLine,
   PositionedTextToken,
+  MoneyReadIssue,
 } from './types.js';
 
 interface TextRow {
@@ -67,7 +68,7 @@ export interface PhotoColumnLayout {
   version: 1;
   columns: PhotoColumn[];
   /** Where this layout came from in the current read (not stored). */
-  source?: 'header' | 'template' | 'carry' | 'override';
+  source?: 'header' | 'template' | 'carry' | 'override' | 'data';
   /** Width in pixels of the page the columns were measured on (carried columns only, not stored). */
   refWidth?: number;
   /** `refWidth` was itself only the reach of the tokens. */
@@ -132,6 +133,11 @@ export interface ReconstructFlags {
   hdrQty: boolean;
   /** ... rate (PTR, P.T.R.). */
   hdrRate: boolean;
+  /**
+   * A page with no header row and nothing carried from an earlier page (a continuation page read
+   * on its own): find the columns from the rows whose qty x rate = amount (see `inferColumnsFromData`).
+   */
+  dataColumns: boolean;
 }
 
 export const NO_RECONSTRUCT_FLAGS: ReconstructFlags = {
@@ -142,6 +148,7 @@ export const NO_RECONSTRUCT_FLAGS: ReconstructFlags = {
   hdrExpiry: false,
   hdrQty: false,
   hdrRate: false,
+  dataColumns: false,
 };
 
 export interface ReconstructOptions {
@@ -192,6 +199,8 @@ export interface PageStats {
   qtyCellNoDigits: number;
   /** Row slope the page was straightened by, in degrees, as a bucket: 'none', '<0.5', '0.5-1', '1-2', '2+'. */
   slope: string;
+  /** The rows were straightened band by band (a bent sheet whose row slope changes down the page). */
+  slopeVaries: boolean;
   /** Qty cell empty, the quantity taken from the end of the name ("... 5 Pkt"). */
   qtyFromName: number;
   /** Qty cell empty and the name ends in a bare number / the batch cell starts with a number. */
@@ -353,6 +362,35 @@ export function estimateHeaderSlope(
  * without its description). Everything is relative to the median text height.
  */
 export function estimateRowSlope(tokens: readonly PositionedTextToken[]): number | null {
+  const sampled = neighbourSlopes(tokens);
+  if (!sampled) return null;
+  const { pts, H, slopes } = sampled;
+  if (slopes.length < 20) return null;
+  const s = median(slopes.map((p) => p.s));
+  if (Math.abs(s) < MIN_SLOPE || Math.abs(s) > MAX_SLOPE) return null;
+  // Does it really sharpen the rows? (Guards against a page whose rows are not rows at all.)
+  const xc = pts.reduce((sum, p) => sum + p.x, 0) / pts.length;
+  return rowSharpness(pts, H, (p) => s * (p.x - xc)) > rowSharpness(pts, H, () => 0) * 1.05
+    ? s
+    : null;
+}
+
+interface SlopePoint {
+  x: number;
+  y: number;
+  h: number;
+}
+
+/**
+ * Token centres, and the slope between every two NEIGHBOURING tokens of one row (a little to the right
+ * of each other and less than one text height apart in y), with the height they were measured at.
+ */
+function neighbourSlopes(tokens: readonly PositionedTextToken[]): {
+  pts: SlopePoint[];
+  H: number;
+  W: number;
+  slopes: Array<{ y: number; s: number }>;
+} | null {
   const pts = tokens
     .filter((t) => (t.width ?? 0) >= (t.height ?? 0) && t.text.trim().length >= 2)
     .map((t) => ({ x: t.x + (t.width ?? 0) / 2, y: t.y + (t.height ?? 0) / 2, h: t.height ?? 14 }))
@@ -361,7 +399,7 @@ export function estimateRowSlope(tokens: readonly PositionedTextToken[]): number
   const H = median(pts.map((p) => p.h));
   const W = (pts[pts.length - 1]?.x ?? 0) - (pts[0]?.x ?? 0);
   if (W <= 0) return null;
-  const slopes: number[] = [];
+  const slopes: Array<{ y: number; s: number }> = [];
   for (let i = 0; i < pts.length; i++) {
     const a = pts[i];
     if (!a) continue;
@@ -371,26 +409,126 @@ export function estimateRowSlope(tokens: readonly PositionedTextToken[]): number
       const dx = b.x - a.x;
       if (dx > 0.25 * W) break;
       if (dx < 0.04 * W) continue;
-      if (Math.abs(b.y - a.y) < 0.9 * H) slopes.push((b.y - a.y) / dx);
+      if (Math.abs(b.y - a.y) < 0.9 * H) slopes.push({ y: (a.y + b.y) / 2, s: (b.y - a.y) / dx });
     }
   }
-  if (slopes.length < 20) return null;
-  const s = median(slopes);
-  if (Math.abs(s) < MIN_SLOPE || Math.abs(s) > MAX_SLOPE) return null;
-  // Does it really sharpen the rows? (Guards against a page whose rows are not rows at all.)
+  return { pts, H, W, slopes };
+}
+
+/** How sharply the points fall into rows once each is moved up by `shift`: higher is sharper. */
+function rowSharpness(
+  pts: readonly SlopePoint[],
+  H: number,
+  shift: (p: SlopePoint) => number,
+): number {
   const bin = Math.max(2, H / 3);
+  const hist = new Map<number, number>();
+  for (const p of pts) {
+    const k = Math.round((p.y - shift(p)) / bin);
+    hist.set(k, (hist.get(k) ?? 0) + 1);
+  }
+  let sum = 0;
+  for (const n of hist.values()) sum += n * n;
+  return sum;
+}
+
+/**
+ * The row slope at each height of the page, for a bent or curled sheet whose rows tilt more at one end
+ * of the table than the other (one straight-line slope then lines the top up and pulls the bottom a
+ * whole row out of step: the names on the left join the figures of the row above or below).
+ */
+export interface SlopeField {
+  /** Band centres (y, top to bottom) and the row slope measured in each band. */
+  bands: Array<{ y: number; slope: number }>;
+  /** x the slope turns around (the middle of the text). */
+  xc: number;
+}
+
+const FIELD_MIN_BANDS = 3;
+const FIELD_MAX_BANDS = 8;
+const FIELD_PER_BAND = 40; // slope samples per band, at least
+/** The rows' tilt must differ by this many text heights across the page before the field is used. */
+const FIELD_MIN_SPREAD = 0.5;
+
+/** Row slope at height `y`: straight-line between the band centres, flat beyond the first and last. */
+export function slopeAt(field: SlopeField, y: number): number {
+  const b = field.bands;
+  const first = b[0];
+  const last = b[b.length - 1];
+  if (!first || !last) return 0;
+  if (y <= first.y) return first.slope;
+  if (y >= last.y) return last.slope;
+  for (let i = 1; i < b.length; i++) {
+    const p = b[i - 1] as { y: number; slope: number };
+    const q = b[i] as { y: number; slope: number };
+    if (y <= q.y) return p.slope + ((q.slope - p.slope) * (y - p.y)) / Math.max(1e-9, q.y - p.y);
+  }
+  return last.slope;
+}
+
+/** How far (in y) a point at (x, y) sits from the straightened row through it. */
+function fieldShift(field: SlopeField, x: number, y: number): number {
+  // The row through (x, y) crosses the middle at y0 = y - slope(y0) * (x - xc); a few rounds settle it
+  // (the slope changes slowly with height).
+  let y0 = y;
+  for (let k = 0; k < 3; k++) y0 = y - slopeAt(field, y0) * (x - field.xc);
+  return y - y0;
+}
+
+/**
+ * The row slope per band of the page, from neighbouring tokens of one row (as `estimateRowSlope`), when
+ * the slope clearly changes down the page; null for a flat or evenly tilted page (one slope is enough
+ * there, and the rows are grouped exactly as before). `single` is the one slope the page would be
+ * straightened by otherwise (the header's or the rows'): the field is used only when it groups the rows
+ * more sharply than that slope does.
+ */
+export function estimateSlopeField(
+  tokens: readonly PositionedTextToken[],
+  single: number | null,
+): SlopeField | null {
+  const sampled = neighbourSlopes(tokens);
+  if (!sampled) return null;
+  const { pts, H, W, slopes } = sampled;
+  const nBands = Math.min(FIELD_MAX_BANDS, Math.floor(slopes.length / FIELD_PER_BAND));
+  if (nBands < FIELD_MIN_BANDS) return null;
+  const sorted = [...slopes].sort((a, b) => a.y - b.y);
+  const raw: Array<{ y: number; slope: number }> = [];
+  for (let k = 0; k < nBands; k++) {
+    const part = sorted.slice(
+      Math.floor((k * sorted.length) / nBands),
+      Math.floor(((k + 1) * sorted.length) / nBands),
+    );
+    raw.push({ y: median(part.map((p) => p.y)), slope: median(part.map((p) => p.s)) });
+  }
+  // A running median of three: one band read off (a picture, a stamp) does not bend the rows around it.
+  const bands = raw.map((b, k) => {
+    if (k === 0 || k === raw.length - 1) return b;
+    const three = [raw[k - 1], b, raw[k + 1]].map((q) => (q as { slope: number }).slope);
+    return { y: b.y, slope: median(three) };
+  });
+  if (bands.some((b) => Math.abs(b.slope) > MAX_SLOPE)) return null;
+  const lo = Math.min(...bands.map((b) => b.slope));
+  const hi = Math.max(...bands.map((b) => b.slope));
+  // How far apart the two ends of a row get between the flattest and the steepest band.
+  if ((hi - lo) * W < FIELD_MIN_SPREAD * H) return null;
   const xc = pts.reduce((sum, p) => sum + p.x, 0) / pts.length;
-  const score = (slope: number): number => {
-    const hist = new Map<number, number>();
-    for (const p of pts) {
-      const k = Math.round((p.y - slope * (p.x - xc)) / bin);
-      hist.set(k, (hist.get(k) ?? 0) + 1);
-    }
-    let sum = 0;
-    for (const n of hist.values()) sum += n * n;
-    return sum;
-  };
-  return score(s) > score(0) * 1.05 ? s : null;
+  const field: SlopeField = { bands, xc };
+  const one = single ?? 0;
+  const sharpOne = rowSharpness(pts, H, (p) => one * (p.x - xc));
+  const sharpField = rowSharpness(pts, H, (p) => fieldShift(field, p.x, p.y));
+  return sharpField > sharpOne * 1.05 ? field : null;
+}
+
+/** Straightens token positions for row grouping by the slope of each band: y moves, x does not. */
+function unskewTokensByField(
+  tokens: readonly PositionedTextToken[],
+  field: SlopeField,
+): PositionedTextToken[] {
+  return tokens.map((t) => {
+    const cx = t.x + (t.width ?? 0) / 2;
+    const cy = t.y + (t.height ?? 0) / 2;
+    return { ...t, y: t.y - fieldShift(field, cx, cy) };
+  });
 }
 
 /** Straightens token positions for row grouping: y is moved by the slope, x is not. */
@@ -728,6 +866,56 @@ const STRENGTH_TAIL = /^\d[\d.,]*\s*(?:mg|mcg|g|kg|ml|l|iu|%)$/i;
 /** A quantity ("5 Pkt", "10"), an amount ("12,500.00") or a date ("30-Sep-27"): what a figure cell holds. */
 const FIGURE_TEXT = /^\d[\d,./-]*(?:[A-Za-z]{3,4}[\d./-]*)?(?:\s+[A-Za-z]{1,5})?$/;
 
+/** A quantity, with free goods and a unit word or not: "2", "10+2 Pkt", "25 Sct". */
+/** A qty box with a unit word and one more token after it: "40 Unt 480317". */
+const QTY_WORD_TAIL = /^\s*(\d{1,4}(?:\s*\+\s*\d{1,3})?\s+[A-Za-z]{2,5}\.?)\s+(\S+)\s*$/;
+const QTY_LEAD = /^\d{1,4}(?:\s*\+\s*\d{1,3})?(?:\s+[A-Za-z]{2,5}\.?)?$/;
+
+/**
+ * Text that can stand as a batch in a batch cell: what `cleanBatchCell` keeps, never a date, a
+ * pack text or an amount. Digits alone are allowed ("5183"): only the box's position says so.
+ */
+function isBatchShaped(text: string): boolean {
+  const t = text.trim();
+  if (!t || /,\d{3}/.test(t) || /\.\d{2}$/.test(t.replace(/\s+/g, ''))) return false;
+  if (normalizeExpiry(t) !== null || looksLikePackText(t)) return false;
+  return cleanBatchCell(t).value !== '';
+}
+
+/**
+ * A qty box that runs on into the empty batch column ("7 Pkt 5183", "30 Sct 073"): split at the
+ * space nearest to where the box crosses into the batch column, only when the left part reads as a
+ * quantity and the right part as a batch. The position is the evidence that the right part is the
+ * batch, so a batch of digits only is kept ("2 Box 1000" inside the qty column stays as it is).
+ */
+function splitQtyIntoBatch(
+  tok: PositionedTextToken,
+  boundary: number,
+): PositionedTextToken[] | null {
+  const text = tok.text.trim();
+  const width = tok.width ?? 0;
+  // "5 PktKL2305A": the unit word glued to the batch is split later, in the cell (splitQtyBatch).
+  if (width <= 0 || /^\d{1,4}\s*\S+$/.test(text)) return null;
+  const cut = Math.round(((boundary - tok.x) / width) * text.length);
+  for (let i = 1; i < text.length - 1; i++) {
+    if (text[i] !== ' ' || Math.abs(i - cut) > 4) continue;
+    const leftText = text.slice(0, i).trim();
+    const rightText = text.slice(i + 1).trim();
+    if (!QTY_LEAD.test(leftText) || !isBatchShaped(rightText)) continue;
+    const share = i / text.length;
+    return [
+      { ...tok, text: leftText, width: Math.max(10, width * share) },
+      {
+        ...tok,
+        text: rightText,
+        x: tok.x + width * share,
+        width: Math.max(10, width * (1 - share)),
+      },
+    ];
+  }
+  return null;
+}
+
 /**
  * Splits a text box that overlaps two columns when the words in the right-hand column read as a
  * figure and the box is mostly (30 % or more) in that column. Everything is relative to the box.
@@ -748,11 +936,19 @@ function splitAcrossColumns(
     .sort((a, b) => b.o - a.o);
   const main = overlaps[0];
   const other = overlaps[1];
-  if (!main || !other || other.o < 0.3 * width) return [tok];
-  // Only a split to the right, into a figure column: the description keeps its own text.
-  if (other.col.xMin < main.col.xMin || !FIGURE_KEYS.has(other.col.key)) return [tok];
-  // A real merged box leaves the figure column EMPTY (its text is in the box). A column with a token
-  // of its own is a long description that merely reaches over the boundary: never split that.
+  // A qty box that reaches the batch column needs only its last two characters there: the columns
+  // drift down a photo, so the batch part often sits mostly over the qty column.
+  // Either column can hold most of the box; the batch column is the one on the right.
+  const pair = main && other ? [main, other].sort((a, b) => a.col.xMin - b.col.xMin) : [];
+  const qtyIntoBatch =
+    pair[0]?.col.key === 'invoicedQty' &&
+    pair[1]?.col.key === 'batchNo' &&
+    Math.min(pair[0].o, pair[1].o) >= (2 * width) / tok.text.trim().length;
+  if (!main || !other || (other.o < 0.3 * width && !qtyIntoBatch)) return [tok];
+  // Only a split to the right: the description keeps its own text.
+  if (other.col.xMin < main.col.xMin && !qtyIntoBatch) return [tok];
+  // A real merged box leaves the right-hand column EMPTY (its text is in the box). A column with a
+  // token of its own is a long description that merely reaches over the boundary: never split that.
   if (
     rowTokens.some(
       (o) =>
@@ -761,6 +957,11 @@ function splitAcrossColumns(
   ) {
     return [tok];
   }
+  // The qty box ran into the batch column ("7 Pkt 5183"): split where the box crosses into it.
+  if (qtyIntoBatch) {
+    return splitQtyIntoBatch(tok, pair[1]?.col.xMin ?? other.col.xMin) ?? [tok];
+  }
+  if (!FIGURE_KEYS.has(other.col.key)) return [tok];
   if (main.col.key !== 'description' && !FIGURE_KEYS.has(main.col.key)) return [tok];
   const boundary = other.col.xMin;
   const text = tok.text.trim();
@@ -796,6 +997,8 @@ const QTY_UNIT =
  */
 export function parseQty(raw: string): { qty: number; free: number } {
   const fixed = raw
+    // Thousands separators: "1,200" is 1200, never 1 or 200 (review R5-S3).
+    .replace(/\b\d{1,3}(?:,\d{3})+\b/g, (m) => m.replace(/,/g, ''))
     .replace(/(?<=\d)[Oo](?=\d|\b)|(?<=\b)[Oo](?=\d)/g, '0')
     .replace(/\d+\s*[xX×*]\s*\d+(?:\s*[xX×*]\s*\d+)*/g, ' ');
   const plus = /(\d+)\s*\+\s*(\d+)/.exec(fixed);
@@ -809,7 +1012,7 @@ export function parseQty(raw: string): { qty: number; free: number } {
 // Letters match in either case, but a plural "s" only in lowercase: "20 PktSB2301" is Pkt + SB2301.
 const ci = (w: string): string =>
   [...w].map((c) => `[${c.toUpperCase()}${c.toLowerCase()}]`).join('');
-const QTY_UNIT_WORD = `(?:${ci('pkt')}(?:S(?=[\\s.])|s)?|${ci('pk')}[lI1](?=[\\sA-Za-z])s?|${ci('pc')}s?|${ci('tab')}s?|${ci('btl')}(?:S(?=[\\s.])|s)?|${ci('box')}(?:es)?|${ci('nos')}|${ci('vial')}s?|${ci('amp')}s?)`;
+const QTY_UNIT_WORD = `(?:${ci('pkt')}(?:S(?=[\\s.])|s)?|${ci('pk')}[lI1](?=[\\sA-Za-z])s?|${ci('pc')}s?|${ci('tab')}s?|${ci('btl')}(?:S(?=[\\s.])|s)?|${ci('bot')}(?:S(?=[\\s.])|s)?|${ci('dos')}|${ci('box')}(?:es)?|${ci('nos')}|${ci('vial')}s?|${ci('amp')}s?)`;
 const QTY_THEN_BATCH = new RegExp(
   `^\\s*(\\d{1,4})\\s*(${QTY_UNIT_WORD})\\.?\\s*([A-Za-z0-9][A-Za-z0-9/-]*)\\s*$`,
 );
@@ -823,7 +1026,8 @@ const QTY_HAS_UNIT = new RegExp(`\\d\\s*${QTY_UNIT_WORD}\\b`, 'i');
 
 /** A tail is taken as a batch only when it reads like one: letters with digits, or a long number. */
 function looksLikeBatch(t: string): boolean {
-  if (t.startsWith('-') || looksLikePackText(t)) return false;
+  // never a date ("30-Nov-29" beside the qty is the expiry, not the batch)
+  if (t.startsWith('-') || looksLikePackText(t) || normalizeExpiry(t) !== null) return false;
   return (/[A-Za-z]/.test(t) && /\d/.test(t)) || /^\d{5,7}$/.test(t);
 }
 
@@ -922,12 +1126,16 @@ const INVOICE_NO_PATTERNS: RegExp[] = [
 const TOTAL_ROW = /^(?:GRAND\s+|NET\s+|INVOICE\s+|TOTAL\s+)?(?:TOTAL|AMOUNT\s+PAYABLE)\b/i;
 const FINAL_TOTAL_ROW =
   /^(?:GRAND\s+TOTAL|NET\s+(?:TOTAL|AMOUNT|PAYABLE)|INVOICE\s+TOTAL|AMOUNT\s+PAYABLE|TOTAL\s+AMOUNT)\b/i;
+/** A row under the lines that ends the table with no total on it. */
+const TABLE_END_ROW = /^\s*(?:AMOUNT\s+CHARGEABLE|AMOUNT\s+IN\s+WORDS|IN\s+WORDS)\b/i;
 const SUMMARY_ROW = /^(?:SUB[\s-]*TOTAL|VAT|TAX|DISCOUNT|BALANCE\s*DUE|ROUND(?:ING)?)\b/i;
 const NOT_A_SUPPLIER =
   /invoice|date|tel|phone|e-?mail|www\.|tin\b|gstin|vat|original|duplicate|copy|page\b|cash|credit/i;
 
 interface PageParse {
   supplierName: string;
+  /** The supplier from the page's footer ("For <company> Ltd"), used when no page shows one at the top. */
+  footerSupplier: string;
   invoiceNo: string;
   invoiceDate: string | null;
   declaredTotal: { value: number; final: boolean } | null;
@@ -937,6 +1145,88 @@ interface PageParse {
   /** A saved layout was used and did not fit this page (it yielded nothing usable). */
   templateRejected: boolean;
   stats: PageStats;
+}
+
+/**
+ * A table row, not a heading: it holds a money figure ("4,750.00") or an expiry ("30-Nov-29"), or
+ * starts with a row number and a name ("31 Zorvilex Tabs ..."). The supplier is never read from one.
+ */
+function looksLikeItemRow(row: TextRow): boolean {
+  if (row.tokens.some((t) => MONEY_SHAPE.test(t.text.trim()) || isExpiryBox(t.text))) return true;
+  return /^\s*\d{1,3}\.?\s+[A-Za-z]/.test(rowText(row));
+}
+
+/** "For Example Medical Ltd.(Branch)" above the signature: the company the invoice is from. */
+/** Words of the buyer's receipt block: a "For <company>" after them names the buyer. */
+const RECEIPT_WORDS = /\b(?:receiv\w*|customer|buyer|consignee|accepted|goods\s+in)\b/i;
+const FOOTER_FOR = /(?:^|\s)(?:For|FOR)\s+([A-Za-z][^()]{2,80})/;
+/** The name must end in a company form, so a sentence ("for any queries") is never taken. */
+const COMPANY_END = /\b(?:Ltd|Limited|LLC|Inc|PLC|SMC|Co|Company)\.?$/i;
+
+/**
+ * The supplier from a page's footer, for a page whose top shows none: the "For <company> Ltd"
+ * line printed above the signature. Only in the lower half of the page, and only a name that ends
+ * in a company form ("Ltd", "Limited", ...).
+ */
+function footerSupplier(rows: readonly TextRow[]): string {
+  for (let i = Math.floor(rows.length / 2); i < rows.length; i++) {
+    const row = rows[i] as TextRow;
+    for (const text of rowPhrases(row)) {
+      const m = FOOTER_FOR.exec(text);
+      // "Received by ... For <buyer> Ltd" is the buyer signing for the goods, not the supplier.
+      if (!m || RECEIPT_WORDS.test(text.slice(0, m.index))) continue;
+      const name = (m[1] ?? '')
+        .trim()
+        .replace(/^(?:and\s+)?on\s+behalf\s+of\s+/i, '')
+        .replace(/\s+/g, ' ');
+      if (
+        COMPANY_END.test(name) &&
+        name.replace(/[^A-Za-z]/g, '').length >= 5 &&
+        !NOT_A_SUPPLIER.test(name)
+      )
+        return name;
+    }
+  }
+  return '';
+}
+
+/**
+ * The row's text as phrases: boxes joined while the gap between them is under about two text
+ * heights. A footer's left block ("Received by") and right block ("For <company> Ltd") stay apart.
+ */
+function rowPhrases(row: TextRow): string[] {
+  const toks = [...row.tokens].sort((a, b) => a.x - b.x);
+  const out: string[] = [];
+  let cur = '';
+  let right = -Infinity;
+  for (const t of toks) {
+    const h = t.height ?? 20;
+    if (cur && t.x - right > 2 * h) {
+      out.push(cur);
+      cur = '';
+    }
+    cur = cur ? `${cur} ${t.text}` : t.text;
+    right = Math.max(right, tokenRight(t));
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/** A row that starts the buyer's block ("Buyer (Bill to)", "Consignee (Ship to)"). */
+const BUYER_LABEL = /^\s*(?:buyer|bill(?:ed)?\s+to|ship(?:ped)?\s+to|consignee|sold\s+to)\b/i;
+
+/**
+ * A company name in the row's first box when the row also holds other text ("<Company> Ltd" beside
+ * "Invoice No."): only a name that ends in a company form, cut before any bracket.
+ */
+function companyAtRowStart(row: TextRow): string {
+  const first = [...row.tokens].sort((a, b) => a.x - b.x)[0];
+  const name = (first?.text.split('(')[0] ?? '').trim().replace(/\s+/g, ' ');
+  return COMPANY_END.test(name) &&
+    name.replace(/[^A-Za-z]/g, '').length >= 5 &&
+    !NOT_A_SUPPLIER.test(name)
+    ? name
+    : '';
 }
 
 function rowText(row: TextRow): string {
@@ -1101,6 +1391,161 @@ export function snapColumnsToData(
     if (ia + 1 < next.length) move(ia + 1, 'xMin', amountMax + h);
   }
   return done('applied', next);
+}
+
+/** A quantity box: "5 Pkt", "15 Bot", "10+2", "20", or one with a batch run into it ("5 Pkt 84103"). */
+const DATA_QTY_LEAD = /^\s*(\d{1,4})(?:\s*\+\s*\d{1,3})?(?:\s+[A-Za-z]{2,5}\.?)?(?:\s+\S+)?\s*$/;
+/** The same, with nothing after the unit word. */
+const DATA_QTY_ONLY = /^\s*\d{1,4}(?:\s*\+\s*\d{1,3})?(?:\s+[A-Za-z]{2,5}\.?)?\s*$/;
+/** A row number at the front of a table row. */
+const DATA_SERIAL = /^\s*\d{1,3}\.?\s*$/;
+/** Rows read before the columns can be worked out from the figures. */
+const DATA_MIN_ROWS = 3;
+/** The order of the columns that can be worked out from the figures. */
+const DATA_ORDER: readonly PhotoColumnKey[] = [
+  'serial',
+  'description',
+  'invoicedQty',
+  'batchNo',
+  'expiryDate',
+  'unitCostUgx',
+  'lineTotalUgx',
+  'tax',
+];
+
+function isExpiryBox(text: string): boolean {
+  const t = text.trim();
+  return (
+    /\d/.test(t) &&
+    /[-/.]/.test(t) &&
+    t.length >= 5 &&
+    !MONEY_SHAPE.test(t) &&
+    normalizeExpiry(t) !== null
+  );
+}
+
+/** Columns worked out from a page's own rows, and the rows that showed them. */
+interface DataColumns {
+  columns: PxColumn[];
+  /** Centre height of the first and last row that showed the columns. */
+  yFirst: number;
+  yLast: number;
+  /** Rows that showed the columns (qty x rate = amount, in the expected order). */
+  rows: number;
+}
+
+/**
+ * Columns for a page with no header row and nothing carried from an earlier page: a continuation
+ * page photographed on its own. A row shows the columns when it reads, left to right, a name, a
+ * quantity ("5 Pkt", "15 Bot", "20"), optional batch and expiry boxes, then a rate and an amount with
+ * quantity x rate = amount. Only that order is recognised (a batch or expiry before the quantity is
+ * another layout and gives no columns). At least three such rows are needed, and the column
+ * boundaries must come out in order; otherwise null and the page reads no lines, as before.
+ */
+function inferColumnsFromData(rows: readonly TextRow[]): DataColumns | null {
+  const heights = rows.flatMap((r) => r.tokens.map((t) => t.height ?? 0)).filter((v) => v > 0);
+  const h = median(heights) || 20;
+  const lefts = new Map<PhotoColumnKey, number[]>();
+  const rights = new Map<PhotoColumnKey, number[]>();
+  const note = (key: PhotoColumnKey, left: number, right: number | null): void => {
+    (lefts.get(key) ?? lefts.set(key, []).get(key))?.push(left);
+    if (right !== null) (rights.get(key) ?? rights.set(key, []).get(key))?.push(right);
+  };
+  let yFirst = Infinity;
+  let yLast = -Infinity;
+  let shown = 0;
+  for (const row of rows) {
+    const toks = [...row.tokens].sort((a, b) => a.x - b.x);
+    const money = toks.flatMap((t, i) => (MONEY_SHAPE.test(t.text.trim()) ? [i] : []));
+    let found: { q: number; r: number; a: number } | null = null;
+    // rate and amount are neighbouring money boxes; the rightmost pair that agrees with a quantity
+    for (let m = money.length - 2; m >= 0 && !found; m--) {
+      const r = money[m] as number;
+      const a = money[m + 1] as number;
+      const rate = normalizeUgxCell((toks[r] as PositionedTextToken).text) ?? 0;
+      const amount = normalizeUgxCell((toks[a] as PositionedTextToken).text) ?? 0;
+      if (rate <= 0 || amount <= 0) continue;
+      for (let j = r - 1; j >= 0; j--) {
+        const mm = DATA_QTY_LEAD.exec((toks[j] as PositionedTextToken).text);
+        const q = mm?.[1] ? Number(mm[1]) : 0;
+        if (q > 0 && Math.abs(q * rate - amount) <= Math.max(1, amount * 0.005)) {
+          found = { q: j, r, a };
+          break;
+        }
+      }
+    }
+    if (!found) continue;
+    const before = toks.slice(0, found.q);
+    const between = toks.slice(found.q + 1, found.r);
+    // another layout: a money figure between the quantity and the rate, an expiry before the quantity
+    if (between.some((t) => MONEY_SHAPE.test(t.text.trim()))) continue;
+    if (before.some((t) => isExpiryBox(t.text))) continue;
+    const serial = before.length > 1 && DATA_SERIAL.test((before[0] as PositionedTextToken).text);
+    const name = serial ? before.slice(1) : before;
+    if (
+      name.length === 0 ||
+      name
+        .map((t) => t.text)
+        .join('')
+        .replace(/[^A-Za-z]/g, '').length < 2
+    )
+      continue;
+    if (serial) {
+      const t = before[0] as PositionedTextToken;
+      note('serial', t.x, tokenRight(t));
+    }
+    note(
+      'description',
+      Math.min(...name.map((t) => t.x)),
+      Math.max(...name.map((t) => tokenRight(t))),
+    );
+    const qt = toks[found.q] as PositionedTextToken;
+    // a quantity box with a batch run into it shows where the column starts, not where it ends
+    note('invoicedQty', qt.x, DATA_QTY_ONLY.test(qt.text) ? tokenRight(qt) : null);
+    for (const t of between)
+      note(isExpiryBox(t.text) ? 'expiryDate' : 'batchNo', t.x, tokenRight(t));
+    const rt = toks[found.r] as PositionedTextToken;
+    const at = toks[found.a] as PositionedTextToken;
+    note('unitCostUgx', rt.x, tokenRight(rt));
+    note('lineTotalUgx', at.x, tokenRight(at));
+    for (const t of toks.slice(found.a + 1)) note('tax', t.x, tokenRight(t));
+    yFirst = Math.min(yFirst, row.y);
+    yLast = Math.max(yLast, row.y);
+    shown += 1;
+  }
+  if (shown < DATA_MIN_ROWS) return null;
+  // A column seen on only one or two rows (a stray box) is not a column.
+  const present = DATA_ORDER.filter((k) => {
+    const n = lefts.get(k)?.length ?? 0;
+    if (k === 'description' || k === 'invoicedQty' || k === 'unitCostUgx' || k === 'lineTotalUgx')
+      return n > 0;
+    return n >= Math.max(2, Math.ceil(shown / 3));
+  });
+  const boundaries: number[] = [];
+  for (let i = 0; i + 1 < present.length; i++) {
+    const p = present[i] as PhotoColumnKey;
+    const q = present[i + 1] as PhotoColumnKey;
+    const pr = rights.get(p) ?? [];
+    const ql = lefts.get(q) ?? [];
+    let b: number;
+    if (pr.length > 0) {
+      const pMax = Math.max(...pr);
+      const qMin = Math.min(...ql);
+      // the middle of the gap between them; when boxes overlap (a long name, a misread box), the
+      // middle between their usual edges
+      b = pMax < qMin ? (pMax + qMin) / 2 : (median(pr) + median(ql)) / 2;
+    } else {
+      b = Math.min(...ql) - 0.5 * h;
+    }
+    if (boundaries.length > 0 && b <= (boundaries[boundaries.length - 1] as number)) return null;
+    boundaries.push(b);
+  }
+  const columns: PxColumn[] = present.map((key, i) => ({
+    key,
+    xMin: i === 0 ? -Infinity : (boundaries[i - 1] as number),
+    xMax: i === present.length - 1 ? Infinity : (boundaries[i] as number),
+  }));
+  return { columns, yFirst, yLast, rows: shown };
 }
 
 /**
@@ -1335,12 +1780,22 @@ function parsePage(
   const flags: ReconstructFlags = { ...NO_RECONSTRUCT_FLAGS, ...options.flags };
   let rowTokens = tokens;
   let slopeBucket = 'none';
+  let slopeVaries = false;
   if (sourceTier === 'T1_OCR') {
     // The header keywords (one row, spread across the page) give the slope when a header is there;
     // otherwise the neighbouring-token estimate.
-    const slope = estimateHeaderSlope(tokens, headerWordGroups(flags)) ?? estimateRowSlope(tokens);
-    if (slope !== null) {
+    const single = estimateHeaderSlope(tokens, headerWordGroups(flags)) ?? estimateRowSlope(tokens);
+    // A bent sheet: the rows tilt more at one end of the table than the other, and one slope would
+    // pull the names and the figures a row apart further down (part of the 2e cleanup).
+    const field = flags.cleanup ? estimateSlopeField(tokens, single) : null;
+    const slope = field ? median(field.bands.map((b) => b.slope)) : single;
+    if (field) {
+      rowTokens = unskewTokensByField(tokens, field);
+      slopeVaries = true;
+    } else if (slope !== null) {
       rowTokens = unskewTokens(tokens, slope);
+    }
+    if (slope !== null) {
       const deg = Math.abs((Math.atan(slope) * 180) / Math.PI);
       slopeBucket = deg < 0.5 ? '<0.5' : deg < 1 ? '0.5-1' : deg < 2 ? '1-2' : '2+';
     }
@@ -1359,6 +1814,7 @@ function parsePage(
   let layout: PhotoColumnLayout | null = null;
   let columns: PxColumn[] | null = null;
   let snapStatus: string | null = null;
+  let dataColumns: DataColumns | null = null;
   if (options.columnOverride) {
     layout = { ...options.columnOverride, source: 'override' };
   } else if (header && header.distinctKeys >= 4) {
@@ -1376,20 +1832,29 @@ function parsePage(
     layout = { ...options.template, source: 'template' };
   } else if (header) {
     layout = { version: 1, columns: toFractions(header.columns, pageWidth), source: 'header' };
+  } else if (flags.dataColumns) {
+    dataColumns = inferColumnsFromData(rows);
+    if (dataColumns) {
+      layout = { version: 1, columns: toFractions(dataColumns.columns, pageWidth), source: 'data' };
+    }
   }
   if (layout) {
     columns =
       layout.source === 'header'
         ? (header?.columns ?? fromFractions(layout.columns, pageWidth))
-        : layout.source === 'carry' && layout.refWidth && widthEstimated && layout.refEstimated
-          ? // Same pixel positions as on the page the header was read on. When the page width is only
-            // the reach of the tokens, a continuation page's "width" can be the reach of its totals text, not the table: scaling by it moves the
-            // rate and amount columns. Only a clearly different photo size is scaled.
-            fromFractions(
-              layout.columns,
-              Math.abs(pageWidth / layout.refWidth - 1) <= SAME_SCALE ? layout.refWidth : pageWidth,
-            )
-          : fromFractions(layout.columns, pageWidth);
+        : layout.source === 'data' && dataColumns
+          ? dataColumns.columns
+          : layout.source === 'carry' && layout.refWidth && widthEstimated && layout.refEstimated
+            ? // Same pixel positions as on the page the header was read on. When the page width is only
+              // the reach of the tokens, a continuation page's "width" can be the reach of its totals text, not the table: scaling by it moves the
+              // rate and amount columns. Only a clearly different photo size is scaled.
+              fromFractions(
+                layout.columns,
+                Math.abs(pageWidth / layout.refWidth - 1) <= SAME_SCALE
+                  ? layout.refWidth
+                  : pageWidth,
+              )
+            : fromFractions(layout.columns, pageWidth);
     if (flags.cleanup && (layout.source === 'carry' || layout.source === 'template')) {
       const info = { status: 'none' };
       columns = snapColumnsToData(columns, rowTokens, info);
@@ -1402,7 +1867,35 @@ function parsePage(
   const headerRowIndex = pageHeader && layout?.source === 'header' ? pageHeader.headerRowIndex : -1;
   const hasHeaderRow =
     headerRowIndex >= 0 || (pageHeader !== null && layout?.source === 'override');
-  const tableStart = hasHeaderRow && pageHeader ? pageHeader.headerRowIndex + 1 : 0;
+  let tableStart = hasHeaderRow && pageHeader ? pageHeader.headerRowIndex + 1 : 0;
+  // Columns worked out from the figures: the table is the run of rows that showed them, plus a
+  // neighbouring row that also has a name and a money figure (a row whose figures did not agree).
+  // The rows above it (the title, a page number) and below it (totals, tax table, footer) are not.
+  let tableEndY = Infinity;
+  if (layout?.source === 'data' && dataColumns) {
+    const dc = dataColumns;
+    const h =
+      median(rows.flatMap((r) => r.tokens.map((t) => t.height ?? 0)).filter((v) => v > 0)) || 20;
+    const tol = 0.6 * h;
+    const pitch = dc.rows > 1 ? (dc.yLast - dc.yFirst) / (dc.rows - 1) : 2 * h;
+    const lineLike = (r: TextRow): boolean =>
+      r.tokens.some((t) => MONEY_SHAPE.test(t.text.trim())) &&
+      rowText(r).replace(/[^A-Za-z]/g, '').length >= 3;
+    const first = rows.findIndex((r) => r.y >= dc.yFirst - tol);
+    tableStart = first < 0 ? rows.length : first;
+    while (tableStart > 0) {
+      const prev = rows[tableStart - 1] as TextRow;
+      const cur = rows[tableStart] as TextRow;
+      if (cur.y - prev.y > 2.5 * pitch || !lineLike(prev)) break;
+      tableStart -= 1;
+    }
+    tableEndY = dc.yLast + tol;
+    for (const r of rows) {
+      if (r.y <= tableEndY) continue;
+      if (r.y - tableEndY > 2.5 * pitch || !lineLike(r)) break;
+      tableEndY = r.y + tol;
+    }
+  }
   let rowsPairedByOrder = false;
   let orderRefusedReason = '';
   let fragmentsMerged = 0;
@@ -1426,17 +1919,24 @@ function parsePage(
   let invoiceDate: string | null = null;
   let declaredTotal: PageParse['declaredTotal'] = null;
 
-  const headerEnd = pageHeader ? pageHeader.headerRowIndex : Math.min(rows.length, 8);
+  const headerEnd = pageHeader
+    ? pageHeader.headerRowIndex
+    : Math.min(rows.length, 8, layout?.source === 'data' ? tableStart : rows.length);
+  let supplierSearchDone = false;
   for (let i = 0; i < headerEnd; i++) {
     const row = rows[i];
     if (!row) continue;
     const lineText = rowText(row);
+    // The buyer's block: the names under it are the buyer's, not the supplier's.
+    if (BUYER_LABEL.test(lineText)) supplierSearchDone = true;
     if (
       !supplierName &&
+      !supplierSearchDone &&
       lineText.replace(/[^A-Za-z]/g, '').length >= 5 &&
-      !NOT_A_SUPPLIER.test(lineText)
+      !looksLikeItemRow(row)
     ) {
-      supplierName = lineText;
+      if (!NOT_A_SUPPLIER.test(lineText)) supplierName = lineText;
+      else supplierName = companyAtRowStart(row);
     }
     if (!invoiceNo) {
       for (const re of INVOICE_NO_PATTERNS) {
@@ -1485,6 +1985,7 @@ function parsePage(
     qtyCellEmpty: 0,
     qtyCellNoDigits: 0,
     slope: slopeBucket,
+    slopeVaries,
     header: headerInfo,
     pairedByOrder: rowsPairedByOrder,
     qtyFromName: 0,
@@ -1506,9 +2007,13 @@ function parsePage(
 
   if (columns) {
     const cols = columns;
+    // Past the last line ("Amount Chargeable (in words)", or below the rows a header-less page's
+    // columns came from) no row is a line, but a printed TOTAL may still follow: keep looking for it.
+    let linesEnded = false;
     for (let i = tableStart; i < rows.length; i++) {
       const row = rows[i];
       if (!row) continue;
+      if (row.y > tableEndY) linesEnded = true;
       const fullLine = rowText(row);
 
       // Footer total line
@@ -1525,6 +2030,10 @@ function parsePage(
         // A plain "TOTAL" under the table ends it (the rows below are tax and bank details).
         break;
       }
+
+      // "Amount Chargeable (in words)" ends the lines: the rows below are the tax table and notes.
+      if (TABLE_END_ROW.test(fullLine)) linesEnded = true;
+      if (linesEnded) continue;
 
       // Skip intermediate summary rows (SUBTOTAL, VAT, TAX, DISCOUNT, BALANCE DUE)
       if (SUMMARY_ROW.test(fullLine)) {
@@ -1557,6 +2066,51 @@ function parsePage(
         );
         return parsedOk ? minConf : Math.min(minConf, 0.55);
       };
+
+      // The batch box sits inside the qty column (the columns drift down the photo) beside the qty
+      // box, and the batch column is empty: move it, only when the qty left over agrees with the
+      // rate and amount. Shown amber.
+      let batchFromQtyCell = false;
+      if (flags.cleanup && (buckets.get('batchNo') ?? []).length === 0) {
+        let inQty = [...(buckets.get('invoicedQty') ?? [])].sort((a, b) => a.x - b.x);
+        // One box "40 Unt 480317" wholly inside the qty column: the same check, but the tail must
+        // read as a batch on its own (letters with digits, or 5 to 7 digits) and the row needs an
+        // expiry, since nothing about the box's position says it reached the batch column.
+        const one = inQty.length === 1 ? QTY_WORD_TAIL.exec(inQty[0]?.text ?? '') : null;
+        if (one?.[1] && one[2] && inQty[0] && looksLikeBatch(one[2]) && textOf('expiryDate')) {
+          const t0 = inQty[0];
+          const share = one[1].length / t0.text.length;
+          const w = t0.width ?? 0;
+          inQty = [
+            { ...t0, text: one[1], width: Math.max(10, w * share) },
+            { ...t0, text: one[2], x: t0.x + w * share, width: Math.max(10, w * (1 - share)) },
+          ];
+        }
+        const last = inQty[inQty.length - 1];
+        const rest = inQty.slice(0, -1);
+        if (last && rest.length > 0) {
+          const lead = rest
+            .map((t) => t.text)
+            .join(' ')
+            .trim();
+          const q = parseQty(lead).qty;
+          const r = normalizeUgxCell(textOf('unitCostUgx')) ?? 0;
+          const a = normalizeUgxCell(textOf('lineTotalUgx')) ?? 0;
+          if (
+            QTY_LEAD.test(lead) &&
+            last.x >= Math.max(...rest.map((t) => tokenRight(t))) - 2 &&
+            isBatchShaped(last.text) &&
+            q > 0 &&
+            r > 0 &&
+            a > 0 &&
+            Math.abs(q * r - a) <= Math.max(1, a * 0.005)
+          ) {
+            buckets.set('invoicedQty', rest);
+            buckets.set('batchNo', [last]);
+            batchFromQtyCell = true;
+          }
+        }
+      }
 
       let description = textOf('description');
       const packRaw = textOf('pack');
@@ -1652,6 +2206,26 @@ function parsePage(
       const freeQty = qtyParsed.free;
       let unitCostUgx = normalizeUgxCell(costRaw) ?? 0;
       let amountParsed = amountRaw.length > 0 ? normalizeUgxCell(amountRaw) : null;
+      // A page with no header row has no discount column: a discount printed between the rate and
+      // the amount puts two money boxes in one cell. They are never joined into one figure: the
+      // amount is the right-most box, and a rate cell with two boxes is left for the person to type.
+      const moneyIn = (k: PhotoColumnKey): PositionedTextToken[] =>
+        (buckets.get(k) ?? [])
+          .filter((t) => MONEY_SHAPE.test(t.text.trim()))
+          .sort((a, b) => a.x - b.x);
+      const extraMoney =
+        layout?.source === 'data' &&
+        (moneyIn('unitCostUgx').length > 1 || moneyIn('lineTotalUgx').length > 1);
+      let costIssue: MoneyReadIssue | null = null;
+      if (extraMoney) {
+        const amountBoxes = moneyIn('lineTotalUgx');
+        const lastAmount = amountBoxes[amountBoxes.length - 1];
+        if (amountBoxes.length > 1 && lastAmount) amountParsed = normalizeUgxCell(lastAmount.text);
+        if (moneyIn('unitCostUgx').length > 1) {
+          unitCostUgx = 0;
+          costIssue = { raw: costRaw, parsedAs: 0 };
+        }
+      }
       let invoicedQty = qtyParsed.qty;
       // Does the row agree as READ (before any repair)? Used for the page-fit checks below.
       const readFit =
@@ -1660,7 +2234,7 @@ function parsePage(
             Math.max(1, invoicedQty * unitCostUgx * 0.005)
           : null;
       let repairedField: 'invoicedQty' | 'unitCostUgx' | 'lineTotalUgx' | null = null;
-      if (flags.cleanup && amountParsed !== null) {
+      if (flags.cleanup && amountParsed !== null && !extraMoney) {
         const fix = repairRow(invoicedQty, unitCostUgx, amountParsed);
         if (fix) {
           repairedField = fix.field;
@@ -1743,6 +2317,7 @@ function parsePage(
         lineTotalUgx,
         ...(arithmetic ? { arithmetic } : {}),
         ...(batchClean?.struck ? { batchStruck: true } : {}),
+        ...(costIssue ? { costIssue } : {}),
         verified: false,
       });
 
@@ -1769,6 +2344,9 @@ function parsePage(
           confidence = Math.min(confidence, 0.6);
         }
         if (field === 'batchNo' && batchClean?.repaired) confidence = Math.min(confidence, 0.6);
+        if (field === 'batchNo' && batchFromQtyCell) confidence = Math.min(confidence, 0.6);
+        if (extraMoney && (field === 'unitCostUgx' || field === 'lineTotalUgx'))
+          confidence = Math.min(confidence, 0.5);
         if (field === 'invoicedQty' && qtyFromName) confidence = Math.min(confidence, 0.6);
         // a row the drift alignment put together (not by height) is a guess: amber
         if (row.moved) confidence = Math.min(confidence, 0.6);
@@ -1823,6 +2401,7 @@ function parsePage(
       stats.fitRejected = true;
       return {
         supplierName,
+        footerSupplier: footerSupplier(rows),
         invoiceNo,
         invoiceDate,
         declaredTotal,
@@ -1837,6 +2416,7 @@ function parsePage(
   }
   return {
     supplierName,
+    footerSupplier: footerSupplier(rows),
     invoiceNo,
     invoiceDate,
     declaredTotal,
@@ -1877,6 +2457,7 @@ export function reconstructInvoiceFromPages(
 ): ReconstructResult {
   const flags: ReconstructFlags = { ...NO_RECONSTRUCT_FLAGS, ...options.flags };
   let supplierName = '';
+  let footerName = '';
   let invoiceNo = '';
   let invoiceDate: string | null = null;
   let declaredTotal: PageParse['declaredTotal'] = null;
@@ -1910,6 +2491,7 @@ export function reconstructInvoiceFromPages(
       carry = parsed.layout;
     }
     supplierName ||= parsed.supplierName;
+    footerName ||= parsed.footerSupplier;
     invoiceNo ||= parsed.invoiceNo;
     invoiceDate ??= parsed.invoiceDate;
     if (parsed.declaredTotal) {
@@ -1922,6 +2504,9 @@ export function reconstructInvoiceFromPages(
     for (const c of parsed.confidences) confidences.push({ ...c, lineIndex: c.lineIndex + base });
   }
   void flags;
+  // No page shows the supplier at the top (a continuation page read on its own): the
+  // "For <company> Ltd" line above the signature names it.
+  supplierName ||= footerName;
 
   // Row numbers ("Sl No") that ended up at the front of the names: judged over the whole invoice.
   // The cleaned name is shown amber (confirm it) and the original wording stays in rawText.

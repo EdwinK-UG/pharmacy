@@ -63,6 +63,18 @@ cost by nature (supplier price history) refuse with `PermissionDeniedError('cost
 lives in `reports/access.ts`, next to the data, not in the UI; a ledger with no users yet is open
 (as the command bus and the data export are). Q65.
 
+The Dashboard is available to signed-in users with `reports.view`. Its sales cards use the same
+sales facts as the reports, aggregated for one Kampala day. The figures reflect the local ledger,
+including changes already received and applied from other tills. The sync card shows the state of
+this device's cloud connection and its last successful round. The backup card is available with
+`backup.manage` and shows the latest backup recorded in the ledger. Permissions and backup metadata
+are checked in the same local transaction when the dashboard opens and after permission changes
+or a projection replay commit. The signed-in session refreshes its navigation permissions after
+the same committed changes, so a new grant can take effect while the person is signed in. Backups,
+Audit, Dashboard and Reports stay closed while the latest permissions are being checked.
+Card choices are stored on this device for each signed-in user. The screen loads when opened,
+independently of Sell and report export.
+
 ### 5. One document model, three renderings
 
 Each report is turned into a `ReportDocument` (title, subtitle, tables of raw values, notes) by
@@ -151,6 +163,20 @@ verified. Median of 3 runs (5 for native). Ranges are the worst case (all 2 year
   --sales-per-day 60 && node scripts/bench-reports.mjs tmp/dawa-demo-20k.sqlite3` (native), and
   `DAWA_REPORTS_PERF=1 pnpm test:e2e e2e/reports-perf.spec.ts` (browser, about 11 minutes, mostly
   building the data).
+
+### 9. Report charts
+
+Reports opens on the table. The Chart view uses the same report permissions, Kampala calendar,
+sales facts and expiry and ageing rules. Sales trends fill empty date buckets with zero within
+periods that have sales facts. Ranges longer than 90 days are grouped into at most 90 successive
+buckets. A percentage change uses the preceding equal-length period when both periods have facts,
+the selected range ends before the current Kampala day, and the prior metric total is positive.
+Rankings show up to ten products with the full filtered total. Expiry uses the existing monthly
+horizon, including already expired and later batches. Receivables reads current open balances
+directly into the existing five ageing buckets. Both snapshot charts show the local read time and
+the selected reference date. Chart data contains aggregate metrics and product labels, and the
+chart renderer loads within Reports on demand. Excel and PDF use the filtered report document
+and the selected table grouping. Switching views or choosing a chart metric preserves that grouping.
 
 ## Deviations from PLAN.md
 

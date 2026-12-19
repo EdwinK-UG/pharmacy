@@ -8,7 +8,7 @@ import { JPEG, NOW, form, harness, ok, post, signed, vendor } from './test-helpe
 
 const env = (over: Partial<Env> = {}): Env => ({
   LICENCE_PUBLIC_KEYS: vendor.publicKeyHex,
-  ANTHROPIC_API_KEY: 'sk-ant-test-not-real-0000000000',
+  RX_PROVIDER: 'gemini',
   ...over,
 });
 
@@ -68,23 +68,26 @@ const read = async (images = [JPEG], e = env(), licence?: string | null, session
 };
 
 describe('POST /v1/read/prescription', () => {
-  it('reads with Sonnet 5.5 by default, the versioned prompt and a system prompt', async () => {
+  it('reads with the RX_PROVIDER model, the versioned prompt and a system prompt', async () => {
     const { res, h } = await read();
     expect(res.status).toBe(200);
     const body = (await res.json()) as CloudPrescriptionResponse;
     expect(body.kind).toBe('prescription');
-    expect(body.meta.model).toBe('claude-sonnet-5-5');
+    expect(body.meta.model).toBe('gemini-4-hydrogen');
     expect(body.meta.promptVersion).toBe(RX_PROMPT_VERSION);
     expect(h.calls).toHaveLength(1);
-    expect(h.calls[0]?.model).toBe('claude-sonnet-5-5');
+    expect(h.calls[0]?.model).toBe('gemini-4-hydrogen');
     expect(h.calls[0]?.prompt).toBe(RX_PROMPT);
     expect(h.calls[0]?.system).toBe(RX_SYSTEM_PROMPT);
     expect(h.calls[0]?.disableThinking).toBe(false);
   });
 
-  it('the model comes from RX_MODEL', async () => {
-    const { h } = await read([JPEG], env({ RX_MODEL: 'claude-sonnet-9-9' }));
-    expect(h.calls[0]?.model).toBe('claude-sonnet-9-9');
+  it("is off unless RX_PROVIDER names a reader, and never takes the app's pick", async () => {
+    const off = await read([JPEG], env({ RX_PROVIDER: undefined }));
+    expect(off.res.status).toBe(503);
+    expect(off.h.calls).toHaveLength(0);
+    const ds = await read([JPEG], env({ RX_PROVIDER: 'deepseek', PROVIDER_CHOICE: 'on' }));
+    expect(ds.h.calls[0]?.model).toBe('deepseek-flash');
   });
 
   it('returns every field with its confidence, and flags the doubtful ones', async () => {
@@ -291,10 +294,13 @@ describe('POST /v1/read/prescription', () => {
     expect(h.logs).toHaveLength(1);
     expect(Object.keys(h.logs[0] ?? {}).sort()).toEqual([
       'images',
+      'inputTokens',
       'kind',
       'model',
       'ms',
       'okImages',
+      'outputTokens',
+      'provider',
       'status',
     ]);
     const text = JSON.stringify(h.logs);

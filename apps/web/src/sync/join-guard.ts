@@ -16,8 +16,23 @@ async function belongsToSharedPharmacy(readLicence: ReadLicence): Promise<boolea
 export async function ownerSetupPhase(
   hasUsers: boolean,
   readLicence: ReadLicence,
+  ownerResetId?: string,
 ): Promise<'ready' | 'awaiting_data' | 'first_run'> {
   if (hasUsers) return 'ready';
+  if (ownerResetId) {
+    try {
+      const licenceId = (await readLicence())?.licence?.licenceId;
+      if (
+        licenceId &&
+        !pendingJoin(true) &&
+        loadSyncSecret(licenceId, true)?.historyReset?.id === ownerResetId
+      ) {
+        return 'first_run';
+      }
+    } catch {
+      return 'awaiting_data';
+    }
+  }
   if (await belongsToSharedPharmacy(readLicence)) return 'awaiting_data';
   return 'first_run';
 }

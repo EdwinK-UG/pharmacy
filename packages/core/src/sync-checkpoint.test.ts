@@ -330,6 +330,12 @@ describe('the journal covers every projection table, and only those can change b
         'sync_state',
         'sync_local',
         'prescription_images',
+        // Wrong sign-in tries on this device (every `local_` table stays on its device).
+        'local_sign_in_attempts',
+        // PINs set on this device.
+        'local_pins',
+        // Credential ops this device restored from a backup with a stand-in payload (ADR-035).
+        'local_restored_ops',
       ];
       const tables = await sql<{ name: string; sql: string }>`
         SELECT name, sql FROM sqlite_master

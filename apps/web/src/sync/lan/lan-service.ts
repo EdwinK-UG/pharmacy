@@ -49,6 +49,7 @@ import {
   type LanHubRecord,
   type MessageChannelLike,
   type PeerServer,
+  type RemoteOpsSummary,
 } from '@dawa/sync';
 import { useSyncExternalStore } from 'react';
 import { getDeviceKeys } from '../../licence/device.js';
@@ -280,6 +281,7 @@ export interface LanContext {
   syncKey: Uint8Array;
   /** Key ids this device moved away from by a key handoff: a hub's code under one still counts. */
   retiredKids?: readonly string[];
+  historyReset?: import('@dawa/licensing').PharmacyHistoryReset | undefined;
   /**
    * The pharmacy's cloud origin: the hub PC passes its tills' own pushes on to it when only the
    * PC has internet (ADR-027 §5). Not set: the hub passes nothing on.
@@ -288,8 +290,8 @@ export interface LanContext {
   formerDevices: readonly LicenceDevice[];
   trustedKeys: readonly string[];
   allowTestLicence: boolean;
-  /** Other devices' changes arrived (screens refresh). */
-  onRemoteChanges: () => void;
+  /** Other devices' changes arrived (screens refresh; `change` says what they touched). */
+  onRemoteChanges: (change?: RemoteOpsSummary | null) => void;
   /** The origin the QR link opens (the web app's, never the desktop shell's own). */
   appOrigin: string;
   /**
@@ -485,6 +487,7 @@ export class LanSyncService {
         ),
       formerDevices: ctx.formerDevices,
       removedBounds: ctx.licence.removed ?? [],
+      historyReset: ctx.historyReset,
       hasHistoryBound: (device, seq, hash) => hasRemovedHistoryBound(ctx.db, device, seq, hash),
       readHistoryErases: (opId) => readPatientScrubWitnesses(ctx.db, opId),
       readOwnOps: (afterSeq, limit) => readOwnOps(ctx.db, ctx.deviceId, afterSeq, limit),
@@ -504,6 +507,7 @@ export class LanSyncService {
     this.engine = new SyncEngine(ctx.db, ctx.bus, ctx.deviceId, lanOpRelay(transport), {
       // Keep the projection checkpoint on a new hub epoch; stop a round at 60 s (§3).
       ...LAN_ENGINE_OPTIONS,
+      onProjectionsCommitted: ctx.onRemoteChanges,
     });
     if (ctx.manual) return;
     const timer = setInterval(() => {
@@ -697,7 +701,6 @@ export class LanSyncService {
     try {
       const report = await this.engine.syncOnce();
       if (this.stopped) return;
-      if (report.inserted > 0) this.ctx.onRemoteChanges();
       if (report.blocked) {
         // Said under the LAN status only: the cloud's status and its blocks are untouched.
         this.publish(

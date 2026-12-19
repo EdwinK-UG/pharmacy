@@ -23,6 +23,7 @@ export async function runWithApproval<T>(
     ) {
       const outcome = await request({
         permission: err.approvalPermission,
+        ...(err.approvalRoles ? { roles: err.approvalRoles } : {}),
         title: 'Approval needed',
         detail: detail ?? err.message,
       });

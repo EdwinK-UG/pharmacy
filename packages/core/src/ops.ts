@@ -1,9 +1,12 @@
+import { GuidedSaleRecordedPayloadSchema } from './guided-sale/record.js';
+import { PUBLIC_KEY_FORMAT, SIGNATURE_FORMAT, WRAPPED_KEY_FORMAT } from './op-signing.js';
 import { z } from 'zod';
 import { HASH_FORMAT } from './credentials.js';
 import { isValidE164Uganda } from './phone.js';
 import { PERMISSIONS, ROLES } from './permissions.js';
 import { PRODUCT_KINDS } from './product-kind.js';
 import { parseSettingValue, ReturnExcessSchema } from './settings.js';
+import { StockCountSchema, StockSeenSchema } from './stock-review-metadata.js';
 
 const safeInt = z.number().int().safe();
 
@@ -178,6 +181,8 @@ export const BatchReceivedPayloadSchema = z.object({
   refId: z.string().nullable().optional(),
   /** True when `batchNo` was made up by the app (no number on the invoice or pack). */
   batchAuto: z.boolean().optional(),
+  stockCount: StockCountSchema.optional(),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const BatchStatusChangedPayloadSchema = z.object({
@@ -195,6 +200,8 @@ export const StockMovedPayloadSchema = z.object({
   refType: z.string().nullable().optional(),
   refId: z.string().nullable().optional(),
   reason: z.string().nullable().optional(),
+  stockCount: StockCountSchema.optional(),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const SaleLinePayloadSchema = z.object({
@@ -241,6 +248,7 @@ export const SaleCompletedPayloadSchema = z.object({
   complianceOverrides: z
     .array(z.object({ ruleId: z.string().min(1), reason: z.string().nullable().optional() }))
     .optional(),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const SaleRefundedPayloadSchema = z.object({
@@ -264,6 +272,7 @@ export const SaleRefundedPayloadSchema = z.object({
       }),
     )
     .min(1),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const SaleVoidedPayloadSchema = z.object({
@@ -282,6 +291,7 @@ export const SaleVoidedPayloadSchema = z.object({
       qtyBase: safeInt.positive(),
     }),
   ),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const ShiftOpenedPayloadSchema = z.object({
@@ -345,6 +355,7 @@ export const GrnPostedPayloadSchema = z.object({
   verifiedBy: z.string().min(1),
   postedAt: z.string().min(1),
   lines: z.array(GrnLinePayloadSchema).min(1),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const SupplierAliasLearnedPayloadSchema = z.object({
@@ -382,9 +393,22 @@ export const CustomerTypeSchema = z.enum([
 
 export const PriceListKindSchema = z.enum(['retail', 'wholesale', 'contract']);
 
+/** A person's signature on an op they wrote (ADR-035); optional in version 1 payloads. */
+export const OpSignatureSchema = z.string().regex(SIGNATURE_FORMAT).optional();
+
+/** A person's signing key: the public half, and the secret half wrapped under their password. */
+export const SigningKeySchema = z
+  .object({
+    publicKey: z.string().regex(PUBLIC_KEY_FORMAT),
+    wrapped: z.string().regex(WRAPPED_KEY_FORMAT),
+  })
+  .optional();
+
 /** A settings change. The value is validated against the key's own schema (settings.ts). */
 export const SettingChangedPayloadSchema = z
   .object({
+    /** The writer's own signature, once they have a signing key (ADR-035). */
+    signature: OpSignatureSchema,
     key: z.string().min(1),
     value: z.union([z.string(), safeInt, z.boolean()]),
   })
@@ -512,6 +536,7 @@ export const WholesaleInvoiceIssuedPayloadSchema = z.object({
   complianceOverrides: z
     .array(z.object({ ruleId: z.string().min(1), reason: z.string().nullable().optional() }))
     .optional(),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const WholesalePaymentReceivedPayloadSchema = z.object({
@@ -579,6 +604,7 @@ export const WholesaleReturnPostedPayloadSchema = z.object({
    */
   appliedToInvoiceUgx: safeInt.nonnegative().optional(),
   lines: z.array(WholesaleReturnLinePayloadSchema).min(1),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const WholesaleSignedOrderReceivedPayloadSchema = z.object({
@@ -669,6 +695,8 @@ export const AlertResolvedPayloadSchema = z.object({
   dedupeKey: z.string().min(1),
   resolvedAt: z.string().min(1),
   reason: z.string().nullable().optional(),
+  stockCount: StockCountSchema.optional(),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 export const AlertReadPayloadSchema = z.object({
@@ -790,6 +818,10 @@ export const PermissionSchema = z.enum(PERMISSIONS);
 export const CredentialHashSchema = z.string().regex(HASH_FORMAT);
 
 export const UserCreatedPayloadSchema = z.object({
+  /** The writer's own signature, once they have a signing key (ADR-035). */
+  signature: OpSignatureSchema,
+  /** A new signing key, with a password only (ADR-035). */
+  signingKey: SigningKeySchema,
   userId: z.string().min(1),
   displayName: z.string().trim().min(1).max(60),
   role: RoleSchema,
@@ -802,6 +834,8 @@ export const UserCreatedPayloadSchema = z.object({
 });
 
 export const UserUpdatedPayloadSchema = z.object({
+  /** The writer's own signature, once they have a signing key (ADR-035). */
+  signature: OpSignatureSchema,
   userId: z.string().min(1),
   fields: z.object({
     displayName: z.string().trim().min(1).max(60).optional(),
@@ -812,6 +846,10 @@ export const UserUpdatedPayloadSchema = z.object({
 });
 
 export const UserCredentialSetPayloadSchema = z.object({
+  /** The writer's own signature, once they have a signing key (ADR-035). */
+  signature: OpSignatureSchema,
+  /** A new signing key, with a password only (ADR-035). */
+  signingKey: SigningKeySchema,
   userId: z.string().min(1),
   kind: z.enum(['pin', 'password']),
   hash: CredentialHashSchema,
@@ -821,6 +859,8 @@ export const UserCredentialSetPayloadSchema = z.object({
 /** Replaces what one role may do. The owner role is fixed and cannot be changed. */
 export const RolePermissionsSetPayloadSchema = z
   .object({
+    /** The writer's own signature, once they have a signing key (ADR-035). */
+    signature: OpSignatureSchema,
     role: RoleSchema.exclude(['owner']),
     allow: z.array(PermissionSchema),
     request: z.array(PermissionSchema),
@@ -977,6 +1017,7 @@ export const OpeningStockCountedPayloadSchema = z.object({
     .optional(),
   /** ISO-8601 UTC, like every sale's `createdAt` (it is compared with them as text). */
   countedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 /** Takes one counted line back (a wrong entry) before its section is finished. */
@@ -986,6 +1027,7 @@ export const OpeningStockVoidedPayloadSchema = z.object({
   movementId: z.string().min(1),
   reason: z.string().trim().max(200).nullable().optional(),
   voidedAt: z.string().min(1),
+  stockSeen: StockSeenSchema.optional(),
 });
 
 /** Closes a section: its lines can no longer be edited (use a stock adjustment from then on). */
@@ -1089,6 +1131,18 @@ export const PatientAccessedPayloadSchema = z.object({
   patientId: z.string().min(1),
   scope: z.enum(['health', 'history', 'prescriptions', 'export']),
   at: z.string().min(1),
+});
+
+/**
+ * A receipt printed again from the till (ADR-034): which sale, when, and whether its labels went
+ * with it. Who did it is the op's actor. The record itself is the point (audit view); no
+ * projection holds it.
+ */
+export const ReceiptReprintedPayloadSchema = z.object({
+  saleId: z.string().min(1),
+  receiptNumber: z.string().min(1),
+  at: z.string().min(1),
+  labels: z.boolean(),
 });
 
 /** "Contacted via WhatsApp/SMS by user at time". The message text is never stored. */
@@ -1209,6 +1263,15 @@ export const PrescriptionItemsMatchedPayloadSchema = z.object({
 export const OP_PAYLOAD_SCHEMAS = {
   'backup.completed': BackupCompletedPayloadSchema,
   'ledger.restored': LedgerRestoredPayloadSchema,
+  'ledger.started_over': z.object({
+    resetId: z.string().min(1),
+    ownerName: z.string().min(1).max(60),
+    at: z.string().min(1),
+    backupChecksum: z.union([
+      z.string().regex(/^(sha256:)?[a-f0-9]{64}$/),
+      z.literal('none (test)'),
+    ]),
+  }),
   'licence.installed': LicenceInstalledPayloadSchema,
   'eula.accepted': EulaAcceptedPayloadSchema,
   'generic.upserted': GenericUpsertedPayloadSchema,
@@ -1268,6 +1331,10 @@ export const OP_PAYLOAD_SCHEMAS = {
   'role.permissions_set': RolePermissionsSetPayloadSchema,
   'duty.started': DutyStartedPayloadSchema,
   'duty.ended': DutyEndedPayloadSchema,
+  /** Guided sale (experimental, docs/design/guided-sale/PLAN.md §6.2). No projection. */
+  'guided_sale.recorded': GuidedSaleRecordedPayloadSchema,
+  /** A receipt printed again (ADR-034). No projection: the audit view reads the op. */
+  'receipt.reprinted': ReceiptReprintedPayloadSchema,
 } as const;
 
 export type LedgerOpType = keyof typeof OP_PAYLOAD_SCHEMAS;

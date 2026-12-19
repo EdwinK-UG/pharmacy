@@ -67,6 +67,9 @@ const USAGE = `dawa-licence <command> [options]
                    On a cloud-sync licence the revision records the device's last op the relay
                    holds (tills refuse its key's ops beyond it) and is posted to the relay.
   renew            --key <secret-file> --licence <file> [--maintenance-until D | --valid-until D] --out <file>
+  update-details   --key <secret-file> --licence <file> --out <file>
+                   [--premises-licence-no <s>] [--address <s>] [--tin <s> | --clear-tin]
+                   Supply at least one detail; omitted details keep their current values.
   pending-removals --key <secret-file> [--relay <https-url>]
                    Lists the devices owners removed in the app whose seat is not freed yet (kept 30
                    days), each with the removal code the owner reads out.
@@ -383,6 +386,47 @@ export function runCli(argv: readonly string[], io: CliIo | CheckedIo): number {
         );
         writeOut(required(values, 'out'), `${JSON.stringify(next, null, 2)}\n`);
         io.out(`Renewed ${next.licenceId} to revision ${String(next.revision)}.`);
+        return 0;
+      }
+      case 'update-details': {
+        const { values } = parseArgs({
+          args: rest,
+          options: {
+            key: { type: 'string' },
+            licence: { type: 'string' },
+            'premises-licence-no': { type: 'string' },
+            address: { type: 'string' },
+            tin: { type: 'string' },
+            'clear-tin': { type: 'boolean' },
+            out: { type: 'string' },
+          },
+        });
+        if (values.tin !== undefined && values['clear-tin']) {
+          throw new Error('Use either --tin or --clear-tin');
+        }
+        if (
+          values['premises-licence-no'] === undefined &&
+          values.address === undefined &&
+          values.tin === undefined &&
+          !values['clear-tin']
+        ) {
+          throw new Error(
+            'Supply at least one of --premises-licence-no, --address, --tin or --clear-tin',
+          );
+        }
+        const secret = readHexKey(values.key, io.env, 'secret');
+        const licence = loadLicenceFile(required(values, 'licence'), publicKeyFromSecret(secret));
+        const out = required(values, 'out');
+        const tenant = { ...licence.tenant };
+        if (values['premises-licence-no'] !== undefined) {
+          tenant.premisesLicenceNo = required(values, 'premises-licence-no');
+        }
+        if (values.address !== undefined) tenant.address = required(values, 'address');
+        if (values.tin !== undefined) tenant.tin = required(values, 'tin');
+        if (values['clear-tin']) tenant.tin = null;
+        const next = reissue(licence, { tenant }, secret, nowMs);
+        writeOut(out, `${JSON.stringify(next, null, 2)}\n`);
+        io.out(`Updated details for ${next.licenceId} at revision ${String(next.revision)}.`);
         return 0;
       }
       default:

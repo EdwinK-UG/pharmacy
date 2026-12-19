@@ -4,35 +4,50 @@
 # public installer upload. Needs: pnpm + the pinned wrangler (root install) and the pinned Tauri CLI.
 #
 # Environment:
-#   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID   R2 access (missing: skipped with a warning)
+#   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID   R2 access
 #   TAURI_PRIVATE_KEY, TAURI_PRIVATE_KEY_PASSWORD the PRIVATE update key and its password, from the
 #                                                 environment secrets TAURI_SIGNING_PRIVATE_KEY and
-#                                                 TAURI_SIGNING_PRIVATE_KEY_PASSWORD (missing: skipped
-#                                                 with a warning, the run stays green)
+#                                                 TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+#   RELEASES_LIVE      "true" (repository variable) once updates are being published to real tills:
+#                      a missing secret or public key then FAILS the run. Unset, it is a warning
+#                      and the run stays green (the setup phase, docs/hosting/CLOUDFLARE.md).
 #   R2_BUCKET, BASE_URL, REPUBLISH, UPDATES_IN (where the update-<brand> artifacts were downloaded)
+#   UPDATE_PUBKEY_FILE the PUBLIC update key the apps trust (default apps/desktop/updater/pubkey.txt)
+#
+# Release gate: every brand's update must carry the start-up check of its exact installer
+# (launch-check.json, publish-installer.yml); one missing or not matching stops the whole run before
+# anything is signed or uploaded.
 set -euo pipefail
 
 BASE_URL="${BASE_URL:-https://downloads.dawatill.app}"
 UPDATES_IN="${UPDATES_IN:-updates-in}"
+PUBKEY_FILE="${UPDATE_PUBKEY_FILE:-apps/desktop/updater/pubkey.txt}"
 summary() { echo "$*" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
 
-if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
-  echo "::warning::Cloudflare secrets are not set, so the in-app update files were NOT published."
+# Not set up yet: a warning while releases are not live, a failure once they are.
+not_ready() { # message
+  if [ "${RELEASES_LIVE:-}" = "true" ]; then
+    echo "::error::$1 Releases are live (RELEASES_LIVE=true), so this run FAILS instead of silently publishing nothing."
+    summary "In-app updates: FAILED, $1"
+    exit 1
+  fi
+  echo "::warning::$1"
+  summary "In-app updates: not published. $1"
   exit 0
+}
+
+if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+  not_ready "Cloudflare secrets are not set, so the in-app update files were NOT published."
 fi
 if [ -z "${TAURI_PRIVATE_KEY:-}" ]; then
-  echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set (GitHub Environment 'public-installer'), so the in-app update files were built but NOT published. Follow docs/hosting/CLOUDFLARE.md, 'In-app updates', then run this workflow again."
-  summary "In-app updates: not published (no TAURI_SIGNING_PRIVATE_KEY yet)."
-  exit 0
+  not_ready "TAURI_SIGNING_PRIVATE_KEY is not set (GitHub Environment 'public-installer'), so the in-app update files were built but NOT published. Follow docs/hosting/CLOUDFLARE.md, 'In-app updates', then run this workflow again."
 fi
 if [ -z "${TAURI_PRIVATE_KEY_PASSWORD:-}" ]; then
   echo "::error::TAURI_SIGNING_PRIVATE_KEY_PASSWORD is empty. The update key must have a password (docs/hosting/CLOUDFLARE.md, 'In-app updates'). Nothing was published."
   exit 1
 fi
-if [ ! -s apps/desktop/updater/pubkey.txt ]; then
-  echo "::warning::apps/desktop/updater/pubkey.txt is empty: the apps built in this run have no updater, so signed updates would be useless. Add the PUBLIC key (the .pub file) there first. Nothing was published."
-  summary "In-app updates: not published (no public key in the repository yet)."
-  exit 0
+if [ ! -s "$PUBKEY_FILE" ]; then
+  not_ready "$PUBKEY_FILE is empty: the apps built in this run have no updater, so signed updates would be useless. Add the PUBLIC key (the .pub file) there first. Nothing was published."
 fi
 export TAURI_PRIVATE_KEY TAURI_PRIVATE_KEY_PASSWORD
 
@@ -47,6 +62,16 @@ if [ "${#dirs[@]}" -eq 0 ]; then
   echo "::error::No update files were downloaded from the build job."
   exit 1
 fi
+
+# The release gate, for EVERY brand first: nothing is signed or uploaded unless each installer was
+# started on Windows and is byte for byte the one about to be published.
+for dir in "${dirs[@]}"; do
+  dir="${dir%/}"
+  if ! node scripts/publish-updates.mjs check-launch --meta "$dir/update-meta.json" --check "$dir/launch-check.json"; then
+    echo "::error::$(basename "$dir"): the start-up check of its exact installer is missing or does not match. Nothing was published."
+    exit 1
+  fi
+done
 
 for dir in "${dirs[@]}"; do
   dir="${dir%/}"
@@ -79,7 +104,7 @@ for dir in "${dirs[@]}"; do
 
   # Sign here, never in the Windows job. stdin is closed so a wrong password fails instead of waiting.
   pnpm --filter @dawa/desktop exec tauri signer sign "$PWD/$dir/$file" < /dev/null > /dev/null
-  node scripts/publish-updates.mjs check-key --pubkey apps/desktop/updater/pubkey.txt --sig "$dir/$file.sig"
+  node scripts/publish-updates.mjs check-key --pubkey "$PUBKEY_FILE" --sig "$dir/$file.sig"
   node scripts/publish-updates.mjs feed --meta "$meta" --sig "$dir/$file.sig" --base-url "$BASE_URL" --out "$dir/latest.json"
 
   # The installer first, the feed LAST, so the feed never points at a file that is not there yet.

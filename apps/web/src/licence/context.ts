@@ -9,6 +9,11 @@ export interface LicenceContextValue {
   deviceId: string | null;
   /** How far the PC clock is behind the newest recorded activity (ms). */
   clockBehindMs: number;
+  /**
+   * The desktop app runs on a computer other than the one its licence lists for this device (a copy
+   * of the app's files, or the licence set up before a change of computer). Only a warning.
+   */
+  otherComputer: boolean;
   /** The code to send the vendor to activate THIS device. */
   requestCode: string;
   loadError: string | null;

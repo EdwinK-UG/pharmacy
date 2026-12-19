@@ -1,3 +1,5 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { canonicalJson } from './canonical.js';
 
 export const GENESIS_HASH = '0'.repeat(64);
@@ -71,21 +73,29 @@ export interface HashChainError {
   actual: string;
 }
 
-export async function sha256Hex(input: string): Promise<string> {
-  const bytes = new TextEncoder().encode(input);
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-  const arr = new Uint8Array(digest);
-  let hex = '';
-  for (let i = 0; i < arr.length; i++) {
-    hex += (arr[i] ?? 0).toString(16).padStart(2, '0');
-  }
-  return hex;
+/**
+ * SHA-256 of the UTF-8 text, as lowercase hex. Synchronous `@noble/hashes` (already a dependency):
+ * about 8x faster than an async WebCrypto digest per op, and the same bytes in the browser, Node
+ * and Tauri (R1-P6: hashing was ~90% of `verifyLedgerIntegrity`).
+ */
+export function sha256HexSync(input: string): string {
+  return bytesToHex(sha256(utf8ToBytes(input)));
+}
+
+/** `sha256HexSync`, kept async for the callers that await it (API compatibility). */
+export function sha256Hex(input: string): Promise<string> {
+  return Promise.resolve(sha256HexSync(input));
 }
 
 /**
  * Computes sha256(prevHash + canonicalJson(op without hash)) per PLAN §3.4.
  */
-export async function computeOpHash(op: OpHashInput): Promise<string> {
+export function computeOpHash(op: OpHashInput): Promise<string> {
+  return Promise.resolve(computeOpHashSync(op));
+}
+
+/** `computeOpHash` without the promise, for loops over many ops (verification, replay). */
+export function computeOpHashSync(op: OpHashInput): string {
   const body = {
     id: op.id,
     tenantId: op.tenantId,
@@ -100,7 +110,7 @@ export async function computeOpHash(op: OpHashInput): Promise<string> {
     schemaVersion: op.schemaVersion,
     prevHash: op.prevHash,
   };
-  return sha256Hex(op.prevHash + canonicalJson(body));
+  return sha256HexSync(op.prevHash + canonicalJson(body));
 }
 
 /**
@@ -170,7 +180,7 @@ export async function verifyHashChain(
           : undefined;
       if (redactedDigest !== undefined) {
         linkOnlyCount += 1;
-        const payloadDigest = await sha256Hex(canonicalJson(op.payload));
+        const payloadDigest = sha256HexSync(canonicalJson(op.payload));
         if (payloadDigest !== redactedDigest) {
           errors.push({
             opId: op.id,
@@ -193,7 +203,7 @@ export async function verifyHashChain(
         expectedPrev = op.hash;
         continue;
       }
-      const computed = await computeOpHash(op);
+      const computed = computeOpHashSync(op);
       if (op.hash !== computed) {
         errors.push({
           opId: op.id,

@@ -1,6 +1,6 @@
 import { Button } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
-import { passwordProblem, pinProblem } from '@dawa/core';
+import { passwordProblem, pinProblemFor } from '@dawa/core';
 import { useState } from 'react';
 import { useTenantIdentity } from '../tenant.js';
 
@@ -8,7 +8,7 @@ const DEMO_OWNER = {
   name: 'Demo Owner',
   initials: 'DO',
   password: 'demo-owner-pass',
-  pin: '1234',
+  pin: '123456',
 } as const;
 
 /**
@@ -44,7 +44,7 @@ export function FirstRunSetup({
       (name.trim() ? null : 'Enter the owner’s name') ??
       passwordProblem(password) ??
       (password === password2 ? null : 'The two passwords do not match') ??
-      pinProblem(pin) ??
+      pinProblemFor(pin, 'owner') ??
       (pin === pin2 ? null : 'The two PINs do not match');
     if (problem) {
       setError(problem);
@@ -123,7 +123,7 @@ export function FirstRunSetup({
             />
           </label>
           <label className="ds-field-label">
-            PIN (4 to 6 digits)
+            PIN (6 digits)
             <input
               data-testid="fr-pin"
               type="password"

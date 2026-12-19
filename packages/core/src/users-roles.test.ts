@@ -1,11 +1,26 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AttemptLimiter, MemoryAttemptStore, type AttemptPolicy } from './attempt-limiter.js';
-import { AuthService, buildCredentialPayload, buildUserCreatedPayload } from './auth.js';
+import { DbAttemptStore } from './attempt-store-db.js';
+import {
+  AuthService,
+  buildCredentialPayload,
+  buildUserCreatedPayload,
+  buildUserCreatedWithDevicePin,
+  pinChangedPayload,
+  saveDevicePin,
+  saveDevicePinHash,
+} from './auth.js';
 import { listAuditEntries } from './audit.js';
-import { PermissionDeniedError, PharmacistRequiredError, UserRuleError } from './authorization.js';
+import {
+  currentDutySessions,
+  PermissionDeniedError,
+  PharmacistRequiredError,
+  UserRuleError,
+} from './authorization.js';
 import type { CommandContext } from './command-bus.js';
 import {
   hashSecret,
+  isLockedCredentialHash,
   isValidPin,
   needsRehash,
   parseCredentialHash,
@@ -186,31 +201,84 @@ describe('M10 credentials: slow salted hash for PINs and passwords', () => {
 describe('M10 attempt limiter: failed PIN tries are rate limited', () => {
   const policy: AttemptPolicy = { freeAttempts: 3, baseLockMs: 1000, maxLockMs: 4000 };
 
-  it('locks after the free tries, doubles up to the cap, and a right PIN resets it', () => {
+  it('locks after the free tries, doubles up to the cap, and a right PIN resets it', async () => {
     let now = 0;
     const lim = new AttemptLimiter(new MemoryAttemptStore(), () => now, policy);
-    expect(lim.check('u').attemptsLeft).toBe(3);
-    lim.recordFailure('u');
-    lim.recordFailure('u');
-    expect(lim.check('u').allowed).toBe(true);
-    expect(lim.recordFailure('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
+    expect((await lim.check('u')).attemptsLeft).toBe(3);
+    await lim.recordFailure('u');
+    await lim.recordFailure('u');
+    expect((await lim.check('u')).allowed).toBe(true);
+    expect(await lim.recordFailure('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
     now += 1000;
-    expect(lim.check('u').allowed).toBe(true);
-    expect(lim.recordFailure('u').retryAfterMs).toBe(2000); // 4th wrong try
+    expect((await lim.check('u')).allowed).toBe(true);
+    expect((await lim.recordFailure('u')).retryAfterMs).toBe(2000); // 4th wrong try
     now += 2000;
-    expect(lim.recordFailure('u').retryAfterMs).toBe(4000); // 5th: at the cap
+    expect((await lim.recordFailure('u')).retryAfterMs).toBe(4000); // 5th: at the cap
     now += 4000;
-    expect(lim.recordFailure('u').retryAfterMs).toBe(4000); // stays capped
+    expect((await lim.recordFailure('u')).retryAfterMs).toBe(4000); // stays capped
     now += 4000;
-    lim.recordSuccess('u');
-    expect(lim.check('u')).toMatchObject({ allowed: true, attemptsLeft: 3 });
+    await lim.recordSuccess('u');
+    expect(await lim.check('u')).toMatchObject({ allowed: true, attemptsLeft: 3 });
   });
 
-  it('tracks each user separately', () => {
+  it('turning the clock back does not end a lockout early', async () => {
+    let now = 1_000_000;
+    const lim = new AttemptLimiter(new MemoryAttemptStore(), () => now, policy);
+    for (let i = 0; i < 3; i += 1) await lim.recordFailure('u');
+    expect(await lim.check('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
+    now -= 60 * 60_000; // an hour back
+    expect(await lim.check('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
+    now += 999;
+    expect((await lim.check('u')).allowed).toBe(false);
+    now += 1;
+    expect((await lim.check('u')).allowed).toBe(true);
+    // the count of wrong tries is kept, so the next one locks for longer
+    expect((await lim.recordFailure('u')).retryAfterMs).toBe(2000);
+  });
+
+  it('tracks each user separately', async () => {
     const lim = new AttemptLimiter(new MemoryAttemptStore(), () => 0, policy);
-    for (let i = 0; i < 3; i += 1) lim.recordFailure('a');
-    expect(lim.check('a').allowed).toBe(false);
-    expect(lim.check('b').allowed).toBe(true);
+    for (let i = 0; i < 3; i += 1) await lim.recordFailure('a');
+    expect((await lim.check('a')).allowed).toBe(false);
+    expect((await lim.check('b')).allowed).toBe(true);
+  });
+
+  it('counts a lock down by running time, not by the date and time', async () => {
+    const lim = new AttemptLimiter(new MemoryAttemptStore(), undefined, policy);
+    for (let i = 0; i < 3; i += 1) await lim.recordFailure('u');
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 24 * 60 * 60_000);
+    try {
+      expect((await lim.check('u')).allowed).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps the tries in the database, so a new screen or a reload starts from them', async () => {
+    const h = await setupStaffed();
+    try {
+      let now = 0;
+      const store = new DbAttemptStore(() => h.db);
+      const first = new AttemptLimiter(store, () => now, policy);
+      for (let i = 0; i < 3; i += 1) await first.recordFailure('u');
+      // A new limiter (a reload) sees the lock; time it was not running is not counted.
+      now += 10_000;
+      const second = new AttemptLimiter(store, () => now, policy);
+      expect(await second.check('u')).toMatchObject({ allowed: false, retryAfterMs: 1000 });
+      now += 1000;
+      expect((await second.check('u')).allowed).toBe(true);
+      expect((await second.recordFailure('u')).retryAfterMs).toBe(2000);
+      const row = await h.db
+        .selectFrom('local_sign_in_attempts')
+        .selectAll()
+        .where('key', '=', 'u')
+        .executeTakeFirstOrThrow();
+      expect(row).toMatchObject({ failures: 4, lock_remaining_ms: 2000 });
+      await second.recordSuccess('u');
+      expect(await store.get('u')).toBeNull();
+    } finally {
+      h.close();
+    }
   });
 });
 
@@ -865,6 +933,85 @@ describe('M10 pharmacist on duty (owner setting, default off)', () => {
     }
   });
 
+  it('duty lasts until shift close on this till, and at most 12 hours', async () => {
+    const h = await setupStaffed();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const hour = 60 * 60 * 1000;
+    const startAt = (dutyId: string, atMs: number) => ({
+      type: 'duty.started' as const,
+      payload: { dutyId, userId: PHARM, startedAt: iso(atMs) },
+    });
+    let shiftId = 'shift-t';
+    const pomSale = () =>
+      h.bus.dispatch(
+        {
+          type: 'sale.completed',
+          payload: salePayload({ productId: 'p-pom', batchId: 'b-pom', extra: { shiftId } }),
+        },
+        h.ctx({ actorUserId: CASH }),
+      );
+    try {
+      await h.bus.dispatch(
+        {
+          type: 'setting.changed',
+          payload: { key: 'compliance.pharmacistOnDuty', value: 'block' },
+        },
+        h.ctx({ actorUserId: OWNER }),
+      );
+
+      // Signed in on duty 13 hours ago and never signed out: no longer covers the cashier.
+      await h.bus.dispatch(
+        startAt('duty-old', TEST_NOW - 13 * hour),
+        h.ctx({ actorUserId: PHARM }),
+      );
+      await expect(pomSale()).rejects.toBeInstanceOf(PharmacistRequiredError);
+      expect(await currentDutySessions(h.db, 'dev-t-1', TEST_NOW)).toEqual([]);
+
+      // Signed in an hour ago: covers it.
+      await h.bus.dispatch(startAt('duty-new', TEST_NOW - hour), h.ctx({ actorUserId: PHARM }));
+      await pomSale();
+      expect((await currentDutySessions(h.db, 'dev-t-1', TEST_NOW)).map((d) => d.id)).toEqual([
+        'duty-new',
+      ]);
+      expect(
+        await new AuthService(h.db, new AttemptLimiter(new MemoryAttemptStore())).pharmacistPresent(
+          'dev-t-1',
+          null,
+          TEST_NOW,
+        ),
+      ).toBe(true);
+
+      // The shift closes on this till: that duty ends with it, even in the next shift.
+      await h.bus.dispatch(
+        {
+          type: 'shift.closed',
+          payload: {
+            shiftId: 'shift-t',
+            closedAt: iso(TEST_NOW + 1000),
+            countedCashUgx: 0,
+            expectedCashUgx: 0,
+          },
+        },
+        h.ctx({ actorUserId: OWNER }),
+      );
+      shiftId = await openTestShift(h, 'shift-2', 0, OWNER);
+      await expect(pomSale()).rejects.toBeInstanceOf(PharmacistRequiredError);
+      expect(
+        await new AuthService(h.db, new AttemptLimiter(new MemoryAttemptStore())).pharmacistPresent(
+          'dev-t-1',
+          null,
+          TEST_NOW + 2000,
+        ),
+      ).toBe(false);
+
+      // Signing in on duty again after the close covers the new shift.
+      await h.bus.dispatch(startAt('duty-next', TEST_NOW + 2000), h.ctx({ actorUserId: PHARM }));
+      await pomSale();
+    } finally {
+      h.close();
+    }
+  });
+
   it('a duty sign-in on one till does not cover another till', async () => {
     const h = await setupStaffed();
     try {
@@ -1191,6 +1338,145 @@ describe('M10 audit viewer is generated from ops', () => {
       await rebuildProjections(h.db);
       expect(await h.db.selectFrom('users').selectAll().orderBy('id').execute()).toEqual(before);
       expect((await verifyLedgerIntegrity(h.db)).valid).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('PINs kept on each device', () => {
+  const auth = (h: TestHarness) =>
+    new AuthService(h.db, new AttemptLimiter(new MemoryAttemptStore()));
+  const at = new Date(TEST_NOW).toISOString();
+
+  async function addHere(h: TestHarness, id: string, role: Role, pin: string) {
+    const { payload, pinHash } = await buildUserCreatedWithDevicePin(
+      {
+        userId: id,
+        displayName: id,
+        role,
+        pin,
+        password: role === 'owner' || role === 'pharmacist' ? 'password-123' : null,
+        createdAt: at,
+      },
+      COSTS,
+    );
+    await h.bus.dispatch({ type: 'user.created', payload }, h.ctx({ actorUserId: OWNER }));
+    await saveDevicePinHash(h.db, id, pinHash, at);
+    return payload;
+  }
+
+  it('a new person: the op holds no PIN, the PIN works on this device only', async () => {
+    const h = await setupStaffed();
+    try {
+      const payload = await addHere(h, 'usr-new', 'cashier', '5555');
+      expect(isLockedCredentialHash(payload.pinHash)).toBe(true);
+      const op = await h.db
+        .selectFrom('ops')
+        .select('payload')
+        .where('type', '=', 'user.created')
+        .orderBy('seq', 'desc')
+        .executeTakeFirstOrThrow();
+      expect(op.payload).toContain(payload.pinHash);
+      const a = auth(h);
+      expect(await a.verifyPin('usr-new', '5555')).toMatchObject({
+        ok: true,
+        pinOnThisDevice: true,
+      });
+      // Another till has the same ops but not this device's table.
+      await h.db.deleteFrom('local_pins').execute();
+      expect((await a.getUser('usr-new'))?.hasPin).toBe(false);
+      expect(await a.verifyPin('usr-new', '5555')).toMatchObject({
+        ok: false,
+        reason: 'no_credential',
+      });
+    } finally {
+      h.close();
+    }
+  });
+
+  it('an older shared PIN works until a PIN is set here, then only the new one does', async () => {
+    const h = await setupStaffed();
+    try {
+      const a = auth(h);
+      expect(await a.verifyPin(CASH, '3333')).toMatchObject({ ok: true, pinOnThisDevice: false });
+      await saveDevicePin(h.db, CASH, '6789', at, COSTS);
+      expect((await a.verifyPin(CASH, '3333')).ok).toBe(false);
+      expect(await a.verifyPin(CASH, '6789')).toMatchObject({ ok: true, pinOnThisDevice: true });
+    } finally {
+      h.close();
+    }
+  });
+
+  it('a recorded PIN change ends the shared PIN everywhere and keeps the one here', async () => {
+    const h = await setupStaffed();
+    try {
+      await saveDevicePin(h.db, CASH, '6789', at, COSTS);
+      await h.bus.dispatch(
+        { type: 'user.credential_set', payload: pinChangedPayload(CASH, at) },
+        h.ctx({ actorUserId: CASH }),
+      );
+      const row = await h.db
+        .selectFrom('users')
+        .select('pin_hash')
+        .where('id', '=', CASH)
+        .executeTakeFirstOrThrow();
+      expect(isLockedCredentialHash(row.pin_hash)).toBe(true);
+      expect((await auth(h).verifyPin(CASH, '6789')).ok).toBe(true);
+      // The audit trail still shows the change.
+      const audit = await listAuditEntries(h.db, { categories: ['users'], limit: 50 });
+      expect(audit.entries.some((e) => e.summary.startsWith('PIN changed'))).toBe(true);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('sets a PIN here with the person’s own password, or a user manager’s', async () => {
+    const h = await setupStaffed();
+    try {
+      await addHere(h, 'usr-p2', 'pharmacist', '135790');
+      await addHere(h, 'usr-c2', 'cashier', '2468');
+      await h.db.deleteFrom('local_pins').execute();
+      const a = auth(h);
+      const base = { password: 'password-123', setAt: at, costs: COSTS };
+      // Their own password; a short PIN for a pharmacist is refused first.
+      expect(
+        await a.setPinHere(h.db, { ...base, userId: 'usr-p2', helperId: 'usr-p2', pin: '1234' }),
+      ).toMatchObject({ ok: false, reason: 'bad_pin' });
+      expect(
+        await a.setPinHere(h.db, { ...base, userId: 'usr-p2', helperId: 'usr-p2', pin: '975310' }),
+      ).toMatchObject({ ok: true, pinOnThisDevice: true });
+      expect((await a.verifyPin('usr-p2', '975310')).ok).toBe(true);
+      // Someone without a password needs a user manager; a cashier cannot help.
+      expect(
+        await a.setPinHere(h.db, { ...base, userId: 'usr-c2', helperId: CASH, pin: '8080' }),
+      ).toMatchObject({ ok: false, reason: 'cannot_approve' });
+      expect(
+        await a.setPinHere(h.db, {
+          ...base,
+          userId: 'usr-c2',
+          helperId: OWNER,
+          password: 'wrong-pass',
+          pin: '8080',
+        }),
+      ).toMatchObject({ ok: false, reason: 'wrong' });
+      expect(
+        await a.setPinHere(h.db, { ...base, userId: 'usr-c2', helperId: OWNER, pin: '8080' }),
+      ).toMatchObject({ ok: true });
+      expect((await a.verifyPin('usr-c2', '8080')).ok).toBe(true);
+      // Once there is a PIN here, this is not the way to change it.
+      expect(
+        await a.setPinHere(h.db, { ...base, userId: 'usr-c2', helperId: OWNER, pin: '9090' }),
+      ).toMatchObject({ ok: false, reason: 'has_pin' });
+      // An owner's PIN needs an owner: a pharmacist cannot set it.
+      await h.db.deleteFrom('local_pins').execute();
+      await h.bus.dispatch(
+        { type: 'user.credential_set', payload: pinChangedPayload(OWNER, at) },
+        h.ctx({ actorUserId: OWNER }),
+      );
+      expect(
+        await a.setPinHere(h.db, { ...base, userId: OWNER, helperId: PHARM, pin: '112233' }),
+      ).toMatchObject({ ok: false, reason: 'cannot_approve' });
     } finally {
       h.close();
     }

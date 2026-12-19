@@ -1,6 +1,8 @@
 import { verifyDeviceProof, type LicenceDevice } from '@dawa/licensing';
 import type { ChainedSyncOp } from '../index.js';
 import {
+  COMPRESSION_DEFLATE_RAW,
+  ENVELOPE_COMPRESSED,
   SYNC_BATCH_SIG_PURPOSE,
   SYNC_BLOB_SIG_PURPOSE,
   sha256Hex,
@@ -50,6 +52,19 @@ export class SyncCryptoError extends Error {
   }
 }
 
+/**
+ * An op batch whose plaintext is over `SYNC_LIMITS.maxBatchPlainBytes`: never sealed (a reader
+ * would refuse it). Split the run instead (`sealFitting`).
+ */
+export class BatchTooLargeError extends Error {
+  constructor(readonly plainBytes: number) {
+    super(
+      `A batch of ${String(plainBytes)} bytes is over the ${String(SYNC_LIMITS.maxBatchPlainBytes)}-byte limit`,
+    );
+    this.name = 'BatchTooLargeError';
+  }
+}
+
 export const SYNC_KEY_BYTES = 32;
 
 export function newSyncKey(): Uint8Array {
@@ -94,21 +109,73 @@ export async function deriveSyncKeys(syncKey: Uint8Array, tenant: string): Promi
 }
 
 type HeaderInput =
-  | Omit<BatchHeader, 'v' | 't' | 'kid' | 'iv' | 'dir'>
+  | Omit<BatchHeader, 'v' | 't' | 'kid' | 'iv' | 'dir' | 'z'>
   | Omit<BlobHeader, 'v' | 't' | 'kid' | 'iv' | 'dir'>;
+
+/** How an op batch is sealed: `compress` writes a version-2 envelope (R2-P2). */
+export interface SealOptions {
+  compress?: boolean;
+}
+
+async function streamThrough(
+  data: Uint8Array,
+  transform: TransformStream<Uint8Array, Uint8Array>,
+  max = Infinity,
+): Promise<Uint8Array | null> {
+  const reader = new Blob([data as Uint8Array<ArrayBuffer>])
+    .stream()
+    .pipeThrough(transform)
+    .getReader();
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > max) {
+      await reader.cancel();
+      return null;
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+/** Raw DEFLATE (`z: 1`), with what every runtime has (browsers, the webview, Node, Workers). */
+export async function deflateRaw(data: Uint8Array): Promise<Uint8Array> {
+  return (await streamThrough(data, new CompressionStream('deflate-raw'))) as Uint8Array;
+}
+
+/** Inflates raw DEFLATE; null past `max` bytes (a batch never inflates that far). */
+export async function inflateRaw(data: Uint8Array, max: number): Promise<Uint8Array | null> {
+  return streamThrough(data, new DecompressionStream('deflate-raw'), max);
+}
 
 /** Seals `plaintext` into an envelope. The header (with the nonce) is the additional data. */
 export async function seal(
   keys: SyncKeys,
   header: HeaderInput,
   plaintext: Uint8Array,
+  options: SealOptions = {},
 ): Promise<Uint8Array> {
+  // The limit a reader inflates to, enforced here for every op batch (R2-P2).
+  if (header.kind === 'ops' && plaintext.length > SYNC_LIMITS.maxBatchPlainBytes) {
+    throw new BatchTooLargeError(plaintext.length);
+  }
   const iv = new Uint8Array(12);
   crypto.getRandomValues(iv);
+  // Only op batches are compressed: blobs keep version 1.
+  const compress = options.compress === true && header.kind === 'ops';
   const full: EnvelopeHeader =
     header.kind === 'ops'
       ? {
-          v: 1,
+          v: compress ? ENVELOPE_COMPRESSED : 1,
           kind: 'ops',
           t: keys.tenant,
           d: header.d,
@@ -118,6 +185,7 @@ export async function seal(
           p: header.p,
           h: header.h,
           ...(header.sc !== undefined ? { sc: header.sc } : {}),
+          ...(compress ? { z: COMPRESSION_DEFLATE_RAW } : {}),
           dir: 'up',
           kid: keys.kid,
           iv: toB64u(iv),
@@ -138,7 +206,7 @@ export async function seal(
     await crypto.subtle.encrypt(
       { name: 'AES-GCM', iv, additionalData: headerBytes, tagLength: 128 },
       keys.enc,
-      plaintext,
+      compress ? await deflateRaw(plaintext) : plaintext,
     ),
   );
   return encodeEnvelope(headerBytes, ct);
@@ -160,21 +228,31 @@ export async function open(
       'The synced data was sealed with a different sync key. Pair this device again.',
     );
   }
+  let pt: Uint8Array;
   try {
-    const pt = await crypto.subtle.decrypt(
-      {
-        name: 'AES-GCM',
-        iv: fromB64u(env.header.iv),
-        additionalData: env.headerBytes,
-        tagLength: 128,
-      },
-      keys.enc,
-      env.ciphertext,
+    pt = new Uint8Array(
+      await crypto.subtle.decrypt(
+        {
+          name: 'AES-GCM',
+          iv: fromB64u(env.header.iv),
+          additionalData: env.headerBytes,
+          tagLength: 128,
+        },
+        keys.enc,
+        env.ciphertext,
+      ),
     );
-    return { header: env.header, plaintext: new Uint8Array(pt) };
   } catch {
     throw new SyncCryptoError('corrupt', 'The synced data was changed or damaged');
   }
+  if (env.header.kind === 'ops' && env.header.v === ENVELOPE_COMPRESSED) {
+    // Sealed by a device with the sync key, so authentic; still bounded, and by the same limit a
+    // writer seals to: never inflated past it.
+    const inflated = await inflateRaw(pt, SYNC_LIMITS.maxBatchPlainBytes).catch(() => null);
+    if (!inflated) throw new SyncCryptoError('bad_batch', 'The batch is not readable');
+    pt = inflated;
+  }
+  return { header: env.header, plaintext: pt };
 }
 
 /** Signs a request or a batch for this device: a `createDeviceProof` string. */
@@ -257,6 +335,27 @@ export function scrubbedOffsets(
   return out;
 }
 
+/**
+ * Seals a run of ops in as few batches as fit `SYNC_LIMITS.maxBatchPlainBytes`: a run that does
+ * not fit is split in two, and so on (R2-P2). One op that does not fit throws `BatchTooLargeError`.
+ * In order; nothing is sent here.
+ */
+export async function sealFitting(
+  ops: readonly ChainedSyncOp[],
+  sealRun: (run: readonly ChainedSyncOp[]) => Promise<Uint8Array>,
+): Promise<Array<{ ops: ChainedSyncOp[]; sealed: Uint8Array }>> {
+  try {
+    return [{ ops: [...ops], sealed: await sealRun(ops) }];
+  } catch (e) {
+    if (!(e instanceof BatchTooLargeError) || ops.length < 2) throw e;
+    const half = Math.ceil(ops.length / 2);
+    return [
+      ...(await sealFitting(ops.slice(0, half), sealRun)),
+      ...(await sealFitting(ops.slice(half), sealRun)),
+    ];
+  }
+}
+
 /** Builds and seals one batch of this device's ops (seq-contiguous, hash-linked). */
 export async function sealBatch(
   keys: SyncKeys,
@@ -264,6 +363,7 @@ export async function sealBatch(
   ops: readonly ChainedSyncOp[],
   sign: DeviceProofSigner,
   isScrubbed?: ScrubbedCheck,
+  options: SealOptions = {},
 ): Promise<Uint8Array> {
   if (ops.length > SYNC_LIMITS.maxOpsPerBatch) throw new Error('Too many ops for one batch');
   const link = checkLinkage(ops, deviceId);
@@ -286,6 +386,7 @@ export async function sealBatch(
       ...(sc.length > 0 ? { sc: encodeScrubbed(sc, ops.length) as string } : {}),
     },
     new TextEncoder().encode(JSON.stringify(body)),
+    options,
   );
 }
 
@@ -310,7 +411,17 @@ export async function openBatch(
   keys: SyncKeys,
   bytes: Uint8Array,
   deviceKey: DeviceKeyLookup,
-): Promise<{ header: BatchHeader; ops: ChainedSyncOp[]; atts: Attestation[] }> {
+): Promise<{
+  header: BatchHeader;
+  ops: ChainedSyncOp[];
+  atts: Attestation[];
+  /**
+   * The batch's plaintext size without its signature or attestations: an upper bound for its ops'
+   * JSON (sizing a compaction, which counts the attestations it carries on separately; review
+   * #159).
+   */
+  opsBytes: number;
+}> {
   const { header, plaintext } = await open(keys, bytes);
   if (header.kind !== 'ops') throw new SyncCryptoError('bad_batch', 'Not an op batch');
   let body: BatchPlaintext;
@@ -390,7 +501,9 @@ export async function openBatch(
   if (next !== link.toSeq + 1) {
     throw new SyncCryptoError('bad_batch', 'The batch signatures do not cover it');
   }
-  return { header, ops: body.ops, atts };
+  // The signature or attestations are ASCII (base64, hex, numbers): their JSON length is bytes.
+  const signedPart = JSON.stringify(hasSig ? body.sig : body.atts).length;
+  return { header, ops: body.ops, atts, opsBytes: plaintext.length - signedPart };
 }
 
 /**
@@ -405,6 +518,7 @@ export async function sealSegment(
   ops: readonly ChainedSyncOp[],
   atts: readonly Attestation[],
   isScrubbed?: ScrubbedCheck,
+  options: SealOptions = {},
 ): Promise<Uint8Array> {
   if (ops.length > SYNC_LIMITS.maxOpsPerBatch) throw new Error('Too many ops for one segment');
   const link = checkLinkage(ops, deviceId);
@@ -423,6 +537,7 @@ export async function sealSegment(
       ...(sc.length > 0 ? { sc: encodeScrubbed(sc, ops.length) as string } : {}),
     },
     new TextEncoder().encode(JSON.stringify(body)),
+    options,
   );
 }
 

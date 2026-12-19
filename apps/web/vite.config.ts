@@ -4,9 +4,11 @@ import { fileURLToPath } from 'node:url';
 import { brandPackHash, parseBrandPack } from '@dawa/licensing';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, type Rollup } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { isPagesBuild, resolveBuildEnv } from '../../scripts/build-env.mjs';
+import { opencvNoEvalPlugin } from '../../scripts/lib/opencv-no-eval-plugin.mjs';
+import { ortCpuOnlyPlugin } from '../../scripts/lib/ort-cpu-only-plugin.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const brandName = process.env['DAWA_BRAND']?.trim() || 'default';
@@ -75,20 +77,26 @@ function rewriteExternalOcrUrlsPlugin(): Plugin {
 }
 
 /**
- * Cloudflare Pages refuses any file over 25 MiB. The default `onnxruntime-web` bundle includes the
- * WebGPU runtime, whose WASM is 29.5 MB; the app only ever uses the CPU `wasm` backend (see
- * `ocr-extractor.ts`), so a Pages build swaps in the package's own CPU-only build
- * (`onnxruntime-web/wasm`, 14.8 MB WASM, same kernels). Other builds (desktop, CI) are unchanged.
+ * The default `onnxruntime-web` bundle includes the WebGPU runtime, whose WASM is 29.5 MB; the app
+ * only ever uses the CPU `wasm` backend (`pack-ocr.ts`, `photo-reader.ts`), so every build swaps in
+ * the package's own CPU-only build (`onnxruntime-web/wasm`, 14.8 MB WASM, same kernels). That keeps
+ * each file under the Cloudflare Pages limit (25 MiB) and about 13 MB out of every desktop
+ * installer and update.
+ *
+ * And its "extern wasm" form (`ort.wasm.min.mjs`, what the package's `onnxruntime-web-use-extern-
+ * wasm` condition selects), not the default `ort.wasm.bundle.min.mjs`: the bundle form references
+ * its WASM by URL, so Vite emits a second 14.8 MB copy into assets/ that is never loaded, because
+ * the app always loads `ort-wasm-simd-threaded.{mjs,wasm}` from `/ort/` (`wasmPaths`; copied there
+ * by prepare-ocr-assets.mjs and cached for offline use by the service worker). `pnpm check:dist`
+ * fails if any other ONNX Runtime file reaches the output. The plugin is shared with the reader
+ * gate's harness (scripts/lib/ort-cpu-only-plugin.mjs).
  */
-function ortCpuOnlyForPagesPlugin(): Plugin {
-  return {
-    name: 'dawa-ort-cpu-only-for-pages',
-    enforce: 'pre',
-    async resolveId(source, importer, options) {
-      if (!pagesBuild || source !== 'onnxruntime-web') return null;
-      return this.resolve('onnxruntime-web/wasm', importer, { ...options, skipSelf: true });
-    },
-  };
+/** OpenCV's chunk gets its own name, so the service worker leaves it out of the precache. */
+function ocrChunkFileNames(chunk: { name: string; moduleIds: readonly string[] }): string {
+  return chunk.name === 'dist' &&
+    chunk.moduleIds.some((id) => id.includes('/@techstark/opencv-js/'))
+    ? 'assets/ocr-opencv-[hash].js'
+    : 'assets/[name]-[hash].js';
 }
 
 /** Icons for both manifests: Chrome needs 192 and 512 px (and a maskable one) to install the page as an app. */
@@ -238,6 +246,58 @@ function spikeHarnessGatePlugin(): Plugin {
   };
 }
 
+/**
+ * The app's code (App, the database client and their imports) is fetched by a dynamic import that
+ * runs only once the entry script has loaded and run. A `modulepreload` hint for each of those files
+ * lets the browser fetch and compile them alongside the entry instead of after it (review R3-P7).
+ */
+function appModulePreloadPlugin(): Plugin {
+  let base = '/';
+  const startModules = ['/src/App.tsx', '/src/db/client.ts'];
+  return {
+    name: 'dawa-app-modulepreload',
+    apply: 'build',
+    configResolved(config) {
+      base = config.base;
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(_html, ctx) {
+        const bundle = ctx.bundle;
+        if (!bundle) return;
+        const chunks = Object.values(bundle).filter(
+          (o): o is Rollup.OutputChunk => o.type === 'chunk',
+        );
+        const byFile = new Map(chunks.map((c) => [c.fileName, c]));
+        const closure = (roots: Rollup.OutputChunk[]): Set<string> => {
+          const seen = new Set<string>();
+          const walk = (c: Rollup.OutputChunk | undefined) => {
+            if (!c || seen.has(c.fileName)) return;
+            seen.add(c.fileName);
+            for (const f of c.imports) walk(byFile.get(f));
+          };
+          roots.forEach(walk);
+          return seen;
+        };
+        const entry = closure(chunks.filter((c) => c.isEntry));
+        const roots = startModules.map((m) =>
+          chunks.find((c) => c.moduleIds.some((id) => id.replace(/\\/g, '/').endsWith(m))),
+        );
+        if (roots.some((c) => !c)) {
+          throw new Error(`dawa-app-modulepreload: no chunk holds ${startModules.join(' or ')}`);
+        }
+        return [...closure(roots as Rollup.OutputChunk[])]
+          .filter((f) => !entry.has(f))
+          .map((f) => ({
+            tag: 'link',
+            attrs: { rel: 'modulepreload', crossorigin: true, href: `${base}${f}` },
+            injectTo: 'head' as const,
+          }));
+      },
+    },
+  };
+}
+
 export default defineConfig({
   define: {
     __DAWA_BRAND__: JSON.stringify(brand),
@@ -258,20 +318,36 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ['@sqlite.org/sqlite-wasm'],
   },
+  build: {
+    rollupOptions: {
+      output: {
+        chunkFileNames: ocrChunkFileNames,
+      },
+    },
+  },
   worker: {
     format: 'es',
-    plugins: () => [rewriteExternalOcrUrlsPlugin()],
+    // The invoice photo reader runs in a worker (ocr.worker.ts): its bundle needs the same CPU-only
+    // ONNX Runtime and the same OpenCV chunk name as the page's, so neither is precached.
+    plugins: () => [opencvNoEvalPlugin(), ortCpuOnlyPlugin(), rewriteExternalOcrUrlsPlugin()],
+    rollupOptions: {
+      output: {
+        chunkFileNames: ocrChunkFileNames,
+      },
+    },
   },
   plugins: [
     react(),
     tailwindcss(),
     spikeHarnessGatePlugin(),
-    ortCpuOnlyForPagesPlugin(),
+    opencvNoEvalPlugin(),
+    ortCpuOnlyPlugin(),
     buildInfoPlugin(),
     testPagesPlugin(),
     countManifestPlugin(),
     linkManifestPlugin(),
     rewriteExternalOcrUrlsPlugin(),
+    appModulePreloadPlugin(),
     {
       name: 'dawa-brand-html',
       transformIndexHtml(html) {
@@ -299,21 +375,38 @@ export default defineConfig({
         skipWaiting: false,
         globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,webmanifest,wasm}'],
         // Keep initial POS app-shell precache lean; lazy OCR models & ORT WASM are served from
-        // our own local origin on demand (and bundled locally in Tauri).
+        // our own local origin on demand (and bundled locally in Tauri). Exclude OpenCV by its
+        // dedicated filename since other packages emit dist-* chunks needed by the offline shell.
         globIgnores: [
           '**/assets/SpikeHarness*.js',
           '**/assets/*spike-harness*.js',
           '**/assets/ocr-runner*.js',
           '**/assets/ocr-extractor*.js',
-          '**/assets/dist-*.js',
+          '**/assets/ocr.worker*.js',
+          '**/assets/ocr-opencv-*.js',
           '**/assets/worker-entry-*.js',
           '**/assets/ort*.js',
           '**/assets/ort*.wasm',
           'ocr-models/**',
           'ort/**',
+          // Never loaded: the app opens SQLite through oo1 on the SAH pool, not through Worker1, and
+          // without COOP/COEP the "opfs" VFS (and its proxy worker) is never installed (review R3-P8).
+          '**/assets/sqlite3-worker1-*.js',
+          '**/assets/sqlite3-opfs-async-proxy-*.js',
         ],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         navigateFallback: 'index.html',
+        // Only the app's own pages get the app shell. A file address (a script, a model, the
+        // worker itself) is never answered with index.html: a missing file stays a plain 404, so
+        // it reads as missing (and the app's recovery can act) instead of as a broken page.
+        navigateFallbackDenylist: [
+          /^\/assets\//,
+          /^\/ocr-models\//,
+          /^\/ort\//,
+          /^\/zxing\//,
+          /^\/sw\.js$/,
+          /^\/workbox-[^/]*\.js$/,
+        ],
         runtimeCaching: [
           {
             urlPattern: ({ url }) =>
@@ -321,7 +414,8 @@ export default defineConfig({
               url.pathname.startsWith('/ort/') ||
               url.pathname.includes('/assets/ort') ||
               url.pathname.includes('ocr-extractor') ||
-              url.pathname.includes('/assets/dist-') ||
+              url.pathname.includes('/assets/ocr.worker') ||
+              url.pathname.includes('/assets/ocr-opencv-') ||
               url.pathname.includes('worker-entry-'),
             handler: 'CacheFirst',
             options: {
@@ -333,6 +427,16 @@ export default defineConfig({
               cacheableResponse: {
                 statuses: [0, 200],
               },
+              plugins: [
+                {
+                  // Never keep a web page under a reader file's address: a script answered with
+                  // HTML can never run, and CacheFirst would serve that copy for a year.
+                  cacheWillUpdate: async ({ response }) =>
+                    (response.headers.get('content-type') ?? '').includes('text/html')
+                      ? null
+                      : response,
+                },
+              ],
             },
           },
         ],

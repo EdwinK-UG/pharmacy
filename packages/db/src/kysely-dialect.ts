@@ -75,7 +75,15 @@ class DawaSqliteDriver implements Driver {
   }
 
   async rollbackTransaction(_connection: DatabaseConnection): Promise<void> {
-    await this.executor.rollbackTransaction();
+    try {
+      await this.executor.rollbackTransaction();
+    } catch (err) {
+      // After a full disk, an I/O error or running out of memory, SQLite may already have rolled
+      // the transaction back itself. ROLLBACK then fails, and throwing that would hide the error
+      // that caused it ("cannot rollback" in place of "database or disk is full").
+      if (err instanceof Error && /no transaction is active/i.test(err.message)) return;
+      throw err;
+    }
   }
 
   async releaseConnection(_connection: DatabaseConnection): Promise<void> {

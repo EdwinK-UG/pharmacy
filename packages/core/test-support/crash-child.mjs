@@ -4,15 +4,22 @@
  * been committed it tells the parent, which kills this process with SIGKILL at a random moment:
  * the closest thing to a power cut a test can do.
  *
- *   node crash-child.mjs <db-path> <first-sale-number>
+ *   node crash-child.mjs <db-path> <first-sale-number> [<built-core-folder>]
+ *
+ * The built folder defaults to ../dist; the test passes a private build when dist is stale.
  *
  * stdout protocol: READY once, then `COMMITTED <n>` after sale n's dispatch resolved.
  */
-import { CommandBus, quickAddProduct } from '../dist/index.js';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createDawaDb, runLedgerMigrations } from '@dawa/db';
 import { NodeSqliteExecutor } from '@dawa/db/node';
 
-const [dbPath, firstArg] = process.argv.slice(2);
+const [dbPath, firstArg, builtArg] = process.argv.slice(2);
+const builtIndex = builtArg
+  ? pathToFileURL(join(builtArg, 'index.js')).href
+  : new URL('../dist/index.js', import.meta.url).href;
+const { CommandBus, quickAddProduct } = await import(builtIndex);
 const first = Number(firstArg ?? '1');
 const db = createDawaDb(new NodeSqliteExecutor(dbPath));
 await runLedgerMigrations(db);

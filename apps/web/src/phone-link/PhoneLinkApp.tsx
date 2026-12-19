@@ -28,7 +28,7 @@ import { relayBaseUrl } from './relay-url.js';
 
 type Conn =
   | { s: 'connecting' }
-  | { s: 'connected'; pharmacy: string | null }
+  | { s: 'paired'; pharmacy: string | null; retrying: boolean }
   | { s: 'invalid' }
   | { s: 'ended' }
   | { s: 'full' }
@@ -49,6 +49,7 @@ interface Page {
 /** While an item awaits the PC's acknowledgement, and otherwise (the page open, nothing sent). */
 const STATUS_POLL_MS = 4000;
 const STATUS_IDLE_POLL_MS = 30_000;
+const DEADLINE_KEY = 'dawa-link-phone-expiry';
 
 export function PhoneLinkApp() {
   const addr = useMemo(() => {
@@ -73,6 +74,7 @@ export function PhoneLinkApp() {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const clientRef = useRef<PhoneClient | null>(null);
+  const expiresAtRef = useRef<number | null>(null);
   const pokeRef = useRef<(() => void) | null>(null);
   const sentRef = useRef<Sent[]>([]);
   sentRef.current = sent;
@@ -80,9 +82,15 @@ export function PhoneLinkApp() {
   const [typed, setTyped] = useState('');
   useServiceWorker(false);
 
-  const markEnded = useCallback(() => {
-    setConn({ s: 'ended' });
+  const stop = useCallback((status: 'ended' | 'full' | 'invalid') => {
+    clientRef.current = null;
+    setConn({ s: status });
     setMode('home');
+    setSent((items) =>
+      items.map((item) =>
+        item.state === 'sending' || item.state === 'sent' ? { ...item, state: 'failed' } : item,
+      ),
+    );
   }, []);
 
   // Join, then keep an eye on the link: the PC may disconnect it or it may expire.
@@ -90,7 +98,47 @@ export function PhoneLinkApp() {
     if (!addr) return;
     let alive = true;
     let timer = 0;
+    let expiryTimer = 0;
     let onVisible: (() => void) | null = null;
+    const checkDeadline = () => {
+      window.clearTimeout(expiryTimer);
+      if (expiresAtRef.current === null) return true;
+      const remaining = expiresAtRef.current - Date.now();
+      if (remaining <= 0) {
+        window.clearTimeout(timer);
+        stop('ended');
+        return false;
+      }
+      expiryTimer = window.setTimeout(checkDeadline, remaining);
+      return true;
+    };
+    const rememberDeadline = (deadline: number) => {
+      const expiresAt = Math.min(expiresAtRef.current ?? deadline, deadline);
+      if (expiresAtRef.current === expiresAt) return checkDeadline();
+      expiresAtRef.current = expiresAt;
+      try {
+        window.sessionStorage.setItem(
+          DEADLINE_KEY,
+          JSON.stringify({ sessionId: addr.sessionId, expiresAt }),
+        );
+      } catch {
+        // The current page still keeps the deadline if session storage is unavailable.
+      }
+      return checkDeadline();
+    };
+    try {
+      const saved = JSON.parse(window.sessionStorage.getItem(DEADLINE_KEY) ?? 'null') as {
+        sessionId: string;
+        expiresAt: number;
+      } | null;
+      if (saved?.sessionId === addr.sessionId && Number.isFinite(saved.expiresAt)) {
+        expiresAtRef.current = saved.expiresAt;
+      }
+    } catch {
+      // A missing or damaged record will be refreshed when the relay can be reached.
+    }
+    if (!checkDeadline()) return;
+    window.addEventListener('focus', checkDeadline);
     void (async () => {
       let storage: Storage | null = null;
       try {
@@ -99,47 +147,65 @@ export function PhoneLinkApp() {
         storage = null;
       }
       const token = await phoneTokenFor(storage, addr.sessionId, newLinkToken);
-      const client = new PhoneClient({
+      if (!alive || !checkDeadline()) return;
+      const client: PhoneClient = new PhoneClient({
         baseUrl: relayBaseUrl(),
         sessionId: addr.sessionId,
         key: addr.key,
         token,
+        canRequest: () =>
+          alive &&
+          clientRef.current === client &&
+          (expiresAtRef.current === null || expiresAtRef.current > Date.now()),
       });
       clientRef.current = client;
       let joined = false;
+      let polling = false;
+      const reportUnavailable = () => {
+        setConn((prev) => {
+          if (prev.s === 'ended') return prev;
+          if (prev.s === 'paired') return { ...prev, retrying: true };
+          return joined ? { s: 'paired', pharmacy: null, retrying: true } : { s: 'offline' };
+        });
+      };
       const poll = async () => {
         timer = 0;
-        if (!alive) return;
+        if (!alive || clientRef.current !== client || polling || !checkDeadline()) return;
+        polling = true;
         try {
           if (!joined) {
-            await client.join();
+            const expiresAt = await client.join();
+            if (!alive || clientRef.current !== client || !rememberDeadline(expiresAt)) return;
             joined = true;
           }
           const st = await client.status();
-          if (!alive) return;
-          setConn({ s: 'connected', pharmacy: st.pharmacy });
+          if (!alive || clientRef.current !== client || !rememberDeadline(st.expiresAt)) return;
+          setConn((prev) =>
+            prev.s === 'ended' ? prev : { s: 'paired', pharmacy: st.pharmacy, retrying: false },
+          );
           const acked = new Set(st.acked);
           setSent((prev) =>
             prev.map((x) =>
-              x.state === 'sent' && acked.has(x.id) ? { ...x, state: 'received' } : x,
+              x.state !== 'received' && acked.has(x.id) ? { ...x, state: 'received' } : x,
             ),
           );
         } catch (err) {
-          if (!alive) return;
+          if (!alive || clientRef.current !== client || !checkDeadline()) return;
           if (err instanceof LinkRequestError) {
-            if (err.ended) return markEnded();
-            if (err.code === 'full') return setConn({ s: 'full' });
-            if (err.code === 'unauthorized') return setConn({ s: 'invalid' });
-            if (err.code === 'network')
-              setConn((c) => (c.s === 'connected' ? c : { s: 'offline' }));
+            if (err.ended) return stop('ended');
+            if (err.code === 'full') return stop('full');
+            if (err.code === 'unauthorized') return stop('invalid');
           }
+          reportUnavailable();
+        } finally {
+          polling = false;
         }
         schedule();
       };
       // Every check is a request on the shared free plan: quick only while something is waiting to
       // be acknowledged, slow otherwise, and none while this page is hidden.
       const schedule = (delay?: number) => {
-        if (!alive) return;
+        if (!alive || clientRef.current !== client) return;
         window.clearTimeout(timer);
         timer = 0;
         if (document.hidden) return;
@@ -151,7 +217,7 @@ export function PhoneLinkApp() {
       };
       pokeRef.current = () => schedule(1500);
       onVisible = () => {
-        if (!document.hidden && timer === 0) void poll();
+        if (!document.hidden && checkDeadline() && timer === 0) void poll();
       };
       document.addEventListener('visibilitychange', onVisible);
       void poll();
@@ -159,18 +225,22 @@ export function PhoneLinkApp() {
     return () => {
       alive = false;
       window.clearTimeout(timer);
+      window.clearTimeout(expiryTimer);
+      window.removeEventListener('focus', checkDeadline);
       if (onVisible) document.removeEventListener('visibilitychange', onVisible);
       pokeRef.current = null;
     };
-  }, [addr, markEnded]);
+  }, [addr, stop]);
 
-  const connected = conn.s === 'connected';
+  const paired = conn.s === 'paired';
 
   const track = useCallback((id: string, label: string) => {
     setSent((prev) => [{ id, label, state: 'sending' as const }, ...prev].slice(0, 12));
   }, []);
-  const mark = useCallback((id: string, state: Sent['state']) => {
-    setSent((prev) => prev.map((x) => (x.id === id ? { ...x, state } : x)));
+  const mark = useCallback((id: string, state: 'sent' | 'failed') => {
+    setSent((prev) =>
+      prev.map((x) => (x.id === id && x.state === 'sending' ? { ...x, state } : x)),
+    );
   }, []);
 
   /** Sends one item, retrying a few times on a poor connection (the same id is ignored if repeated). */
@@ -185,15 +255,24 @@ export function PhoneLinkApp() {
       const id = header.id ?? newItemId();
       track(id, label);
       for (let attempt = 0; attempt < 4; attempt++) {
+        if (clientRef.current !== client || (expiresAtRef.current ?? 0) <= Date.now()) {
+          mark(id, 'failed');
+          return false;
+        }
         try {
           await client.send({ ...header, id }, photo);
+          if (clientRef.current !== client || (expiresAtRef.current ?? 0) <= Date.now()) {
+            mark(id, 'failed');
+            return false;
+          }
+          setConn((prev) => (prev.s === 'paired' ? { ...prev, retrying: false } : prev));
           mark(id, 'sent');
           pokeRef.current?.();
           return true;
         } catch (err) {
           if (err instanceof LinkRequestError && err.ended) {
             mark(id, 'failed');
-            markEnded();
+            stop('ended');
             return false;
           }
           if (err instanceof LinkRequestError && err.status === 429) {
@@ -201,14 +280,19 @@ export function PhoneLinkApp() {
             mark(id, 'failed');
             return false;
           }
+          if (err instanceof LinkRequestError && (err.code === 'network' || err.status >= 500)) {
+            setConn((prev) => (prev.s === 'paired' ? { ...prev, retrying: true } : prev));
+          }
           await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
         }
       }
       mark(id, 'failed');
-      setProblem('Could not send. Check this phone has a connection and try again.');
+      setProblem(
+        'Could not confirm delivery. Check your connection and the till before sending again.',
+      );
       return false;
     },
-    [track, mark, markEnded],
+    [track, mark, stop],
   );
 
   const onScan = useCallback(
@@ -277,35 +361,34 @@ export function PhoneLinkApp() {
     x === 'sending'
       ? 'Sending…'
       : x === 'sent'
-        ? 'Sent'
+        ? 'Waiting for till confirmation'
         : x === 'received'
           ? 'Received by PC ✓'
-          : 'Not sent';
+          : 'Delivery not confirmed';
 
   return (
     <main className="mx-auto max-w-xl space-y-4 px-4 py-4" data-testid="phone-link">
       <header className="space-y-1">
         <h1 className="text-xl font-bold">DawaTill · Phone link</h1>
-        {connected ? (
+        {paired ? (
           <p className="text-sm text-fg-2" data-testid="link-connected">
-            Connected to {conn.pharmacy ?? 'your pharmacy computer'}
+            {conn.pharmacy ? `Paired for scans with ${conn.pharmacy}` : 'Paired for scans'}
           </p>
         ) : (
           <p className="text-sm text-fg-3">
-            This phone is only a camera for your pharmacy computer. It holds no stock, sales or
-            prices.
+            Use your phone to send barcodes and photos to the till.
           </p>
         )}
       </header>
 
       {conn.s === 'connecting' && (
         <Banner tone="brand" data-testid="link-connecting">
-          Connecting to the computer…
+          Pairing this phone for scans…
         </Banner>
       )}
-      {conn.s === 'offline' && (
+      {(conn.s === 'offline' || (paired && conn.retrying)) && (
         <Banner tone="low" data-testid="link-offline">
-          No connection. This phone will keep trying.
+          This phone cannot reach the scan service. It will check again.
         </Banner>
       )}
       {conn.s === 'invalid' && (
@@ -320,8 +403,8 @@ export function PhoneLinkApp() {
       )}
       {conn.s === 'full' && (
         <Banner tone="expired" role="alert" data-testid="link-full">
-          Two phones are already connected to this computer. Disconnect one on the computer, then
-          scan the QR code again.
+          This scan link already has two paired phones. End the link on the computer, then make a
+          new QR code and scan it.
         </Banner>
       )}
       {problem && (
@@ -346,7 +429,7 @@ export function PhoneLinkApp() {
         }}
       />
 
-      {connected && mode === 'home' && (
+      {paired && mode === 'home' && (
         <GlassPanel className="space-y-3 p-4" data-testid="link-home">
           <Button
             size="lg"
@@ -389,7 +472,7 @@ export function PhoneLinkApp() {
         </GlassPanel>
       )}
 
-      {connected && (mode === 'invoice' || mode === 'pack') && (
+      {paired && (mode === 'invoice' || mode === 'pack') && (
         <GlassPanel className="space-y-3 p-4" data-testid="link-capture">
           <h2 className="text-lg font-semibold">
             {mode === 'invoice' ? 'Invoice pages' : 'Pack label'}
@@ -464,13 +547,13 @@ export function PhoneLinkApp() {
         </GlassPanel>
       )}
 
-      {connected && mode === 'scan' && (
+      {paired && mode === 'scan' && (
         <GlassPanel className="space-y-3 p-4" data-testid="link-scan">
           <LinkScanner onScan={onScan} />
           <p className="text-sm text-fg-2" data-testid="link-scan-count">
             {count === 0
               ? 'Point at a barcode. Each one is sent as soon as it is read.'
-              : `${String(count)} sent`}
+              : `${String(count)} barcode${count === 1 ? '' : 's'} captured`}
           </p>
           <form
             className="flex gap-2"

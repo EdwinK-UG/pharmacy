@@ -12,6 +12,8 @@ import {
   formatTsplLabels,
   formatTsplLabelText,
   formatTsplTestLabel,
+  dotsPerMm,
+  tsplFont,
   tsplText,
   TSPL_CHAR_HEIGHT_DOTS,
   TSPL_DOTS_PER_MM,
@@ -74,6 +76,49 @@ describe('TSPL labels (final review B, item 5)', () => {
         // the dose itself is on paper
         expect(printed.join(' ')).toContain(tsplText(doc.instructions.split(' ')[0] ?? ''));
       }
+    }
+  });
+
+  it('at 300 dpi the text keeps its size on paper and still fits the label (review R4-S6)', () => {
+    for (const dpi of [203, 300] as const) {
+      const font = tsplFont(dpi);
+      const dpm = dotsPerMm(dpi);
+      // A character at least 1.0 mm wide and 1.5 mm high at either resolution.
+      expect(font.widthDots / dpm).toBeGreaterThanOrEqual(1);
+      expect(font.heightDots / dpm).toBeGreaterThanOrEqual(1.5);
+      for (const size of LABEL_SIZES) {
+        for (const doc of [pilotLabel, longDoseLabel]) {
+          const spec = LABEL_SPECS[size];
+          const widthDots = spec.widthMm * dpm;
+          const heightDots = spec.heightMm * dpm;
+          const out = formatTsplLabelText(doc, size, { dpi });
+          const texts = [...out.matchAll(/^TEXT (\d+),(\d+),"(\d)",0,1,1,"(.*)"$/gm)];
+          expect(texts.length).toBeGreaterThan(0);
+          const ys = new Set<number>();
+          for (const m of texts) {
+            const x = Number(m[1]);
+            const y = Number(m[2]);
+            expect(m[3]).toBe(font.name);
+            expect(x + (m[4] ?? '').length * font.widthDots + 1).toBeLessThanOrEqual(widthDots);
+            expect(y + font.heightDots).toBeLessThanOrEqual(heightDots);
+            ys.add(y);
+          }
+          // Lines never overlap: each starts at least one character height below the one above.
+          const sorted = [...ys].sort((a, b) => a - b);
+          for (let i = 1; i < sorted.length; i += 1) {
+            expect((sorted[i] ?? 0) - (sorted[i - 1] ?? 0)).toBeGreaterThanOrEqual(font.heightDots);
+          }
+          // The same lines on paper as at 203 dpi.
+          const at203 = formatTsplLabelText(doc, size).match(/^TEXT .*$/gm) ?? [];
+          expect(texts.length).toBe(at203.length);
+        }
+      }
+    }
+    // The test label uses the same font, inside the outline.
+    const test300 = text(formatTsplTestLabel('50x30', { dpi: 300 }));
+    for (const m of test300.matchAll(/^TEXT (\d+),(\d+),"(\d)"/gm)) {
+      expect(m[3]).toBe('2');
+      expect(Number(m[2]) + 20).toBeLessThanOrEqual(30 * 12 - 3);
     }
   });
 

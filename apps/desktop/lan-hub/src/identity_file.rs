@@ -3,22 +3,72 @@
 //! pharmacy and sync key (`scope`). Another scope, or a file that does not say its scope (one from
 //! before scopes were recorded), gets a new identity, and the tills scan the new code. The file is
 //! readable by its user only and is replaced atomically.
+//!
+//! Only a missing file, or one whose contents are not an identity for this scope, gets a new
+//! identity. A file that cannot be read for another reason (an antivirus holding it open, a
+//! permission problem) is tried again a few times and then reported, never written over: a new
+//! identity would make every till's scanned code useless (R6-S4).
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
+use std::time::Duration;
 
 use crate::Identity;
 
+/// Reads of a file that exists but cannot be read, before the error is reported.
+const READ_TRIES: u32 = 5;
+const READ_PAUSE: Duration = Duration::from_millis(100);
+
 /// The identity kept in `file` for `scope`, or a new one (written there) when the file holds none
-/// for it. A scope is checked by the caller (no newline in it).
+/// for it. A scope is checked by the caller (no newline in it). An error when the file is there but
+/// cannot be read (it is then left as it is).
 pub fn load_scoped(file: &Path, scope: &str) -> std::io::Result<Identity> {
+    load_scoped_with(file, scope, READ_TRIES, READ_PAUSE)
+}
+
+/// What the LAN card shows when this PC's identity file is there but cannot be read (it is kept).
+pub const IDENTITY_UNREADABLE: &str =
+    "Could not read this PC's local network ID. Close the app and open it again.";
+
+/// The file's text: None when there is no file, or when its bytes are not text (not an identity).
+/// Any other error is tried `tries` times, `pause` apart, then returned.
+fn read_kept(file: &Path, tries: u32, pause: Duration) -> std::io::Result<Option<String>> {
+    let mut attempt = 1;
+    loop {
+        match std::fs::read_to_string(file) {
+            Ok(text) => return Ok(Some(text)),
+            Err(e) if e.kind() == ErrorKind::NotFound || e.kind() == ErrorKind::InvalidData => {
+                return Ok(None)
+            }
+            Err(e) if attempt >= tries.max(1) => {
+                // The system's reason goes to the log only; the screen gets one plain sentence.
+                eprintln!(
+                    "lan-hub: the identity file {} could not be read ({e}); it was kept as it is",
+                    file.display()
+                );
+                return Err(std::io::Error::new(e.kind(), IDENTITY_UNREADABLE));
+            }
+            Err(_) => {
+                attempt += 1;
+                std::thread::sleep(pause);
+            }
+        }
+    }
+}
+
+fn load_scoped_with(
+    file: &Path,
+    scope: &str,
+    tries: u32,
+    pause: Duration,
+) -> std::io::Result<Identity> {
     if scope.contains('\n') {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "bad scope",
         ));
     }
-    let kept = std::fs::read_to_string(file).ok().and_then(|text| {
+    let kept = read_kept(file, tries, pause)?.and_then(|text| {
         let (first, rest) = text.split_once('\n')?;
         if first.strip_prefix("scope:")? != scope {
             return None;
@@ -248,5 +298,35 @@ mod tests {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
         load_scoped(&file, "t").expect("load");
         assert_eq!(mode(&file), 0o600);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_reported_and_never_replaced() {
+        // A directory where the file should be: it exists, but reading it fails (EISDIR on Linux,
+        // access denied on Windows), as a file an antivirus holds open does.
+        let d = dir("unreadable");
+        let file = d.join("lan-hub-identity.txt");
+        std::fs::create_dir_all(&file).unwrap();
+        let t0 = std::time::Instant::now();
+        let err = load_scoped_with(&file, "ph1", 3, Duration::from_millis(20))
+            .err()
+            .expect("an error, not a new identity");
+        // One plain sentence for the screen: no system text ("os error", the path).
+        assert_eq!(err.to_string(), IDENTITY_UNREADABLE);
+        assert!(t0.elapsed() >= Duration::from_millis(35), "it tried again");
+        assert!(file.is_dir(), "the path was left as it was");
+        assert!(leftovers(&d).is_empty(), "no temporary file");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_whose_bytes_are_not_text_gets_a_new_identity() {
+        let d = dir("not-text");
+        let file = d.join("lan-hub-identity.txt");
+        std::fs::write(&file, [0xff, 0xfe, 0x00, 0x9f]).unwrap();
+        let id = load_scoped(&file, "ph1").unwrap();
+        let again = load_scoped(&file, "ph1").unwrap();
+        assert_eq!(id.fingerprint(), again.fingerprint(), "the new one is kept");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

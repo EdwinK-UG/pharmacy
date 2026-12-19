@@ -2,7 +2,17 @@ import { loadSettings, type ReadingMode } from '@dawa/core';
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
-import { getDeviceReadingOverride, setDeviceReadingOverride } from './mode.js';
+import type { CloudReaderProvider } from '@dawa/cloud-reading';
+import { refreshCloudMaxAvailable } from './cloud-client.js';
+import {
+  getCloudMaxAvailable,
+  getDeviceCloudMax,
+  getDeviceCloudProvider,
+  getDeviceReadingOverride,
+  setDeviceCloudMax,
+  setDeviceCloudProvider,
+  setDeviceReadingOverride,
+} from './mode.js';
 
 const READING_LABEL: Record<ReadingMode, string> = {
   cloud: 'Cloud reading — online, most accurate',
@@ -25,6 +35,21 @@ export function ReadingSettings({
   const { can } = useAuth();
   const [shop, setShop] = useState<ReadingMode>('cloud');
   const [device, setDevice] = useState<ReadingMode | null>(() => getDeviceReadingOverride());
+  const [provider, setProvider] = useState<CloudReaderProvider | null>(() =>
+    getDeviceCloudProvider(),
+  );
+  const [max, setMax] = useState<boolean>(() => getDeviceCloudMax());
+  // Max is offered only where the reader server has it on (ADR-040); asked once on opening.
+  const [maxAvailable, setMaxAvailable] = useState<boolean>(() => getCloudMaxAvailable());
+  useEffect(() => {
+    let live = true;
+    void refreshCloudMaxAvailable().then((on) => {
+      if (live) setMaxAvailable(on);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -42,7 +67,8 @@ export function ReadingSettings({
       <h3 className="font-semibold">Reading</h3>
       <p className="text-xs text-slate-500">
         How invoice and pack photos are read. Cloud reading sends the photo over the internet to the
-        DawaTill cloud reader (processed by Anthropic, not stored by us). Offline reading never
+        DawaTill cloud reader (processed by Google or DeepSeek, not stored by us). On Google&apos;s
+        free service, Google may use the photos to improve its products. Offline reading never
         leaves this computer.
       </p>
       <label className="flex flex-wrap items-center gap-2 text-sm">
@@ -82,6 +108,46 @@ export function ReadingSettings({
           <option value="offline">{READING_LABEL.offline}</option>
         </select>
       </label>
+      <label className="flex flex-wrap items-center gap-2 text-sm">
+        Cloud reader on this computer
+        <select
+          data-testid="reading-device-provider"
+          className={f}
+          value={provider ?? 'auto'}
+          onChange={(e) => {
+            const v = e.target.value;
+            const next = v === 'gemini' || v === 'deepseek' ? v : null;
+            setDeviceCloudProvider(next);
+            setProvider(next);
+          }}
+        >
+          <option value="auto">Let DawaTill choose</option>
+          <option value="gemini">Gemini (Google)</option>
+          <option value="deepseek">DeepSeek</option>
+        </select>
+      </label>
+      {maxAvailable && (
+        <>
+          <label className="flex flex-wrap items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              data-testid="reading-device-max"
+              checked={max}
+              onChange={(e) => {
+                setDeviceCloudMax(e.target.checked);
+                setMax(e.target.checked);
+              }}
+            />
+            Cloud reading Max for invoices on this computer
+          </label>
+          <p className="text-xs text-slate-600">
+            Max reads each invoice page, checks it against the photo a second time, then picks the
+            most likely of your own products for lines DawaTill could not match. Only product names,
+            strengths, forms and pack sizes are sent for that, never prices or stock. It takes
+            longer and counts as three pages. You still check and tick every line.
+          </p>
+        </>
+      )}
       {error && (
         <p role="alert" className="text-sm text-red-700">
           {error}
