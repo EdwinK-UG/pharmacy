@@ -22,6 +22,7 @@
     "@dawa/reader-kit": "workspace:*",
     "@dawa/search": "workspace:*",
     "@dawa/sync": "workspace:*",
+    "@fugood/node-whisper-wasm": "1.2.0-rc.3",
     "@paddleocr/paddleocr-js": "0.4.2",
     "@sqlite.org/sqlite-wasm": "3.54.1-build1",
     "fflate": "0.8.3",

@@ -352,6 +352,9 @@ importers:
       '@dawa/sync':
         specifier: workspace:*
         version: link:../../packages/sync
+      '@fugood/node-whisper-wasm':
+        specifier: 1.2.0-rc.3
+        version: 1.2.0-rc.3
       '@paddleocr/paddleocr-js':
         specifier: 0.4.2
         version: 0.4.2
@@ -1466,6 +1469,9 @@ packages:
   '@eslint/plugin-kit@0.4.1':
     resolution: {integrity: sha512-43/qtrDUokr7LJqoF2c3+RInu/t4zfrpYdoSDfYyhg52rwLV6TnOvdG4fXm7IkSB3wErkcmJS9iEhjVtOSEjjA==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
+
+  '@fugood/node-whisper-wasm@1.2.0-rc.3':
+    resolution: {integrity: sha512-3r0MHhLCHDN/oQUD8bF883bV60b7Meu9xOikq8JHEwqRNqkJcKtDbw8UCULrGA35HqwSdsyP94wKzu1mEN5S4w==}
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -5052,6 +5058,8 @@ snapshots:
     dependencies:
       '@eslint/core': 0.17.0
       levn: 0.4.1
+
+  '@fugood/node-whisper-wasm@1.2.0-rc.3': {}
 
   '@humanfs/core@0.19.2':
     dependencies:

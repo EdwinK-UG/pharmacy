@@ -70,3 +70,6 @@ tmp/
 !packages/ingest/test-fixtures/legacy/synthetic-*.sql
 !packages/ingest/test-fixtures/legacy/synthetic-*.xlsx
 
+
+# Pinned Whisper browser runtime copied during dev/build
+/apps/web/public/voice-v1/
