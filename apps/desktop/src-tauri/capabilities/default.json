@@ -8,6 +8,7 @@
     "voice:allow-voice-model-status",
     "voice:allow-voice-model-progress",
     "voice:allow-voice-model-challenge",
+    "voice:allow-voice-model-revoke",
     "voice:allow-voice-model-install",
     "voice:allow-voice-model-remove",
     "voice:allow-voice-transcribe",

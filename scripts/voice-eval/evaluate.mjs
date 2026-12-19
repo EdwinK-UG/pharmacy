@@ -11,6 +11,7 @@ import {
   buildSpeechHints,
   parseVoiceOrder,
   resolveVoiceLineMatch,
+  voiceStrengthMatches,
 } from '../../packages/core/dist/voice-sale/index.js';
 import { PharmacySearchIndex, indexSaleProduct } from '../../packages/search/dist/index.js';
 
@@ -108,7 +109,7 @@ function modelArgs(items) {
   });
 }
 
-async function readSpeechInputs(dataDir) {
+async function readSpeechInputs(dataDir, withLines) {
   // Real paths prevent an in-repository directory or a symlink from bypassing the data boundary.
   const root = await realpath(dataDir);
   if (isWithin(await realpath(repo), root))
@@ -164,24 +165,107 @@ async function readSpeechInputs(dataDir) {
     )
   )
     throw new Error('Use the catalogue.json format in the recording guide.');
+  if (withLines) {
+    const truth = JSON.parse((await externalFile('lines.json')).toString('utf8'));
+    for (const entry of entries) {
+      const lines = truth[entry.file];
+      if (!Array.isArray(lines) || lines.length !== entry.products.length)
+        throw new Error('Expected a line for every named product.');
+      entry.lines = lines.map(({ productId, qty, unitLevel }, i) => {
+        const p = catalogue.find((product) => product.id === productId);
+        if (
+          !p ||
+          ![p.brandName, p.genericName, p.id].map(productKey).includes(entry.products[i]) ||
+          !Number.isSafeInteger(qty) ||
+          qty <= 0 ||
+          !p.units.some((unit) => unit.level === unitLevel) ||
+          !p.strengthValue ||
+          !p.strengthUnit ||
+          !p.dosageForm
+        )
+          throw new Error(
+            'Check the product, strength, form, quantity and unit in lines.json and catalogue.json.',
+          );
+        return {
+          productId,
+          qty,
+          unitLevel,
+          strength: p.strengthValue + p.strengthUnit,
+          form: p.dosageForm,
+        };
+      });
+    }
+  }
   return { entries, catalogue, externalFile };
+}
+
+// Positional scoring intentionally penalizes incorrect order and default quantities.
+// Omissions and additions also compare ID multisets (including repeated products).
+export function scoreLines(expected, actual) {
+  const score = {
+    slots: Math.max(expected.length, actual.length),
+    identity: 0,
+    strength: 0,
+    form: 0,
+    quantity: 0,
+    unit: 0,
+    joint: 0,
+    readyJoint: 0,
+    omissions: 0,
+    additions: 0,
+  };
+  const remaining = expected.map((e) => e.productId);
+  for (const [i, line] of actual.entries()) {
+    if (!line.productId) continue;
+    const index = remaining.indexOf(line.productId);
+    if (index < 0) score.additions++;
+    else remaining.splice(index, 1);
+    const e = expected[i];
+    if (!e) continue;
+    const fields = {
+      identity: e.productId === line.productId,
+      strength: e.strength === line.strength,
+      form: e.form === line.form,
+      quantity: e.qty === line.qty,
+      unit: e.unitLevel === line.unitLevel,
+    };
+    for (const [key, ok] of Object.entries(fields)) score[key] += Number(ok);
+    if (Object.values(fields).every(Boolean)) {
+      score.joint++;
+      if (line.ready) score.readyJoint++;
+    }
+  }
+  score.omissions = remaining.length;
+  return score;
 }
 
 function matchDrugs(transcript, search, productsById, ndaRegistered) {
   let choiceCount = 0;
+  const lines = [];
   const candidates = parseVoiceOrder(transcript).lines.map((parsed) => {
     const result = resolveVoiceLineMatch({
       parsed,
-      hits: parsed.searchQuery ? search.search(parsed.searchQuery, 12) : [],
+      hits: parsed.searchQuery ? search.search(parsed.searchQuery, 48) : [],
       productsById,
       ndaRegistered,
     });
     const first = result.candidates[0]?.product;
+    lines.push({
+      productId: first?.id,
+      strength:
+        first && voiceStrengthMatches(parsed, first)
+          ? first.strengthValue + first.strengthUnit
+          : null,
+      form: first?.dosageForm,
+      qty: result.quantity.usedDefaultQty ? null : result.quantity.qtyInUnit,
+      unitLevel: result.quantity.unitLevel,
+      ready: !!result.selectedProduct && !result.needsAttention,
+    });
     if (!first) return [];
     if (!result.selectedProduct) choiceCount += 1;
     return [productKey(first.brandName), productKey(first.genericName), productKey(first.id)];
   });
-  return { candidates, choiceCount };
+  return { candidates, choiceCount, lines };
 }
 
 async function runModel(binary, model, beam, prompt, inputs) {
@@ -206,37 +290,49 @@ async function runModel(binary, model, beam, prompt, inputs) {
   let drugErrors = 0;
   let drugSlots = 0;
   let forcedChoices = 0;
+  let noHits = 0,
+    parsedLines = 0;
+  const totals = {};
+  const processing = [];
   const tenSecondTimings = [];
   try {
     const { loadSeconds } = await reply();
-    for (const entry of inputs.entries) {
-      const wav = await inputs.externalFile(entry.file);
-      const pcm = wavPcm(wav);
-      wav.fill(0);
-      const prefix = Buffer.alloc(4);
-      prefix.writeUInt32LE(pcm.length);
-      child.stdin.write(prefix);
-      await new Promise((done, reject) =>
-        child.stdin.write(pcm, (error) => (error ? reject(error) : done())),
-      );
-      pcm.fill(0);
-      const { text, seconds } = await reply();
-      const duration = prefix.readUInt32LE(0) / (4 * sampleRate);
-      wordErrors += editDistance(entry.expected, words(text));
-      wordCount += entry.expected.length;
-      const { candidates, choiceCount } = matchDrugs(
-        text,
-        inputs.search,
-        inputs.productsById,
-        inputs.ndaIds,
-      );
-      drugErrors += editDistance(entry.products, candidates, (expected, actual) =>
-        actual.includes(expected),
-      );
-      drugSlots += Math.max(entry.products.length, candidates.length);
-      forcedChoices += choiceCount;
-      if (Math.abs(duration - 10) <= 0.1) tenSecondTimings.push(seconds);
-    }
+    for (let pass = 0; pass < inputs.repeat; pass++)
+      for (const entry of inputs.entries) {
+        const wav = await inputs.externalFile(entry.file);
+        const pcm = wavPcm(wav);
+        wav.fill(0);
+        const prefix = Buffer.alloc(4);
+        prefix.writeUInt32LE(pcm.length);
+        const start = performance.now();
+        child.stdin.write(prefix);
+        await new Promise((done, reject) =>
+          child.stdin.write(pcm, (error) => (error ? reject(error) : done())),
+        );
+        pcm.fill(0);
+        const { text, seconds } = await reply();
+        const duration = prefix.readUInt32LE(0) / (4 * sampleRate);
+        wordErrors += editDistance(entry.expected, words(text));
+        wordCount += entry.expected.length;
+        const { candidates, choiceCount, lines } = matchDrugs(
+          text,
+          inputs.search,
+          inputs.productsById,
+          inputs.ndaIds,
+        );
+        processing.push((performance.now() - start) / 1000);
+        noHits += candidates.filter((names) => !names.length).length;
+        parsedLines += lines.length;
+        if (entry.lines)
+          for (const [key, value] of Object.entries(scoreLines(entry.lines, lines)))
+            totals[key] = (totals[key] ?? 0) + value;
+        drugErrors += editDistance(entry.products, candidates, (expected, actual) =>
+          actual.includes(expected),
+        );
+        drugSlots += Math.max(entry.products.length, candidates.length);
+        forcedChoices += choiceCount;
+        if (Math.abs(duration - 10) <= 0.1) tenSecondTimings.push(seconds);
+      }
     child.stdin.end();
     const [code] = await exit;
     if (code !== 0)
@@ -250,6 +346,20 @@ async function runModel(binary, model, beam, prompt, inputs) {
       hints: Boolean(prompt),
       beam,
       clips: inputs.entries.length,
+      passes: inputs.repeat,
+      parsedLines,
+      noHits,
+      forcedChoiceRate: parsedLines ? forcedChoices / parsedLines : null,
+      lineScores: totals.slots
+        ? {
+            ...totals,
+            jointAccuracy: totals.joint / totals.slots,
+            readyJointAccuracy: totals.readyJoint / totals.slots,
+          }
+        : null,
+      pcmToMatchP95Seconds: processing.sort((a, b) => a - b)[
+        Math.ceil(processing.length * 0.95) - 1
+      ],
       loadSeconds,
       wordErrorRate: wordErrors / wordCount,
       drugNameAccuracy: 1 - drugErrors / drugSlots,
@@ -270,6 +380,8 @@ async function main() {
   const { values } = parseArgs({
     options: {
       data: { type: 'string' },
+      lines: { type: 'boolean' },
+      repeat: { type: 'string', default: '1' },
       model: { type: 'string', multiple: true },
       transcriber: { type: 'string' },
       beam: { type: 'string', multiple: true },
@@ -291,7 +403,10 @@ async function main() {
   ) {
     throw new Error('Write reports to perf/voice-*.json.');
   }
-  const inputs = await readSpeechInputs(values.data);
+  const inputs = await readSpeechInputs(values.data, values.lines);
+  inputs.repeat = Number(values.repeat);
+  if (!Number.isSafeInteger(inputs.repeat) || inputs.repeat < 1 || inputs.repeat > 100)
+    throw new Error('Use 1 to 100 passes.');
   const sales = new Map(inputs.catalogue.map((p) => [p.id, p.unitsSold90d ?? 0]));
   inputs.productsById = new Map(inputs.catalogue.map((p) => [p.id, p]));
   inputs.ndaIds = new Set(inputs.catalogue.filter((p) => p.ndaRegistered).map((p) => p.id));

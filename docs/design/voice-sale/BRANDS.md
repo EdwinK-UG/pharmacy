@@ -9,9 +9,10 @@ one member is in stock, it still needs an explicit selection.
 
 The February 2024 NDA human medicines register has 3,988 data rows on HDP.
 I compared the first brand token in column D after folding case and punctuation,
-then checked the generic names in E. The first ten groups below include names
-one letter apart with different ingredient descriptions. The last two groups
-cover shared insulin brand prefixes. Row numbers include the header.
+then checked the generic names in E. The list also includes the shared
+Agocal, Agohal and Agonal pattern, clipped endings in Agotram and Agotrax,
+and the longer Vermorex spelling. These provisional warnings require local
+review. Row numbers include the header.
 
 | Brand stems | HDP rows in the same order |
 | --- | --- |
@@ -22,7 +23,9 @@ cover shared insulin brand prefixes. Row numbers include the header.
 | Levocin / Levozin | 168 / 724 |
 | Malacur / Malacure | 505 / 3781 |
 | Medomol / Medomox | 373 / 1798 |
-| Vermor / Vermox | 3876 / 1327 |
+| Vermor / Vermox / Vermorex | 3876 / 1327 / 2527 |
+| Agocal / Agohal / Agonal | 2730 / 1529 / 256 |
+| Agotram / Agotrax | 154 / 1864 |
 | Agoben / Agofen / Agopen / Agofer | 1652 / 1998 / 303 / 2434 |
 | Agoclox / Agoflox | 2222 / 2156 |
 | Humulin / Humalog | 1539 / 2016 |

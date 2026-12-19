@@ -3,7 +3,7 @@ import { baseQty, decomposeBaseUnits, defaultSaleUnit, type SaleUnitChoice } fro
 import type { ParsedVoiceLine } from './parser.js';
 import type { VoiceSaleFlag } from './record.js';
 import { detectSoundAlike } from './sound-alike.js';
-import { BASE_UNIT_KINDS, CONTAINER_UNIT_KINDS, type SpokenUnitKind } from './words.js';
+import { BASE_UNIT_KINDS, UNIT_WORDS, type SpokenUnitKind } from './words.js';
 
 export interface VoiceMatchUnit extends SaleUnitChoice {
   level: string;
@@ -101,32 +101,19 @@ function findUnitForSpokenKind(
   kind: SpokenUnitKind,
 ): { unit: VoiceMatchUnit | null; nonSplittable: boolean } {
   if (units.length === 0) return { unit: null, nonSplittable: false };
-  const bigFirst = [...units].sort((a, b) => b.baseQty - a.baseQty);
-  const pack = bigFirst[0];
-
-  const byWord = (re: RegExp) => units.find((u) => re.test(`${u.level} ${u.name}`.toLowerCase()));
-
-  let matched: VoiceMatchUnit | undefined;
-
-  if (BASE_UNIT_KINDS.has(kind)) {
-    matched = units.find(
-      (u) =>
-        u.baseQty === 1 && new RegExp('\\b' + kind + 's?\\b', 'i').test(u.level + ' ' + u.name),
-    );
-  } else if (kind === 'strip') {
-    matched = byWord(/\b(?:strips?|blisters?)\b/i);
-  } else if (kind === 'box') {
-    matched = byWord(/\b(box|boxes|carton)\b/i) ?? (pack && pack.baseQty > 1 ? pack : undefined);
-  } else if (kind === 'pack') {
-    matched = byWord(/\b(pack|packs|pkt)\b/i) ?? (pack && pack.baseQty > 1 ? pack : undefined);
-  } else if (kind === 'bottle') {
-    matched = byWord(/\b(bottle|btl|syrup|susp)\b/i);
-  } else if (kind === 'tube') {
-    matched = byWord(/\b(tube|cream|oint|gel)\b/i);
-  } else if (CONTAINER_UNIT_KINDS.has(kind)) {
-    matched = pack;
-  }
-
+  // Match the container itself. "Pack of 10 strips" is a pack, regardless
+  // of unit order. A descriptive name cannot override a canonical level.
+  const matches = units.filter((unit) => {
+    const first =
+      unit.name
+        .trim()
+        .toLowerCase()
+        .split(/[^a-z]+/)[0] ?? '';
+    const level = unit.level.trim().toLowerCase();
+    const canonical = UNIT_WORDS[level] ?? UNIT_WORDS[first];
+    return canonical === kind && (!BASE_UNIT_KINDS.has(kind) || unit.baseQty === 1);
+  });
+  const matched = matches.length === 1 ? matches[0] : undefined;
   if (!matched) return { unit: null, nonSplittable: false };
   if (!canSellUnitAlone(matched, units)) {
     return { unit: null, nonSplittable: true };
@@ -423,6 +410,34 @@ export function buildWorkingText(
   return breakdown || null;
 }
 
+const identity = (name: string) =>
+  name
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+export function voiceStrengthMatches(line: ParsedVoiceLine, product: VoiceMatchProduct): boolean {
+  if (!line.strengthHint) return true;
+  const normalized = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/\s+/g, '')
+      .replace(/(?:ug|µg|μg)/g, 'mcg');
+  const heard = normalized(line.strengthHint);
+  const value = normalized(product.strengthValue);
+  return !!value && (heard === value || heard === value + normalized(product.strengthUnit));
+}
+
+export function exactVoiceIdentity(line: ParsedVoiceLine, product: VoiceMatchProduct): boolean {
+  const query = identity(line.productPhrase);
+  return (
+    !!query &&
+    (identity(product.brandName) === query || identity(product.genericName) === query) &&
+    voiceStrengthMatches(line, product)
+  );
+}
+
 /**
  * Matches one parsed voice line against search hits from the Sell screen's search engine.
  * - Filters to active products with sellable stock today and (for medicines) an NDA reg number.
@@ -435,25 +450,23 @@ export function resolveVoiceLineMatch(params: {
   productsById: ReadonlyMap<string, VoiceMatchProduct>;
   /** Set of product IDs with an NDA registration number (null means not loaded). */
   ndaRegistered: ReadonlySet<string> | null;
+  dutyScope?: Parameters<typeof isPomRegClass>[1];
   defaultUnitChoice?: 'strip' | 'pack' | 'single';
 }): VoiceMatchedLine {
   const { parsed, hits, productsById, ndaRegistered, defaultUnitChoice = 'strip' } = params;
 
-  const eligible: VoiceMatchedCandidate[] = [];
+  const eligible: Omit<VoiceMatchedCandidate, 'rank'>[] = [];
   const seen = new Set<string>();
   for (const hit of hits) {
     if (seen.has(hit.productId)) continue;
     const prod = productsById.get(hit.productId);
     if (!prod || !isEligibleVoiceProduct(prod, ndaRegistered)) continue;
     seen.add(hit.productId);
-    const rank = (eligible.length + 1) as 1 | 2 | 3;
     eligible.push({
       product: prod,
       score: hit.score,
-      rank,
-      rxOnly: isPomRegClass(prod.regClass),
+      rxOnly: isPomRegClass(prod.regClass, params.dutyScope),
     });
-    if (eligible.length >= 3) break;
   }
 
   const flags = new Set<VoiceSaleFlag>(parsed.flags);
@@ -469,15 +482,21 @@ export function resolveVoiceLineMatch(params: {
 
   const soundAlike = detectSoundAlike(
     parsed.productPhrase,
-    eligible.flatMap((c) => [c.product.brandName, c.product.genericName]),
+    eligible
+      .filter((c) => c === top || c.score >= (top?.score ?? 0) * CLOSE_MATCH_RATIO)
+      .flatMap((c) => [c.product.brandName, c.product.genericName]),
   );
   if (soundAlike) flags.add('sound_alike');
 
   // Never pick automatically on close match or sound-alike
-  const autoPicked = top && !closeMatch && !soundAlike ? top : null;
+  const exact = top && exactVoiceIdentity(parsed, top.product);
+  const competingVariant =
+    top && eligible.slice(1).some((c) => exactVoiceIdentity(parsed, c.product));
+  const autoPicked = top && exact && !competingVariant && !closeMatch && !soundAlike ? top : null;
   const selectedProduct = autoPicked?.product ?? null;
-  const selectedRank = autoPicked?.rank ?? null;
+  const selectedRank = autoPicked ? 1 : null;
 
+  if (competingVariant) flags.add('close_match');
   if (autoPicked?.rxOnly) flags.add('rx_only');
 
   const quantity = resolveSpokenQuantity(
@@ -507,7 +526,9 @@ export function resolveVoiceLineMatch(params: {
 
   return {
     parsed,
-    candidates: eligible,
+    candidates: eligible
+      .slice(0, 3)
+      .map((candidate, index) => ({ ...candidate, rank: (index + 1) as 1 | 2 | 3 })),
     selectedProduct,
     selectedRank,
     quantity,

@@ -6,10 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VoiceSaleView } from './VoiceSaleView.js';
 
 const auth = vi.hoisted(() => ({
-  user: { role: 'owner', id: 'owner' },
+  user: { role: 'owner', id: 'owner', active: true },
   locked: false,
   can: vi.fn(),
   voiceSale: { enabled: true },
+}));
+vi.mock('../auth/session.js', () => ({
+  getCurrentUser: () => (auth.locked ? null : auth.user),
+  subscribeCurrentUser: () => () => undefined,
 }));
 vi.mock('../auth/context.js', () => ({ useAuth: () => auth }));
 
@@ -54,6 +58,36 @@ describe('owner speech-model installation', () => {
       await expect(removeDesktopModel('owner')).rejects.toThrow(/owner password/);
     });
     expect(invoke.mock.calls.some(([cmd]) => cmd.endsWith('remove'))).toBe(false);
+  });
+
+  it('revokes an already authorized transfer on lock and ignores a late completion', async () => {
+    let finish: () => void = () => undefined;
+    let signal: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      signal = resolve;
+    });
+    const invoke = vi.fn(async (cmd: string) => {
+      if (cmd.endsWith('challenge')) return 'nonce';
+      if (cmd.endsWith('install')) {
+        signal();
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      }
+    });
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: { invoke } });
+    const { installDesktopModel } = await import('./desktop-speech.js');
+    const transfer = installDesktopModel(
+      'owner',
+      'https://models.example.com/model.bin',
+      'a'.repeat(64),
+    );
+    await started;
+    auth.locked = true;
+    clearOwnerConfirm();
+    expect(invoke.mock.calls.some(([cmd]) => cmd.endsWith('_revoke'))).toBe(true);
+    finish();
+    await expect(transfer).rejects.toThrow(/Session changed/);
   });
 
   it('keeps model settings behind settings.manage', async () => {

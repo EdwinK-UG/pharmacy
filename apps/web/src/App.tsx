@@ -383,6 +383,7 @@ function AppShell() {
         openShift?: boolean;
         /** Also a sold-out lot and an empty recalled lot of the paracetamol (R3-P6 tests). */
         emptyLots?: boolean;
+        registered?: boolean;
       }) => Promise<void>;
       __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
       __DAWA_TEST_SEED_ALERTS__?: () => Promise<void>;
@@ -567,6 +568,7 @@ function AppShell() {
           bus,
           {
             productId: it.productId,
+            ndaRegNo: opts?.registered ? 'TEST-' + it.productId : null,
             brandName: it.brandName,
             genericId: it.genericId,
             strengthValue: it.strengthValue,

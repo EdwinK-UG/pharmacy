@@ -166,7 +166,9 @@ export function ApprovalPrompt({
         className="w-full max-w-md space-y-3 rounded-xl bg-white p-6 shadow-xl"
       >
         <h3 className="text-base font-semibold text-slate-900">{request.title}</h3>
-        <p className="text-xs text-slate-600">{request.detail}</p>
+        <p className="max-h-48 overflow-auto whitespace-pre-line break-words text-xs text-slate-600">
+          {request.detail}
+        </p>
         {!selfHolds && (
           <p className="text-xs text-slate-500">
             Needs someone who may: {PERMISSION_LABELS[request.permission].toLowerCase()}.

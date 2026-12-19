@@ -1,3 +1,4 @@
+import { readStoredVoiceRecord } from './voice-sale/record.js';
 import type { LedgerDatabase } from '@dawa/db';
 import { CompiledQuery, sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import {
@@ -2802,7 +2803,7 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
 
     case 'voice_sale.recorded': {
       // Audit op only (ADR-038). No projection.
-      validateOpPayload('voice_sale.recorded', op.payload);
+      readStoredVoiceRecord(op.payload);
       return;
     }
 
@@ -3349,7 +3350,10 @@ export function rowToOp(row: LedgerDatabase['ops']): Op {
     actorUserId: row.actor_user_id,
     approverUserId: row.approver_user_id,
     type,
-    payload: validateOpPayload(type, parsedPayload),
+    payload:
+      type === 'voice_sale.recorded'
+        ? readStoredVoiceRecord(parsedPayload)
+        : validateOpPayload(type, parsedPayload),
     schemaVersion: row.schema_version,
     prevHash: row.prev_hash,
     hash: row.hash,

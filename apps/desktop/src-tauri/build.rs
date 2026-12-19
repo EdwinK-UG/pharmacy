@@ -7,6 +7,7 @@ fn main() {
         "voice_model_status",
         "voice_model_progress",
         "voice_model_challenge",
+        "voice_model_revoke",
         "voice_model_install",
         "voice_model_remove",
         "voice_transcribe",

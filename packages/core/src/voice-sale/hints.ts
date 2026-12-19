@@ -50,7 +50,7 @@ export function buildSpeechHints(
       if (!key || seen.has(key)) continue;
       seen.add(key);
       if ((product.kind ?? 'medicine') === 'medicine') {
-        for (const word of key.split(/[^a-z0-9]+/)) {
+        for (const word of key.split(/[^a-z]+/)) {
           if (soundAlikes.has(word)) required.add(word);
         }
       }

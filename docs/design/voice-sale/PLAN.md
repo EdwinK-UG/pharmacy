@@ -14,7 +14,7 @@ At a busy counter, a dispenser often hears or reads a short list of medicines at
 
 Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
 
-1. **Off by default, zero cost when off.** Controlled by owner setting `voiceSale.enabled` (boolean, default `false`, editable only by `settings.manage`). An owner can preview the settings screen on a device by opening `?experiments=voice-sale` (remembered in `localStorage["dawa.experiments"]`, supporting multiple comma-separated experiments alongside `guided-sale`; `?experiments=` clears all).
+1. **Off by default. See [the rollout checklist](ROLLOUT.md) for costs and compatibility.** Controlled by owner setting `voiceSale.enabled` (boolean, default `false`, editable only by `settings.manage`). An owner can preview the settings screen on a device by opening `?experiments=voice-sale` (remembered in `localStorage["dawa.experiments"]`, supporting multiple comma-separated experiments alongside `guided-sale`; `?experiments=` clears all).
 2. **Input: push to talk (on-device only) or type.**
    - The input accepts English text and digits. Prefer verified desktop [Whisper](WHISPER.md), then browser speech with explicit local support, then typing. No online fallback.
    - Holding F6, the pointer or Space or Enter on the mic starts capture. Release finishes. Losing focus cancels. Starting a new capture, editing text or changing the catalogue invalidates confirmation.
@@ -28,7 +28,7 @@ Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
      - **Spoken or shorthand regimens**: `"one tablet three times a day for seven days"` → `1x3x7` → `parseDosageShorthand` → 21 base units + label text; `"two twice daily for five days"` → `2x2x5` → 20; `"1x3x5"` → 15.
      - **Durations without a regimen** (`"for a week"`, `"for five days"`, `"enough for a month"`): leave quantity empty and show *"How many a day? Say or type the regimen, for example 1x3x7"*.
      - **Patient context words** (`child`, `baby`, `infant`, `kid`, `son`, `daughter`, ages in years/months, `pregnant`, `breastfeeding`, `elderly`, `old`): always flagged for the dispenser, **never** used to calculate or alter a quantity.
-   - Zero AI/LLM calls, zero network calls, zero guessing: the same text always produces the exact same output, with word-by-word parser annotations shown on screen.
+   - The parser applies deterministic local rules. Unsupported or ambiguous requests can require correction. It does not validate clinical appropriateness.
 4. **Stock matching (reusing Sell's `PharmacySearchIndex`).**
    - Searches active products with sellable stock today, and an NDA registration number for medicines.
    - Shows the top match plus up to two alternatives (plus an inline search box to pick another product).
@@ -38,8 +38,9 @@ Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
    - Shows every parsed line: what was heard + word-by-word badges, picked product (brand, generic, strength, dosage form, regulatory class), editable quantity and unit, working calculation (e.g. `1 x 3 x 7 = 21 tablets = 2 strips + 1 tablet`), and flags.
    - `"Add N items to cart"` stays disabled while any line is amber (unpicked product, sound-alike, close match, unconfirmed default qty, duration without regimen, fraction, unit problem, or unticked patient context).
    - **Approvals before adding to cart:**
-     - Prescription-only lines (`ClassA`, `ClassB`, `Controlled`): asks for a pharmacist's approval (`duty.sign_in`, roles `owner` / `pharmacist`); skipped if a pharmacist is already signed in.
-     - Patient context words (`pregnant`, `breastfeeding`, `child`, `baby`, `infant` — marked `TEST ONLY` for Edwin's confirmation): whole-order pharmacist approval with the prompt *"Pharmacist check needed: the patient may be a child or pregnant."*
+     - The configured duty scope determines whether Class C joins Class A, Class B and Controlled products. An owner or pharmacist with `duty.sign_in` can check their own order. Otherwise a second person in one of those roles must approve.
+     - The provisional whole-order check includes child, pregnancy and breastfeeding terms and recognised variants. Edwin must confirm the policy. Approval shows selected products, strengths, forms, counts, units and any parsed directions.
+     - Sell rechecks material edits, session changes, parked carts and expired approvals. The provisional lifetime is 15 minutes. [Rollout and open decisions](ROLLOUT.md).
    - Adds confirmed lines into the normal Sell cart via `addProductToCart` (attaching the regimen's `dosageShorthand` where spoken). Never opens tender, never pays or completes a sale, and never prints on its own.
 6. **Best-effort audit record (`voice_sale.recorded`).**
    - Written once after `sale.completed` off the checkout path; failures never affect the sale.
@@ -82,7 +83,7 @@ Use English and digits only. Ambiguous units such as card, tin and piece
 require manual entry. A month has no fixed day count. Name warnings come from
 the [brand screen](BRANDS.md) and existing generic groups. F6 remains the shortcut.
 
-The existing whole-order check for child, baby, infant, pregnant and breastfeeding
+The provisional whole-order check for child, baby, infant, pregnant and breastfeeding
 also covers over-the-counter orders. Edwin should confirm whether those orders
 need pharmacist sign-off or whether a dispenser check would suffice. Until then
-the existing gate stays in place. The audit omits patient context flags.
+the provisional gate stays in place. New audits omit patient context flags. Historical records can contain them.

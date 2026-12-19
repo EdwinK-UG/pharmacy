@@ -1,5 +1,7 @@
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Transaction } from 'kysely';
+import { loadRoleTableFrom } from '../auth.js';
+import { roleCan } from '../permissions.js';
 import { loadSettings } from '../settings.js';
 import type { VoiceSaleRecordedPayload } from './record.js';
 
@@ -23,7 +25,8 @@ function sinceHlc(createdAt: string): string {
  * - the actor is the cashier who made the sale
  * - at most one `voice_sale.recorded` op per sale
  *
- * Synced ops are validated by schema only (same convention as `guardGuidedSaleRecorded`).
+ * Replicated entries are historical evidence only. Staff and sales may arrive separately.
+ * Never use a replicated entry as authorization or as a verified dispense record.
  */
 export async function guardVoiceSaleRecorded(
   trx: Transaction<LedgerDatabase>,
@@ -48,17 +51,44 @@ export async function guardVoiceSaleRecorded(
   }
   const sold = await trx
     .selectFrom('sale_lines')
-    .select(['product_id', 'qty_base'])
+    .select(['product_id', 'unit_level', 'qty_base'])
     .where('sale_id', '=', payload.saleId)
     .execute();
   const remaining = new Map<string, number>();
-  for (const row of sold)
-    remaining.set(row.product_id, (remaining.get(row.product_id) ?? 0) + row.qty_base);
+  const key = (product: string, unit: string) => JSON.stringify([product, unit]);
+  for (const row of sold) {
+    const k = key(row.product_id, row.unit_level);
+    remaining.set(k, (remaining.get(k) ?? 0) + row.qty_base);
+  }
+  const approvers = new Set<string>();
   for (const line of payload.lines) {
-    const left = (remaining.get(line.productId) ?? 0) - line.finalQtyBase;
+    const k = key(line.productId, line.finalUnitLevel);
+    const left = (remaining.get(k) ?? 0) - line.finalQtyBase;
     if (left < 0)
-      throw new VoiceSaleRecordError('Confirmed items must be present in the completed sale.');
-    remaining.set(line.productId, left);
+      throw new VoiceSaleRecordError(
+        'Confirmed items and units must be present in the completed sale.',
+      );
+    remaining.set(k, left);
+    if (line.approverUserId) approvers.add(line.approverUserId);
+  }
+  if (approvers.size) {
+    const table = await loadRoleTableFrom(trx);
+    const users = await trx
+      .selectFrom('users')
+      .select(['id', 'role'])
+      .where('active', '=', 1)
+      .where('id', 'in', [...approvers])
+      .execute();
+    if (
+      users.length !== approvers.size ||
+      users.some(
+        (u) =>
+          (u.role !== 'owner' && u.role !== 'pharmacist') ||
+          !roleCan(table, u.role, 'duty.sign_in'),
+      )
+    ) {
+      throw new VoiceSaleRecordError('Unknown or unauthorized voice approver.');
+    }
   }
   const already = await trx
     .selectFrom('ops')
