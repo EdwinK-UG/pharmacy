@@ -8,6 +8,7 @@ import { defineConfig, type Plugin, type Rollup } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { isPagesBuild, resolveBuildEnv } from '../../scripts/build-env.mjs';
 import { opencvNoEvalPlugin } from '../../scripts/lib/opencv-no-eval-plugin.mjs';
+import { whisperRuntime } from '../../scripts/lib/whisper-runtime.mjs';
 import { ortCpuOnlyPlugin } from '../../scripts/lib/ort-cpu-only-plugin.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -44,6 +45,17 @@ const enableSpikes = process.env['VITE_ENABLE_SPIKES'] === 'true';
 function rewriteExternalOcrUrlsPlugin(): Plugin {
   const rewrite = (code: string) =>
     code
+      // Transformers' unused Hub default and external help links in its error messages.
+      .replaceAll(
+        'https://huggingface.co/docs/transformers/main/en/chat_templating',
+        'the Transformers chat template guide',
+      )
+      .replaceAll('https://huggingface.co/', '/whisper-model/')
+      .replaceAll('https://developer.mozilla.org/en-US/docs/Web/API/Cache', 'MDN Cache API')
+      .replaceAll(
+        'https://gist.github.com/hollance/42e32852f24243b748ae6bc1f985b13a',
+        'the Whisper alignment heads guide',
+      )
       .replace(
         /https:\/\/paddle-model-ecology\.bj\.bcebos\.com\/paddlex\/official_inference_model\/paddle3\.0\.0\//g,
         '/ocr-models/',
@@ -337,6 +349,7 @@ export default defineConfig({
     },
   },
   plugins: [
+    whisperRuntime(),
     react(),
     tailwindcss(),
     spikeHarnessGatePlugin(),
@@ -382,6 +395,8 @@ export default defineConfig({
           '**/assets/*spike-harness*.js',
           '**/assets/ocr-runner*.js',
           '**/assets/ocr-extractor*.js',
+          '**/assets/whisper.worker*.js',
+          '**/assets/whisper-gpu-*',
           '**/assets/ocr.worker*.js',
           '**/assets/ocr-opencv-*.js',
           '**/assets/worker-entry-*.js',
@@ -408,6 +423,15 @@ export default defineConfig({
           /^\/workbox-[^/]*\.js$/,
         ],
         runtimeCaching: [
+          {
+            urlPattern: /\/assets\/whisper(?:\.worker-|-gpu-)/,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'dawa-whisper-runtime',
+              expiration: { maxEntries: 6 },
+              cacheableResponse: { statuses: [200] },
+            },
+          },
           {
             urlPattern: ({ url }) =>
               url.pathname.startsWith('/ocr-models/') ||

@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import {
   copyFileSync,
@@ -5,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -165,12 +167,11 @@ async function ensureModels() {
 }
 
 function copyOrtWasmFiles() {
-  const pnpmDir = resolve(repoRoot, 'node_modules/.pnpm');
-  const ortPkgDir = readdirSync(pnpmDir).find((entry) => entry.startsWith('onnxruntime-web@'));
-  if (!ortPkgDir) {
-    throw new Error('Could not locate onnxruntime-web in node_modules/.pnpm');
-  }
-  const distDir = join(pnpmDir, ortPkgDir, 'node_modules/onnxruntime-web/dist');
+  // Transformers has its own WebGPU runtime. Always pair OCR with Paddle's own version.
+  const paddle = createRequire(
+    realpathSync(resolve(repoRoot, 'apps/web/node_modules/@paddleocr/paddleocr-js/package.json')),
+  );
+  const distDir = dirname(paddle.resolve('onnxruntime-web'));
   mkdirSync(ortDir, { recursive: true });
 
   const wanted = (f) =>

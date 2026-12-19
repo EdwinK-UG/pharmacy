@@ -1,5 +1,56 @@
 # On-device Whisper for Voice sale
 
+## Browser test
+
+In the preview, sign in as an owner and open `/?experiments=whisper-browser`.
+On the Voice sale settings screen, choose **Download Whisper speech model**.
+Keep the screen open while the progress bar runs. Completed files survive retries
+in this browser profile on this origin. Clearing site storage, switching profiles
+or using another preview origin requires another download.
+
+The URL only exposes the test. Voice sale keeps its existing separate on/off
+setting. On Sell, wait for the Whisper indicator and use the usual talk button
+or shortcut. Check every medicine and quantity against the original request.
+Seconds measure the time from handing off the recording to receiving text.
+Reopen without the query to end the test. Desktop selection is unchanged.
+
+The Pages function serves only pinned model files on GET. It forwards no browser
+headers, request body or query to the upstream model host. The worker reads
+weights from the origin-private file system and loads the GPU runtime from the
+app. It receives mono PCM and the same stock hints as desktop. It never sends
+either to a server. On failure, discard the clip. A new press can use verified
+local English browser speech. Typing remains available.
+
+### Browser model and timing
+
+The [medium.en ONNX export](https://huggingface.co/Xenova/whisper-medium.en/tree/4fbcf6e6deb6b1af698e6925bfe00730bd4be715/onnx)
+uses `encoder_model_fp16.onnx` (615,033,351 bytes) and
+`decoder_model_merged_q4f16.onnx` (337,394,895 bytes). The seven verified files
+total 954,562,154 bytes, about 955 MB. The app serves the WebGPU runtime
+separately on demand. Use a recent Chrome with WebGPU, shader-f16, WebAssembly
+JSPI and origin-private storage. The worker omits unused attention outputs
+from the pinned encoder in memory to avoid allocating an extra 3.46 GB.
+Review the graph offsets and runtime glue before updating either dependency.
+
+On an 8 GB Apple M1 Mac, the built worker in headless Chrome 159 took 5.37 s
+to load from browser storage. Three synthetic English orders padded with silence
+to 10 s each took 7.24, 4.90 and 4.42 s to transcribe, in that order. All three
+included Panadol, cetirizine and amoxicillin, with all three names in the prompt.
+The transcripts contained all nine names and the quantities. The first transcript
+separated “500 mg” from amoxicillin with a full stop. Check strength attachment
+in the order review. This timed the worker alone. Recheck the preview download,
+microphone, talk key, local fallback and real-world accuracy with test orders
+before drawing conclusions about counter use.
+
+### Browser dependencies
+
+The web app adds `@huggingface/transformers` 4.3.2 for inference and uses the
+workspace's existing `@noble/hashes` 2.2.0 directly for streamed SHA-256 checks.
+New transitive lockfile entries are `@huggingface/jinja`, `@huggingface/tokenizers`,
+`adm-zip`, `global-agent`, `matcher`, `onnxruntime-common`, `onnxruntime-node`,
+`onnxruntime-web`, `serialize-error` and `type-fest`. The worker uses the web
+runtime. OCR keeps its separate CPU runtime.
+
 ## Install on a till
 
 The default model family is [OpenAI Whisper](https://github.com/openai/whisper#license). Use a

@@ -4,6 +4,8 @@ packages:
 
 allowBuilds:
   esbuild: true
+  # Transformers pulls in the native Node runtime. Browser Whisper uses onnxruntime-web.
+  onnxruntime-node: false
   protobufjs: false
   # wrangler (the R2 upload in .github/workflows/publish-installer.yml) pulls in workerd; the upload
   # never runs a local Worker, so its install script is not needed.

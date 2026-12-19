@@ -21,7 +21,7 @@ import { isTauriRuntime } from '../pwa.js';
  */
 export type SpeechSource = 'typed' | 'on_device' | 'on_device_whisper' | 'cloud';
 
-/** Desktop transcription using the verified model file installed on this computer. */
+/** Local transcription using the verified model file installed on this computer. */
 export interface OnDeviceWhisperEngine {
   /** Transcribes mono 16 kHz PCM in English. The prompt contains stock names. */
   transcribe(pcm: Float32Array, prompt: string, signal: AbortSignal): Promise<string>;
@@ -161,22 +161,36 @@ export type DesktopModelStatus =
   | { state: 'missing' | 'invalid' | 'unavailable' | 'unsupportedCpu' }
   | { state: 'ready'; bytes: number; sha256: string };
 
+export type WhisperIssue = 'gpu' | 'missing' | 'load';
+
+export function whisperNotice(issue: WhisperIssue, browserReady: boolean) {
+  const reason = {
+    gpu: 'WebGPU with FP16 unavailable',
+    missing: 'Download Whisper in Voice sale settings',
+    load: 'Whisper could not load',
+  }[issue];
+  return reason + (browserReady ? '. Using local browser speech.' : '. Type the order instead.');
+}
+
 export type SpeechEngine =
   | {
       source: 'on_device_whisper';
-      model: Extract<DesktopModelStatus, { state: 'ready' }>;
+      model: { state: 'ready'; bytes: number };
+      browserWhisper?: boolean;
       start: typeof import('./desktop-speech.js').startWhisperSpeech;
     }
   | {
       source: 'on_device' | 'typed';
       browser: OnDeviceSpeechAvailability;
       model: DesktopModelStatus;
+      whisperIssue?: WhisperIssue;
+      notice?: string;
     };
 
 export async function chooseSpeechEngine(
   globalObj?: unknown,
   browserOverride?: OnDeviceSpeechAvailability,
-  skipWhisper = false,
+  { skipWhisper, browserTest }: { skipWhisper?: boolean; browserTest?: AbortSignal } = {},
 ): Promise<SpeechEngine> {
   let model: DesktopModelStatus = { state: 'unavailable' };
   if (!skipWhisper && isTauriRuntime()) {
@@ -190,14 +204,41 @@ export async function chooseSpeechEngine(
       // An older or unavailable desktop engine leaves local browser speech and typing available.
     }
   }
+  let issue: WhisperIssue | undefined;
+  if (browserTest && !skipWhisper && !isTauriRuntime()) {
+    try {
+      const { openBrowserWhisper } = await import('./browser-whisper.js');
+      const engine = await openBrowserWhisper(browserTest);
+      if (typeof engine !== 'string') {
+        const { startWhisperSpeech } = await import('./desktop-speech.js');
+        return {
+          source: 'on_device_whisper',
+          browserWhisper: true,
+          model: { state: 'ready', bytes: engine.bytes },
+          start: (options) => startWhisperSpeech(options, engine),
+        };
+      }
+      issue = engine;
+    } catch {
+      issue = 'load';
+    }
+  }
   const browser = browserOverride ?? (await checkOnDeviceSpeechAvailability('en-US', globalObj));
-  return { source: browser === 'available' ? 'on_device' : 'typed', browser, model };
+  return {
+    source: browser === 'available' ? 'on_device' : 'typed',
+    browser,
+    model,
+    ...(issue
+      ? { whisperIssue: issue, notice: whisperNotice(issue, browser === 'available') }
+      : {}),
+  };
 }
 
 export interface StartOnDeviceSpeechOptions {
   lang?: string;
   maxListenMs?: number;
   globalObj?: unknown;
+  onProcessing?: () => void;
   onTranscript: (text: string, isFinal: boolean) => void;
   onEnd: () => void;
   onError: (message: string) => void;
@@ -272,6 +313,7 @@ export function startOnDeviceSpeech(
   const finish = () => {
     if (stopped || finishing) return;
     finishing = true;
+    options.onProcessing?.();
     clearTimeout(timer);
     timer = setTimeout(() => {
       stop();

@@ -512,6 +512,34 @@ describe('desktop Whisper selection and capture', () => {
     vi.restoreAllMocks();
   });
 
+  it('times owner browser Whisper with the talk key, stock hints and final cart confirmation', async () => {
+    holdPresses();
+    const capture = desktopEnvironment();
+    Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
+    window.history.replaceState({}, '', '/?experiments=whisper-browser');
+    const browser = await import('./browser-whisper.js');
+    const transcribe = vi.fn(async () => 'Panadol 1 strip');
+    vi.spyOn(browser, 'openBrowserWhisper').mockResolvedValue({ bytes: 954562154, transcribe });
+    const panel = renderPanel({ userRole: 'owner' });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' })));
+    await act(async () => {
+      capture.emit(new Float32Array([0.5]));
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'F6' }));
+    });
+    expect(transcribe).toHaveBeenCalledWith(
+      expect.any(Float32Array),
+      expect.stringContaining('Panadol'),
+      expect.anything(),
+    );
+    expect(container.textContent).toMatch(/Whisper · Transcribed in \d+\.\d{2} s/);
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+    panel.rerender({ locked: true });
+    expect(container.textContent).not.toContain('Transcribed in');
+  });
+
   it('chooses desktop Whisper before checking the browser, and types when no local engine exists', async () => {
     const browser = vi.fn(() => 'available');
     const globalObj = { SpeechRecognition: { available: browser } };

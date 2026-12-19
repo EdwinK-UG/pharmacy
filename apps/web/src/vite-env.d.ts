@@ -1,6 +1,7 @@
 import type { BrandPack } from '@dawa/licensing';
 
 declare global {
+  const __WHISPER_RUNTIME__: string;
   const __DAWA_BRAND__: BrandPack;
   /** sha256 of the pack's locked fields; compared with the licence's `brandPackHash` (info only). */
   const __DAWA_BRAND_HASH__: string;

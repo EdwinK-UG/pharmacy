@@ -54,6 +54,7 @@ import {
   type ConfirmRowState,
   displayUnit,
 } from './confirm-row.js';
+import { browserWhisperOn } from '../guided-sale/flag.js';
 import { SpeechPackPrompt } from './SpeechPackPrompt.js';
 import { TALK_KEY_EVENT, readTalkKey, talkKeyApplies, talkKeyLabel } from './talk-key.js';
 import {
@@ -191,13 +192,17 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
   const [inputMode, setInputMode] = useState<VoiceSaleInput>('typed');
   const [listening, setListening] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  const browserTest = browserWhisperOn(userRole);
+  const [seconds, setSeconds] = useState<number>();
   const [speechError, setSpeechError] = useState<string | null>(null);
   const [engine, setEngine] = useState<SpeechEngine>({
     source: speechAvailabilityOverride === 'available' ? 'on_device' : 'typed',
     browser: speechAvailabilityOverride ?? 'unavailable',
     model: { state: 'unavailable' },
   });
-  const canSpeak = engine.source !== 'typed';
+  const canSpeak =
+    engine.source !== 'typed' &&
+    !(engine.source === 'on_device_whisper' && engine.browserWhisper && !browserTest);
   const browserAvailability = engine.source === 'on_device_whisper' ? null : engine.browser;
   const [showNotice, setShowNotice] = useState(() => !noticeAlreadySeen());
   // Test hook only: null keeps the panel in its loading state.
@@ -252,6 +257,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     understandSeqRef.current += 1;
     setText('');
     setInputMode('typed');
+    setSeconds(undefined);
     setSpeechError(null);
     setRows([]);
     setNeedsPharmacistContextCheck(false);
@@ -298,13 +304,32 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
   useEffect(() => {
     if (!open || locked || !userId) return;
     let live = true;
-    void chooseSpeechEngine(speechGlobalOverride, speechAvailabilityOverride).then((choice) => {
+    const lifetime = new AbortController();
+    if (browserTest)
+      setEngine({
+        source: 'typed',
+        browser: 'unavailable',
+        model: { state: 'unavailable' },
+        notice: 'Checking Whisper on this device…',
+      });
+    void chooseSpeechEngine(speechGlobalOverride, speechAvailabilityOverride, {
+      browserTest: browserTest ? lifetime.signal : undefined,
+    }).then((choice) => {
       if (live) setEngine(choice);
     });
     return () => {
       live = false;
+      lifetime.abort();
     };
-  }, [open, locked, userId, speechAvailabilityOverride, speechGlobalOverride, speechCheck]);
+  }, [
+    open,
+    locked,
+    userId,
+    speechAvailabilityOverride,
+    speechGlobalOverride,
+    speechCheck,
+    browserTest,
+  ]);
 
   // Stocked names such as "Day and Night Nurse" stay whole when an order is split.
   const protectedNames = useMemo(
@@ -382,10 +407,16 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
       !open ||
       locked ||
       !userId ||
+      !canSpeak ||
       engine.source === 'typed'
     )
       return;
     setSpeechError(null);
+    setSeconds(undefined);
+    let started: number | undefined;
+    const timeStart = () => {
+      if (browserTest) started = performance.now();
+    };
     invalidate();
     const seq = understandSeqRef.current;
     const onError = (message: string, engineFailed = false) => {
@@ -393,16 +424,25 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
       setSpeechError(message);
       if (usingWhisper && engineFailed) {
         setEngine({ source: 'typed', browser: 'unavailable', model: { state: 'invalid' } });
-        void chooseSpeechEngine(speechGlobalOverride, speechAvailabilityOverride, true).then(
-          (next) => {
-            if (seq === understandSeqRef.current) setEngine(next);
-          },
-        );
+        void chooseSpeechEngine(speechGlobalOverride, speechAvailabilityOverride, {
+          skipWhisper: true,
+        }).then((next) => {
+          if (seq === understandSeqRef.current) {
+            setEngine(next);
+            if (browserTest)
+              setSpeechError(
+                next.source === 'on_device'
+                  ? 'Whisper failed. Try again with local browser speech.'
+                  : 'Whisper failed. Type the order instead.',
+              );
+          }
+        });
       }
     };
     const baseText = text.trim();
     const onTranscript = (spoken: string) => {
       if (seq !== understandSeqRef.current) return;
+      if (started !== undefined) setSeconds((performance.now() - started) / 1000);
       setInputMode('on_device_speech');
       setText(baseText ? `${baseText}, ${spoken}` : spoken);
     };
@@ -419,6 +459,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
             onEnd,
             onError,
             onProcessing: () => {
+              timeStart();
               setListening(false);
               setTranscribing(true);
             },
@@ -426,6 +467,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
         : startOnDeviceSpeech({
             lang: 'en-US',
             globalObj: speechGlobalOverride,
+            onProcessing: timeStart,
             onTranscript,
             onEnd,
             onError,
@@ -436,6 +478,8 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     }
   }, [
     engine,
+    canSpeak,
+    browserTest,
     hints,
     locked,
     open,
@@ -942,6 +986,20 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
             </Button>
           )}
 
+          {browserTest && engine.source !== 'on_device_whisper' && engine.notice && (
+            <p role="status" className="text-xs text-fg-2">
+              {engine.notice}
+            </p>
+          )}
+          {browserTest && engine.source === 'on_device_whisper' && seconds === undefined && (
+            <p className="text-xs text-fg-2">Whisper medium.en · WebGPU</p>
+          )}
+          {browserTest && seconds !== undefined && (
+            <p className="text-xs text-fg-2" role="status">
+              {usingWhisper ? 'Whisper' : 'Local browser speech'} · Transcribed in{' '}
+              {seconds.toFixed(2)} s
+            </p>
+          )}
           {!ndaIds && <span>Checking stock registration…</span>}
           {(browserAvailability === 'downloadable' || browserAvailability === 'downloading') && (
             <SpeechPackPrompt
@@ -967,7 +1025,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
             className="w-full rounded border border-slate-300 bg-white px-3 py-2 text-sm"
             data-testid="voice-sale-input"
           />
-          {browserAvailability === 'unavailable' && (
+          {!browserTest && browserAvailability === 'unavailable' && (
             <p className="text-xs text-fg-3" data-testid="voice-sale-unavailable-msg">
               {VOICE_UNAVAILABLE_MESSAGE}
             </p>
