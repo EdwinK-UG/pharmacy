@@ -371,6 +371,92 @@ describe('voice sale: sound-alike and stock matching', () => {
     const variant = { ...exact, id: 'different', strengthValue: '250' };
     expect(match([exact, ...products.slice(0, 2), variant]).selectedProduct).toBeNull();
   });
+  it('matches a strip on products saved with the older blister level', () => {
+    const line = parseVoiceOrder('Panadol two strips').lines[0];
+    if (!line) throw new Error('No line');
+    const units = [
+      { level: 'tablet', name: 'Tablet', baseQty: 1, splittable: true, sellPriceUgx: 1 },
+      { level: 'blister', name: 'Blister (10)', baseQty: 10, splittable: true, sellPriceUgx: 10 },
+    ];
+    const product = makeProduct({ id: 'p', brandName: 'Panadol', genericName: 'G', units });
+    expect(resolveSpokenQuantity(line, product).qtyBase).toBe(20);
+    expect(parseVoiceOrder('Panadol two blisters').lines[0]?.unitKind).not.toBe('strip');
+  });
+  it('reads register names that repeat the form and strength, without dropping qualifiers', () => {
+    const pick = (text: string, products: VoiceMatchProduct[]) => {
+      const parsed = parseVoiceOrder(text).lines[0];
+      if (!parsed) throw new Error('No line');
+      return resolveVoiceLineMatch({
+        parsed,
+        hits: products.map((p, i) => ({ productId: p.id, score: 100 - 30 * i })),
+        productsById: new Map(products.map((p) => [p.id, p])),
+        ndaRegistered: new Set(products.map((p) => p.id)),
+      });
+    };
+    const agosprin = makeProduct({ id: 'a', brandName: 'Agosprin Tablets', genericName: 'ASA' });
+    expect(pick('Agosprin two strips', [agosprin]).selectedProduct?.id).toBe('a');
+    expect(pick('Agosprin 1x3x5', [agosprin]).selectedProduct?.id).toBe('a');
+    const extra = makeProduct({ id: 'e', brandName: 'Panadol Extra Tablets', genericName: 'X' });
+    expect(pick('Panadol two strips', [extra]).selectedProduct).toBeNull();
+    const caps = makeProduct({
+      id: 'c',
+      brandName: 'Amoxil Capsules',
+      genericName: 'Amoxicillin',
+      dosageForm: 'capsule',
+    });
+    expect(pick('Amoxil syrup one bottle', [caps]).selectedProduct).toBeNull();
+    const m10 = makeProduct({
+      id: 'm10',
+      brandName: 'Montelair 10MG Tablet',
+      genericName: 'Montelukast',
+      strengthValue: '10',
+    });
+    const m5 = { ...m10, id: 'm5', brandName: 'Montelair 5MG Tablet', strengthValue: '5' };
+    expect(pick('Montelair 10 mg two strips', [m10, m5]).selectedProduct?.id).toBe('m10');
+    expect(pick('Montelair two strips', [m10, m5]).selectedProduct).toBeNull();
+  });
+  it('accepts the same single strength written in grams or milligrams', () => {
+    const amoxil = makeProduct({
+      id: 'g',
+      brandName: 'Amoxil',
+      genericName: 'A',
+      strengthValue: '1000',
+    });
+    const line = parseVoiceOrder('Amoxil 1 g one strip').lines[0];
+    if (!line) throw new Error('No line');
+    const match = resolveVoiceLineMatch({
+      parsed: line,
+      hits: [{ productId: 'g', score: 10 }],
+      productsById: new Map([['g', amoxil]]),
+      ndaRegistered: new Set(['g']),
+    });
+    expect(match.selectedProduct?.id).toBe('g');
+    const wrong = parseVoiceOrder('Amoxil 2 g one strip').lines[0];
+    if (!wrong) throw new Error('No line');
+    expect(
+      resolveVoiceLineMatch({
+        parsed: wrong,
+        hits: [{ productId: 'g', score: 10 }],
+        productsById: new Map([['g', amoxil]]),
+        ndaRegistered: new Set(['g']),
+      }).selectedProduct,
+    ).toBeNull();
+  });
+  it('offers an exact name outside the first three hits as a quick choice, without picking it', () => {
+    const names = ['Brustan', 'Bruzon', 'Brumax', 'Brufox', 'Brufen'];
+    const products = names.map((n) => makeProduct({ id: n, brandName: n, genericName: 'I' }));
+    const parsed = parseVoiceOrder('Brufen two tablets').lines[0];
+    if (!parsed) throw new Error('No line');
+    const match = resolveVoiceLineMatch({
+      parsed,
+      hits: products.map((p, i) => ({ productId: p.id, score: 90 - i })),
+      productsById: new Map(products.map((p) => [p.id, p])),
+      ndaRegistered: new Set(names),
+    });
+    expect(match.selectedProduct).toBeNull();
+    expect(match.candidates.map((c) => c.product.id)).toContain('Brufen');
+    expect(match.candidates.map((c) => c.rank)).toEqual([1, 2, 3]);
+  });
   it('flags sound-alike medicines and forces a manual choice', () => {
     expect(SOUND_ALIKE_GROUPS.length).toBeGreaterThanOrEqual(4);
     expect(detectSoundAlike('hydralazine', ['Hydralazine 25mg'])).not.toBeNull();

@@ -96,6 +96,20 @@ function canSellUnitAlone(unit: VoiceMatchUnit, all: readonly VoiceMatchUnit[]):
   );
 }
 
+// Products saved before #237 keep the register's 'blister' level for a strip.
+// Read it as a strip when matching stock, without accepting "blister" as speech.
+const LEGACY_PRODUCT_UNITS: Readonly<Record<string, SpokenUnitKind>> = {
+  blister: 'strip',
+  blisters: 'strip',
+};
+
+function productUnitKind(word: string): SpokenUnitKind | undefined {
+  if (Object.prototype.hasOwnProperty.call(UNIT_WORDS, word)) return UNIT_WORDS[word];
+  if (Object.prototype.hasOwnProperty.call(LEGACY_PRODUCT_UNITS, word))
+    return LEGACY_PRODUCT_UNITS[word];
+  return undefined;
+}
+
 function findUnitForSpokenKind(
   units: readonly VoiceMatchUnit[],
   kind: SpokenUnitKind,
@@ -110,7 +124,7 @@ function findUnitForSpokenKind(
         .toLowerCase()
         .split(/[^a-z]+/)[0] ?? '';
     const level = unit.level.trim().toLowerCase();
-    const canonical = UNIT_WORDS[level] ?? UNIT_WORDS[first];
+    const canonical = productUnitKind(level) ?? productUnitKind(first);
     return canonical === kind && (!BASE_UNIT_KINDS.has(kind) || unit.baseQty === 1);
   });
   const matched = matches.length === 1 ? matches[0] : undefined;
@@ -417,6 +431,14 @@ const identity = (name: string) =>
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 
+// Equal single strengths written in another mass unit ("1 g" and 1000 mg).
+const MCG_PER: Readonly<Record<string, number>> = { mcg: 1, mg: 1000, g: 1_000_000, gm: 1_000_000 };
+function massInMcg(value: string, unit = ''): number | null {
+  const m = /^(\d+(?:\.\d+)?)([a-z]*)$/.exec(value + unit);
+  const per = m?.[2] ? MCG_PER[m[2]] : undefined;
+  return m && per ? Math.round(Number(m[1]) * per * 1000) / 1000 : null;
+}
+
 export function voiceStrengthMatches(line: ParsedVoiceLine, product: VoiceMatchProduct): boolean {
   if (!line.strengthHint) return true;
   const normalized = (s: string) =>
@@ -426,14 +448,52 @@ export function voiceStrengthMatches(line: ParsedVoiceLine, product: VoiceMatchP
       .replace(/(?:ug|µg|μg)/g, 'mcg');
   const heard = normalized(line.strengthHint);
   const value = normalized(product.strengthValue);
-  return !!value && (heard === value || heard === value + normalized(product.strengthUnit));
+  const unit = normalized(product.strengthUnit);
+  if (!value) return false;
+  if (heard === value || heard === value + unit) return true;
+  const heardMass = massInMcg(heard);
+  const productMass = massInMcg(value, /^\d/.test(unit) ? '' : unit) ?? massInMcg(value);
+  return heardMass !== null && productMass !== null && heardMass === productMass;
+}
+
+// Register names often carry the product's own form and strength ("Agosprin Tablets",
+// "Montelair 10MG Tablet"). Drop only words that repeat this product's own dosage form
+// or strength, never a qualifier such as Extra, Plus, Forte or SR.
+const FORM_WORDS: readonly (readonly [RegExp, readonly string[]])[] = [
+  [/tablet|caplet/, ['tab', 'tabs', 'tablet', 'tablets', 'caplet', 'caplets']],
+  [/capsule/, ['cap', 'caps', 'capsule', 'capsules']],
+  [/syrup|suspension|solution|elixir/, ['syrup', 'syr', 'suspension', 'susp', 'solution']],
+  [/cream/, ['cream']],
+  [/ointment/, ['ointment', 'oint']],
+  [/gel/, ['gel']],
+  [/injection/, ['injection', 'inj']],
+];
+function brandCore(product: VoiceMatchProduct): string {
+  const form = product.dosageForm.toLowerCase();
+  const formWords = new Set(FORM_WORDS.filter(([re]) => re.test(form)).flatMap(([, w]) => w));
+  const value = product.strengthValue.toLowerCase().replace(/\s+/g, '');
+  const unit = product.strengthUnit.toLowerCase().replace(/\s+/g, '');
+  const words = identity(product.brandName).split(' ');
+  const kept: string[] = [];
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i] ?? '';
+    if (formWords.has(w)) continue;
+    if (/^\d+(?:\.\d+)?$/.test(value) && (w === value + unit || w === value)) {
+      if (w === value && words[i + 1] === unit) i += 1;
+      continue;
+    }
+    kept.push(w);
+  }
+  return kept.join(' ');
 }
 
 export function exactVoiceIdentity(line: ParsedVoiceLine, product: VoiceMatchProduct): boolean {
   const query = identity(line.productPhrase);
   return (
     !!query &&
-    (identity(product.brandName) === query || identity(product.genericName) === query) &&
+    (identity(product.brandName) === query ||
+      brandCore(product) === query ||
+      identity(product.genericName) === query) &&
     voiceStrengthMatches(line, product)
   );
 }
@@ -526,7 +586,11 @@ export function resolveVoiceLineMatch(params: {
 
   return {
     parsed,
-    candidates: eligible
+    // A correct product outside the first three hits must still be offered as a quick choice.
+    candidates: [
+      ...eligible.filter((c) => exactVoiceIdentity(parsed, c.product)),
+      ...eligible.filter((c) => !exactVoiceIdentity(parsed, c.product)),
+    ]
       .slice(0, 3)
       .map((candidate, index) => ({ ...candidate, rank: (index + 1) as 1 | 2 | 3 })),
     selectedProduct,
