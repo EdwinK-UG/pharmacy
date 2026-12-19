@@ -35,18 +35,29 @@ async function loadWhisper() {
     dtype: { encoder_model: 'fp16', decoder_model_merged: 'q4f16' },
   });
 
-  return async (pcm: Float32Array, prompt: string) => {
+  // The stock-name hints are the same for every recording until stock changes: tokenize once.
+  let lastPrompt: string | undefined;
+  let lastHints: number[] = [];
+  const hintTokens = (prompt: string) => {
+    if (prompt !== lastPrompt) {
+      lastPrompt = prompt;
+      lastHints = prompt
+        ? tokenizer.encode(' ' + prompt, { add_special_tokens: false }).slice(-200)
+        : [];
+    }
+    return lastHints;
+  };
+
+  const run = async (pcm: Float32Array, prompt: string, maxNewTokens: number) => {
     // medium.en's <|startofprev|> prompt precedes <|startoftranscript|><|notimestamps|>.
     // Retain the end of buildSpeechHints (reserved spellings) and decode only new tokens.
-    const hints = prompt
-      ? tokenizer.encode(' ' + prompt, { add_special_tokens: false }).slice(-200)
-      : [];
+    const hints = hintTokens(prompt);
     const prefix = [...(hints.length ? [50360, ...hints] : []), 50257, 50362];
     const { input_features } = await extractor(pcm);
     const output = await model.generate({
       inputs: input_features,
       decoder_input_ids: prefix,
-      max_new_tokens: 224,
+      max_new_tokens: maxNewTokens,
       do_sample: false,
       return_timestamps: false,
     });
@@ -57,6 +68,13 @@ async function loadWhisper() {
       })
       .trim();
   };
+
+  // Warm-up: WebGPU compiles its shaders on the first run of each model. Run one second of
+  // silence through the encoder and one decoder step now, while the panel still shows
+  // "Checking Whisper on this device…", so the first real recording isn't the slow one.
+  await run(new Float32Array(16_000), '', 1);
+
+  return (pcm: Float32Array, prompt: string) => run(pcm, prompt, 224);
 }
 
 let transcribe: Awaited<ReturnType<typeof loadWhisper>>;

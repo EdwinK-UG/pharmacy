@@ -42,6 +42,16 @@ in the order review. This timed the worker alone. Recheck the preview download,
 microphone, talk key, local fallback and real-world accuracy with test orders
 before drawing conclusions about counter use.
 
+### Browser speed (19 Dec 2026)
+
+Three changes, none of which changes the model or its accuracy:
+
+- **Warm-up after load.** WebGPU compiles its shaders on a model's first run, which is why the first clip above took 7.24 s against 4.90 and 4.42 s for the next two. The worker now runs one second of silence through the encoder and one decoder step right after loading, while the panel still says it is checking Whisper. Expected gain: about 2.3 to 2.8 s off the first recording after the panel opens, based on the timings above. Not re-measured, because the cloud computer has no WebGPU.
+- **Model kept between panel opens.** The loaded worker now stays for 10 minutes after the panel closes (`WHISPER_IDLE_MS`), so reopening Voice sale skips the 5.37 s load from browser storage. A recording in progress is still discarded with its worker; the idle worker holds only model weights.
+- **Hints tokenized once.** The stock-name prompt is tokenized once per prompt, not per recording. A few milliseconds.
+
+What stays: about 4.4 to 4.9 s per 10 s clip on the M1 once warm. Whisper always encodes a 30 s window, so trimming silence or shortening the clip doesn't make the encoder faster, and a lower `max_new_tokens` only helps when decoding runs away. Faster options would change accuracy and need Edwin's decision and a test first: a smaller model (small.en, which he found clearly worse) or a distilled medium.en. The desktop app runs whisper.cpp natively and took about 1.7 s on the same Mac, so Windows tills should use the desktop app; its timing on the minimum Windows hardware is still unmeasured.
+
 ### Browser dependencies
 
 The web app adds `@huggingface/transformers` 4.3.2 for inference and uses the

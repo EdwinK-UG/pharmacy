@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { browserWhisperOn, voiceSaleExperimentOn } from '../guided-sale/flag.js';
 import { chooseSpeechEngine } from './speech.js';
-import { openBrowserWhisper } from './browser-whisper.js';
+import { WHISPER_IDLE_MS, endBrowserWhisper, openBrowserWhisper } from './browser-whisper.js';
 import { installed, MODEL_BYTES } from './whisper-cache.js';
 
 vi.mock('./whisper-cache.js', () => ({ installed: vi.fn(), MODEL_BYTES: 954562154 }));
@@ -28,6 +28,8 @@ function setup(ready = true) {
 }
 
 afterEach(() => {
+  endBrowserWhisper();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   window.history.replaceState({}, '', '/');
@@ -48,8 +50,8 @@ describe('owner browser Whisper experiment', () => {
     expect(adapter).not.toHaveBeenCalled();
   });
 
-  it('selects a loaded worker before Chrome and releases it when the panel closes', async () => {
-    const { terminate } = setup();
+  it('selects a loaded worker before Chrome, keeps it for a reopen and ends it when idle', async () => {
+    const { terminate, messages } = setup();
     const lifetime = new AbortController();
     const engine = await chooseSpeechEngine({}, 'available', { browserTest: lifetime.signal });
     expect(engine).toMatchObject({
@@ -57,7 +59,19 @@ describe('owner browser Whisper experiment', () => {
       browserWhisper: true,
       model: { bytes: MODEL_BYTES },
     });
+    vi.useFakeTimers();
     lifetime.abort();
+    expect(terminate).not.toHaveBeenCalled();
+    // Reopening the panel soon reuses the loaded model without loading it again.
+    const reopen = new AbortController();
+    vi.useRealTimers();
+    expect(await openBrowserWhisper(reopen.signal)).toMatchObject({ bytes: MODEL_BYTES });
+    expect(messages).toEqual([null]);
+    vi.useFakeTimers();
+    reopen.abort();
+    vi.advanceTimersByTime(WHISPER_IDLE_MS - 1);
+    expect(terminate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
     expect(terminate).toHaveBeenCalledOnce();
   });
 
