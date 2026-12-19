@@ -319,6 +319,58 @@ describe('voice sale: parser', () => {
 });
 
 describe('voice sale: sound-alike and stock matching', () => {
+  it('never reuses a patient age as the length of a course', () => {
+    const line = parseVoiceOrder('Panadol one tablet twice daily for 3 weeks old').lines[0];
+    expect(line?.regimen).toBeNull();
+    expect(line?.qty).toBeNull();
+    expect(line?.contextKinds).toContain('child');
+  });
+  it('preserves compound names, numbered variants and meaningful suffixes', () => {
+    for (const name of ['Brumax Plus Tablets', 'NovoMix 30 Flexpen', 'Panadol Baby and Infant']) {
+      const order = parseVoiceOrder(name);
+      expect(order.lines).toHaveLength(1);
+      expect(order.lines[0]?.qty).toBeNull();
+      expect(order.lines[0]?.searchQuery).toContain(name.split(' ')[1]);
+    }
+    expect(detectSoundAlike('Clarix500')).toBeTruthy();
+    expect(detectSoundAlike('Vermorex')).toBeTruthy();
+    expect(detectSoundAlike('Agohal')).toBeTruthy();
+  });
+  it('never treats pack contents as sale units or substitutes the largest unit', () => {
+    const product = makeProduct({ id: 'p', brandName: 'P', genericName: 'G' });
+    const strip = { level: 'strip', name: 'Strip', baseQty: 10, splittable: true, sellPriceUgx: 1 };
+    const pack = { ...strip, level: 'pack', name: 'Pack of 10 strips', baseQty: 100 };
+    const check = (text: string, units: typeof product.units) => {
+      const line = parseVoiceOrder('Panadol ' + text).lines[0];
+      if (!line) throw new Error('No line');
+      return resolveSpokenQuantity(line, { ...product, units }).qtyBase;
+    };
+    const tablet = { ...strip, level: 'tablet', name: 'Tablet', baseQty: 1 };
+    expect(check('two packs', [tablet, strip])).toBeNull();
+    expect(check('two strips', [tablet, pack])).toBeNull();
+    expect(check('two strips', [tablet, pack, strip])).toBe(20);
+  });
+
+  it('does not select a fuzzy single-stock variant or suppress an exact variant outside the first three', () => {
+    const parsed = parseVoiceOrder('Panadol Extra two tablets').lines[0];
+    if (!parsed) throw new Error('Missing parsed line');
+    const products = ['Panadol Advance', 'Panadol', 'Panadol Night', 'Panadol Extra'].map((name) =>
+      makeProduct({ id: name, brandName: name, genericName: 'Paracetamol' }),
+    );
+    const match = (names: typeof products) =>
+      resolveVoiceLineMatch({
+        parsed,
+        hits: names.map((p, i) => ({ productId: p.id, score: 100 - 20 * i })),
+        productsById: new Map(names.map((p) => [p.id, p])),
+        ndaRegistered: new Set(names.map((p) => p.id)),
+      });
+    expect(match(products.slice(0, 1)).selectedProduct).toBeNull();
+    expect(match(products).selectedProduct).toBeNull();
+    const exact = products[3];
+    if (!exact) throw new Error('Missing fixture');
+    const variant = { ...exact, id: 'different', strengthValue: '250' };
+    expect(match([exact, ...products.slice(0, 2), variant]).selectedProduct).toBeNull();
+  });
   it('flags sound-alike medicines and forces a manual choice', () => {
     expect(SOUND_ALIKE_GROUPS.length).toBeGreaterThanOrEqual(4);
     expect(detectSoundAlike('hydralazine', ['Hydralazine 25mg'])).not.toBeNull();
@@ -540,6 +592,7 @@ describe('voice sale: record builder, op validation, permissions, audit and guar
       expect(VoiceSaleRecordedPayloadSchema.safeParse(invalid).success).toBe(false);
     }
     expect(parsed).toEqual({
+      version: 2,
       saleId: 'sale-1',
       at: '2026-12-18T10:00:00.000Z',
       input: 'on_device_speech',
@@ -582,6 +635,7 @@ describe('voice sale: record builder, op validation, permissions, audit and guar
     };
     expect(
       VoiceSaleRecordedPayloadSchema.safeParse({
+        version: 2,
         saleId: 'sale-1',
         at: '2026-12-18T10:00:00.000Z',
         input: 'typed',
@@ -590,6 +644,7 @@ describe('voice sale: record builder, op validation, permissions, audit and guar
     ).toBe(false);
     expect(
       VoiceSaleRecordedPayloadSchema.safeParse({
+        version: 2,
         saleId: 'sale-1',
         at: '2026-12-18T10:00:00.000Z',
         input: 'typed',
@@ -680,7 +735,7 @@ describe('voice sale: record builder, op validation, permissions, audit and guar
                 productId: 'p-pcm',
                 heardQtyBase: 10,
                 finalQtyBase: 10,
-                finalUnitLevel: 'strip',
+                finalUnitLevel: 'tablet',
                 productChanged: false,
                 qtyChanged: false,
                 matchRank: 1,
@@ -717,6 +772,13 @@ describe('voice sale: record builder, op validation, permissions, audit and guar
       await expect(h.bus.dispatch(excessive, h.ctx({ actorUserId: 'usr-a' }))).rejects.toThrow(
         /present/,
       );
+      for (const bad of [{ finalUnitLevel: 'strip' }, { approverUserId: 'unknown' }]) {
+        const cmd = makeCmd('sale-v1');
+        Object.assign(cmd.payload.lines[0] ?? {}, bad);
+        await expect(h.bus.dispatch(cmd, h.ctx({ actorUserId: 'usr-a' }))).rejects.toThrow(
+          /present|approver/,
+        );
+      }
       // Valid record succeeds
       await h.bus.dispatch(makeCmd('sale-v1'), h.ctx({ actorUserId: 'usr-a' }));
 
@@ -736,6 +798,38 @@ describe('voice sale: record builder, op validation, permissions, audit and guar
         expect(JSON.parse(record.payload)).toEqual(makeCmd('sale-v1').payload);
       } finally {
         peer.close();
+      }
+      const { computeOpHash } = await import('../hash-chain.js');
+      const history = (await h.db.selectFrom('ops').selectAll().orderBy('seq').execute()).map(
+        rowToOp,
+      );
+      const entry = history[history.length - 1];
+      if (!entry || entry.type !== 'voice_sale.recorded') throw new Error('Missing audit');
+      const body = entry.payload as Record<string, unknown>;
+      const first = (body.lines as Record<string, unknown>[])[0];
+      if (!first) throw new Error('Missing line');
+      first.flags = ['context_child'];
+      expect(VoiceSaleRecordedPayloadSchema.safeParse(body).success).toBe(false);
+      delete body.version;
+      first.finalUnitLevel = 'Strip 10';
+      entry.hash = await computeOpHash(entry);
+      const earlier = await setupHarness('legacy');
+      try {
+        await earlier.bus.ingestRemoteOps(history, Date.parse('2026-12-19T00:00:00Z'));
+        await rebuildProjections(earlier.db);
+        const row = await earlier.db
+          .selectFrom('ops')
+          .selectAll()
+          .where('id', '=', entry.id)
+          .executeTakeFirstOrThrow();
+        expect(row.hash).toBe(entry.hash);
+        expect(JSON.parse(row.payload)).toEqual(body);
+        expect(describeOp('voice_sale.recorded', rowToOp(row).payload)).toContain('unverified');
+        expect(() =>
+          rowToOp({ ...row, payload: JSON.stringify({ ...body, transcript: 'unexpected' }) }),
+        ).toThrow();
+      } finally {
+        earlier.close();
       }
       // Duplicate record refused
       await expect(
@@ -844,7 +938,7 @@ describe('voice sale: performance gate', () => {
       const runOnce = () => {
         const parsed = parseVoiceOrder(orderText);
         return parsed.lines.map((line) => {
-          const hits = index.search(line.searchQuery, 12);
+          const hits = index.search(line.searchQuery, 48);
           return resolveVoiceLineMatch({
             parsed: line,
             hits,

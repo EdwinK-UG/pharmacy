@@ -65,3 +65,33 @@ and exclude customer, staff and pharmacy details.
 Assign whole speakers to training, validation and test groups before training. Keep the test
 speakers and recordings held out from model selection and prompt tuning. Preserve a fixed test
 manifest to compare the next model with the benchmark in [WHISPER.md](WHISPER.md).
+
+## Score the complete line
+
+For `--lines`, place `lines.json` alongside `truth.csv`. Key it by WAV filename, using
+one entry per named item in spoken order. Have a second reviewer independently check
+the IDs, counts, unit levels and the catalogue's strengths and forms before evaluation.
+For the sample above, include the corresponding second product in the catalogue.
+
+```json
+{
+  "u03_s02_004.wav": [
+    {"productId": "panadol-demo", "qty": 6, "unitLevel": "tablet"},
+    {"productId": "cetirizine-demo", "qty": 1, "unitLevel": "strip"}
+  ]
+}
+```
+
+`lineScores` gives positional counts for the first eligible candidate. Strength and
+form refer to the catalogue entry. A conflicting spoken strength fails that comparison.
+An unspoken default count does not earn credit. `joint` requires all five fields and
+`readyJoint` additionally requires automatic selection without an outstanding check.
+A forced choice can be appropriate. Neither score proves that instructions are correct.
+The denominator is the sum of the longer line count for each clip. Omissions and
+additions compare product ID multiplicities independent of order. `noHits` counts
+unmatched parsed rows. Without `--lines` the report has `lineScores: null`.
+
+`--repeat 3` runs three passes through the same clips with each loaded model.
+The PCM-to-match p95 includes the evaluator IPC and local matching. Time the
+actual microphone release, confirmation display and cold start on the target till
+separately. Reports contain aggregates only.

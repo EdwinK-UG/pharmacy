@@ -142,29 +142,25 @@ export const CONTEXT_WORD_MAP: Readonly<Record<string, VoiceContextKind>> = {
   old: 'elderly',
 };
 
-/**
- * Exact words from §2E that trigger whole-order pharmacist approval (TEST ONLY — confirm with Edwin).
- */
-export const PHARMACIST_CHECK_CONTEXT_WORDS: ReadonlySet<string> = new Set([
-  'pregnant',
-  'breastfeeding',
-  'child',
-  'baby',
-  'infant',
-]);
-
 /** Common strength unit suffixes kept as search hints, never parsed as order quantities. */
 export const STRENGTH_UNITS: ReadonlySet<string> = new Set([
   'mg',
   'milligram',
   'milligrams',
   'mcg',
+  'microgram',
+  'micrograms',
   'ug',
   'g',
   'gm',
   'gram',
   'grams',
   'ml',
+  'mls',
+  'millilitre',
+  'millilitres',
+  'milliliter',
+  'milliliters',
   'iu',
   '%',
 ]);

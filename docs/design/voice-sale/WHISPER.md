@@ -9,6 +9,10 @@ products with hints on three synthetic clips, and its 10-second clip took 2.17 s
 four-thread Apple M1 run. Measure the four candidates on the target Windows laptop before
 selecting the deployment size.
 
+The Windows bundle includes `VOICE-NOTICES.txt`. Include that notice with separately
+distributed model files. Keep distribution disabled without an approved origin and an
+independently supplied SHA-256. [Release checklist](ROLLOUT.md).
+
 1. Obtain or quantise the chosen OpenAI checkpoint outside the repository. Keep the MIT
    copyright and licence notices with any copy you distribute.
 2. Serve the file directly on the HTTPS host already configured for desktop updates
@@ -34,7 +38,9 @@ then typing. The owner screen gives the active engine and the reason for a fallb
 downmixed and resampled in a WebView AudioWorklet. The release sends 16 kHz mono Float32 over
 local IPC. English, temperature zero, and CPU inference are fixed. Close, add, sign-out and lock
 discard live capture and pending results. Stock names are assembled in memory and used as the
-initial prompt. Parsing, stock matching, sound-alike flags and confirmation use the same flow as
+initial prompt. The native tokenizer drops whole names from the front to stay within
+the model context, up to 223 tokens. The bounded warning names come last. Check the
+actual tokenizer again whenever the list or vocabulary changes. Parsing, stock matching, sound-alike flags and confirmation use the same flow as
 typed text. Windows x64 needs an AVX2-era CPU with BMI2, FMA and F16C for Whisper. Older
 computers can use the existing fallback order.
 
@@ -93,7 +99,7 @@ app calls. The example expects the privately held recordings and stock fixture d
 pnpm install --frozen-lockfile
 pnpm --filter '@dawa/web^...' run build
 cargo build --locked --release --manifest-path apps/desktop/voice-whisper/Cargo.toml
-node scripts/voice-eval/evaluate.mjs --data C:/DawaVoiceEval --transcriber apps/desktop/voice-whisper/target/release/dawa-voice-eval.exe --model small=C:/DawaModels/ggml-small-q5_1.bin --model small.en=C:/DawaModels/ggml-small.en-q5_1.bin --model medium.en=C:/DawaModels/ggml-medium.en-q5_0.bin --model large-v3-turbo=C:/DawaModels/ggml-large-v3-turbo-q5_0.bin --beam 1 --beam 3 --out perf/voice-windows.json
+node scripts/voice-eval/evaluate.mjs --lines --repeat 3 --data C:/DawaVoiceEval --transcriber apps/desktop/voice-whisper/target/release/dawa-voice-eval.exe --model small=C:/DawaModels/ggml-small-q5_1.bin --model small.en=C:/DawaModels/ggml-small.en-q5_1.bin --model medium.en=C:/DawaModels/ggml-medium.en-q5_0.bin --model large-v3-turbo=C:/DawaModels/ggml-large-v3-turbo-q5_0.bin --beam 1 --beam 3 --out perf/voice-windows.json
 pnpm --filter @dawa/desktop build:windows
 ```
 
@@ -107,9 +113,8 @@ missing products count as errors. The confirmation screen still requires selecti
 and close matches.
 
 On a four-core CPU machine, compare the median and slowest 10-second inference times with the
-three-second budget. Include more than one 10-second clip and prefer the highest hinted drug-name
-accuracy among configurations meeting the budget. If accuracy is tied, prefer lower word error
-rate and then the smaller install. Update the deployment instructions and the default beam from
-that run. Greedy decoding (beam 1) matched the hinted product accuracy of beam 3 for medium.en in
-the synthetic run and was faster on the 10-second clip. During
+three-second budget. Keep cold start separate. Compare the joint line results, omissions,
+unsupported requests and unsafe automatic selections with locally approved criteria.
+An exact name can still have the wrong quantity. Record the number of independent
+speakers and scripts separately from repeated timing passes. During
 the installed-app check, repeat with the microphone to cover WebView2 capture and IPC.

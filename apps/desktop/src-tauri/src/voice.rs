@@ -56,6 +56,7 @@ struct VoiceState {
     mutation: AtomicBool,
     progress: Mutex<Option<Progress>>,
     recording: Mutex<Recording>,
+    session: Mutex<u64>,
     challenge: Mutex<Option<(String, std::time::Instant)>>,
 }
 
@@ -65,10 +66,22 @@ pub fn plugin() -> TauriPlugin<Wry> {
             app.manage(Arc::new(VoiceState::default()));
             Ok(())
         })
+        .on_event(|app, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::WindowEvent {
+                    event: tauri::WindowEvent::Destroyed,
+                    ..
+                } | tauri::RunEvent::Exit
+            ) {
+                let _ = revoke_model_session(&app.state::<Arc<VoiceState>>());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             voice_model_status,
             voice_model_progress,
             voice_model_challenge,
+            voice_model_revoke,
             voice_model_install,
             voice_model_remove,
             voice_transcribe,
@@ -224,7 +237,58 @@ impl Drop for Temporary {
     }
 }
 
-async fn download_model(url: Url, temp: &Path, state: &VoiceState) -> Result<(), &'static str> {
+// A lock, account switch or expired password confirmation revokes both a pending
+// challenge and any already authorized transfer. Serialize revocation with commit.
+fn revoke_model_session(state: &VoiceState) -> Result<(), &'static str> {
+    let mut epoch = state.session.lock().map_err(|_| OWNER_REQUIRED)?;
+    *epoch = epoch.wrapping_add(1);
+    *state.challenge.lock().map_err(|_| OWNER_REQUIRED)? = None;
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn voice_model_revoke(state: State<'_, Arc<VoiceState>>) -> Result<(), String> {
+    revoke_model_session(&state).map_err(String::from)
+}
+
+struct ModelGrant {
+    session: u64,
+    user: String,
+    key: String,
+    issued: std::time::Instant,
+}
+
+impl ModelGrant {
+    fn current<'a>(
+        &self,
+        state: &'a VoiceState,
+    ) -> Result<std::sync::MutexGuard<'a, u64>, &'static str> {
+        let epoch = state.session.lock().map_err(|_| OWNER_REQUIRED)?;
+        if *epoch != self.session || self.issued.elapsed() >= Duration::from_secs(15 * 60) {
+            return Err(OWNER_REQUIRED);
+        }
+        Ok(epoch)
+    }
+    fn commit<'a>(
+        &self,
+        state: &'a VoiceState,
+        db: &crate::db::DbState,
+    ) -> Result<std::sync::MutexGuard<'a, u64>, &'static str> {
+        let epoch = self.current(state)?;
+        if owner_key(db, &self.user)? != self.key {
+            return Err(OWNER_REQUIRED);
+        }
+        Ok(epoch)
+    }
+}
+
+async fn download_model(
+    url: Url,
+    temp: &Path,
+    state: &VoiceState,
+    grant: &ModelGrant,
+) -> Result<(), &'static str> {
+    drop(grant.current(state)?);
     let client = reqwest::Client::builder()
         .https_only(true)
         .redirect(redirect::Policy::none())
@@ -253,6 +317,7 @@ async fn download_model(url: Url, temp: &Path, state: &VoiceState) -> Result<(),
         .await
         .map_err(|_| "Model download was interrupted.")?
     {
+        drop(grant.current(state)?);
         bytes += chunk.len() as u64;
         if bytes > MAX_MODEL_BYTES {
             return Err("The speech model exceeds 3 GiB.");
@@ -272,11 +337,14 @@ fn publish_model(
     temp: &Path,
     expected: &str,
     state: &VoiceState,
+    grant: &ModelGrant,
+    db: &crate::db::DbState,
 ) -> Result<(), &'static str> {
     verify_sha256(temp, expected)?;
     let metadata = fs::metadata(temp).map_err(|_| MODEL_INVALID)?;
     check_model_size(&metadata)?;
     let model = Arc::new(Transcriber::load(temp)?);
+    let _authorized = grant.commit(state, db)?;
     let mut cache = state.model.lock().map_err(|_| MODEL_INVALID)?;
     let file = model_path(root, expected);
     fs::rename(temp, &file).map_err(|_| "Could not save the verified model.")?;
@@ -295,7 +363,8 @@ fn publish_model(
         modified: metadata.modified().ok(),
         model,
     });
-    let _ = discard_old_models(root, Some(expected));
+    discard_old_models(root, Some(expected))
+        .map_err(|_| "Model installed. Could not remove older files. Check disk space.")?;
     Ok(())
 }
 
@@ -360,6 +429,19 @@ fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(bytes)
 }
 
+fn owner_key(db: &crate::db::DbState, user: &str) -> Result<String, &'static str> {
+    db.0.lock()
+        .map_err(|_| OWNER_REQUIRED)?
+        .as_ref()
+        .ok_or(OWNER_REQUIRED)?
+        .query_row(
+            "SELECT signing_public_key FROM users WHERE id=?1 AND active=1 AND role='owner'",
+            [user],
+            |row| row.get(0),
+        )
+        .map_err(|_| OWNER_REQUIRED)
+}
+
 fn authorize_model_change(
     state: &VoiceState,
     db: &crate::db::DbState,
@@ -367,7 +449,8 @@ fn authorize_model_change(
     action: &str,
     url: &str,
     hash: &str,
-) -> Result<(), &'static str> {
+) -> Result<ModelGrant, &'static str> {
+    let session = *state.session.lock().map_err(|_| OWNER_REQUIRED)?;
     let (nonce, issued) = state
         .challenge
         .lock()
@@ -377,17 +460,13 @@ fn authorize_model_change(
     if issued.elapsed() > Duration::from_secs(30) {
         return Err(OWNER_REQUIRED);
     }
-    let key: String =
-        db.0.lock()
-            .map_err(|_| OWNER_REQUIRED)?
-            .as_ref()
-            .ok_or(OWNER_REQUIRED)?
-            .query_row(
-                "SELECT signing_public_key FROM users WHERE id=?1 AND active=1 AND role='owner'",
-                [&approval.user_id],
-                |row| row.get(0),
-            )
-            .map_err(|_| OWNER_REQUIRED)?;
+    let key = owner_key(db, &approval.user_id)?;
+    let grant = ModelGrant {
+        session,
+        user: approval.user_id.clone(),
+        key: key.clone(),
+        issued,
+    };
     let key = ed25519_dalek::VerifyingKey::from_bytes(&decode_hex(&key).ok_or(OWNER_REQUIRED)?)
         .map_err(|_| OWNER_REQUIRED)?;
     let sig = ed25519_dalek::Signature::from_bytes(
@@ -403,7 +482,8 @@ fn authorize_model_change(
     ])
     .map_err(|_| OWNER_REQUIRED)?;
     key.verify_strict(&message, &sig)
-        .map_err(|_| OWNER_REQUIRED)
+        .map_err(|_| OWNER_REQUIRED)?;
+    Ok(grant)
 }
 
 #[tauri::command]
@@ -418,7 +498,7 @@ async fn voice_model_install(
     if !cpu_supported() {
         return Err("This computer's CPU does not support the desktop Whisper engine.".into());
     }
-    authorize_model_change(&state, &db, &approval, "install", &url, &sha256)?;
+    let grant = authorize_model_change(&state, &db, &approval, "install", &url, &sha256)?;
     let expected = sha256.trim().to_ascii_lowercase();
     if !is_sha256(&expected) {
         return Err("Enter the model's 64-character SHA-256.".into());
@@ -462,9 +542,16 @@ async fn voice_model_install(
             total_bytes: None,
         });
     }
-    download_model(url, &temp.0, &mutation.0).await?;
+    download_model(url, &temp.0, &mutation.0, &grant).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        publish_model(&root, &temp.0, &expected, &mutation.0)
+        publish_model(
+            &root,
+            &temp.0,
+            &expected,
+            &mutation.0,
+            &grant,
+            &app.state::<crate::db::DbState>(),
+        )
     })
     .await
     .map_err(|_| "Could not verify the model.")??;
@@ -478,13 +565,16 @@ async fn voice_model_remove(
     app: AppHandle,
     state: State<'_, Arc<VoiceState>>,
 ) -> Result<(), String> {
-    authorize_model_change(&state, &db, &approval, "remove", "", "")?;
+    let grant = authorize_model_change(&state, &db, &approval, "remove", "", "")?;
     let root = model_dir(&app)?;
     let mutation = ModelMutation::start(Arc::clone(state.inner()))?;
-    tauri::async_runtime::spawn_blocking(move || remove_model_files(&root, &mutation.0))
-        .await
-        .map_err(|_| "Could not remove the speech model.")?
-        .map_err(String::from)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _authorized = grant.commit(&mutation.0, &app.state::<crate::db::DbState>())?;
+        remove_model_files(&root, &mutation.0)
+    })
+    .await
+    .map_err(|_| "Could not remove the speech model.")?
+    .map_err(String::from)
 }
 
 fn remove_model_files(root: &Path, state: &VoiceState) -> Result<(), &'static str> {
@@ -626,7 +716,19 @@ mod tests {
         let good_hash = format!("{:x}", Sha256::digest(b"test bytes"));
         assert!(verify_sha256(&file, &good_hash).is_ok());
         assert_eq!(
-            publish_model(&root, &file, &"0".repeat(64), &VoiceState::default()),
+            publish_model(
+                &root,
+                &file,
+                &"0".repeat(64),
+                &VoiceState::default(),
+                &ModelGrant {
+                    session: 0,
+                    user: String::new(),
+                    key: String::new(),
+                    issued: std::time::Instant::now()
+                },
+                &crate::db::DbState(Mutex::new(None))
+            ),
             Err("The model did not match the expected SHA-256.")
         );
         assert!(!root.join(POINTER).exists());
@@ -699,7 +801,14 @@ mod tests {
         )
         .is_err());
         arm();
-        assert!(remove().is_ok());
+        let authorized = remove().unwrap();
+        assert!(authorized.commit(&state, &db).is_ok());
+        arm();
+        revoke_model_session(&state).unwrap();
+        assert!(authorized.current(&state).is_err());
+        assert!(remove().is_err());
+        arm();
+        let authorized = remove().unwrap();
         assert!(remove().is_err());
         for change in [
             "UPDATE users SET active=0",
@@ -711,6 +820,7 @@ mod tests {
                 .unwrap()
                 .execute_batch(change)
                 .unwrap();
+            assert!(authorized.commit(&state, &db).is_err());
             arm();
             assert!(remove().is_err());
         }

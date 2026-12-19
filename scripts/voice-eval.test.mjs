@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { editDistance, wavPcm } from './voice-eval/evaluate.mjs';
+import { editDistance, wavPcm, scoreLines } from './voice-eval/evaluate.mjs';
 
 test('voice eval scores substitutions, missed names and extra names in spoken order', () => {
   assert.equal(editDistance(['panadol', 'cetirizine'], ['panadol', 'sertraline', 'amoxil']), 2);
@@ -51,4 +51,37 @@ test('Sell and speech evaluation rank distinct sales independently of units sold
   assert.equal(docs[1].salesFreq, 8);
   assert.equal(docs[0].strength, '20mg');
   assert.equal(new PharmacySearchIndex(docs).search('Example', 2)[0].productId, 'frequent');
+});
+
+test('name matches do not conceal a wrong count, unit, or missed or forced choice', () => {
+  const a = {
+    productId: 'a',
+    strength: '2mg',
+    form: 'tablet',
+    qty: 10,
+    unitLevel: 'tablet',
+    ready: true,
+  };
+  const result = scoreLines(
+    [a, a, a],
+    [
+      { ...a, qty: 1, unitLevel: 'strip' },
+      { ...a, ready: false },
+      { ...a, productId: 'b' },
+    ],
+  );
+  assert.deepEqual(result, {
+    slots: 3,
+    identity: 2,
+    strength: 3,
+    form: 3,
+    quantity: 2,
+    unit: 2,
+    joint: 1,
+    readyJoint: 0,
+    omissions: 1,
+    additions: 1,
+  });
+  assert.equal(scoreLines([a], [a, a]).slots, 2);
+  assert.equal(scoreLines([a], [{}]).omissions, 1);
 });

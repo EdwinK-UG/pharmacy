@@ -261,6 +261,81 @@ describe('voice sale: strictly on-device speech wrapper', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it.each(['blur', 'error', 'cancel', 'release', 'space', 'F6'])(
+    'drops incomplete browser speech on %s',
+    async (how) => {
+      const sessions: BrowserSpeechRecognitionInstance[] = [];
+      class Local implements BrowserSpeechRecognitionInstance {
+        static available = () => 'available';
+        processLocally = false;
+        lang = '';
+        continuous = false;
+        interimResults = false;
+        maxAlternatives = 1;
+        onresult = null;
+        onerror = null;
+        onend = null;
+        start() {
+          sessions.push(this);
+        }
+        stop = vi.fn();
+        abort = vi.fn();
+      }
+      const panel = renderPanel({
+        speechGlobalOverride: { SpeechRecognition: Local },
+        speechAvailabilityOverride: 'available',
+      });
+      await act(async () => {});
+      const mic = container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-mic-btn"]');
+      if (!mic) throw new Error('Missing mic');
+      const press = (down: boolean) => {
+        if (how === 'space' || how === 'F6')
+          (how === 'F6' ? window : mic).dispatchEvent(
+            new KeyboardEvent(down ? 'keydown' : 'keyup', {
+              key: how === 'F6' ? 'F6' : ' ',
+              bubbles: true,
+            }),
+          );
+        else
+          mic.dispatchEvent(
+            new PointerEvent(down ? 'pointerdown' : 'pointerup', {
+              bubbles: true,
+              button: 0,
+              pointerId: 1,
+            }),
+          );
+      };
+      act(() => press(true));
+      const session = sessions[0];
+      if (!session) throw new Error('No capture');
+      const late = session.onend;
+      act(() => {
+        session.onresult?.({
+          resultIndex: 0,
+          results: [
+            {
+              length: 1,
+              isFinal: ['blur', 'error', 'cancel'].includes(how),
+              0: { transcript: 'Panadol nine strips' },
+            },
+          ],
+        });
+      });
+      expect(container.querySelector('textarea')?.value).toBe('');
+      act(() => {
+        if (how === 'blur') window.dispatchEvent(new Event('blur'));
+        else if (how === 'error') session.onerror?.({ error: 'no-speech' });
+        else if (how === 'cancel')
+          mic.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 1 }));
+        else press(false);
+        late?.();
+      });
+      expect(container.querySelector('textarea')?.value).toBe('');
+      expect(addButton()).toBeNull();
+      expect(panel.onAddLines).not.toHaveBeenCalled();
+    },
+  );
+
   it('releases browser speech once, accepts the final result and ignores a synthetic click', async () => {
     const start = vi.fn(),
       stop = vi.fn(),
@@ -581,6 +656,107 @@ async function checkOrder(text: string) {
 }
 
 describe('voice sale: VoiceSalePanel UI and safety gates', () => {
+  it.each([
+    'one-half a tablet twice daily for five days',
+    '½ a tablet twice daily for five days',
+    '1⁄2 a tablet twice daily for five days',
+    '0,5 tablets',
+    'one and a quarter tablets',
+    'two tablets twice daily',
+    '1 tablet twice a week for 2 weeks',
+    'one tablet at night',
+    'two tablets twice daily for 5 days as needed',
+    '1 tablet every 8 hours for 3 days',
+    'one tablet twice daily for 3 weeks old',
+    'one or two tablets twice daily for five days',
+    'two tablets bid',
+    '1x3',
+    'for a child 8 kg',
+    'for an infant weighing 8 kilos',
+    'for a baby of 8',
+    '250 mg two tablets',
+    '650 two strips',
+    'Extra two strips',
+  ])('never publishes an ambiguous or conflicting order (%s)', async (phrase) => {
+    const panel = renderPanel();
+    await checkOrder('Panadol ' + phrase);
+    expect(addButton()?.disabled).toBe(true);
+    await act(async () => {
+      addButton()?.click();
+    });
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+    expect(peekVoiceDraft()).toBeNull();
+  });
+  it.each([
+    'a kid',
+    'a five-year-old',
+    'pregnancy',
+    'breast feeding',
+    'a child aged 5',
+    'a baby 3 weeks old',
+  ])('checks context for %s without changing the quantity', async (detail) => {
+    const panel = renderPanel();
+    await checkOrder('Panadol two strips for ' + detail);
+    expect(addButton()?.disabled).toBe(true);
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-testid="voice-context-check-0"]')?.click(),
+    );
+    await act(async () => addButton()?.click());
+    expect(panel.requestApproval).toHaveBeenCalledOnce();
+    expect(panel.onAddLines).toHaveBeenCalledWith([
+      { productId: PANADOL.id, qty: 2, targetUnitLevel: 'strip', reviewedBy: 'usr-pharm' },
+    ]);
+    expect(JSON.stringify(peekVoiceDraft())).not.toContain('context_');
+  });
+
+  it('uses the shop duty scope and invalidates a Class C confirmation when it changes', async () => {
+    const productsById = new Map([[PANADOL.id, { ...PANADOL, regClass: 'ClassC' }]]);
+    const panel = renderPanel({ productsById, dutyScope: 'classes_a_b' });
+    await checkOrder('Panadol two tablets');
+    expect(addButton()?.disabled).toBe(false);
+    panel.rerender({ dutyScope: 'classes_a_b_c' });
+    expect(addButton()).toBeNull();
+    await checkOrder('Panadol two tablets');
+    await act(async () => addButton()?.click());
+    expect(panel.requestApproval).toHaveBeenCalledOnce();
+    expect(panel.onAddLines).toHaveBeenCalledWith([
+      { productId: PANADOL.id, qty: 2, targetUnitLevel: 'tablet', reviewedBy: 'usr-pharm' },
+    ]);
+  });
+
+  it('keeps the old selection blocked during a replacement search', async () => {
+    const panel = renderPanel();
+    await checkOrder('Panadol two strips');
+    expect(addButton()?.disabled).toBe(false);
+    act(() =>
+      [...container.querySelectorAll('button')]
+        .find((b) => b.textContent?.includes('Other product'))
+        ?.click(),
+    );
+    const field = container.querySelector('input[placeholder^="Search stock"]');
+    if (!field) throw new Error('Missing manual search');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+        field,
+        'Zyrtec',
+      );
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(addButton()?.disabled).toBe(true);
+    await act(async () => addButton()?.click());
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+  });
+  it('does not transfer a count or dose to an incompatible selected strength', async () => {
+    const panel = renderPanel();
+    await checkOrder('Panadol 250 mg 1x2x5');
+    const choice = container.querySelector<HTMLButtonElement>('[data-testid="voice-cand-0-1"]');
+    if (!choice) throw new Error('Missing product');
+    act(() => choice.click());
+    expect(addButton()?.disabled).toBe(true);
+    expect(container.textContent).toContain('Strength or directions do not match');
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+  });
+
   it('confirms the explicit quantity once without deriving a dose from duration', async () => {
     const { onAddLines } = renderPanel();
     await checkOrder('Panadol two strips for a week');
@@ -838,6 +1014,7 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
     expect(onAddLines).toHaveBeenCalledWith([
       {
         productId: 'p-amox',
+        reviewedBy: 'usr-pharm',
         qty: 21,
         targetUnitLevel: 'tablet',
         dosageShorthand: '1x3x7',
@@ -872,13 +1049,14 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
     expect(pharm.onAddLines).toHaveBeenCalledWith([
       {
         productId: 'p-amox',
+        reviewedBy: 'usr-pharm',
         qty: 1,
         targetUnitLevel: 'strip',
       },
     ]);
   });
 
-  it('requests whole-order pharmacist approval with exact text when child or pregnant was heard', async () => {
+  it('shows the approved order details and respects cancellation for pregnancy context', async () => {
     const requestApproval = vi.fn<(req: ApprovalRequest) => Promise<ApprovalOutcome | null>>(
       async () => null, // cancelled first
     );
@@ -914,7 +1092,7 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
       expect.objectContaining({
         permission: 'duty.sign_in',
         roles: ['owner', 'pharmacist'],
-        detail: 'Pharmacist check needed: the patient may be a child or pregnant.',
+        detail: expect.stringMatching(/Panadol.*10 .*10 base units/),
       }),
     );
     // Cancelled approval adds nothing to cart

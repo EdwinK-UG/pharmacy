@@ -210,7 +210,9 @@ export function startOnDeviceSpeech(
 
   rec.lang = options.lang ?? 'en-US';
   rec.continuous = false;
-  rec.interimResults = true;
+  rec.interimResults = false;
+  // A result may be followed by cancellation or an error. Publish only at a clean end.
+  let finalText = '';
   rec.maxAlternatives = 1;
 
   let stopped = false;
@@ -218,6 +220,7 @@ export function startOnDeviceSpeech(
   let timer: ReturnType<typeof setTimeout>;
   const detach = () => {
     clearTimeout(timer);
+    finalText = '';
     rec.onresult = null;
     rec.onerror = null;
     rec.onend = null;
@@ -262,9 +265,7 @@ export function startOnDeviceSpeech(
         combined += (combined ? ' ' : '') + alt.transcript.trim();
       }
     }
-    if (combined) {
-      options.onTranscript(combined, allFinal);
-    }
+    finalText = allFinal ? combined : '';
   };
 
   rec.onerror = (ev) => {
@@ -286,7 +287,9 @@ export function startOnDeviceSpeech(
   rec.onend = () => {
     if (stopped) return;
     stopped = true;
+    const text = finalText;
     detach();
+    if (text) options.onTranscript(text, true);
     options.onEnd();
   };
 

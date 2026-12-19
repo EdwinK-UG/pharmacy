@@ -1,4 +1,5 @@
 import { guardGuidedSaleRecorded } from './guided-sale/guard.js';
+import { readStoredVoiceRecord } from './voice-sale/record.js';
 import { guardVoiceSaleRecorded } from './voice-sale/guard.js';
 import type { LedgerDatabase } from '@dawa/db';
 import { sql, type Kysely, type Transaction } from 'kysely';
@@ -1198,7 +1199,10 @@ export class CommandBus {
 
       let inserted = 0;
       for (const op of newOps) {
-        const validatedPayload = validateOpPayload(op.type, op.payload);
+        const validatedPayload =
+          op.type === 'voice_sale.recorded'
+            ? readStoredVoiceRecord(op.payload)
+            : validateOpPayload(op.type, op.payload);
         this.clock.receive(op.hlc, nowMs);
 
         await trx

@@ -8,7 +8,17 @@
 import type { VoiceSaleDraftRecord } from '@dawa/core';
 
 const parked = new Map<string, VoiceSaleDraftRecord>();
-type CartItem = { productId: string; qty: number; unitBaseQty: number };
+type CartItem = {
+  productId: string;
+  qty: number;
+  unitBaseQty: number;
+  unitLevel?: string;
+  requestUnitLevel?: string;
+  voiceProduct?: string;
+  dosageShorthand?: string;
+  labelInstructions?: string | null;
+};
+
 export function parkVoiceDraft(cartId: string): void {
   if (currentDraft) parked.set(cartId, currentDraft);
   currentDraft = null;
@@ -18,19 +28,45 @@ export function resumeVoiceDraft(cartId: string): void {
   parked.delete(cartId);
 }
 
-// Never attribute removed quantities to a later sale. Drop the entire product
-// when edits make it impossible to identify which confirmation survived.
-export function reconcileVoiceDraft(cart: readonly CartItem[]): void {
+// Only count actual sale units in the same request. Omit ambiguous FEFO splits,
+// manual substitutes and edited groups, even if another unit covers the total.
+export function reconcileVoiceDraft(
+  cart: readonly CartItem[],
+  previous: readonly CartItem[] = [],
+  extending = false,
+): void {
   if (!currentDraft) return;
-  const remaining = new Map<string, number>();
-  for (const item of cart)
-    remaining.set(
-      item.productId,
-      (remaining.get(item.productId) ?? 0) + item.qty * item.unitBaseQty,
+  const key = (product: string, level: string) => JSON.stringify([product, level]);
+  const totals = (items: readonly CartItem[]) => {
+    const result = new Map<string, { base: number; dose: string }>();
+    for (const l of items) {
+      if (!l.voiceProduct || !l.unitLevel || (l.requestUnitLevel ?? l.unitLevel) !== l.unitLevel)
+        continue;
+      const k = key(l.productId, l.unitLevel);
+      result.set(k, {
+        base: (result.get(k)?.base ?? 0) + l.qty * l.unitBaseQty,
+        dose: JSON.stringify([l.dosageShorthand, l.labelInstructions]),
+      });
+    }
+    return result;
+  };
+  const before = totals(previous),
+    after = totals(cart);
+  const required = new Map<string, number>();
+  for (const l of currentDraft.lines) {
+    const k = key(l.productId, l.finalUnitLevel);
+    required.set(k, (required.get(k) ?? 0) + l.finalQtyBase);
+  }
+  const lines = currentDraft.lines.filter((l) => {
+    const k = key(l.productId, l.finalUnitLevel),
+      a = before.get(k),
+      b = after.get(k);
+    return (
+      b &&
+      b.base >= (required.get(k) ?? Infinity) &&
+      (!a || (a.dose === b.dose && (a.base === b.base || (extending && b.base > a.base))))
     );
-  for (const line of currentDraft.lines)
-    remaining.set(line.productId, (remaining.get(line.productId) ?? 0) - line.finalQtyBase);
-  const lines = currentDraft.lines.filter((l) => (remaining.get(l.productId) ?? -1) >= 0);
+  });
   currentDraft = lines.length ? { ...currentDraft, lines } : null;
 }
 
@@ -50,7 +86,7 @@ export function recordPendingVoiceDraft(userId: string, draft: VoiceSaleDraftRec
   }
   currentDraft = {
     input: draft.input === 'on_device_speech' ? 'on_device_speech' : currentDraft.input,
-    lines: [...currentDraft.lines, ...draft.lines].slice(0, 40),
+    lines: [...currentDraft.lines, ...draft.lines],
   };
 }
 
@@ -72,6 +108,15 @@ export function takeVoiceDraft(userId: string): VoiceSaleDraftRecord | null {
   const taken = currentDraft;
   currentDraft = null;
   return taken;
+}
+
+export function noteVoiceRecheck(userId: string, approverUserId: string | null): void {
+  if (currentDraft && currentOwnerId === userId) {
+    currentDraft = {
+      ...currentDraft,
+      lines: currentDraft.lines.map((l) => ({ ...l, approverUserId })),
+    };
+  }
 }
 
 export function clearVoiceDraft(): void {

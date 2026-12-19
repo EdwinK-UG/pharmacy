@@ -17,6 +17,10 @@ import {
   type VoiceSaleInput,
 } from '@dawa/core';
 import {
+  detectSoundAlike,
+  exactVoiceIdentity,
+  voiceStrengthMatches,
+  VOICE_SALE_RECORD_MAX_LINES,
   SOUND_ALIKE_STATUS,
   buildWorkingText,
   formatBaseUnitBreakdown,
@@ -35,7 +39,7 @@ import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js
 import { getAppLedger } from '../db/client.js';
 import type { PosProductRecord } from '../pos/RetailPos.js';
 import { Banner, Button, Input, Modal, Pill } from '../ui/components.js';
-import { recordPendingVoiceDraft } from './draft-store.js';
+import { peekVoiceDraft, recordPendingVoiceDraft } from './draft-store.js';
 import {
   VOICE_UNAVAILABLE_MESSAGE,
   chooseSpeechEngine,
@@ -55,6 +59,8 @@ export interface VoiceSaleCartAddition {
   qty: number;
   targetUnitLevel: string;
   dosageShorthand?: string;
+  /** In-memory only. Includes a qualified cashier reviewing their own order. */
+  reviewedBy?: string;
 }
 
 export interface VoiceSalePanelProps {
@@ -62,6 +68,7 @@ export interface VoiceSalePanelProps {
   userId: string | null;
   userRole: Role | null;
   canDutySignIn: boolean;
+  dutyScope?: Parameters<typeof isPomRegClass>[1];
   locked: boolean;
   productsById: ReadonlyMap<string, PosProductRecord>;
   catalogVersion: number;
@@ -168,13 +175,20 @@ function rowNeedsContextTick(parsed: ParsedVoiceLine): boolean {
   );
 }
 
-/** True when this confirm row is still amber and blocks "Add N items to cart". */
+/** Directions cannot be transferred to a different medicine. */
+function conflictsWithOrder(row: ConfirmRowState, prod: VoiceMatchProduct): boolean {
+  const parsed = row.matched.parsed;
+  return (
+    !voiceStrengthMatches(parsed, prod) || (!!parsed.regimen && !exactVoiceIdentity(parsed, prod))
+  );
+}
+
 function isRowAmber(
   row: ConfirmRowState,
   productsById: ReadonlyMap<string, VoiceMatchProduct>,
 ): boolean {
   const prod = rowSelectedProduct(row, productsById);
-  if (!prod) return true;
+  if (!prod || row.manualSearchQuery.trim() || conflictsWithOrder(row, prod)) return true;
   const unit = rowSelectedUnit(row, prod);
   if (!unit) return true;
   const qty = rowParsedQty(row);
@@ -270,6 +284,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     userId,
     userRole,
     canDutySignIn,
+    dutyScope,
     locked,
     productsById,
     catalogVersion,
@@ -371,7 +386,19 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
       understandSeqRef.current++;
       stopListening();
     };
-  }, [open, locked, userId, catalogVersion, productsById, ndaIds, invalidate, stopListening]);
+  }, [
+    open,
+    locked,
+    userId,
+    userRole,
+    canDutySignIn,
+    dutyScope,
+    catalogVersion,
+    productsById,
+    ndaIds,
+    invalidate,
+    stopListening,
+  ]);
 
   useEffect(() => {
     if (!open || locked || !userId) return;
@@ -572,7 +599,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     const hitsPerLine = await Promise.all(
       order.lines.map((line) =>
         line.searchQuery
-          ? Promise.resolve(searchCatalogue(line.searchQuery, 12))
+          ? Promise.resolve(searchCatalogue(line.searchQuery, 48))
           : Promise.resolve([]),
       ),
     ).catch(() => null);
@@ -588,13 +615,22 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
         productsById: matchProductsById,
         ndaRegistered: ndaIds,
         defaultUnitChoice,
+        dutyScope,
       });
       return buildRowFromMatch(matched);
     });
     setRows(nextRows);
     setNeedsPharmacistContextCheck(order.needsPharmacistContextCheck);
     setConfirmActive(true);
-  }, [stopListening, text, searchCatalogue, matchProductsById, ndaIds, defaultUnitChoice]);
+  }, [
+    stopListening,
+    text,
+    searchCatalogue,
+    matchProductsById,
+    ndaIds,
+    defaultUnitChoice,
+    dutyScope,
+  ]);
 
   const runManualSearch = useCallback(
     async (rowId: string, query: string) => {
@@ -606,7 +642,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
         );
         return;
       }
-      const hits = await Promise.resolve(searchCatalogue(trimmed, 6)).catch(() => []);
+      const hits = await Promise.resolve(searchCatalogue(trimmed, 48)).catch(() => []);
       if (seq !== understandSeqRef.current) return;
       const matched = hits
         .map((h) => matchProductsById.get(h.productId))
@@ -628,24 +664,32 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
   );
 
   const pickProductForRow = (rowId: string, prod: VoiceMatchProduct, rank: 1 | 2 | 3 | null) => {
+    understandSeqRef.current++;
     setRows((prev) =>
       prev.map((row) => {
         if (row.rowId !== rowId) return row;
         const resolvedQty = resolveSpokenQuantity(row.matched.parsed, prod, defaultUnitChoice);
+        const warning = detectSoundAlike(row.matched.parsed.productPhrase, [
+          prod.brandName,
+          prod.genericName,
+        ]);
+        const reset = !resolvedQty.usedDefaultQty && !exactVoiceIdentity(row.matched.parsed, prod);
         const topId = row.matched.candidates[0]?.product.id ?? null;
         return {
           ...row,
           matched: {
             ...row.matched,
             selectedProduct: prod,
+            soundAlikeLabel: warning?.label ?? null,
             selectedRank: rank,
             quantity: resolvedQty,
             flags: [
               ...new Set<VoiceSaleFlag>([
                 ...row.matched.parsed.flags,
-                ...row.matched.flags.filter((f) => f === 'close_match' || f === 'sound_alike'),
+                ...row.matched.flags.filter((f) => f === 'close_match'),
+                ...(warning ? ['sound_alike' as const] : []),
                 ...resolvedQty.flags,
-                ...(isPomRegClass(prod.regClass) ? ['rx_only' as const] : []),
+                ...(isPomRegClass(prod.regClass, dutyScope) ? ['rx_only' as const] : []),
               ]),
             ],
           },
@@ -654,8 +698,8 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
           selectedProductId: prod.id,
           selectedRank: rank,
           productChanged: prod.id !== topId,
-          unitLevel: resolvedQty.unitLevel,
-          qtyText: resolvedQty.qtyInUnit !== null ? String(resolvedQty.qtyInUnit) : '',
+          unitLevel: reset ? null : resolvedQty.unitLevel,
+          qtyText: !reset && resolvedQty.qtyInUnit !== null ? String(resolvedQty.qtyInUnit) : '',
           defaultQtyConfirmed: !resolvedQty.usedDefaultQty,
           manualSearchOpen: false,
           manualSearchQuery: '',
@@ -666,10 +710,12 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
   };
 
   const updateRow = (rowId: string, fn: (row: ConfirmRowState) => ConfirmRowState) => {
+    understandSeqRef.current++;
     setRows((prev) => prev.map((r) => (r.rowId === rowId ? fn(r) : r)));
   };
 
   const removeRow = (rowId: string) => {
+    understandSeqRef.current++;
     setRows((prev) => prev.filter((r) => r.rowId !== rowId));
   };
 
@@ -682,10 +728,10 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     const list: VoiceMatchProduct[] = [];
     for (const r of rows) {
       const prod = rowSelectedProduct(r, matchProductsById);
-      if (prod && isPomRegClass(prod.regClass)) list.push(prod);
+      if (prod && isPomRegClass(prod.regClass, dutyScope)) list.push(prod);
     }
     return list;
-  }, [rows, matchProductsById]);
+  }, [rows, matchProductsById, dutyScope]);
 
   const canAdd =
     !!ndaIds &&
@@ -706,34 +752,48 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     try {
       let approverUserId: string | null = null;
 
-      // TEST ONLY (confirm with Edwin): whole-order pharmacist check when child/baby/infant/
-      // pregnant/breastfeeding was heard. A pharmacist already signed in is not asked.
-      if (needsPharmacistContextCheck && !isPharmacistSignedIn) {
+      if (rows.length + (peekVoiceDraft()?.lines.length ?? 0) > VOICE_SALE_RECORD_MAX_LINES) {
+        setAddError(
+          'A sale can include up to 40 voice lines. Review the remaining products in Sell.',
+        );
+        return;
+      }
+      if ((needsPharmacistContextCheck || rxProductsInRows.length) && !isPharmacistSignedIn) {
+        const items = rows.map((row) => {
+          const product = rowSelectedProduct(row, matchProductsById);
+          const unit = rowSelectedUnit(row, product);
+          const qty = rowParsedQty(row);
+          if (!product || !unit || !qty) throw new Error('Check every line again.');
+          return [
+            product.brandName,
+            product.genericName,
+            product.strengthValue + product.strengthUnit,
+            product.dosageForm,
+            product.regClass,
+            String(qty) + ' ' + unit.name + ' (' + String(qty * unit.baseQty) + ' base units)',
+            row.matched.parsed.regimen?.shorthand,
+          ]
+            .filter(Boolean)
+            .join(' · ');
+        });
         const approval = await requestApproval({
           permission: 'duty.sign_in',
           roles: ['owner', 'pharmacist'],
-          title: 'Pharmacist check needed',
-          detail:
-            'Pharmacist check needed: the patient may be a child or pregnant.' +
-            (rxProductsInRows.length
-              ? ' Check the prescription for ' +
-                rxProductsInRows.map((p) => p.brandName).join(', ') +
-                '.'
-              : ''),
+          title: needsPharmacistContextCheck
+            ? 'Pharmacist check needed'
+            : 'Prescription-only medicine',
+          detail: [
+            needsPharmacistContextCheck
+              ? 'Verify age, pregnancy or breastfeeding as applicable.'
+              : '',
+            rxProductsInRows.length ? 'Check the prescription.' : '',
+            ...items,
+          ]
+            .filter(Boolean)
+            .join('\n'),
           confirmLabel: 'Approve',
         });
-        if (!approval) return;
-        approverUserId = approval.approverUserId;
-      } else if (rxProductsInRows.length > 0 && !isPharmacistSignedIn) {
-        const names = rxProductsInRows.map((p) => p.brandName).join(', ');
-        const approval = await requestApproval({
-          permission: 'duty.sign_in',
-          roles: ['owner', 'pharmacist'],
-          title: 'Prescription-only medicine',
-          detail: `${names} ${rxProductsInRows.length === 1 ? 'is' : 'are'} prescription-only. A pharmacist checks the prescription and approves before it goes in the cart.`,
-          confirmLabel: 'Approve',
-        });
-        if (!approval) return;
+        if (!approval?.approverUserId) return;
         approverUserId = approval.approverUserId;
       }
 
@@ -747,14 +807,20 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
         if (!prod || !unit || qty === null) continue;
 
         const finalQtyBase = qty * unit.baseQty;
-        const heardQtyBase = row.matched.quantity.qtyBase;
+        const heardQtyBase =
+          row.productChanged || row.matched.quantity.usedDefaultQty
+            ? null
+            : row.matched.quantity.qtyBase;
         const rowFlags = new Set<VoiceSaleFlag>(row.matched.flags);
-        if (isPomRegClass(prod.regClass)) rowFlags.add('rx_only');
+        if (isPomRegClass(prod.regClass, dutyScope)) rowFlags.add('rx_only');
 
         additions.push({
           productId: prod.id,
           qty,
           targetUnitLevel: unit.level,
+          ...(needsPharmacistContextCheck || isPomRegClass(prod.regClass, dutyScope)
+            ? { reviewedBy: approverUserId ?? userId }
+            : {}),
           ...(row.matched.parsed.regimen?.shorthand
             ? { dosageShorthand: row.matched.parsed.regimen.shorthand }
             : {}),
@@ -770,7 +836,9 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
           matchRank: row.selectedRank,
           flags: [...rowFlags].filter((flag) => !flag.startsWith('context_')),
           approverUserId:
-            needsPharmacistContextCheck || isPomRegClass(prod.regClass) ? approverUserId : null,
+            needsPharmacistContextCheck || isPomRegClass(prod.regClass, dutyScope)
+              ? approverUserId
+              : null,
         });
       }
 
@@ -960,7 +1028,8 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
 
             {needsPharmacistContextCheck && (
               <Banner tone="low" data-testid="voice-sale-context-banner">
-                Pharmacist check needed: the patient may be a child or pregnant.
+                A pharmacist must check the order. Verify age, pregnancy or breastfeeding as
+                applicable.
               </Banner>
             )}
 
@@ -1070,6 +1139,14 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
 
                   {/* Selected product + alternatives */}
                   <div className="space-y-1.5">
+                    {prod && conflictsWithOrder(row, prod) && (
+                      <p role="alert">
+                        Strength or directions do not match. Correct the order and check again.
+                      </p>
+                    )}
+                    {prod && row.manualSearchQuery.trim() && (
+                      <p>Choose a replacement or clear the search to keep this product.</p>
+                    )}
                     {prod ? (
                       <div className="flex flex-wrap items-center gap-2">
                         <span
@@ -1082,7 +1159,9 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
                           {prod.genericName} {prod.strengthValue}
                           {prod.strengthUnit} · {prod.dosageForm}
                         </span>
-                        <Pill tone={isPomRegClass(prod.regClass) ? 'expired' : 'neutral'}>
+                        <Pill
+                          tone={isPomRegClass(prod.regClass, dutyScope) ? 'expired' : 'neutral'}
+                        >
                           {prod.regClass}
                         </Pill>
                       </div>
@@ -1120,6 +1199,8 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
                             updateRow(row.rowId, (r) => ({
                               ...r,
                               manualSearchOpen: !r.manualSearchOpen,
+                              manualSearchHits: [],
+                              manualSearchQuery: '',
                             }))
                           }
                         >
@@ -1148,7 +1229,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
                           className="max-w-xs"
                         />
                         {manualHits.length > 0 && (
-                          <div className="flex flex-wrap gap-1">
+                          <div className="flex max-h-48 flex-wrap gap-1 overflow-auto">
                             {manualHits.map((mp) => (
                               <Button
                                 key={mp.id}

@@ -23,7 +23,9 @@ export const SOUND_ALIKE_GROUPS: readonly SoundAlikeGroup[] = [
     ['Levocin', 'Levozin'],
     ['Malacur', 'Malacure'],
     ['Medomol', 'Medomox'],
-    ['Vermor', 'Vermox'],
+    ['Vermor', 'Vermox', 'Vermorex'],
+    ['Agocal', 'Agohal', 'Agonal'],
+    ['Agotram', 'Agotrax'],
     ['Agoben', 'Agofen', 'Agopen', 'Agofer'],
     ['Agoclox', 'Agoflox'],
     ['Humulin', 'Humalog'],
@@ -74,6 +76,7 @@ export const SOUND_ALIKE_GROUPS: readonly SoundAlikeGroup[] = [
 function extractWords(text: string): string[] {
   return text
     .toLowerCase()
+    .replace(/([a-z])(?=\d)/g, '$1 ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
     .split(/\s+/)

@@ -49,6 +49,20 @@ impl Transcriber {
             .0
             .create_state()
             .map_err(|_| "Whisper could not start.")?;
+        // Keep complete names, preferentially the protected suffix. Character
+        // counts are not token counts, and the vocabulary depends on the model.
+        let limit = (self.0.n_text_ctx() / 2 - 1).clamp(0, 223) as usize;
+        let mut names = prompt;
+        while !names.is_empty() {
+            let tokens = self
+                .0
+                .tokenize(names, names.len() + 1)
+                .map_err(|_| "The stock name prompt is invalid.")?;
+            if tokens.len() <= limit {
+                break;
+            }
+            names = names.split_once(", ").map_or("", |(_, tail)| tail);
+        }
         let mut params = FullParams::new(if beam_size == 1 {
             SamplingStrategy::Greedy { best_of: 1 }
         } else {
@@ -74,8 +88,8 @@ impl Transcriber {
         params.set_print_realtime(false);
         params.set_print_special(false);
         params.set_print_timestamps(false);
-        if !prompt.is_empty() {
-            params.set_initial_prompt(prompt);
+        if !names.is_empty() {
+            params.set_initial_prompt(names);
         }
         // The C callback is called only during full(), while this Arc holds its data alive.
         // The atomic can be read from any of Whisper's worker threads.

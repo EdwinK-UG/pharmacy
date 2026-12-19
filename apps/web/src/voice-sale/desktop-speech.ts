@@ -1,5 +1,10 @@
 import { signOpMessage } from '@dawa/core';
-import { heldSigningSecret } from '../auth/owner-confirm.js';
+import { getCurrentUser, subscribeCurrentUser } from '../auth/session.js';
+import {
+  heldSigningSecret,
+  remainingOwnerConfirmation,
+  subscribeOwnerConfirm,
+} from '../auth/owner-confirm.js';
 import { requireSigningSecret } from '../auth/signing.js';
 import { getTauriInvoke } from '../db/client.js';
 import workletUrl from './pcm-worklet.ts?worker&url';
@@ -46,25 +51,56 @@ export function desktopModelProgress(): Promise<ModelProgress | null> {
 
 async function modelApproval(userId: string, action: 'install' | 'remove', url = '', hash = '') {
   const denied = 'Confirm the owner password to manage speech models.';
-  if (!(await requireSigningSecret(userId))) throw new Error(denied);
+  if (!isLiveOwner(userId)) throw new Error(denied);
   const nonce = await invoke<string>('voice_model_challenge');
   const secret = heldSigningSecret(userId);
-  if (!secret || !nonce) throw new Error(denied);
+  if (!secret || !nonce || !isLiveOwner(userId)) throw new Error(denied);
   const message = JSON.stringify(['voice-model-v1', nonce, userId, action, url, hash]);
   return { userId, signature: signOpMessage(secret, new TextEncoder().encode(message)) };
 }
 
-export async function installDesktopModel(
-  userId: string,
-  url: string,
-  sha256: string,
-): Promise<void> {
-  const approval = await modelApproval(userId, 'install', url, sha256);
-  return invoke('voice_model_install', { url, sha256, approval });
+function isLiveOwner(userId: string) {
+  const user = getCurrentUser();
+  return user?.id === userId && user.active && user.role === 'owner' && !!heldSigningSecret(userId);
+}
+async function changeModel(userId: string, action: 'install' | 'remove', url = '', sha256 = '') {
+  if (!(await requireSigningSecret(userId)) || !isLiveOwner(userId))
+    throw new Error('Confirm the owner password to manage speech models.');
+  let revoked = false;
+  const revoke = () => {
+    if (revoked) return;
+    revoked = true;
+    void invoke('voice_model_revoke').catch(() => undefined);
+  };
+  const check = () => {
+    if (!isLiveOwner(userId)) revoke();
+  };
+  const unsubscribe = subscribeOwnerConfirm(check);
+  const session = subscribeCurrentUser(check);
+  const timer = setTimeout(revoke, remainingOwnerConfirmation(userId));
+  window.addEventListener('pagehide', revoke);
+  try {
+    const approval = await modelApproval(userId, action, url, sha256);
+    if (revoked || !isLiveOwner(userId)) throw new Error('Confirm the owner password again.');
+    await invoke(
+      action === 'install' ? 'voice_model_install' : 'voice_model_remove',
+      action === 'install' ? { url, sha256, approval } : { approval },
+    );
+    if (revoked || !isLiveOwner(userId))
+      throw new Error('Session changed. Check model status before retrying.');
+  } finally {
+    window.removeEventListener('pagehide', revoke);
+    clearTimeout(timer);
+    unsubscribe();
+    session();
+  }
 }
 
-export async function removeDesktopModel(userId: string): Promise<void> {
-  return invoke('voice_model_remove', { approval: await modelApproval(userId, 'remove') });
+export function installDesktopModel(userId: string, url: string, sha256: string) {
+  return changeModel(userId, 'install', url, sha256);
+}
+export function removeDesktopModel(userId: string) {
+  return changeModel(userId, 'remove');
 }
 
 const whisper: OnDeviceWhisperEngine = {
@@ -213,7 +249,8 @@ export function startWhisperSpeech(
     if (abort.signal.aborted) return;
     worklet = new AudioWorkletNode(graph, 'voice-sale-pcm');
     worklet.port.onmessage = onMessage;
-    worklet.onprocessorerror = () => fail('The microphone could not process audio. Type instead.');
+    worklet.onprocessorerror = () =>
+      fail('The microphone could not process audio. Type instead.', true);
     source = graph.createMediaStreamSource(stream);
     source.connect(worklet).connect(graph.destination);
     phase = 'recording';
@@ -221,6 +258,8 @@ export function startWhisperSpeech(
   };
 
   timer = setTimeout(finish, VOICE_MAX_LISTEN_MS);
-  void start().catch(() => fail('Microphone unavailable. Check permission or type instead.'));
+  void start().catch(() =>
+    fail('Microphone unavailable. Check permission or type instead.', !!stream),
+  );
   return { finish, stop };
 }
