@@ -8,6 +8,14 @@ test('Voice sale holds ambiguous speech, preserves base quantity and rechecks a 
 }) => {
   const by = (id: string) => page.getByTestId(id);
   await installDbFaults(page);
+  // This test types every order. CI's headless Chromium crashed the page as the Voice sale
+  // screen asked about local speech, so the speech API is hidden here. Real Chrome and
+  // WebView2 still need a manual check of that path.
+  await page.addInitScript(() => {
+    for (const key of ['SpeechRecognition', 'webkitSpeechRecognition']) {
+      Object.defineProperty(window, key, { value: undefined, configurable: true });
+    }
+  });
   await openApp(page, '/?experiments=voice-sale');
   await page.evaluate(async () => {
     const app = window as unknown as {
