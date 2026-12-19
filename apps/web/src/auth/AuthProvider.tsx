@@ -9,6 +9,7 @@ import {
   type RolePermissionTable,
   type SignInUser,
   type VerifyResult,
+  type VoiceSaleSettings,
 } from '@dawa/core';
 import type { Permission } from '@dawa/core';
 import {
@@ -96,6 +97,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const setGuidedSale = useCallback((next: GuidedSaleSettings) => {
     setGuidedSaleState((prev) => (sameGuidedSaleSettings(prev, next) ? prev : next));
   }, []);
+  const [voiceSale, setVoiceSaleState] = useState<VoiceSaleSettings>(
+    DEFAULT_APP_SETTINGS.voiceSale,
+  );
+  const setVoiceSale = useCallback((next: VoiceSaleSettings) => {
+    setVoiceSaleState((prev) => (prev.enabled === next.enabled ? prev : next));
+  }, []);
   const [pending, setPending] = useState<PendingApproval | null>(null);
   // A change that needs the signed-in person's password (auth/signing.ts).
   const [signAsk, setSignAsk] = useState<{
@@ -155,6 +162,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setDutyMode(st.compliance.pharmacistOnDuty);
       setDutyScope(st.compliance.pharmacistOnDutyScope);
       setGuidedSale(st.guidedSale);
+      setVoiceSale(st.voiceSale);
       // Right after a restore nobody has a credential (backups never hold them): the backup key
       // holder sets the owner's PIN and password first (ADR-011 §5).
       if (restore.pending) {
@@ -196,7 +204,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setError(err instanceof Error ? err.message : String(err));
       setPhase('error');
     }
-  }, [apply, setGuidedSale]);
+  }, [apply, setGuidedSale, setVoiceSale]);
 
   useEffect(() => {
     void load();
@@ -263,7 +271,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setDutyMode(st.compliance.pharmacistOnDuty);
     setDutyScope(st.compliance.pharmacistOnDutyScope);
     setGuidedSale(st.guidedSale);
-  }, [permissionBus, refreshPermissions, setGuidedSale]);
+    setVoiceSale(st.voiceSale);
+  }, [permissionBus, refreshPermissions, setGuidedSale, setVoiceSale]);
 
   const lock = useCallback(() => {
     const me = userRef.current;
@@ -411,6 +420,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             dutyMode,
             dutyScope,
             guidedSale,
+            voiceSale,
           }
         : null,
     [
@@ -429,6 +439,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       dutyMode,
       dutyScope,
       guidedSale,
+      voiceSale,
     ],
   );
 

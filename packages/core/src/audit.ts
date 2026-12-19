@@ -67,6 +67,7 @@ const CATEGORY_BY_TYPE: Record<LedgerOpType, AuditCategory> = {
   'sale.refunded': 'sales',
   'sale.voided': 'sales',
   'guided_sale.recorded': 'sales',
+  'voice_sale.recorded': 'sales',
   'receipt.reprinted': 'sales',
   'shift.opened': 'sales',
   'shift.closed': 'sales',
@@ -294,6 +295,13 @@ export function describeOp(type: string, payload: unknown): string {
       const g = p as LedgerOpPayloadMap['guided_sale.recorded'];
       const added = g.suggestions.filter((x) => x.outcome === 'added').length;
       return `Guided sale ${g.saleId}${g.referred ? ' (referred)' : ''}: ${String(added)} suggestion${added === 1 ? '' : 's'} added`;
+    }
+    case 'voice_sale.recorded': {
+      const v = p as LedgerOpPayloadMap['voice_sale.recorded'];
+      if (v.version !== 2) return 'Historical voice entry (unverified)';
+      const count = v.lines.length;
+      const via = v.input === 'on_device_speech' ? 'on-device speech' : 'typed';
+      return `Voice sale entry (unverified) ${v.saleId} (${via}): ${String(count)} line${count === 1 ? '' : 's'}`;
     }
     case 'sync.device_code_shown': {
       const c = p as LedgerOpPayloadMap['sync.device_code_shown'];

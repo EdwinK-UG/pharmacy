@@ -24,6 +24,7 @@ import {
   type Ugx,
   type UgxRoundingStep,
   isPomRegClass,
+  roleCan,
   loadSettings,
   defaultSaleUnit,
   PHARMACIST_ON_DUTY_RULE_ID,
@@ -112,6 +113,25 @@ import {
 // Experimental guided sale (docs/design/guided-sale/PLAN.md): loaded only when the owner has
 // switched it on and the person at the till has a guide, so the till pays nothing while it is off.
 const GuidedSalePanel = lazy(() => import('../guided-sale/GuidedSalePanel.js'));
+// Experimental voice sale (docs/design/voice-sale/PLAN.md): loaded only when enabled and opened.
+const VoiceSalePanel = lazy(() => import('../voice-sale/VoiceSalePanel.js'));
+import {
+  checkVoiceCart,
+  voiceProduct,
+  coversCart,
+  reviewKey,
+  type CartReview,
+} from '../voice-sale/cart-review.js';
+import type { VoiceSaleCartAddition } from '../voice-sale/VoiceSalePanel.js';
+import {
+  parkVoiceDraft,
+  noteVoiceRecheck,
+  resumeVoiceDraft,
+  reconcileVoiceDraft,
+  claimVoiceDraft,
+  clearVoiceDraft,
+  takeVoiceDraft,
+} from '../voice-sale/draft-store.js';
 import { ACTIVE_DRAFT_CART_ID, loadDraftToRestore, writeActiveDraft } from './active-draft.js';
 import {
   clearSoldCart,
@@ -160,6 +180,8 @@ export interface PosProductRecord {
 }
 
 export interface CartLine {
+  /** Local product snapshot for rechecking a Voice selection. Never included in ledger commands. */
+  voiceProduct?: string;
   lineKey: string;
   productId: string;
   brandName: string;
@@ -465,17 +487,36 @@ export function RetailPos({
     approvalOpen,
     service: authService,
     user: signedInUser,
+    locked,
+    can: canPermission,
     guidedSale,
+    voiceSale,
+    dutyScope,
   } = useAuth();
+  const voiceReview = useRef<CartReview | null>(null);
   const guideMode = useMemo(
     () => guideModeFor(guidedSale, signedInUser?.id),
     [guidedSale, signedInUser?.id],
   );
-  // A different person at the till clears the guide notes, even when they have no guide
+  const voiceSaleEnabled = voiceSale?.enabled === true && canPermission('sale.create');
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  // A different person at the till clears the guide & voice notes, even when they have no guide
   // themselves (in-memory only: nothing runs on the sale path).
   useEffect(() => {
     if (signedInUser?.id) claimGuidedDraft(signedInUser.id);
+    voiceReview.current = null;
+    claimVoiceDraft(signedInUser?.id ?? null);
   }, [signedInUser?.id]);
+  useEffect(() => {
+    if (locked || !voiceSaleEnabled) {
+      setVoiceOpen(false);
+      voiceReview.current = null;
+      claimVoiceDraft(null);
+    }
+  }, [locked, voiceSaleEnabled]);
+  useEffect(() => {
+    if (cart.length === 0) clearVoiceDraft();
+  }, [cart.length]);
   const cartApproverRef = useRef<string | null>(null);
   /**
    * Asks for approval, then runs the approved action. Whatever the action throws (the core refuses
@@ -636,9 +677,12 @@ export function RetailPos({
    * render: two scans in one task (a queue let go after a catalogue read, a fast scanner) each see
    * the other, so a second scan of a product adds to its line and is never lost (review of #189).
    */
-  const updateCart = useCallback((updater: (prev: CartLine[]) => CartLine[]) => {
+  const updateCart = useCallback((updater: (prev: CartLine[]) => CartLine[], extending = false) => {
     cartTouchedRef.current = true;
     const next = updater(cartRef.current);
+    reconcileVoiceDraft(next, cartRef.current, extending);
+    if (!extending && voiceReview.current && voiceReview.current.key !== reviewKey(next))
+      voiceReview.current = null;
     cartRef.current = next;
     setCart(next);
   }, []);
@@ -728,16 +772,24 @@ export function RetailPos({
     await loadPosView();
   }, [catalogue, loadPosView]);
 
-  // A catalogue edit from another device (a new product, a price) is loaded when the cart is empty,
-  // never in the middle of a customer: a full read of a big shelf holds up every scan for 1.5 to 2 s
-  // (review R3-M4). Until then the till sells from what it has; the command bus checks each sale when
-  // it is written. Declared before the mount effect, so a reload owed at mount is part of it.
+  // Normal sales defer expensive remote catalogue reads until the next customer.
+  // Voice confirmation and checkout depend on current product and unit metadata.
   const cartEmpty = cart.length === 0;
   useEffect(() => {
-    if (!cartEmpty || !catalogue.remoteEditOwed) return;
+    // A deferred edit can change registration, pack size or prescription status.
+    if (
+      !catalogue.remoteEditOwed ||
+      (!cartEmpty && !voiceOpen && !cart.some((l) => l.voiceProduct))
+    )
+      return;
     catalogue.applyRemoteEdit();
-    void catalogue.ensureCurrent(catalogVersion).catch(() => undefined);
-  }, [cartEmpty, remoteCatalogueEdits, catalogue, catalogVersion]);
+    void catalogue.ensureCurrent(catalogVersion).catch(() => {
+      if (voiceOpen || cart.some((l) => l.voiceProduct)) {
+        setVoiceOpen(false);
+        setSafetyAlert('Could not refresh the catalogue. Check the order again before continuing.');
+      }
+    });
+  }, [cartEmpty, cart, voiceOpen, remoteCatalogueEdits, catalogue, catalogVersion]);
 
   // On mount and when the catalogue was edited: make sure the app-level catalogue is current. When
   // it was loaded at start-up (behind the PIN screen) and nothing was edited, this is instant.
@@ -809,8 +861,17 @@ export function RetailPos({
         focusSearch?: boolean;
         /** "Use new price": the request is rebuilt at today's price, not the one it was quoted at. */
         useCatalogPrice?: boolean;
+        /** Optional label dosage shorthand (e.g. from Voice sale spoken regimen "1x3x7"). */
+        dosageShorthand?: string;
+        /** Stage the complete confirmed order before publishing any line. */
+        voiceCart?: CartLine[];
       },
     ): void {
+      if (
+        options?.voiceCart &&
+        (cartChanging.current || catalogue.remoteEditOwed || !catalogue.isCurrent(catalogVersion))
+      )
+        throw new Error('Stock or cart changed. Check the order again.');
       if (cartChanging.current) {
         setRescanRequired(true);
         return;
@@ -822,6 +883,8 @@ export function RetailPos({
       setSafetyAlert(null);
       setStatusBanner(null);
       const prod = catalogue.snapshot().productsById.get(productId);
+      if (options?.voiceCart && !prod?.units.some((u) => u.level === options.targetUnitLevel))
+        throw new Error('Product or unit changed. Check the order again.');
       if (!prod) {
         setSafetyAlert(`Product not found: ${productId}`);
         return;
@@ -838,7 +901,7 @@ export function RetailPos({
           splittable: true,
         };
 
-      const currentCart = cartRef.current;
+      const currentCart = options?.voiceCart ?? cartRef.current;
       /** A scan or a search (not a change to a line already in the cart). */
       const fromScan = (options?.replaceKeys ?? []).length === 0;
       // Another scan or search of a product already in the cart, in the same unit: one more of that
@@ -855,6 +918,26 @@ export function RetailPos({
       }
       const generation = cartGeneration.current;
       const replaced = currentCart.filter((l) => replaceKeys.includes(lineGroupKey(l)));
+      if (
+        options?.voiceCart &&
+        replaced.length &&
+        (options.dosageShorthand || replaced.some((l) => l.dosageShorthand || l.labelInstructions))
+      )
+        throw new Error('Review duplicate items with instructions separately in Sell.');
+      if (
+        !options?.voiceCart &&
+        replaced.some(
+          (l) =>
+            l.voiceProduct &&
+            l.suggestedBaseQty != null &&
+            l.suggestedBaseQty !== qty * targetUnit.baseQty,
+        )
+      ) {
+        setSafetyAlert(
+          'Quantity would no longer match the label. Correct the dose or remove the item first.',
+        );
+        return;
+      }
       const existingAllocations = currentCart
         .filter((l) => l.productId === productId && !replaceKeys.includes(lineGroupKey(l)))
         .map((l) => ({ batchId: l.batchId, qtyBase: l.qty * l.unitBaseQty }));
@@ -865,7 +948,31 @@ export function RetailPos({
           setRescanRequired(true);
           return;
         }
-        updateCart((prev) => replaceGroups(prev, replaceKeys, newLines));
+        const rawShorthand = options?.dosageShorthand?.trim();
+        const finalLines = rawShorthand
+          ? newLines.map((l) => {
+              const parsedDose = parseDosageShorthand(rawShorthand, doseUnitWord(l.dosageForm));
+              return {
+                ...l,
+                dosageShorthand: rawShorthand,
+                labelInstructions: parsedDose?.instructions ?? l.labelInstructions,
+                suggestedBaseQty: parsedDose?.suggestedBaseQty ?? l.suggestedBaseQty,
+              };
+            })
+          : newLines;
+        if (options?.voiceCart) {
+          const snapshot = voiceProduct(prod);
+          if (replaced.some((l) => l.voiceProduct && l.voiceProduct !== snapshot))
+            throw new Error('Remove the changed product and check it again.');
+          const staged = replaceGroups(
+            currentCart,
+            replaceKeys,
+            finalLines.map((l) => ({ ...l, voiceProduct: snapshot })),
+          );
+          currentCart.splice(0, currentCart.length, ...staged);
+          return;
+        }
+        updateCart((prev) => replaceGroups(prev, replaceKeys, finalLines));
         if (fromScan) {
           setQuery('');
           if (options?.focusSearch !== false) searchInputRef.current?.focus();
@@ -903,6 +1010,8 @@ export function RetailPos({
           return;
         }
 
+        if (options?.voiceCart)
+          throw new Error('Insufficient sellable stock. Check quantities or use Sell.');
         // Check if all existing batches are hard-blocked (expired/recalled/quarantined/damaged)
         const hasAnyBatches = prod.batches.length > 0;
         const hasOnlyBlockedStock =
@@ -939,6 +1048,7 @@ export function RetailPos({
           setSafetyAlert(`Out of stock: ${prod.brandName}`);
         }
       } catch (err) {
+        if (options?.voiceCart) throw err;
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
@@ -947,6 +1057,61 @@ export function RetailPos({
   const addGuidedProduct = useCallback(
     (productId: string) => addProductToCart(productId),
     [addProductToCart],
+  );
+  const addVoiceLines = useCallback(
+    (lines: readonly VoiceSaleCartAddition[]) => {
+      if (
+        !voiceSaleEnabled ||
+        !signedInUser ||
+        getCurrentUser()?.id !== signedInUser.id ||
+        productsById !== catalogue.snapshot().productsById
+      )
+        throw new Error('Session or stock changed. Check the order again.');
+      const voiceCart = [...cartRef.current];
+      for (const line of lines) {
+        addProductToCart(line.productId, line.qty, undefined, {
+          voiceCart,
+          targetUnitLevel: line.targetUnitLevel,
+          focusSearch: false,
+          ...(line.dosageShorthand ? { dosageShorthand: line.dosageShorthand } : {}),
+        });
+      }
+      // An extra addition must not renew an earlier review or bless edits to that order.
+      const prior = voiceReview.current;
+      const same = coversCart(prior, cartRef.current, signedInUser.id, dutyScope);
+      const merging = lines.some((line) =>
+        cartRef.current.some(
+          (l) => l.productId === line.productId && requestUnitOf(l) === line.targetUnitLevel,
+        ),
+      );
+      const fresh = !cartRef.current.some((l) => l.voiceProduct);
+      voiceReview.current =
+        !merging && (fresh || same)
+          ? {
+              cashier: signedInUser.id,
+              key: reviewKey(voiceCart),
+              scope: dutyScope,
+              issued: same ? prior.issued : Date.now(),
+              reviewers: [
+                ...new Set([
+                  ...(same ? prior.reviewers : []),
+                  ...lines.flatMap((l) => (l.reviewedBy ? [l.reviewedBy] : [])),
+                ]),
+              ],
+            }
+          : null;
+      updateCart(() => voiceCart, true);
+      setQuery('');
+    },
+    [
+      addProductToCart,
+      updateCart,
+      voiceSaleEnabled,
+      signedInUser,
+      productsById,
+      catalogue,
+      dutyScope,
+    ],
   );
 
   const handleBarcodeOrGs1Scan = useCallback(
@@ -1287,6 +1452,80 @@ export function RetailPos({
           complianceOverrides = [{ ruleId: PHARMACIST_ON_DUTY_RULE_ID, reason: ok.reason || null }];
         }
 
+        const hasVoice = cart.some((l) => l.voiceProduct);
+        const scope = dutySettings.pharmacistOnDutyScope;
+        let reviewedProducts: ReadonlyMap<string, PosProductRecord> | undefined;
+        const ensureReviewed = (review = voiceReview.current) => {
+          if (
+            hasVoice &&
+            (cart !== cartRef.current ||
+              getCurrentUser() !== cashier ||
+              catalogue.remoteEditOwed ||
+              !catalogue.isCurrent(catalogVersionRef.current) ||
+              reviewedProducts !== catalogue.snapshot().productsById ||
+              !coversCart(review, cart, cashier.id, scope))
+          ) {
+            throw new Error('Session, approval or catalogue changed. Check the order again.');
+          }
+        };
+        if (hasVoice) {
+          if (catalogue.remoteEditOwed) catalogue.applyRemoteEdit();
+          const current = await catalogue.ensureCurrent(catalogVersionRef.current);
+          reviewedProducts = current.productsById;
+          const ids = cart.filter((l) => l.voiceProduct).map((l) => l.productId);
+          const active = await db
+            .selectFrom('products')
+            .select(['id', 'nda_reg_no'])
+            .where('id', 'in', ids)
+            .where('active', '=', 1)
+            .execute();
+          const registered = new Set(active.filter((p) => p.nda_reg_no?.trim()).map((p) => p.id));
+          if (ids.some((id) => !active.some((p) => p.id === id)))
+            throw new Error('Remove inactive products and check the order again.');
+          const items = checkVoiceCart(cart, current.productsById, registered);
+          const review = voiceReview.current;
+          let valid = coversCart(review, cart, cashier.id, scope);
+          if (
+            ids.some((id) => isPomRegClass(current.productsById.get(id)?.regClass ?? '', scope)) &&
+            !review?.reviewers.length
+          )
+            valid = false;
+          if (valid && review?.reviewers.length) {
+            const table = await authService.roleTable();
+            for (const id of review.reviewers) {
+              const user = await authService.getUser(id);
+              if (
+                !user?.active ||
+                !['owner', 'pharmacist'].includes(user.role) ||
+                !roleCan(table, user.role, 'duty.sign_in')
+              )
+                valid = false;
+            }
+          }
+          if (!valid) {
+            const decision = await requestApproval({
+              permission: 'duty.sign_in',
+              roles: ['owner', 'pharmacist'],
+              title: 'Recheck voice order',
+              detail:
+                'Verify the patient details, prescription and final quantities before payment.\n' +
+                items,
+              confirmLabel: 'Approve order',
+            });
+            if (!decision) return;
+            const updated = {
+              cashier: cashier.id,
+              key: reviewKey(cart),
+              scope,
+              issued: Date.now(),
+              reviewers: [decision.approverUserId ?? cashier.id],
+            };
+            ensureReviewed(updated);
+            voiceReview.current = updated;
+            noteVoiceRecheck(cashier.id, decision.approverUserId);
+          }
+          ensureReviewed();
+        }
         // The saved cart is marked with the sale's id before the sale is written, so a paid cart
         // never comes back on screen to be sold twice (review R3-M1; counter-steps.ts). Every save
         // until the sale settles carries that id. No mark, no sale.
@@ -1294,8 +1533,9 @@ export function RetailPos({
         const sale = await sellCart({ db, deviceId }, draftSaver, cart, saleId, () =>
           runWithApproval(
             requestApproval,
-            (approverUserId) =>
-              bus.dispatch(
+            (approverUserId) => {
+              ensureReviewed();
+              return bus.dispatch(
                 saleCompletedCommand({
                   saleId,
                   // taken by the ledger as the sale is written (two quick sales never share one)
@@ -1318,7 +1558,8 @@ export function RetailPos({
                   approverUserId,
                   nowMs,
                 },
-              ),
+              );
+            },
             hasManagerApproval
               ? usableCarriedApprover(cartApproverRef.current, signedInUser?.id ?? null)
               : null,
@@ -1418,6 +1659,24 @@ export function RetailPos({
             .catch(() => undefined);
         }
 
+        if (voiceSale?.enabled === true && hasVoice) {
+          // Voice sale audit metadata goes into the ledger after the sale, off the checkout path;
+          // a failure here never touches the sale.
+          reconcileVoiceDraft(cart);
+          const voiceDraft = takeVoiceDraft(cashier.id);
+          if (voiceDraft) {
+            void import('../voice-sale/record-sale.js')
+              .then((m) =>
+                m.recordVoiceSale({
+                  draft: voiceDraft,
+                  saleId,
+                  actorUserId: cashier.id,
+                }),
+              )
+              .catch(() => undefined);
+          }
+        }
+
         updateCart(() => []);
         // The saved cart is cleared (one retry; a failure is harmless: the row names this sale).
         await clearSoldCart({ db, deviceId });
@@ -1450,6 +1709,7 @@ export function RetailPos({
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         setSafetyAlert(message);
+        if (cart.some((l) => l.voiceProduct)) setTenderError(message);
         // A sale the core refused for stock or batch reasons means the numbers on screen are old
         // (stock moved elsewhere). Read them again and re-check the cart against them, so the
         // cashier is never stuck on a batch that is gone.
@@ -1507,6 +1767,7 @@ export function RetailPos({
       authService,
       ensureShiftOpen,
       guideMode,
+      voiceSale?.enabled,
     ],
   );
 
@@ -1522,6 +1783,7 @@ export function RetailPos({
       const parkedId = await parkCart({ db, deviceId }, draftSaver, lines, label);
       // The guide notes go with the cart, so this customer's guide comes back with it.
       parkGuidedDraft(parkedId);
+      parkVoiceDraft(parkedId);
       parkSeqRef.current += 1;
       updateCart(() => []);
       resetTender();
@@ -1565,6 +1827,8 @@ export function RetailPos({
           lines: re.cart,
         });
         if (parkedId) parkGuidedDraft(parkedId);
+        if (parkedId) parkVoiceDraft(parkedId);
+        resumeVoiceDraft(parked.id);
         resumeGuidedDraft(parked.id);
         if (parkedAs) parkSeqRef.current += 1;
         updateCart(() => re.cart);
@@ -1603,10 +1867,23 @@ export function RetailPos({
       const nextUnit = prod.units[(curIdx + 1) % prod.units.length];
       const curUnit = prod.units[curIdx];
       if (!nextUnit || !curUnit) return;
-      const qty = groupQtyInUnit(
-        cart.filter((l) => lineGroupKey(l) === key),
-        curUnit,
-      );
+      const group = cart.filter((l) => lineGroupKey(l) === key);
+      const voice = group.some((l) => l.voiceProduct);
+      const qty = groupQtyInUnit(group, voice ? nextUnit : curUnit);
+      if (
+        (voice && qty === null) ||
+        cart.some(
+          (l) =>
+            l.productId === line.productId &&
+            requestUnitOf(l) === nextUnit.level &&
+            (voice || l.voiceProduct),
+        )
+      ) {
+        setSafetyAlert(
+          'That unit would change or combine a confirmed quantity. Remove the line and check it again.',
+        );
+        return;
+      }
 
       // Re-allocate the whole request through the planner (splittability, FEFO, pro-rated price)
       addProductToCart(line.productId, qty ?? line.qty, undefined, {
@@ -2440,6 +2717,17 @@ export function RetailPos({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-2xl font-bold text-fg-1">Sell</h2>
         <div className="flex flex-wrap items-center gap-1.5">
+          {voiceSaleEnabled && (
+            <Button
+              size="sm"
+              variant="secondary"
+              area="sales"
+              data-testid="pos-voice-sale-btn"
+              onClick={() => setVoiceOpen(true)}
+            >
+              Voice sale
+            </Button>
+          )}
           {lastSaleJobs && (
             <PrintStatusBar jobs={lastSaleJobs} queue={getPrintQueue()} onReprint={recordReprint} />
           )}
@@ -2638,6 +2926,25 @@ export function RetailPos({
             catalogVersion={catalogVersion}
             ruleLibraryJson={guidedSale?.ruleLibraryJson ?? ''}
             onAddProduct={addGuidedProduct}
+            requestApproval={requestApproval}
+          />
+        </Suspense>
+      )}
+      {voiceSaleEnabled && voiceOpen && signedInUser && !catalogue.remoteEditOwed && (
+        <Suspense fallback={null}>
+          <VoiceSalePanel
+            open={voiceOpen}
+            userId={signedInUser.id}
+            userRole={signedInUser.role}
+            dutyScope={dutyScope}
+            canDutySignIn={canPermission('duty.sign_in')}
+            locked={locked}
+            productsById={productsById}
+            catalogVersion={catalogVersion}
+            searchCatalogue={(q, limit) => catalogue.search(q, limit)}
+            defaultUnitChoice={saleUnitChoiceRef.current}
+            onAddLines={addVoiceLines}
+            onClose={() => setVoiceOpen(false)}
             requestApproval={requestApproval}
           />
         </Suspense>

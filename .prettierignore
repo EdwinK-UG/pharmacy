@@ -5,6 +5,7 @@ playwright-report/
 test-results/
 pnpm-lock.yaml
 apps/desktop/src-tauri/target/
+apps/desktop/voice-whisper/target/
 apps/web/public/ort/
 apps/web/public/ocr-models/
 docs/

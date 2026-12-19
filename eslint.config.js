@@ -15,6 +15,7 @@ export default tseslint.config(
       '**/node_modules/**',
       'docs/design/refresh-2026-12/**',
       'apps/desktop/src-tauri/target/**',
+      'apps/desktop/voice-whisper/target/**',
       'apps/web/public/ort/**',
       'apps/web/public/ocr-models/**',
       'apps/invoice-reader/public/ort/**',

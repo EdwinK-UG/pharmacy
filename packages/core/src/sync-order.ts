@@ -170,6 +170,7 @@ export function opFootprint(op: Pick<Op, 'type' | 'payload'>): Footprint | 'glob
       return [[`patient:${s('patientId')}`, 'add']];
     case 'patient.accessed':
     case 'guided_sale.recorded':
+    case 'voice_sale.recorded':
     case 'receipt.reprinted':
     case 'sync.device_code_shown':
     case 'sync.device_removed':

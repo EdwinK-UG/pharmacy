@@ -10,11 +10,22 @@ import type { CartLine, PosProductRecord, PosUnitOption } from './RetailPos.js';
  */
 export function preservedLineMeta(
   previous:
-    | Pick<CartLine, 'dosageShorthand' | 'labelInstructions' | 'suggestedBaseQty' | 'labelWarnings'>
+    | Pick<
+        CartLine,
+        | 'dosageShorthand'
+        | 'labelInstructions'
+        | 'suggestedBaseQty'
+        | 'labelWarnings'
+        | 'voiceProduct'
+      >
     | undefined,
-): Pick<CartLine, 'dosageShorthand' | 'labelInstructions' | 'suggestedBaseQty' | 'labelWarnings'> {
+): Pick<
+  CartLine,
+  'dosageShorthand' | 'labelInstructions' | 'suggestedBaseQty' | 'labelWarnings' | 'voiceProduct'
+> {
   const warnings: WarningCode[] | undefined = previous?.labelWarnings;
   return {
+    ...(previous?.voiceProduct ? { voiceProduct: previous.voiceProduct } : {}),
     dosageShorthand: previous?.dosageShorthand ?? '',
     labelInstructions: previous?.labelInstructions ?? null,
     suggestedBaseQty: previous?.suggestedBaseQty ?? null,

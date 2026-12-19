@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   GuidedSaleSettings,
+  VoiceSaleSettings,
   AuthService,
   CommandContext,
   Permission,
@@ -40,6 +41,11 @@ export interface AuthContextValue {
    * the till pays nothing extra while it is off. Optional so test doubles need not set it.
    */
   guidedSale?: GuidedSaleSettings;
+  /**
+   * Experimental voice sale (docs/design/voice-sale/PLAN.md). Read with the other settings, so
+   * the till pays nothing extra while it is off. Optional so test doubles need not set it.
+   */
+  voiceSale?: VoiceSaleSettings;
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null);

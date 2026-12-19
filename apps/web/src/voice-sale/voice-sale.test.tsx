@@ -1,0 +1,1414 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js';
+import { guidedSaleExperimentOn, voiceSaleExperimentOn } from '../guided-sale/flag.js';
+import type { PosProductRecord } from '../pos/RetailPos.js';
+import {
+  parkVoiceDraft,
+  resumeVoiceDraft,
+  reconcileVoiceDraft,
+  claimVoiceDraft,
+  peekVoiceDraft,
+  resetVoiceDraftForTests,
+  takeVoiceDraft,
+} from './draft-store.js';
+import {
+  VOICE_UNAVAILABLE_MESSAGE,
+  checkOnDeviceSpeechAvailability,
+  chooseSpeechEngine,
+  installOnDeviceSpeechPack,
+  startOnDeviceSpeech,
+  type BrowserSpeechRecognitionInstance,
+} from './speech.js';
+import VoiceSalePanel, {
+  type VoiceSaleCartAddition,
+  type VoiceSalePanelProps,
+} from './VoiceSalePanel.js';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makePosProduct(
+  over: Partial<PosProductRecord> & { id: string; brandName: string; genericName: string },
+): PosProductRecord {
+  return {
+    genericId: null,
+    synonyms: [],
+    strengthValue: '500',
+    strengthUnit: 'mg',
+    dosageForm: 'tablet',
+    kind: 'medicine',
+    regClass: 'OTC',
+    units: [
+      { level: 'tablet', name: 'Tablet', baseQty: 1, sellPriceUgx: 200, splittable: true },
+      { level: 'strip', name: 'Strip of 10', baseQty: 10, sellPriceUgx: 2000, splittable: true },
+      { level: 'pack', name: 'Box of 100', baseQty: 100, sellPriceUgx: 18000, splittable: true },
+    ],
+    barcodes: [],
+    batches: [],
+    totalSellableBase: 200,
+    ...over,
+  };
+}
+
+const PANADOL = makePosProduct({
+  id: 'p-panadol',
+  brandName: 'Panadol',
+  genericName: 'Paracetamol',
+  regClass: 'OTC',
+});
+const CETIRIZINE = makePosProduct({
+  id: 'p-cetirizine',
+  brandName: 'Zyrtec',
+  genericName: 'Cetirizine',
+  strengthValue: '10',
+  regClass: 'OTC',
+});
+const AMOXICILLIN = makePosProduct({
+  id: 'p-amox',
+  brandName: 'Amoxil',
+  genericName: 'Amoxicillin',
+  regClass: 'ClassB',
+});
+
+const PRODUCTS_MAP = new Map<string, PosProductRecord>([
+  [PANADOL.id, PANADOL],
+  [CETIRIZINE.id, CETIRIZINE],
+  [AMOXICILLIN.id, AMOXICILLIN],
+]);
+const NDA_IDS = new Set([PANADOL.id, CETIRIZINE.id, AMOXICILLIN.id]);
+
+function simpleSearch(query: string) {
+  const q = query.toLowerCase();
+  const hits: { productId: string; score: number }[] = [];
+  for (const p of PRODUCTS_MAP.values()) {
+    const hay = `${p.brandName} ${p.genericName} ${p.strengthValue}`.toLowerCase();
+    if (q.split(/\s+/).some((w) => w.length >= 3 && hay.includes(w))) {
+      hits.push({ productId: p.id, score: 100 });
+    }
+  }
+  return hits;
+}
+
+function setTextareaValue(el: HTMLTextAreaElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+let container: HTMLDivElement;
+let root: Root | null = null;
+
+beforeEach(() => {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  window.localStorage.clear();
+  window.history.replaceState({}, '', '/');
+  resetVoiceDraftForTests();
+});
+
+afterEach(() => {
+  if (root) {
+    act(() => {
+      root?.unmount();
+    });
+    root = null;
+  }
+  container.remove();
+});
+
+/** Makes every press in this test a hold: the clock moves a second on each reading. */
+function holdPresses() {
+  let clock = 1_800_000_000_000;
+  const spy = vi.spyOn(Date, 'now').mockImplementation(() => (clock += 1000));
+  onTestFinished(() => spy.mockRestore());
+}
+
+function renderPanel(over: Partial<VoiceSalePanelProps> = {}) {
+  const onAddLines = vi.fn<(lines: readonly VoiceSaleCartAddition[]) => void>();
+  const onClose = vi.fn();
+  const requestApproval = vi.fn<(req: ApprovalRequest) => Promise<ApprovalOutcome | null>>(
+    async () => ({ approverUserId: 'usr-pharm', reason: '' }),
+  );
+  const props: VoiceSalePanelProps = {
+    open: true,
+    userId: 'usr-cashier',
+    userRole: 'dispenser',
+    canDutySignIn: false,
+    locked: false,
+    productsById: PRODUCTS_MAP,
+    catalogVersion: 1,
+    searchCatalogue: simpleSearch,
+    defaultUnitChoice: 'strip',
+    onAddLines,
+    onClose,
+    requestApproval,
+    ndaRegisteredOverride: NDA_IDS,
+    speechAvailabilityOverride: 'unavailable',
+    ...over,
+  };
+  if (!root) root = createRoot(container);
+  act(() => {
+    root?.render(<VoiceSalePanel {...props} />);
+  });
+  return {
+    props,
+    onAddLines,
+    onClose,
+    requestApproval,
+    rerender(next: Partial<VoiceSalePanelProps>) {
+      act(() => {
+        root?.render(<VoiceSalePanel {...props} {...next} />);
+      });
+    },
+  };
+}
+
+describe('voice sale: experiment flags (flag.ts)', () => {
+  it('supports guided-sale and voice-sale together and clears all on empty ?experiments=', () => {
+    expect(guidedSaleExperimentOn()).toBe(false);
+    expect(voiceSaleExperimentOn()).toBe(false);
+
+    // Turning on guided-sale, then voice-sale keeps both on
+    window.history.replaceState({}, '', '/?experiments=guided-sale');
+    expect(guidedSaleExperimentOn()).toBe(true);
+    expect(voiceSaleExperimentOn()).toBe(false);
+
+    window.history.replaceState({}, '', '/?experiments=voice-sale');
+    expect(voiceSaleExperimentOn()).toBe(true);
+    expect(guidedSaleExperimentOn()).toBe(true);
+
+    // Comma list enables both in one visit
+    window.localStorage.clear();
+    window.history.replaceState({}, '', '/?experiments=guided-sale,voice-sale');
+    expect(guidedSaleExperimentOn()).toBe(true);
+    expect(voiceSaleExperimentOn()).toBe(true);
+
+    // Empty ?experiments= clears all
+    window.history.replaceState({}, '', '/?experiments=');
+    expect(guidedSaleExperimentOn()).toBe(false);
+    expect(voiceSaleExperimentOn()).toBe(false);
+    expect(window.localStorage.getItem('dawa.experiments')).toBeNull();
+  });
+});
+
+describe('voice sale: strictly on-device speech wrapper', () => {
+  it('never uses online SpeechRecognition when available() is missing or processLocally cannot be set', async () => {
+    // Classic online-only SpeechRecognition (no static available())
+    class OnlineOnlyRecognition {
+      lang = '';
+      continuous = false;
+      interimResults = false;
+      maxAlternatives = 1;
+      onresult = null;
+      onerror = null;
+      onend = null;
+      start = vi.fn();
+      stop = vi.fn();
+      abort = vi.fn();
+    }
+    const onlineGlobal = { SpeechRecognition: OnlineOnlyRecognition };
+    expect(await checkOnDeviceSpeechAvailability('en-US', onlineGlobal)).toBe('unavailable');
+
+    const onError = vi.fn();
+    const session = startOnDeviceSpeech({
+      globalObj: onlineGlobal,
+      onTranscript: vi.fn(),
+      onEnd: vi.fn(),
+      onError,
+    });
+    expect(session).toBeNull();
+    expect(onError).toHaveBeenCalledWith(VOICE_UNAVAILABLE_MESSAGE);
+
+    // Browser exposes available() but refuses processLocally = true on the instance
+    class RefusingLocalRecognition {
+      static available = vi.fn(async () => 'available');
+      lang = '';
+      continuous = false;
+      interimResults = false;
+      maxAlternatives = 1;
+      get processLocally() {
+        return false;
+      }
+      set processLocally(_v: boolean) {
+        // ignored by browser
+      }
+      onresult = null;
+      onerror = null;
+      onend = null;
+      start = vi.fn();
+      stop = vi.fn();
+      abort = vi.fn();
+    }
+    const refusingGlobal = { SpeechRecognition: RefusingLocalRecognition };
+    const onError2 = vi.fn();
+    const s2 = startOnDeviceSpeech({
+      globalObj: refusingGlobal,
+      onTranscript: vi.fn(),
+      onEnd: vi.fn(),
+      onError: onError2,
+    });
+    expect(s2).toBeNull();
+    expect(onError2).toHaveBeenCalledWith(VOICE_UNAVAILABLE_MESSAGE);
+  });
+
+  it('requires the local property even when the browser reports available', () => {
+    const start = vi.fn();
+    class MissingLocal {
+      static available = () => 'available';
+      start = start;
+    }
+    const session = startOnDeviceSpeech({
+      globalObj: { SpeechRecognition: MissingLocal },
+      onEnd: vi.fn(),
+      onTranscript: vi.fn(),
+      onError: vi.fn(),
+    });
+    expect(session).toBeNull();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it.each(['blur', 'error', 'cancel', 'release', 'space', 'F6'])(
+    'drops incomplete browser speech on %s',
+    async (how) => {
+      const sessions: BrowserSpeechRecognitionInstance[] = [];
+      class Local implements BrowserSpeechRecognitionInstance {
+        static available = () => 'available';
+        processLocally = false;
+        lang = '';
+        continuous = false;
+        interimResults = false;
+        maxAlternatives = 1;
+        onresult = null;
+        onerror = null;
+        onend = null;
+        start() {
+          sessions.push(this);
+        }
+        stop = vi.fn();
+        abort = vi.fn();
+      }
+      const panel = renderPanel({
+        speechGlobalOverride: { SpeechRecognition: Local },
+        speechAvailabilityOverride: 'available',
+      });
+      await act(async () => {});
+      const mic = container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-mic-btn"]');
+      if (!mic) throw new Error('Missing mic');
+      const press = (down: boolean) => {
+        if (how === 'space' || how === 'F6')
+          (how === 'F6' ? window : mic).dispatchEvent(
+            new KeyboardEvent(down ? 'keydown' : 'keyup', {
+              key: how === 'F6' ? 'F6' : ' ',
+              bubbles: true,
+            }),
+          );
+        else
+          mic.dispatchEvent(
+            new PointerEvent(down ? 'pointerdown' : 'pointerup', {
+              bubbles: true,
+              button: 0,
+              pointerId: 1,
+            }),
+          );
+      };
+      act(() => press(true));
+      const session = sessions[0];
+      if (!session) throw new Error('No capture');
+      const late = session.onend;
+      act(() => {
+        session.onresult?.({
+          resultIndex: 0,
+          results: [
+            {
+              length: 1,
+              isFinal: ['blur', 'error', 'cancel'].includes(how),
+              0: { transcript: 'Panadol nine strips' },
+            },
+          ],
+        });
+      });
+      expect(container.querySelector('textarea')?.value).toBe('');
+      act(() => {
+        if (how === 'blur') window.dispatchEvent(new Event('blur'));
+        else if (how === 'error') session.onerror?.({ error: 'no-speech' });
+        else if (how === 'cancel')
+          mic.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 1 }));
+        else press(false);
+        late?.();
+      });
+      expect(container.querySelector('textarea')?.value).toBe('');
+      expect(addButton()).toBeNull();
+      expect(panel.onAddLines).not.toHaveBeenCalled();
+    },
+  );
+
+  it('releases browser speech once, accepts the final result and ignores a synthetic click', async () => {
+    holdPresses();
+    const start = vi.fn(),
+      stop = vi.fn(),
+      abort = vi.fn();
+    const sessions: BrowserSpeechRecognitionInstance[] = [];
+    class Local implements BrowserSpeechRecognitionInstance {
+      static available = () => 'available';
+      processLocally = false;
+      lang = '';
+      continuous = false;
+      interimResults = false;
+      maxAlternatives = 1;
+      onresult = null;
+      onend = null;
+      onerror = null;
+      start() {
+        sessions.push(this);
+        start();
+      }
+      stop = stop;
+      abort = abort;
+    }
+    await act(async () => {
+      renderPanel({
+        speechGlobalOverride: { SpeechRecognition: Local },
+        speechAvailabilityOverride: 'available',
+      });
+    });
+    const mic = container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-mic-btn"]');
+    if (!mic) throw new Error('Missing microphone');
+    act(() => {
+      mic.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    act(() => {
+      mic.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+      mic.click();
+    });
+    expect(start).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(abort).not.toHaveBeenCalled();
+    act(() => {
+      sessions[0]?.onresult?.({
+        resultIndex: 0,
+        results: [{ length: 1, isFinal: true, 0: { transcript: 'Panadol one strip' } }],
+      });
+      sessions[0]?.onend?.();
+    });
+    expect(container.querySelector('textarea')?.value).toBe('Panadol one strip');
+    expect(addButton()).toBeNull();
+  });
+
+  it('calls available({ langs: [en-US], processLocally: true }) and starts with processLocally = true', async () => {
+    const started: BrowserSpeechRecognitionInstance[] = [];
+    const availableSpy = vi.fn(async () => 'available');
+    class OnDeviceRecognition implements BrowserSpeechRecognitionInstance {
+      static available = availableSpy;
+      lang = '';
+      continuous = false;
+      interimResults = false;
+      maxAlternatives = 1;
+      processLocally?: boolean;
+      onresult = null;
+      onerror = null;
+      onend = null;
+      start = vi.fn(() => {
+        started.push(this);
+      });
+      stop = vi.fn();
+      abort = vi.fn();
+    }
+    const fakeGlobal = { SpeechRecognition: OnDeviceRecognition };
+    expect(await checkOnDeviceSpeechAvailability('en-US', fakeGlobal)).toBe('available');
+    expect(availableSpy).toHaveBeenCalledWith({ langs: ['en-US'], processLocally: true });
+
+    const handle = startOnDeviceSpeech({
+      globalObj: fakeGlobal,
+      onTranscript: vi.fn(),
+      onEnd: vi.fn(),
+      onError: vi.fn(),
+    });
+    expect(handle).not.toBeNull();
+    expect(started).toHaveLength(1);
+    expect(started[0]?.processLocally).toBe(true);
+    expect(started[0]?.lang).toBe('en-US');
+    handle?.stop();
+  });
+});
+
+describe('desktop Whisper selection and capture', () => {
+  function desktopEnvironment(model: 'ready' | 'missing' | 'invalid' = 'ready') {
+    let receive: ((event: { data: unknown }) => void) | null = null;
+    let pending: ((text: string) => void) | undefined;
+    let rejectPending: (() => void) | undefined;
+    const audio: Uint8Array[] = [];
+    const stopTrack = vi.fn();
+    const disconnect = vi.fn();
+    const close = vi.fn(async () => {});
+    const invoke = vi.fn(
+      (command: string, body?: Uint8Array, request?: { headers: Record<string, string> }) => {
+        void request;
+        if (command === 'plugin:voice|voice_model_status') {
+          return Promise.resolve({ state: model, bytes: 10, sha256: 'a'.repeat(64) });
+        }
+        if (command === 'plugin:voice|voice_transcribe' && body) {
+          audio.push(body);
+          return new Promise<string>((resolve, reject) => {
+            rejectPending = () => reject(new Error('model unavailable'));
+            pending = resolve;
+          });
+        }
+        return Promise.resolve();
+      },
+    );
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: { invoke } });
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        audioWorklet = { addModule: vi.fn(async () => {}) };
+        destination = {};
+        createMediaStreamSource() {
+          return { connect: (node: unknown) => node, disconnect };
+        }
+        close = close;
+        resume = vi.fn(async () => {});
+      },
+    );
+    vi.stubGlobal(
+      'AudioWorkletNode',
+      class {
+        port = {
+          set onmessage(fn: (event: { data: unknown }) => void) {
+            receive = fn;
+          },
+          postMessage(message: string) {
+            if (message === 'finish') receive?.({ data: { done: true } });
+          },
+          close: vi.fn(),
+        };
+        connect() {}
+        disconnect = disconnect;
+      },
+    );
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: stopTrack }] })) },
+    });
+    return {
+      invoke,
+      audio,
+      stopTrack,
+      fail: () => rejectPending?.(),
+      complete: (text: string) => pending?.(text),
+      emit: (pcm: Float32Array) => receive?.({ data: { pcm, used: pcm.length } }),
+    };
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
+    Reflect.deleteProperty(navigator, 'mediaDevices');
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('chooses desktop Whisper before checking the browser, and types when no local engine exists', async () => {
+    const browser = vi.fn(() => 'available');
+    const globalObj = { SpeechRecognition: { available: browser } };
+    expect((await chooseSpeechEngine(globalObj)).source).toBe('on_device');
+    const env = desktopEnvironment();
+    browser.mockClear();
+    expect((await chooseSpeechEngine(globalObj)).source).toBe('on_device_whisper');
+    expect(browser).not.toHaveBeenCalled();
+    expect(env.invoke).toHaveBeenCalledWith(
+      'plugin:voice|voice_model_status',
+      undefined,
+      undefined,
+    );
+    env.invoke.mockResolvedValue({ state: 'missing', bytes: 0, sha256: '' });
+    expect((await chooseSpeechEngine(globalObj)).source).toBe('on_device');
+    expect((await chooseSpeechEngine({})).source).toBe('typed');
+  });
+
+  it.each(['close', 'lock', 'sign-out'] as const)(
+    'stops and clears pending PCM on %s',
+    async (action) => {
+      holdPresses();
+      const env = desktopEnvironment();
+      const panel = renderPanel();
+      await act(async () => {
+        await chooseSpeechEngine();
+      });
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' }));
+      });
+      const pcm = new Float32Array([0.5, 0.25]);
+      await act(async () => {
+        env.emit(pcm);
+        window.dispatchEvent(new KeyboardEvent('keyup', { key: 'F6' }));
+      });
+      expect([...pcm]).toEqual([0, 0]);
+      expect(env.stopTrack).toHaveBeenCalledOnce();
+      expect(env.audio[0]?.some(Boolean)).toBe(true);
+
+      if (action === 'close') {
+        act(() =>
+          container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-close"]')?.click(),
+        );
+      } else panel.rerender(action === 'lock' ? { locked: true } : { userId: null });
+      expect(env.audio[0]?.some(Boolean)).toBe(false);
+      expect(env.invoke).toHaveBeenCalledWith(
+        'plugin:voice|voice_cancel',
+        expect.any(Object),
+        undefined,
+      );
+      await act(async () => env.complete('Panadol one strip'));
+      expect(
+        container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]')?.value,
+      ).toBe('');
+    },
+  );
+
+  it('requires registration before capture, discards late results after typing and falls back on failure', async () => {
+    holdPresses();
+    const env = desktopEnvironment();
+    const panel = renderPanel({ ndaRegisteredOverride: null });
+    await act(async () => {
+      await chooseSpeechEngine();
+    });
+    const mic = () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-mic-btn"]');
+    expect(mic()?.disabled).toBe(true);
+    panel.rerender({ ndaRegisteredOverride: NDA_IDS });
+    await checkOrder('Panadol one strip');
+    expect(addButton()?.disabled).toBe(false);
+    const speak = async () => {
+      await act(async () => {
+        mic()?.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+      });
+      expect(addButton()).toBeNull();
+      await act(async () => {
+        env.emit(new Float32Array([0.4]));
+        mic()?.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true }));
+      });
+    };
+    await speak();
+    expect(env.stopTrack).toHaveBeenCalledOnce();
+    const input = container.querySelector('textarea');
+    if (!input) throw new Error('Missing input');
+    act(() => setTextareaValue(input, 'Panadol two strips'));
+    await act(async () => env.complete('Panadol nine strips'));
+    expect(input.value).toBe('Panadol two strips');
+    expect(addButton()).toBeNull();
+    await speak();
+    await act(async () => env.fail());
+    expect(mic()).toBeNull();
+    expect(env.audio).toHaveLength(2);
+    expect(env.audio.every((a) => !a.some(Boolean))).toBe(true);
+  });
+
+  it('cancels a held microphone on loss of focus', async () => {
+    const env = desktopEnvironment();
+    renderPanel();
+    await act(async () => {
+      await chooseSpeechEngine();
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' }));
+    });
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    expect(env.stopTrack).toHaveBeenCalledOnce();
+    expect(env.audio).toHaveLength(0);
+  });
+
+  it('feeds Whisper text through the existing confirmation and clears the draft input on Add', async () => {
+    holdPresses();
+    const env = desktopEnvironment();
+    const { onAddLines } = renderPanel();
+    await act(async () => {
+      await chooseSpeechEngine();
+    });
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' })));
+    await act(async () => {
+      env.emit(new Float32Array([0.5]));
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'F6' }));
+      env.complete('Panadol 1 strip');
+    });
+    expect(env.audio[0]?.some(Boolean)).toBe(false);
+    const request = env.invoke.mock.calls.find(([cmd]) => cmd === 'plugin:voice|voice_transcribe');
+    expect(atob(request?.[2]?.headers['x-voice-prompt'] ?? '')).toContain('Panadol');
+    const input = container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]');
+    expect(input?.value).toBe('Panadol 1 strip');
+    expect(onAddLines).not.toHaveBeenCalled();
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="voice-sale-understand-btn"]')
+        ?.click(),
+    );
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-add-btn"]')?.click(),
+    );
+    expect(onAddLines).toHaveBeenCalledWith([
+      { productId: PANADOL.id, qty: 1, targetUnitLevel: 'strip' },
+    ]);
+    expect(input?.value).toBe('');
+  });
+});
+
+function addButton() {
+  return container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-add-btn"]');
+}
+async function checkOrder(text: string) {
+  const input = container.querySelector('textarea');
+  if (!input) throw new Error('Missing input');
+  act(() => setTextareaValue(input, text));
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="voice-sale-understand-btn"]')
+      ?.click(),
+  );
+}
+
+describe('voice sale: VoiceSalePanel UI and safety gates', () => {
+  it.each([
+    'one-half a tablet twice daily for five days',
+    '½ a tablet twice daily for five days',
+    '1⁄2 a tablet twice daily for five days',
+    '0,5 tablets',
+    'one and a quarter tablets',
+    'two tablets twice daily',
+    '1 tablet twice a week for 2 weeks',
+    'one tablet at night',
+    'two tablets twice daily for 5 days as needed',
+    '1 tablet every 8 hours for 3 days',
+    'one tablet twice daily for 3 weeks old',
+    'one or two tablets twice daily for five days',
+    'two tablets bid',
+    '1x3',
+    'for a child 8 kg',
+    'for an infant weighing 8 kilos',
+    'for a baby of 8',
+    '250 mg two tablets',
+    '650 two strips',
+    'Extra two strips',
+  ])('never publishes an ambiguous or conflicting order (%s)', async (phrase) => {
+    const panel = renderPanel();
+    await checkOrder('Panadol ' + phrase);
+    expect(addButton()?.disabled).toBe(true);
+    await act(async () => {
+      addButton()?.click();
+    });
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+    expect(peekVoiceDraft()).toBeNull();
+  });
+  it.each([
+    'a kid',
+    'a five-year-old',
+    'pregnancy',
+    'breast feeding',
+    'a child aged 5',
+    'a baby 3 weeks old',
+  ])('checks context for %s without changing the quantity', async (detail) => {
+    const panel = renderPanel();
+    await checkOrder('Panadol two strips for ' + detail);
+    expect(addButton()?.disabled).toBe(true);
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-testid="voice-context-check-0"]')?.click(),
+    );
+    await act(async () => addButton()?.click());
+    expect(panel.requestApproval).toHaveBeenCalledOnce();
+    expect(panel.onAddLines).toHaveBeenCalledWith([
+      { productId: PANADOL.id, qty: 2, targetUnitLevel: 'strip', reviewedBy: 'usr-pharm' },
+    ]);
+    expect(JSON.stringify(peekVoiceDraft())).not.toContain('context_');
+  });
+
+  it('uses the shop duty scope and invalidates a Class C confirmation when it changes', async () => {
+    const productsById = new Map([[PANADOL.id, { ...PANADOL, regClass: 'ClassC' }]]);
+    const panel = renderPanel({ productsById, dutyScope: 'classes_a_b' });
+    await checkOrder('Panadol two tablets');
+    expect(addButton()?.disabled).toBe(false);
+    panel.rerender({ dutyScope: 'classes_a_b_c' });
+    expect(addButton()).toBeNull();
+    await checkOrder('Panadol two tablets');
+    await act(async () => addButton()?.click());
+    expect(panel.requestApproval).toHaveBeenCalledOnce();
+    expect(panel.onAddLines).toHaveBeenCalledWith([
+      { productId: PANADOL.id, qty: 2, targetUnitLevel: 'tablet', reviewedBy: 'usr-pharm' },
+    ]);
+  });
+
+  it('keeps the old selection blocked during a replacement search', async () => {
+    const panel = renderPanel();
+    await checkOrder('Panadol two strips');
+    expect(addButton()?.disabled).toBe(false);
+    act(() =>
+      [...container.querySelectorAll('button')]
+        .find((b) => b.textContent?.includes('Other product'))
+        ?.click(),
+    );
+    const field = container.querySelector('input[placeholder^="Search stock"]');
+    if (!field) throw new Error('Missing manual search');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+        field,
+        'Zyrtec',
+      );
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(addButton()?.disabled).toBe(true);
+    await act(async () => addButton()?.click());
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+  });
+  it('does not transfer a count or dose to an incompatible selected strength', async () => {
+    const panel = renderPanel();
+    await checkOrder('Panadol 250 mg 1x2x5');
+    const choice = container.querySelector<HTMLButtonElement>('[data-testid="voice-cand-0-1"]');
+    if (!choice) throw new Error('Missing product');
+    act(() => choice.click());
+    expect(addButton()?.disabled).toBe(true);
+    expect(container.textContent).toContain('Strength or directions do not match');
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+  });
+
+  it('confirms the explicit quantity once without deriving a dose from duration', async () => {
+    const { onAddLines } = renderPanel();
+    await checkOrder('Panadol two strips for a week');
+    expect(addButton()?.disabled).toBe(true);
+    act(() =>
+      container.querySelector<HTMLInputElement>('[data-testid="voice-context-check-0"]')?.click(),
+    );
+    await act(async () => addButton()?.click());
+    expect(onAddLines).toHaveBeenCalledWith([
+      { productId: PANADOL.id, qty: 2, targetUnitLevel: 'strip' },
+    ]);
+  });
+  it('requires a fresh unit and count after switching to a product without strips', async () => {
+    const alt = makePosProduct({
+      id: 'alt',
+      brandName: 'Other',
+      genericName: 'Paracetamol',
+      units: PANADOL.units.filter((u) => u.level !== 'strip'),
+    });
+    renderPanel({
+      productsById: new Map([
+        [PANADOL.id, PANADOL],
+        [alt.id, alt],
+      ]),
+      ndaRegisteredOverride: new Set([PANADOL.id, alt.id]),
+      searchCatalogue: () => [
+        { productId: PANADOL.id, score: 100 },
+        { productId: alt.id, score: 50 },
+      ],
+    });
+    await checkOrder('Panadol two strips');
+    expect(addButton()?.disabled).toBe(false);
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-testid="voice-cand-0-2"]')?.click(),
+    );
+    expect(addButton()?.disabled).toBe(true);
+    expect(container.querySelector<HTMLInputElement>('[data-testid="voice-qty-0"]')?.value).toBe(
+      '',
+    );
+    expect(container.querySelector('select')?.value).toBe('');
+  });
+  it('drops an approval returned after a catalogue change', async () => {
+    let approve: ((approval: ApprovalOutcome) => void) | undefined;
+    const panel = renderPanel({
+      requestApproval: () =>
+        new Promise((resolve) => {
+          approve = resolve;
+        }),
+    });
+    await checkOrder('Amoxil one strip');
+    act(() => addButton()?.click());
+    expect(approve).toBeDefined();
+    panel.rerender({ catalogVersion: 2 });
+    await act(async () => approve?.({ approverUserId: 'usr-pharm', reason: '' }));
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+    expect(peekVoiceDraft()).toBeNull();
+  });
+  it('invalidates rows on edits, registration and stock changes', async () => {
+    const panel = renderPanel();
+    await checkOrder('Panadol one strip');
+    const input = container.querySelector('textarea');
+    if (!input) throw new Error('Missing input');
+    expect(addButton()?.disabled).toBe(false);
+    act(() => setTextareaValue(input, 'Panadol two strips for a child'));
+    expect(addButton()).toBeNull();
+    await checkOrder('Panadol one strip');
+    panel.rerender({ catalogVersion: 2, ndaRegisteredOverride: new Set() });
+    expect(addButton()).toBeNull();
+    await checkOrder('Panadol one strip');
+    expect(addButton()?.disabled).toBe(true);
+    panel.rerender({ productsById: new Map([[PANADOL.id, { ...PANADOL, totalSellableBase: 0 }]]) });
+    await checkOrder('Panadol one strip');
+    expect(addButton()?.disabled).toBe(true);
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+  });
+  it('requires a fresh count when switching units and refuses a changed regimen total', async () => {
+    renderPanel();
+    await checkOrder('Panadol 1 x 3 x 7');
+    const unit = container.querySelector('select');
+    const qty = container.querySelector<HTMLInputElement>('[data-testid="voice-qty-0"]');
+    if (!unit || !qty) throw new Error('Missing unit or count');
+    expect(qty.value).toBe('21');
+    act(() => {
+      unit.value = 'strip';
+      unit.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(qty.value).toBe('');
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(qty, '21');
+      qty.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(addButton()?.disabled).toBe(true);
+  });
+  it('asks for a quantity tick after picking a manual result with no count', async () => {
+    renderPanel();
+    await checkOrder('Unknown');
+    const field = container.querySelector<HTMLInputElement>('input[placeholder^="Search stock"]');
+    if (!field) throw new Error('Missing manual search');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+        field,
+        'Panadol',
+      );
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      [...container.querySelectorAll('button')]
+        .find((b) => b.textContent?.includes('Panadol'))
+        ?.click();
+    });
+    expect(container.querySelector('[data-testid="voice-confirm-default-0"]')).not.toBeNull();
+    expect(addButton()?.disabled).toBe(true);
+  });
+  it('does not record a refused order and reconciles parked carts, removals and cashier changes', async () => {
+    const panel = renderPanel({
+      onAddLines: () => {
+        throw new Error('Insufficient stock');
+      },
+    });
+    await checkOrder('Panadol two strips');
+    await act(async () => addButton()?.click());
+    expect(peekVoiceDraft()).toBeNull();
+    panel.rerender({ onAddLines: panel.onAddLines });
+    await act(async () => addButton()?.click());
+    expect(peekVoiceDraft()?.lines[0]?.finalQtyBase).toBe(20);
+    parkVoiceDraft('a');
+    resumeVoiceDraft('b');
+    expect(peekVoiceDraft()).toBeNull();
+    resumeVoiceDraft('a');
+    expect(peekVoiceDraft()?.lines).toHaveLength(1);
+    reconcileVoiceDraft([{ productId: PANADOL.id, qty: 1, unitBaseQty: 10 }]);
+    expect(peekVoiceDraft()).toBeNull();
+    await checkOrder('Panadol one strip');
+    await act(async () => addButton()?.click());
+    parkVoiceDraft('c');
+    claimVoiceDraft(null);
+    resumeVoiceDraft('c');
+    expect(peekVoiceDraft()).toBeNull();
+  });
+
+  it('renders nothing when closed/off', () => {
+    renderPanel({ open: false });
+    expect(container.querySelector('[data-testid="voice-sale-panel"]')).toBeNull();
+  });
+
+  it('hides the microphone button when on-device speech is unavailable and shows fallback note', async () => {
+    await act(async () => {
+      renderPanel({ speechAvailabilityOverride: 'unavailable' });
+    });
+    expect(container.querySelector('[data-testid="voice-sale-mic-btn"]')).toBeNull();
+    expect(container.querySelector('[data-testid="voice-sale-unavailable-msg"]')?.textContent).toBe(
+      VOICE_UNAVAILABLE_MESSAGE,
+    );
+    expect(container.querySelector('[data-testid="voice-sale-input"]')).not.toBeNull();
+  });
+
+  it('blocks Add while any line is amber (no quantity or duration without regimen)', async () => {
+    renderPanel();
+    const input = container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]');
+    const checkBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="voice-sale-understand-btn"]',
+    );
+    expect(input).not.toBeNull();
+    expect(checkBtn).not.toBeNull();
+    if (!input || !checkBtn) return;
+
+    act(() => {
+      setTextareaValue(input, 'Panadol');
+    });
+    await act(async () => {
+      checkBtn.click();
+    });
+
+    const row0 = container.querySelector('[data-testid="voice-row-0"]');
+    expect(row0?.getAttribute('data-amber')).toBe('true');
+    const addBtn = container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-add-btn"]');
+    expect(addBtn?.disabled).toBe(true);
+
+    // Ticking "Confirm 1 strip of 10" resolves the amber line and enables Add
+    const confirmDefault = container.querySelector<HTMLButtonElement>(
+      '[data-testid="voice-confirm-default-0"]',
+    );
+    expect(confirmDefault).not.toBeNull();
+    act(() => {
+      confirmDefault?.click();
+    });
+    expect(row0?.getAttribute('data-amber')).toBe('false');
+    expect(addBtn?.disabled).toBe(false);
+  });
+
+  it('forces a manual product choice for sound-alike medicines', async () => {
+    renderPanel();
+    const input = container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]');
+    const checkBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="voice-sale-understand-btn"]',
+    );
+    if (!input || !checkBtn) return;
+
+    act(() => {
+      setTextareaValue(input, 'cetirizine 1 strip');
+    });
+    await act(async () => {
+      checkBtn.click();
+    });
+
+    const row0 = container.querySelector('[data-testid="voice-row-0"]');
+    expect(row0?.getAttribute('data-amber')).toBe('true');
+    expect(container.querySelector('[data-testid="voice-sound-alike-0"]')?.textContent).toContain(
+      'cetirizine / sertraline',
+    );
+    const addBtn = container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-add-btn"]');
+    expect(addBtn?.disabled).toBe(true);
+
+    // Choosing candidate 1 resolves sound-alike selection
+    const cand1 = container.querySelector<HTMLButtonElement>('[data-testid="voice-cand-0-1"]');
+    act(() => {
+      cand1?.click();
+    });
+    expect(row0?.getAttribute('data-amber')).toBe('false');
+    expect(addBtn?.disabled).toBe(false);
+  });
+
+  it('requests pharmacist approval for Rx lines (unless pharmacist is already signed in)', async () => {
+    const { onAddLines, requestApproval } = renderPanel({
+      userRole: 'dispenser',
+      canDutySignIn: false,
+    });
+    const input = container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]');
+    const checkBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="voice-sale-understand-btn"]',
+    );
+    if (!input || !checkBtn) return;
+
+    act(() => {
+      setTextareaValue(input, 'amoxicillin 1x3x7');
+    });
+    await act(async () => {
+      checkBtn.click();
+    });
+
+    const addBtn = container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-add-btn"]');
+    expect(addBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      addBtn?.click();
+    });
+
+    expect(requestApproval).toHaveBeenCalledTimes(1);
+    expect(requestApproval).toHaveBeenCalledWith(
+      expect.objectContaining({
+        permission: 'duty.sign_in',
+        roles: ['owner', 'pharmacist'],
+      }),
+    );
+    expect(onAddLines).toHaveBeenCalledWith([
+      {
+        productId: 'p-amox',
+        reviewedBy: 'usr-pharm',
+        qty: 21,
+        targetUnitLevel: 'tablet',
+        dosageShorthand: '1x3x7',
+      },
+    ]);
+    // Structured draft holds approverUserId and NO spoken words/transcript
+    const draft = peekVoiceDraft();
+    expect(draft?.lines[0]?.approverUserId).toBe('usr-pharm');
+    expect(JSON.stringify(draft)).not.toContain('amoxicillin');
+
+    // Now as a signed-in pharmacist: NOT asked for approval
+    const pharm = renderPanel({
+      userId: 'usr-pharm',
+      userRole: 'pharmacist',
+      canDutySignIn: true,
+    });
+    const input2 = container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]');
+    const checkBtn2 = container.querySelector<HTMLButtonElement>(
+      '[data-testid="voice-sale-understand-btn"]',
+    );
+    if (!input2 || !checkBtn2) return;
+    act(() => {
+      setTextareaValue(input2, 'amoxicillin 1 strip');
+    });
+    await act(async () => {
+      checkBtn2.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-add-btn"]')?.click();
+    });
+    expect(pharm.requestApproval).not.toHaveBeenCalled();
+    expect(pharm.onAddLines).toHaveBeenCalledWith([
+      {
+        productId: 'p-amox',
+        reviewedBy: 'usr-pharm',
+        qty: 1,
+        targetUnitLevel: 'strip',
+      },
+    ]);
+  });
+
+  it('shows the approved order details and respects cancellation for pregnancy context', async () => {
+    const requestApproval = vi.fn<(req: ApprovalRequest) => Promise<ApprovalOutcome | null>>(
+      async () => null, // cancelled first
+    );
+    const { onAddLines } = renderPanel({ requestApproval });
+    const input = container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]');
+    const checkBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="voice-sale-understand-btn"]',
+    );
+    if (!input || !checkBtn) return;
+
+    act(() => {
+      setTextareaValue(input, 'Panadol 10 tablets pregnant');
+    });
+    await act(async () => {
+      checkBtn.click();
+    });
+
+    // Must tick context check before Add is enabled
+    const addBtn = container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-add-btn"]');
+    expect(addBtn?.disabled).toBe(true);
+    const ctxBox = container.querySelector<HTMLInputElement>(
+      '[data-testid="voice-context-check-0"]',
+    );
+    act(() => {
+      ctxBox?.click();
+    });
+    expect(addBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      addBtn?.click();
+    });
+    expect(requestApproval).toHaveBeenCalledWith(
+      expect.objectContaining({
+        permission: 'duty.sign_in',
+        roles: ['owner', 'pharmacist'],
+        detail: expect.stringMatching(/Panadol.*10 .*10 base units/),
+      }),
+    );
+    // Cancelled approval adds nothing to cart
+    expect(onAddLines).not.toHaveBeenCalled();
+  });
+
+  it('clears transcript in memory on close, sign-out (user change), and lock', async () => {
+    const { rerender, onClose } = renderPanel();
+    const input = container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]');
+    if (!input) return;
+
+    act(() => {
+      setTextareaValue(input, 'Panadol 2 strips');
+    });
+    expect(input.value).toBe('Panadol 2 strips');
+
+    // Sign-out / user change wipes transcript
+    rerender({ userId: 'usr-other' });
+    expect(input.value).toBe('');
+
+    // Lock wipes transcript
+    act(() => {
+      setTextareaValue(input, 'Panadol 3 strips');
+    });
+    expect(input.value).toBe('Panadol 3 strips');
+    rerender({ userId: 'usr-other', locked: true });
+    expect(input.value).toBe('');
+
+    // Close button wipes transcript and calls onClose
+    rerender({ userId: 'usr-other', locked: false });
+    act(() => {
+      setTextareaValue(input, 'Panadol 4 strips');
+    });
+    const closeBtn = container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-close"]');
+    act(() => {
+      closeBtn?.click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe('');
+    await act(async () => {});
+  });
+});
+
+describe('voice sale: post-sale recording is best-effort and never blocks the sale', () => {
+  it('hands off draft once per cashier and swallows recording errors cleanly', async () => {
+    const { onAddLines } = renderPanel();
+    const input = container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]');
+    const checkBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="voice-sale-understand-btn"]',
+    );
+    if (!input || !checkBtn) return;
+
+    act(() => {
+      setTextareaValue(input, 'Panadol 30 tablets');
+    });
+    await act(async () => {
+      checkBtn.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-add-btn"]')?.click();
+    });
+
+    expect(onAddLines).toHaveBeenCalledWith([
+      { productId: 'p-panadol', qty: 30, targetUnitLevel: 'tablet' },
+    ]);
+
+    const taken = takeVoiceDraft('usr-cashier');
+    expect(taken).toEqual({
+      input: 'typed',
+      lines: [
+        expect.objectContaining({
+          productId: 'p-panadol',
+          heardQtyBase: 30,
+          finalQtyBase: 30,
+          finalUnitLevel: 'tablet',
+          matchRank: 1,
+        }),
+      ],
+    });
+    // Taken once only
+    expect(takeVoiceDraft('usr-cashier')).toBeNull();
+
+    // Even if recordVoiceSale rejects (e.g. feature switched off mid-sale), fire-and-forget never blocks
+    const { recordVoiceSale } = await import('./record-sale.js');
+    let swallowed = false;
+    if (taken) {
+      await recordVoiceSale({
+        draft: taken,
+        saleId: 'sale-nonexistent',
+        actorUserId: 'usr-cashier',
+      }).catch(() => {
+        swallowed = true;
+      });
+    }
+    expect(swallowed).toBe(true);
+  });
+});
+
+describe('voice sale: downloading the local English speech pack', () => {
+  const browserWith = (states: string[], install?: (o: unknown) => unknown) => {
+    let i = 0;
+    const available = vi.fn(() => states[Math.min(i++, states.length - 1)] ?? 'unavailable');
+    class Local {
+      static available = available;
+      static install = install;
+      processLocally = false;
+    }
+    if (!install) Reflect.deleteProperty(Local, 'install');
+    return { globalObj: { SpeechRecognition: Local }, available };
+  };
+  const q = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  it('asks only for the local pack, from the click, then checks again', async () => {
+    const install = vi.fn(() => Promise.resolve(true));
+    const { globalObj } = browserWith(['available'], install);
+    const pending = installOnDeviceSpeechPack('en-US', globalObj);
+    expect(install).toHaveBeenCalledWith({ langs: ['en-US'], processLocally: true });
+    expect(await pending).toBe('available');
+    expect(await installOnDeviceSpeechPack('en-US', browserWith(['downloadable']).globalObj)).toBe(
+      'unsupported',
+    );
+    const throwing = browserWith(['downloadable'], () => {
+      throw new Error('no gesture');
+    });
+    expect(await installOnDeviceSpeechPack('en-US', throwing.globalObj)).toBe('unavailable');
+    const rejecting = browserWith(['downloadable'], () => Promise.reject(new Error('offline')));
+    expect(await installOnDeviceSpeechPack('en-US', rejecting.globalObj)).toBe('downloadable');
+  });
+
+  it('offers the download in Sell and turns on the microphone once the pack is ready', async () => {
+    const install = vi.fn(() => Promise.resolve(true));
+    const { globalObj } = browserWith(['downloadable', 'available'], install);
+    renderPanel({ speechGlobalOverride: globalObj, speechAvailabilityOverride: undefined });
+    await act(async () => {});
+    expect(q('voice-sale-mic-btn')).toBeNull();
+    const button = q('voice-sale-pack-install-btn');
+    expect(button?.textContent).toBe('Download English speech pack');
+    await act(async () => {
+      button?.click();
+    });
+    await act(async () => {});
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(install).toHaveBeenCalledWith({ langs: ['en-US'], processLocally: true });
+    expect(q('voice-sale-pack-install-btn')).toBeNull();
+    expect(q('voice-sale-mic-btn')).not.toBeNull();
+    expect(q('voice-sale-input')).not.toBeNull();
+  });
+
+  it('keeps typing and offers another try when the download does not finish', async () => {
+    const install = vi.fn(() => Promise.resolve(false));
+    const { globalObj } = browserWith(['downloadable'], install);
+    renderPanel({ speechGlobalOverride: globalObj, speechAvailabilityOverride: undefined });
+    await act(async () => {});
+    await act(async () => {
+      q('voice-sale-pack-install-btn')?.click();
+    });
+    await act(async () => {});
+    expect(q('voice-sale-pack-failed')).not.toBeNull();
+    expect(q('voice-sale-pack-install-btn')).not.toBeNull();
+    expect(q('voice-sale-mic-btn')).toBeNull();
+  });
+
+  it('says plainly when the browser cannot download the pack, and shows a download in progress', async () => {
+    const { globalObj } = browserWith(['downloadable']);
+    renderPanel({ speechGlobalOverride: globalObj, speechAvailabilityOverride: undefined });
+    await act(async () => {});
+    expect(q('voice-sale-pack-install-btn')).toBeNull();
+    expect(q('voice-sale-pack-unsupported')?.textContent).toContain('can’t download it');
+    act(() => {
+      root?.unmount();
+    });
+    root = null;
+    const downloading = browserWith(['downloading'], vi.fn());
+    renderPanel({
+      speechGlobalOverride: downloading.globalObj,
+      speechAvailabilityOverride: undefined,
+    });
+    await act(async () => {});
+    expect(q('voice-sale-pack-downloading')).not.toBeNull();
+    expect(q('voice-sale-pack-install-btn')).toBeNull();
+  });
+});
+
+describe('voice sale: tap to talk and the talk button', () => {
+  const q = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  function localSpeech() {
+    const sessions: BrowserSpeechRecognitionInstance[] = [];
+    const stop = vi.fn(function (this: BrowserSpeechRecognitionInstance) {
+      this.onresult?.({
+        resultIndex: 0,
+        results: Object.assign(
+          [Object.assign([{ transcript: 'Panadol two strips' }], { isFinal: true })],
+          {},
+        ),
+      } as never);
+      this.onend?.();
+    });
+    const abort = vi.fn();
+    class Local implements BrowserSpeechRecognitionInstance {
+      static available = () => 'available';
+      processLocally = false;
+      lang = '';
+      continuous = false;
+      interimResults = true;
+      maxAlternatives = 1;
+      onresult: BrowserSpeechRecognitionInstance['onresult'] = null;
+      onend: BrowserSpeechRecognitionInstance['onend'] = null;
+      onerror: BrowserSpeechRecognitionInstance['onerror'] = null;
+      start() {
+        sessions.push(this);
+      }
+      stop = stop;
+      abort = abort;
+    }
+    return { Local, sessions, stop, abort };
+  }
+  afterEach(() => {
+    window.localStorage.removeItem('dawa.voiceSale.talkKey');
+  });
+
+  it('keeps listening through pauses after a tap, and a second tap stops it', async () => {
+    const { Local, sessions, stop } = localSpeech();
+    await act(async () => {
+      renderPanel({
+        speechGlobalOverride: { SpeechRecognition: Local },
+        speechAvailabilityOverride: 'available',
+      });
+    });
+    const mic = q('voice-sale-mic-btn');
+    if (!mic) throw new Error('Missing microphone');
+    expect(mic.textContent).toBe('Tap or hold to talk (F6)');
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' }));
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'F6' }));
+    });
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.continuous).toBe(true);
+    expect(sessions[0]?.processLocally).toBe(true);
+    expect(stop).not.toHaveBeenCalled();
+    expect(q('voice-sale-mic-btn')?.textContent).toBe('Listening… tap to stop (F6)');
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' }));
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'F6' }));
+    });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(sessions).toHaveLength(1);
+    expect((q('voice-sale-input') as HTMLTextAreaElement | null)?.value).toBe('Panadol two strips');
+  });
+
+  it('cancels a tap session with nothing left to check', async () => {
+    const { Local, abort } = localSpeech();
+    await act(async () => {
+      renderPanel({
+        speechGlobalOverride: { SpeechRecognition: Local },
+        speechAvailabilityOverride: 'available',
+      });
+    });
+    const mic = q('voice-sale-mic-btn');
+    act(() => {
+      mic?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+      mic?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0 }));
+    });
+    expect(q('voice-sale-mic-cancel-btn')).not.toBeNull();
+    act(() => {
+      q('voice-sale-mic-cancel-btn')?.click();
+    });
+    expect(abort).toHaveBeenCalledOnce();
+    expect((q('voice-sale-input') as HTMLTextAreaElement | null)?.value).toBe('');
+    expect(q('voice-sale-mic-cancel-btn')).toBeNull();
+  });
+
+  it('uses the talk button chosen for this computer and leaves cursor keys to the text box', async () => {
+    window.localStorage.setItem('dawa.voiceSale.talkKey', 'PageDown');
+    const { Local, sessions } = localSpeech();
+    await act(async () => {
+      renderPanel({
+        speechGlobalOverride: { SpeechRecognition: Local },
+        speechAvailabilityOverride: 'available',
+      });
+    });
+    expect(q('voice-sale-mic-btn')?.textContent).toBe('Tap or hold to talk (PageDown)');
+    const input = q('voice-sale-input');
+    act(() => {
+      input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' }));
+    });
+    expect(sessions).toHaveLength(0);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown' }));
+    });
+    expect(sessions).toHaveLength(1);
+  });
+
+  it('refuses talk buttons that type or that Sell already uses', async () => {
+    const { talkKeyProblem, saveTalkKey, readTalkKey } = await import('./talk-key.js');
+    for (const key of ['a', ' ', 'Enter', 'F2', 'F4', 'F8', 'F9', 'F10', 'Escape', 'Shift'])
+      expect(talkKeyProblem(key)).not.toBeNull();
+    for (const key of ['F6', 'F7', 'PageDown', 'MediaPlayPause', 'F13'])
+      expect(talkKeyProblem(key)).toBeNull();
+    expect(saveTalkKey('F9')).not.toBeNull();
+    expect(readTalkKey()).toBe('F6');
+    expect(saveTalkKey('F7')).toBeNull();
+    expect(readTalkKey()).toBe('F7');
+  });
+});

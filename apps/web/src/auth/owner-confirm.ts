@@ -45,6 +45,10 @@ export function isOwnerConfirmed(userId: string | null | undefined, nowMs = Date
   return confirmed !== null && confirmed.userId === userId && nowMs < confirmed.untilMs;
 }
 
+export function remainingOwnerConfirmation(userId: string): number {
+  return confirmed?.userId === userId ? Math.max(0, confirmed.untilMs - Date.now()) : 0;
+}
+
 export function subscribeOwnerConfirm(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);

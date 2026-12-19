@@ -1,0 +1,91 @@
+# Voice Sale (Experimental) — Design Plan (Version 1)
+
+**Status:** Experimental (Version 1 — owner opt-in, default OFF)
+**Related ADR:** [ADR-038](../../adr/038-voice-sale.md)
+**Scope:** Fast multi-item entry at the retail Sell counter using on-device speech or typed shorthand, with deterministic parsing and mandatory confirmation before anything enters the cart.
+
+---
+
+## 1. What Version 1 Does
+
+At a busy counter, a dispenser often hears or reads a short list of medicines at once — for example:
+
+> "Panadol 30 tablets, cetirizine one strip and hydrochlorothiazide two strips"
+
+Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
+
+1. **Off by default. See [the rollout checklist](ROLLOUT.md) for costs and compatibility.** Controlled by owner setting `voiceSale.enabled` (boolean, default `false`, editable only by `settings.manage`). An owner can preview the settings screen on a device by opening `?experiments=voice-sale` (remembered in `localStorage["dawa.experiments"]`, supporting multiple comma-separated experiments alongside `guided-sale`; `?experiments=` clears all).
+2. **Input: push to talk (on-device only) or type.**
+   - The input accepts English text and digits. Prefer verified desktop [Whisper](WHISPER.md), then browser speech with explicit local support, then typing. No online fallback.
+   - Tap or hold: pressing F6 (or the talk button the owner set for this computer), the pointer, or Space or Enter on the mic starts capture. A short tap keeps listening through pauses until the next tap; releasing a press held half a second or longer finishes. Cancel discards. Losing focus cancels. Starting a new capture, editing text or changing the catalogue invalidates confirmation.
+   - One spoken sentence is split where each part is a whole item (a name with its own count and unit). Stocked names containing and, plus, night or similar words stay whole. Anything less clear stays one line for the dispenser.
+   - When the search finds no product with the spoken name, close-sounding stock names ("banado" for Panadol) are offered as choices only. They are never picked automatically.
+   - Push to talk only: never listens in the background. Automatically stops listening after 30 seconds, or immediately on panel close, sign-out, or lock.
+3. **Pure, deterministic understanding (`@dawa/core/voice-sale`).**
+   - Splits multi-item orders on commas, `and` (keeping common fixed-combination names like *artemether and lumefantrine* together unless preceded by a quantity/unit), `plus`, `also`, `then`, and new lines.
+   - Extracts:
+     - **Product phrase** and **strength hints** (`500`, `500 mg`, `250 milligrams`, `20/120`), keeping strengths for search ranking and never mistaking them for quantities.
+     - **Quantities**: digits or English number words (`a`/`an` = 1, `one` through compound hundreds). Fractions (`half`, `one and a half`, `1.5`, `1/2`) are refused and flagged so the dispenser enters a whole unit.
+     - **Unit words**: `tablet(s)`, `tab(s)`, `capsule(s)`, `cap(s)`, `strip(s)`, `pack(s)`, `box(es)`, `bottle(s)`, `tube(s)`, `sachet(s)` (never "blister"), kept in one file (`words.ts`).
+     - **Spoken or shorthand regimens**: `"one tablet three times a day for seven days"` → `1x3x7` → `parseDosageShorthand` → 21 base units + label text; `"two twice daily for five days"` → `2x2x5` → 20; `"1x3x5"` → 15.
+     - **Durations without a regimen** (`"for a week"`, `"for five days"`, `"enough for a month"`): leave quantity empty and show *"How many a day? Say or type the regimen, for example 1x3x7"*.
+     - **Patient context words** (`child`, `baby`, `infant`, `kid`, `son`, `daughter`, ages in years/months, `pregnant`, `breastfeeding`, `elderly`, `old`): always flagged for the dispenser, **never** used to calculate or alter a quantity.
+   - The parser applies deterministic local rules. Unsupported or ambiguous requests can require correction. It does not validate clinical appropriateness.
+4. **Stock matching (reusing Sell's `PharmacySearchIndex`).**
+   - Searches active products with sellable stock today, and an NDA registration number for medicines.
+   - Shows the top match plus up to two alternatives (plus an inline search box to pick another product).
+   - Never auto-picks when the top two scores are close (`second / top >= 0.88`) or when a sound-alike medicine is detected (`sound-alike.ts`, [brand screening and sources](BRANDS.md)).
+   - Uses spoken unit if available and sellable; uses the product's default sale unit (ADR-032, strip by default) when no unit is spoken; flags unavailable or non-splittable units; fills the till default (1 strip) in amber when no quantity was heard at all.
+5. **Mandatory Confirm screen.**
+   - Shows every parsed line: what was heard + word-by-word badges, picked product (brand, generic, strength, dosage form, regulatory class), editable quantity and unit, working calculation (e.g. `1 x 3 x 7 = 21 tablets = 2 strips + 1 tablet`), and flags.
+   - `"Add N items to cart"` stays disabled while any line is amber (unpicked product, sound-alike, close match, unconfirmed default qty, duration without regimen, fraction, unit problem, or unticked patient context).
+   - **Approvals before adding to cart:**
+     - The configured duty scope determines whether Class C joins Class A, Class B and Controlled products. An owner or pharmacist with `duty.sign_in` can check their own order. Otherwise a second person in one of those roles must approve.
+     - The provisional whole-order check includes child, pregnancy and breastfeeding terms and recognised variants. Edwin must confirm the policy. Approval shows selected products, strengths, forms, counts, units and any parsed directions.
+     - Sell rechecks material edits, session changes, parked carts and expired approvals. The provisional lifetime is 15 minutes. [Rollout and open decisions](ROLLOUT.md).
+   - Adds confirmed lines into the normal Sell cart via `addProductToCart` (attaching the regimen's `dosageShorthand` where spoken). Never opens tender, never pays or completes a sale, and never prints on its own.
+6. **Best-effort audit record (`voice_sale.recorded`).**
+   - Written once after `sale.completed` off the checkout path; failures never affect the sale.
+   - Holds only structured IDs, integer quantities, match rank, fixed-enum flags, and optional approver user ID. **No audio, no transcript, no spoken words, no patient data, no prices.**
+
+---
+
+## 2. Screens
+
+### A. Owner Settings (`More > Voice sale (experimental)`)
+- Protected behind `OwnerConfirm` (`settings.manage`).
+- Visible when `voiceSale.enabled` is true OR `?experiments=voice-sale` has been enabled on the device.
+- Contains:
+  - Toggle checkbox: *"Switch Voice sale on for this pharmacy"*.
+  - Sync compatibility notice: update every till before switching on.
+  - Plain-language privacy explanation (on-device speech stays on the computer; no audio stored or uploaded; transcript cleared on close/add/sign-out/lock).
+  - The owner can install or remove the desktop model. The app asks the browser for its local English pack only when someone presses Download English speech pack. Update every till before the first setting change. Saving an unchanged setting is disabled.
+
+### B. Sell Screen Entry + Voice Sale Panel
+- A **"Voice sale"** button appears in the Sell header **only** when `voiceSale.enabled === true` and the signed-in user has `sale.create`.
+- First use on a device displays a dismissible one-time notice: *"Say medicine names and quantities only — not the patient's name or illness. Speech stays on this computer."*
+- Modal panel with:
+  1. **Input area:** text box (always visible), optional talk button (`Tap or hold to talk (F6)`) or unavailable fallback notice, and **"Check order"** button.
+  2. **Confirm area:** one card per parsed line (amber background while unresolved, white once ready), candidate picker buttons, editable quantity & unit dropdown, working breakdown, flags, Remove button, and **"Add N items to cart"** button.
+
+---
+
+## 3. Version 2 Roadmap (Not Built Yet)
+
+Once the pharmacist-approved dispensing rule library (`packages/core/src/dispensing/`) is merged and Edwin has approved individual Uganda Clinical Guidelines rules:
+- Version 2 will ask age, weight, pregnancy, and breastfeeding on the Confirm screen **only** when an approved rule requires them.
+- It will call `regimensFor` / `quantityFor` strictly on approved rules (drafts and stale approvals stay invisible), display the rule's working and UCG citation in the reserved `suggestedByRule` slot, and still require dispenser confirmation and pharmacist approval.
+- Regulatory classification of dose-calculation software (PLAN §9.8) will be resolved before Version 2 enables any rule-computed quantities.
+
+---
+
+## 4. Counter workflow and remaining decisions
+
+Use English and digits only. Ambiguous units such as card, tin and piece
+require manual entry. A month has no fixed day count. Name warnings come from
+the [brand screen](BRANDS.md) and existing generic groups. F6 remains the shortcut.
+
+The provisional whole-order check for child, baby, infant, pregnant and breastfeeding
+also covers over-the-counter orders. Edwin should confirm whether those orders
+need pharmacist sign-off or whether a dispenser check would suffice. Until then
+the provisional gate stays in place. New audits omit patient context flags. Historical records can contain them.

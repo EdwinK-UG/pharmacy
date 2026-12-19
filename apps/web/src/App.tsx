@@ -101,6 +101,10 @@ const OpeningCountView = lazy(() =>
 const GuidedSaleView = lazy(() =>
   import('./guided-sale/GuidedSaleView.js').then((m) => ({ default: m.GuidedSaleView })),
 );
+// Experimental voice sale (docs/design/voice-sale/PLAN.md): owner screen, loaded on demand.
+const VoiceSaleView = lazy(() =>
+  import('./voice-sale/VoiceSaleView.js').then((m) => ({ default: m.VoiceSaleView })),
+);
 const Gallery = __DAWA_ENABLE_SPIKES__ ? lazy(() => import('./ui/Gallery.js')) : null;
 import { useOnline } from './ui/use-online.js';
 import { LicenceBanner } from './licence/LicenceBanner.js';
@@ -124,7 +128,7 @@ import { refreshContested } from './sync/contested.js';
 import { setDeskActive } from './sync/activity.js';
 import { getSyncService, onRemoteChanges } from './sync/service.js';
 import { getLanService } from './sync/lan/lan-service.js';
-import { guidedSaleExperimentOn } from './guided-sale/flag.js';
+import { guidedSaleExperimentOn, voiceSaleExperimentOn } from './guided-sale/flag.js';
 
 const SpikeHarness = __DAWA_ENABLE_SPIKES__
   ? lazy(() => import('virtual:dawa-spike-harness'))
@@ -145,7 +149,8 @@ type DeskMode =
   | 'licence'
   | 'backup'
   | 'devices'
-  | 'guided_sale';
+  | 'guided_sale'
+  | 'voice_sale';
 
 /**
  * The spike harness (E2E builds only) is a standalone page. Everything else sits behind sign-in:
@@ -247,6 +252,7 @@ function AppShell() {
   }, [canCheckUpdates]);
 
   const [guidedSaleExperiment] = useState(guidedSaleExperimentOn);
+  const [voiceSaleExperiment] = useState(voiceSaleExperimentOn);
   const [desk, setDesk] = useState<DeskMode>(() => {
     if (brand.homeScreen === 'wholesale_desk' && wholesaleEnabled) {
       return 'wholesale_desk';
@@ -322,9 +328,12 @@ function AppShell() {
       delete win.__DAWA_TEST_POS_CATALOGUE__;
     };
   }, [posCatalogVersion]);
+  const refreshAuth = auth.refresh;
   useEffect(
     () =>
       onRemoteChanges((change) => {
+        if (!change || change.opTypes.includes('setting.changed'))
+          void refreshAuth().catch(() => undefined);
         const effect = remoteCatalogueEffect(change);
         const pos = getPosCatalogue();
         if (effect === 'catalogue') pos.markRemoteEdit();
@@ -340,7 +349,7 @@ function AppShell() {
         setCatalogVersion((v) => v + 1);
         onStockChanged();
       }),
-    [onStockChanged],
+    [onStockChanged, refreshAuth],
   );
   // Something changed here: send it to the other devices soon.
   useEffect(() => {
@@ -374,6 +383,7 @@ function AppShell() {
         openShift?: boolean;
         /** Also a sold-out lot and an empty recalled lot of the paracetamol (R3-P6 tests). */
         emptyLots?: boolean;
+        registered?: boolean;
       }) => Promise<void>;
       __DAWA_TEST_SEED_WHOLESALE__?: () => Promise<void>;
       __DAWA_TEST_SEED_ALERTS__?: () => Promise<void>;
@@ -558,6 +568,7 @@ function AppShell() {
           bus,
           {
             productId: it.productId,
+            ndaRegNo: opts?.registered ? 'TEST-' + it.productId : null,
             brandName: it.brandName,
             genericId: it.genericId,
             strengthValue: it.strengthValue,
@@ -1338,6 +1349,8 @@ function AppShell() {
   // ?experiments=guided-sale (to set it up before switching it on).
   const showGuidedSale =
     auth.can('settings.manage') && (auth.guidedSale?.enabled === true || guidedSaleExperiment);
+  const showVoiceSale =
+    auth.can('settings.manage') && (auth.voiceSale?.enabled === true || voiceSaleExperiment);
   const moreNav: NavItem[] = [
     { id: 'users', label: 'Users', testId: 'nav-users', area: 'admin', icon: 'users' },
     ...(auth.can('backup.manage')
@@ -1365,6 +1378,17 @@ function AppShell() {
             id: 'guided_sale',
             label: 'Guided sale (experimental)',
             testId: 'nav-guided-sale',
+            area: 'admin' as const,
+            icon: 'doc' as const,
+          },
+        ]
+      : []),
+    ...(showVoiceSale
+      ? [
+          {
+            id: 'voice_sale',
+            label: 'Voice sale (experimental)',
+            testId: 'nav-voice-sale',
             area: 'admin' as const,
             icon: 'doc' as const,
           },
@@ -1660,6 +1684,14 @@ function AppShell() {
                       </OwnerConfirm>
                     ) : (
                       <p className="text-sm text-fg-2">The guided sale is not switched on.</p>
+                    )
+                  ) : desk === 'voice_sale' ? (
+                    showVoiceSale ? (
+                      <OwnerConfirm permission="settings.manage" what="voice sale settings">
+                        <VoiceSaleView key={auth.user?.id ?? 'locked'} />
+                      </OwnerConfirm>
+                    ) : (
+                      <p className="text-sm text-fg-2">Voice sale is not switched on.</p>
                     )
                   ) : desk === 'backup' ? (
                     auth.user && auth.can('backup.manage') ? (

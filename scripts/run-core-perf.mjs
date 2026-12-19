@@ -20,8 +20,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** Patients search, the guided-sale rule match and the full rebuild (R1-T3): if one stops running, this fails. */
-export const MIN_PERF_TESTS = 3;
+/** Patients search, guided-sale rule match, voice-sale 5-line parse+match and full rebuild (R1-T3): if one stops running, this fails. */
+export const MIN_PERF_TESTS = 4;
 
 /**
  * The move-in benchmark's budgets (R5-S9): about 3x a local 4-CPU run, not yet a CI one (perf.yml

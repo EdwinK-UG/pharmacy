@@ -1,3 +1,4 @@
+import { readStoredVoiceRecord } from './voice-sale/record.js';
 import type { LedgerDatabase } from '@dawa/db';
 import { CompiledQuery, sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import {
@@ -2800,6 +2801,12 @@ export async function applyOpToProjections(trx: DbOrTrx, op: Op): Promise<void> 
       return;
     }
 
+    case 'voice_sale.recorded': {
+      // Audit op only (ADR-038). No projection.
+      readStoredVoiceRecord(op.payload);
+      return;
+    }
+
     case 'patient.contacted': {
       const p = validateOpPayload('patient.contacted', op.payload);
       // A contact from another device that sorts after the erase is not linked to the record.
@@ -3343,7 +3350,10 @@ export function rowToOp(row: LedgerDatabase['ops']): Op {
     actorUserId: row.actor_user_id,
     approverUserId: row.approver_user_id,
     type,
-    payload: validateOpPayload(type, parsedPayload),
+    payload:
+      type === 'voice_sale.recorded'
+        ? readStoredVoiceRecord(parsedPayload)
+        : validateOpPayload(type, parsedPayload),
     schemaVersion: row.schema_version,
     prevHash: row.prev_hash,
     hash: row.hash,
