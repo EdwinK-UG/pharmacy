@@ -19,6 +19,9 @@ import {
 import {
   detectSoundAlike,
   exactVoiceIdentity,
+  isEligibleVoiceProduct,
+  isProtectedVoiceName,
+  phoneticCandidates,
   voiceStrengthMatches,
   VOICE_SALE_RECORD_MAX_LINES,
   SOUND_ALIKE_STATUS,
@@ -41,6 +44,7 @@ import type { PosProductRecord } from '../pos/RetailPos.js';
 import { Banner, Button, Input, Modal, Pill } from '../ui/components.js';
 import { peekVoiceDraft, recordPendingVoiceDraft } from './draft-store.js';
 import { SpeechPackPrompt } from './SpeechPackPrompt.js';
+import { TALK_KEY_EVENT, readTalkKey, talkKeyApplies, talkKeyLabel } from './talk-key.js';
 import {
   VOICE_UNAVAILABLE_MESSAGE,
   chooseSpeechEngine,
@@ -54,6 +58,8 @@ const NOTICE_SEEN_KEY = 'dawa.voice_sale.notice_seen';
 
 /** Hold-to-talk keyboard shortcut (F2, F4, F8, F9, F10 are already taken on the Sell screen). */
 export const VOICE_HOLD_TO_TALK_KEY = 'F6';
+/** A press held at least this long is a hold: releasing it stops listening. */
+export const VOICE_HOLD_MS = 500;
 
 export interface VoiceSaleCartAddition {
   productId: string;
@@ -354,6 +360,20 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     sessionRef.current?.finish();
   }, []);
 
+  // Tap to start and tap again to stop, or hold and release. A press shorter than this is a tap.
+  const pressStartRef = useRef<number | null>(null);
+  const stopOnReleaseRef = useRef(false);
+  const [talkKey, setTalkKey] = useState(readTalkKey);
+  useEffect(() => {
+    const refresh = () => setTalkKey(readTalkKey());
+    window.addEventListener(TALK_KEY_EVENT, refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      window.removeEventListener(TALK_KEY_EVENT, refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, []);
+
   /** Stops any active microphone session and wipes all transcript & confirm state from memory. */
   const wipeMemory = useCallback(() => {
     stopListening();
@@ -433,6 +453,14 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     };
   }, [open, catalogVersion, productsById, ndaRegisteredOverride]);
 
+  // Stocked names such as "Day and Night Nurse" stay whole when an order is split.
+  const protectedNames = useMemo(
+    () =>
+      [...productsById.values()]
+        .flatMap((p) => [p.brandName, p.genericName])
+        .filter((n) => isProtectedVoiceName(n)),
+    [productsById],
+  );
   const matchProductsById = useMemo(() => {
     const map = new Map<string, VoiceMatchProduct>();
     for (const [id, p] of productsById) {
@@ -567,18 +595,41 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     speechAvailabilityOverride,
   ]);
 
+  /** A press of the screen button or talk key: starts listening, or stops it when on. */
+  const pressTalk = useCallback(() => {
+    if (sessionRef.current) {
+      stopOnReleaseRef.current = true;
+      pressStartRef.current = null;
+      finishListening();
+      return;
+    }
+    stopOnReleaseRef.current = false;
+    pressStartRef.current = Date.now();
+    startPushToTalk();
+  }, [finishListening, startPushToTalk]);
+  /** Releasing after a long press stops listening; after a tap, listening goes on. */
+  const releaseTalk = useCallback(() => {
+    const started = pressStartRef.current;
+    pressStartRef.current = null;
+    if (stopOnReleaseRef.current) {
+      stopOnReleaseRef.current = false;
+      return;
+    }
+    if (started !== null && Date.now() - started >= VOICE_HOLD_MS) finishListening();
+  }, [finishListening]);
+
   useEffect(() => {
     if (!open || locked || !userId || !canSpeak) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === VOICE_HOLD_TO_TALK_KEY && !e.repeat) {
+      if (talkKeyApplies(e, talkKey) && !e.repeat) {
         e.preventDefault();
-        startPushToTalk();
+        pressTalk();
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === VOICE_HOLD_TO_TALK_KEY) {
+      if (talkKeyApplies(e, talkKey)) {
         e.preventDefault();
-        finishListening();
+        releaseTalk();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -589,14 +640,14 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', stopListening);
     };
-  }, [open, locked, userId, canSpeak, startPushToTalk, finishListening, stopListening]);
+  }, [open, locked, userId, canSpeak, pressTalk, releaseTalk, stopListening, talkKey]);
 
   const handleUnderstand = useCallback(async () => {
     stopListening();
     setAddError(null);
     const seq = ++understandSeqRef.current;
     if (!ndaIds) return;
-    const order = parseVoiceOrder(text);
+    const order = parseVoiceOrder(text, { protectedNames });
     setConfirmActive(false);
     setRows([]);
     const hitsPerLine = await Promise.all(
@@ -611,14 +662,29 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
       setSpeechError('Stock search failed. Check the order again.');
       return;
     }
+    let stockNames: { id: string; names: string[] }[] | null = null;
+    const soundsLikeStock = (phrase: string) => {
+      stockNames ??= [...matchProductsById.values()]
+        .filter((p) => isEligibleVoiceProduct(p, ndaIds))
+        .map((p) => ({ id: p.id, names: [p.brandName, p.genericName] }));
+      return phoneticCandidates(phrase, stockNames);
+    };
     const nextRows = order.lines.map((line, i) => {
+      const hits = hitsPerLine[i] ?? [];
+      // Offer close-sounding stock names ("banado" for Panadol) only when the search found no
+      // product with the spoken name. They are choices, never an automatic pick.
+      const named = hits.some((h) => {
+        const p = matchProductsById.get(h.productId);
+        return !!p && isEligibleVoiceProduct(p, ndaIds) && exactVoiceIdentity(line, p);
+      });
       const matched = resolveVoiceLineMatch({
         parsed: line,
-        hits: hitsPerLine[i] ?? [],
+        hits,
         productsById: matchProductsById,
         ndaRegistered: ndaIds,
         defaultUnitChoice,
         dutyScope,
+        soundsLikeIds: named || !line.productPhrase ? [] : soundsLikeStock(line.productPhrase),
       });
       return buildRowFromMatch(matched);
     });
@@ -633,6 +699,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     ndaIds,
     defaultUnitChoice,
     dutyScope,
+    protectedNames,
   ]);
 
   const runManualSearch = useCallback(
@@ -647,14 +714,20 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
       }
       const hits = await Promise.resolve(searchCatalogue(trimmed, 48)).catch(() => []);
       if (seq !== understandSeqRef.current) return;
-      const matched = hits
-        .map((h) => matchProductsById.get(h.productId))
-        .filter(
-          (p): p is VoiceMatchProduct =>
-            p !== undefined &&
-            p.totalSellableBase > 0 &&
-            ((p.kind ?? 'medicine') !== 'medicine' || ndaIds?.has(p.id) === true),
-        );
+      const eligible = (p: VoiceMatchProduct | undefined): p is VoiceMatchProduct =>
+        p !== undefined && isEligibleVoiceProduct(p, ndaIds ?? null);
+      const found = hits.map((h) => matchProductsById.get(h.productId)).filter(eligible);
+      // A typed or heard spelling such as "banado" also offers close-sounding stock names.
+      const sounds = phoneticCandidates(
+        trimmed,
+        [...matchProductsById.values()]
+          .filter(eligible)
+          .map((p) => ({ id: p.id, names: [p.brandName, p.genericName] })),
+      )
+        .map((id) => matchProductsById.get(id))
+        .filter(eligible)
+        .filter((p) => !found.includes(p));
+      const matched = [...found, ...sounds];
       setRows((prev) =>
         prev.map((r) =>
           r.rowId === rowId && r.manualSearchQuery === query
@@ -945,20 +1018,20 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
                 onPointerDown={(event) => {
                   if (event.button !== 0) return;
                   event.currentTarget.setPointerCapture?.(event.pointerId);
-                  startPushToTalk();
+                  pressTalk();
                 }}
-                onPointerUp={finishListening}
+                onPointerUp={releaseTalk}
                 onPointerCancel={stopListening}
                 onKeyDown={(event) => {
                   if (event.key === ' ' || event.key === 'Enter') {
                     event.preventDefault();
-                    if (!event.repeat) startPushToTalk();
+                    if (!event.repeat) pressTalk();
                   }
                 }}
                 onKeyUp={(event) => {
                   if (event.key === ' ' || event.key === 'Enter') {
                     event.preventDefault();
-                    finishListening();
+                    releaseTalk();
                   }
                 }}
                 onBlur={() => {
@@ -969,8 +1042,18 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
                 {transcribing
                   ? 'Transcribing on this computer…'
                   : listening
-                    ? 'Listening on this computer…'
-                    : `Hold to talk (${VOICE_HOLD_TO_TALK_KEY})`}
+                    ? `Listening… tap to stop (${talkKeyLabel(talkKey)})`
+                    : `Tap or hold to talk (${talkKeyLabel(talkKey)})`}
+              </Button>
+            )}
+            {canSpeak && listening && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={stopListening}
+                data-testid="voice-sale-mic-cancel-btn"
+              >
+                Cancel
               </Button>
             )}
 

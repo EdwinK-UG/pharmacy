@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js';
 import { guidedSaleExperimentOn, voiceSaleExperimentOn } from '../guided-sale/flag.js';
 import type { PosProductRecord } from '../pos/RetailPos.js';
@@ -117,6 +117,13 @@ afterEach(() => {
   }
   container.remove();
 });
+
+/** Makes every press in this test a hold: the clock moves a second on each reading. */
+function holdPresses() {
+  let clock = 1_800_000_000_000;
+  const spy = vi.spyOn(Date, 'now').mockImplementation(() => (clock += 1000));
+  onTestFinished(() => spy.mockRestore());
+}
 
 function renderPanel(over: Partial<VoiceSalePanelProps> = {}) {
   const onAddLines = vi.fn<(lines: readonly VoiceSaleCartAddition[]) => void>();
@@ -338,6 +345,7 @@ describe('voice sale: strictly on-device speech wrapper', () => {
   );
 
   it('releases browser speech once, accepts the final result and ignores a synthetic click', async () => {
+    holdPresses();
     const start = vi.fn(),
       stop = vi.fn(),
       abort = vi.fn();
@@ -521,6 +529,7 @@ describe('desktop Whisper selection and capture', () => {
   it.each(['close', 'lock', 'sign-out'] as const)(
     'stops and clears pending PCM on %s',
     async (action) => {
+      holdPresses();
       const env = desktopEnvironment();
       const panel = renderPanel();
       await act(async () => {
@@ -557,6 +566,7 @@ describe('desktop Whisper selection and capture', () => {
   );
 
   it('requires registration before capture, discards late results after typing and falls back on failure', async () => {
+    holdPresses();
     const env = desktopEnvironment();
     const panel = renderPanel({ ndaRegisteredOverride: null });
     await act(async () => {
@@ -610,6 +620,7 @@ describe('desktop Whisper selection and capture', () => {
   });
 
   it('feeds Whisper text through the existing confirmation and clears the draft input on Add', async () => {
+    holdPresses();
     const env = desktopEnvironment();
     const { onAddLines } = renderPanel();
     await act(async () => {
@@ -1274,5 +1285,130 @@ describe('voice sale: downloading the local English speech pack', () => {
     await act(async () => {});
     expect(q('voice-sale-pack-downloading')).not.toBeNull();
     expect(q('voice-sale-pack-install-btn')).toBeNull();
+  });
+});
+
+describe('voice sale: tap to talk and the talk button', () => {
+  const q = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  function localSpeech() {
+    const sessions: BrowserSpeechRecognitionInstance[] = [];
+    const stop = vi.fn(function (this: BrowserSpeechRecognitionInstance) {
+      this.onresult?.({
+        resultIndex: 0,
+        results: Object.assign(
+          [Object.assign([{ transcript: 'Panadol two strips' }], { isFinal: true })],
+          {},
+        ),
+      } as never);
+      this.onend?.();
+    });
+    const abort = vi.fn();
+    class Local implements BrowserSpeechRecognitionInstance {
+      static available = () => 'available';
+      processLocally = false;
+      lang = '';
+      continuous = false;
+      interimResults = true;
+      maxAlternatives = 1;
+      onresult: BrowserSpeechRecognitionInstance['onresult'] = null;
+      onend: BrowserSpeechRecognitionInstance['onend'] = null;
+      onerror: BrowserSpeechRecognitionInstance['onerror'] = null;
+      start() {
+        sessions.push(this);
+      }
+      stop = stop;
+      abort = abort;
+    }
+    return { Local, sessions, stop, abort };
+  }
+  afterEach(() => {
+    window.localStorage.removeItem('dawa.voiceSale.talkKey');
+  });
+
+  it('keeps listening through pauses after a tap, and a second tap stops it', async () => {
+    const { Local, sessions, stop } = localSpeech();
+    await act(async () => {
+      renderPanel({
+        speechGlobalOverride: { SpeechRecognition: Local },
+        speechAvailabilityOverride: 'available',
+      });
+    });
+    const mic = q('voice-sale-mic-btn');
+    if (!mic) throw new Error('Missing microphone');
+    expect(mic.textContent).toBe('Tap or hold to talk (F6)');
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' }));
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'F6' }));
+    });
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.continuous).toBe(true);
+    expect(sessions[0]?.processLocally).toBe(true);
+    expect(stop).not.toHaveBeenCalled();
+    expect(q('voice-sale-mic-btn')?.textContent).toBe('Listening… tap to stop (F6)');
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' }));
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'F6' }));
+    });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(sessions).toHaveLength(1);
+    expect((q('voice-sale-input') as HTMLTextAreaElement | null)?.value).toBe('Panadol two strips');
+  });
+
+  it('cancels a tap session with nothing left to check', async () => {
+    const { Local, abort } = localSpeech();
+    await act(async () => {
+      renderPanel({
+        speechGlobalOverride: { SpeechRecognition: Local },
+        speechAvailabilityOverride: 'available',
+      });
+    });
+    const mic = q('voice-sale-mic-btn');
+    act(() => {
+      mic?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+      mic?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0 }));
+    });
+    expect(q('voice-sale-mic-cancel-btn')).not.toBeNull();
+    act(() => {
+      q('voice-sale-mic-cancel-btn')?.click();
+    });
+    expect(abort).toHaveBeenCalledOnce();
+    expect((q('voice-sale-input') as HTMLTextAreaElement | null)?.value).toBe('');
+    expect(q('voice-sale-mic-cancel-btn')).toBeNull();
+  });
+
+  it('uses the talk button chosen for this computer and leaves cursor keys to the text box', async () => {
+    window.localStorage.setItem('dawa.voiceSale.talkKey', 'PageDown');
+    const { Local, sessions } = localSpeech();
+    await act(async () => {
+      renderPanel({
+        speechGlobalOverride: { SpeechRecognition: Local },
+        speechAvailabilityOverride: 'available',
+      });
+    });
+    expect(q('voice-sale-mic-btn')?.textContent).toBe('Tap or hold to talk (PageDown)');
+    const input = q('voice-sale-input');
+    act(() => {
+      input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' }));
+    });
+    expect(sessions).toHaveLength(0);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown' }));
+    });
+    expect(sessions).toHaveLength(1);
+  });
+
+  it('refuses talk buttons that type or that Sell already uses', async () => {
+    const { talkKeyProblem, saveTalkKey, readTalkKey } = await import('./talk-key.js');
+    for (const key of ['a', ' ', 'Enter', 'F2', 'F4', 'F8', 'F9', 'F10', 'Escape', 'Shift'])
+      expect(talkKeyProblem(key)).not.toBeNull();
+    for (const key of ['F6', 'F7', 'PageDown', 'MediaPlayPause', 'F13'])
+      expect(talkKeyProblem(key)).toBeNull();
+    expect(saveTalkKey('F9')).not.toBeNull();
+    expect(readTalkKey()).toBe('F6');
+    expect(saveTalkKey('F7')).toBeNull();
+    expect(readTalkKey()).toBe('F7');
   });
 });

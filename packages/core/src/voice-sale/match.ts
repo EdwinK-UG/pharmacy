@@ -512,8 +512,12 @@ export function resolveVoiceLineMatch(params: {
   ndaRegistered: ReadonlySet<string> | null;
   dutyScope?: Parameters<typeof isPomRegClass>[1];
   defaultUnitChoice?: 'strip' | 'pack' | 'single';
+  /** Close-sounding product ids, offered as choices only. Never picked automatically. */
+  soundsLikeIds?: readonly string[];
 }): VoiceMatchedLine {
-  const { parsed, hits, productsById, ndaRegistered, defaultUnitChoice = 'strip' } = params;
+  const { parsed, productsById, ndaRegistered, defaultUnitChoice = 'strip' } = params;
+  const suggested = new Set(params.soundsLikeIds ?? []);
+  const hits = [...params.hits, ...[...suggested].map((productId) => ({ productId, score: 0 }))];
 
   const eligible: Omit<VoiceMatchedCandidate, 'rank'>[] = [];
   const seen = new Set<string>();
@@ -589,7 +593,12 @@ export function resolveVoiceLineMatch(params: {
     // A correct product outside the first three hits must still be offered as a quick choice.
     candidates: [
       ...eligible.filter((c) => exactVoiceIdentity(parsed, c.product)),
-      ...eligible.filter((c) => !exactVoiceIdentity(parsed, c.product)),
+      ...eligible.filter(
+        (c) => !exactVoiceIdentity(parsed, c.product) && suggested.has(c.product.id),
+      ),
+      ...eligible.filter(
+        (c) => !exactVoiceIdentity(parsed, c.product) && !suggested.has(c.product.id),
+      ),
     ]
       .slice(0, 3)
       .map((candidate, index) => ({ ...candidate, rank: (index + 1) as 1 | 2 | 3 })),

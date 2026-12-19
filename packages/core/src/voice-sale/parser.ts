@@ -234,7 +234,62 @@ function parseUnderHundred(
  * - "one hundred and twenty" (compound numbers)
  * - common fixed combination drug names ("artemether and lumefantrine", "amoxicillin and clavulanic acid")
  */
-export function splitVoiceSegments(raw: string): string[] {
+export interface VoiceParseOptions {
+  /**
+   * Stocked product names that contain a separator word ("Day and Night Nurse"). A name in this
+   * list is never split. Lower case, single spaces.
+   */
+  protectedNames?: readonly string[];
+}
+
+const cleanWord = (w: string) => w.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+
+function insideProtectedName(
+  parts: readonly string[],
+  i: number,
+  names: readonly (readonly string[])[],
+): boolean {
+  const here = cleanWord(parts[i] ?? '');
+  return names.some((name) =>
+    name.some(
+      (word, k) => word === here && name.every((w, j) => cleanWord(parts[i - k + j] ?? '') === w),
+    ),
+  );
+}
+
+// Words that would otherwise split a name or read as part of a course or a condition.
+const NAME_RISK_WORDS = new Set([
+  'and',
+  'plus',
+  'also',
+  'then',
+  'or',
+  'to',
+  'only',
+  'day',
+  'night',
+  'morning',
+  'evening',
+  'daily',
+  'maximum',
+  'when',
+]);
+
+/** True when a stocked name needs protecting from the order splitter and course rules. */
+export function isProtectedVoiceName(name: string): boolean {
+  const words = name.split(/\s+/).map(cleanWord).filter(Boolean);
+  return words.length > 1 && words.some((w) => NAME_RISK_WORDS.has(w));
+}
+
+function protectedNameWords(options: VoiceParseOptions): string[][] {
+  return (options.protectedNames ?? [])
+    .map((n) => n.split(/\s+/).map(cleanWord).filter(Boolean))
+    .filter((n) => n.length > 1)
+    .sort((a, b) => b.length - a.length);
+}
+
+export function splitVoiceSegments(raw: string, options: VoiceParseOptions = {}): string[] {
+  const protectedNames = protectedNameWords(options);
   const normalised = raw
     // Keep decimal commas and Unicode fractions together before splitting a list.
     .replace(/(\d),(?=\d)/g, '$1.')
@@ -268,7 +323,9 @@ export function splitVoiceSegments(raw: string): string[] {
         !(next1 in UNIT_WORDS) &&
         !parseEnglishNumberAt([next1], 0, true) &&
         !/^\d/.test(next1);
-      const isHardSep = plusBetweenItems || low === 'also' || low === 'then';
+      const isHardSep =
+        (plusBetweenItems || low === 'also' || low === 'then') &&
+        !insideProtectedName(parts, i, protectedNames);
       let isAndSep = false;
       if (low === 'and') {
         const isFractionAnd =
@@ -276,7 +333,11 @@ export function splitVoiceSegments(raw: string): string[] {
           ((next1 === 'a' || next1 === 'an') && FRACTION_WORDS.has(next2));
         const isHundredAnd = prev1 === 'hundred' && (next1 in NUMBER_UNITS || next1 in NUMBER_TENS);
         const isComboAnd = COMBINATIONS.has([prev1, 'and', next1].join(' '));
-        isAndSep = !isFractionAnd && !isHundredAnd && !isComboAnd;
+        isAndSep =
+          !isFractionAnd &&
+          !isHundredAnd &&
+          !isComboAnd &&
+          !insideProtectedName(parts, i, protectedNames);
       }
 
       if (isHardSep || isAndSep) {
@@ -292,7 +353,123 @@ export function splitVoiceSegments(raw: string): string[] {
     }
   }
 
-  return chunks.filter((c) => c.length > 0);
+  return chunks.filter((c) => c.length > 0).flatMap(splitAtQuantityBoundaries);
+}
+
+// Words that belong to a quantity, a course, a strength or patient context. They never start
+// a new medicine name.
+const NOT_A_NAME = new Set([
+  'times',
+  'time',
+  'day',
+  'days',
+  'daily',
+  'week',
+  'weeks',
+  'hour',
+  'hours',
+  'hourly',
+  'per',
+  'every',
+  'each',
+  'and',
+  'or',
+  'to',
+  'x',
+  'old',
+  'only',
+  'more',
+  'extra',
+]);
+const COURSE_WORDS = new Set([
+  'times',
+  'time',
+  'daily',
+  'every',
+  'hourly',
+  'once',
+  'twice',
+  'thrice',
+]);
+
+function isNameWord(word: string): boolean {
+  return (
+    /^[a-z][a-z'-]*$/.test(word) &&
+    !(word in UNIT_WORDS) &&
+    !(word in NUMBER_UNITS) &&
+    !(word in NUMBER_TENS) &&
+    !(word in CONTEXT_WORD_MAP) &&
+    !FILLER_WORDS.has(word) &&
+    !STRENGTH_UNITS.has(word) &&
+    !FRACTION_WORDS.has(word) &&
+    !NOT_A_NAME.has(word)
+  );
+}
+
+/**
+ * Speech often arrives as one sentence: "Panadol 2 strips cetirizine 1 strip" or
+ * "2 strips Panadol 3 strips cetirizine". Split only where each side is a whole item, a name
+ * with a count and unit. Anything less clear stays one line, which the dispenser must resolve.
+ */
+function splitAtQuantityBoundaries(chunk: string): string[] {
+  const parts = chunk.split(/\s+/);
+  const lows = parts.map(cleanWord);
+  // Spoken courses carry several numbers; leave them to the dispenser rather than guess.
+  if (lows.some((w) => COURSE_WORDS.has(w))) return [chunk];
+  const pairs: { start: number; end: number }[] = [];
+  for (let i = 0; i < lows.length; i += 1) {
+    const low = lows[i] ?? '';
+    if (/^\d+x\d+x\d+$/.test(low)) {
+      pairs.push({ start: i, end: i + 1 });
+      continue;
+    }
+    const num = /^\d+$/.test(low) ? { consumed: 1 } : parseEnglishNumberAt(lows, i, false);
+    if (!num) continue;
+    const unit = lows[i + num.consumed] ?? '';
+    if (unit in UNIT_WORDS) {
+      pairs.push({ start: i, end: i + num.consumed + 1 });
+      i += num.consumed;
+    }
+  }
+  if (pairs.length < 2) return [chunk];
+  const hasName = (from: number, to: number) => lows.slice(from, to).some(isNameWord);
+  const cuts: number[] = [];
+  const quantityFirst = pairs[0]?.start === 0;
+  for (let k = 0; k < pairs.length - 1; k += 1) {
+    const pair = pairs[k];
+    const next = pairs[k + 1];
+    if (!pair || !next) continue;
+    const from = cuts.at(-1) ?? 0;
+    if (quantityFirst) {
+      // "2 strips Panadol | 3 strips cetirizine"
+      if (
+        isNameWord(lows[next.start - 1] ?? '') &&
+        hasName(pair.end, next.start) &&
+        lows.slice(pair.end, next.start).every(isNameWord) &&
+        hasName(next.end, k + 2 < pairs.length ? (pairs[k + 2]?.start ?? lows.length) : lows.length)
+      )
+        cuts.push(next.start);
+    } else if (
+      // "Panadol 2 strips | cetirizine 1 strip"
+      isNameWord(lows[pair.end] ?? '') &&
+      hasName(from, pair.start) &&
+      lows
+        .slice(pair.end, next.start)
+        .every((w) => isNameWord(w) || STRENGTH_UNITS.has(w) || /^\d/.test(w)) &&
+      hasName(pair.end, next.start)
+    ) {
+      cuts.push(pair.end);
+    }
+  }
+  if (!cuts.length) return [chunk];
+  const out: string[] = [];
+  let from = 0;
+  for (const cut of cuts) {
+    out.push(parts.slice(from, cut).join(' '));
+    from = cut;
+  }
+  out.push(parts.slice(from).join(' '));
+  return out;
 }
 
 interface RawToken {
@@ -425,12 +602,28 @@ function parseForDurationAt(
   return { days, consumed: extra + num.consumed + 1 };
 }
 
-function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
+function parseVoiceSegment(
+  segment: string,
+  index: number,
+  protectedNames: readonly (readonly string[])[] = [],
+): ParsedVoiceLine {
   const tokens = tokenizeSegment(segment);
   const lows = tokens.map((t) => t.low);
   const flags = new Set<VoiceSaleFlag>();
   const contextSet = new Set<VoiceContextKind>();
   let promptNote: string | null = null;
+
+  // 0. A stocked name such as "Day and Night Nurse" or "Panadol Night" is one product name,
+  // never a separator, a time of day or a course word.
+  for (let i = 0; i < tokens.length; i += 1) {
+    for (const name of protectedNames) {
+      if (name.every((w, j) => cleanWord(lows[i + j] ?? '') === w)) {
+        markRange(tokens, i, name.length, 'product');
+        i += name.length - 1;
+        break;
+      }
+    }
+  }
 
   // 1. Detect context words and age expressions (NEVER change quantity)
   for (let i = 0; i < tokens.length; i += 1) {
@@ -917,9 +1110,10 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
  * Pure, deterministic parser for spoken or typed counter orders (ADR-038).
  * Zero AI, zero network calls; identical text always yields identical output.
  */
-export function parseVoiceOrder(text: string): ParsedVoiceOrder {
-  const segments = splitVoiceSegments(text);
-  const lines = segments.map((seg, i) => parseVoiceSegment(seg, i));
+export function parseVoiceOrder(text: string, options: VoiceParseOptions = {}): ParsedVoiceOrder {
+  const segments = splitVoiceSegments(text, options);
+  const protectedNames = protectedNameWords(options);
+  const lines = segments.map((seg, i) => parseVoiceSegment(seg, i, protectedNames));
 
   const allContexts = new Set<VoiceContextKind>();
   let needsPharmacistContextCheck = false;

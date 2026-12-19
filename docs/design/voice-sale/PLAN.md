@@ -17,7 +17,9 @@ Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
 1. **Off by default. See [the rollout checklist](ROLLOUT.md) for costs and compatibility.** Controlled by owner setting `voiceSale.enabled` (boolean, default `false`, editable only by `settings.manage`). An owner can preview the settings screen on a device by opening `?experiments=voice-sale` (remembered in `localStorage["dawa.experiments"]`, supporting multiple comma-separated experiments alongside `guided-sale`; `?experiments=` clears all).
 2. **Input: push to talk (on-device only) or type.**
    - The input accepts English text and digits. Prefer verified desktop [Whisper](WHISPER.md), then browser speech with explicit local support, then typing. No online fallback.
-   - Holding F6, the pointer or Space or Enter on the mic starts capture. Release finishes. Losing focus cancels. Starting a new capture, editing text or changing the catalogue invalidates confirmation.
+   - Tap or hold: pressing F6 (or the talk button the owner set for this computer), the pointer, or Space or Enter on the mic starts capture. A short tap keeps listening through pauses until the next tap; releasing a press held half a second or longer finishes. Cancel discards. Losing focus cancels. Starting a new capture, editing text or changing the catalogue invalidates confirmation.
+   - One spoken sentence is split where each part is a whole item (a name with its own count and unit). Stocked names containing and, plus, night or similar words stay whole. Anything less clear stays one line for the dispenser.
+   - When the search finds no product with the spoken name, close-sounding stock names ("banado" for Panadol) are offered as choices only. They are never picked automatically.
    - Push to talk only: never listens in the background. Automatically stops listening after 30 seconds, or immediately on panel close, sign-out, or lock.
 3. **Pure, deterministic understanding (`@dawa/core/voice-sale`).**
    - Splits multi-item orders on commas, `and` (keeping common fixed-combination names like *artemether and lumefantrine* together unless preceded by a quantity/unit), `plus`, `also`, `then`, and new lines.
@@ -63,7 +65,7 @@ Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
 - A **"Voice sale"** button appears in the Sell header **only** when `voiceSale.enabled === true` and the signed-in user has `sale.create`.
 - First use on a device displays a dismissible one-time notice: *"Say medicine names and quantities only — not the patient's name or illness. Speech stays on this computer."*
 - Modal panel with:
-  1. **Input area:** text box (always visible), optional push-to-talk button (`Hold to talk (F6)`) or unavailable fallback notice, and **"Check order"** button.
+  1. **Input area:** text box (always visible), optional talk button (`Tap or hold to talk (F6)`) or unavailable fallback notice, and **"Check order"** button.
   2. **Confirm area:** one card per parsed line (amber background while unresolved, white once ready), candidate picker buttons, editable quantity & unit dropdown, working breakdown, flags, Remove button, and **"Add N items to cart"** button.
 
 ---

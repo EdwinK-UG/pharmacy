@@ -242,7 +242,8 @@ export function startOnDeviceSpeech(
   }
 
   rec.lang = options.lang ?? 'en-US';
-  rec.continuous = false;
+  // Keep listening through pauses until the person taps stop or releases the button.
+  rec.continuous = true;
   rec.interimResults = false;
   // A result may be followed by cancellation or an error. Publish only at a clean end.
   let finalText = '';

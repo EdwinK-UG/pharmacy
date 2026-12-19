@@ -16,7 +16,13 @@ import {
   resolveVoiceLineMatch,
   type VoiceMatchProduct,
 } from './match.js';
-import { DURATION_PROMPT_TEXT, parseVoiceOrder, splitVoiceSegments } from './parser.js';
+import {
+  DURATION_PROMPT_TEXT,
+  isProtectedVoiceName,
+  parseVoiceOrder,
+  splitVoiceSegments,
+} from './parser.js';
+import { phoneticCandidates, soundsLike } from './phonetic.js';
 import {
   VOICE_SALE_FLAGS,
   VoiceSaleRecordedPayloadSchema,
@@ -1048,4 +1054,111 @@ describe('voice sale: performance gate', () => {
       expect(median).toBeLessThan(30);
     },
   );
+});
+
+describe('voice sale: one spoken sentence with several medicines', () => {
+  const lines = (text: string, protectedNames: string[] = []) =>
+    parseVoiceOrder(text, { protectedNames }).lines.map((l) => [
+      l.productPhrase,
+      l.qty,
+      l.unitKind,
+    ]);
+
+  it('splits at each name with its own count and unit, either way round', () => {
+    expect(lines('Panadol 2 strips cetirizine 1 strip amoxil one pack')).toEqual([
+      ['Panadol', 2, 'strip'],
+      ['cetirizine', 1, 'strip'],
+      ['amoxil', 1, 'pack'],
+    ]);
+    expect(lines('2 strips Panadol 3 strips cetirizine')).toEqual([
+      ['Panadol', 2, 'strip'],
+      ['cetirizine', 3, 'strip'],
+    ]);
+    expect(lines('Panadol 500 mg 2 strips cetirizine 10 mg 1 strip')).toEqual([
+      ['Panadol', 2, 'strip'],
+      ['cetirizine', 1, 'strip'],
+    ]);
+    expect(lines('Panadol 1x3x5 cetirizine 1 strip')).toHaveLength(2);
+    expect(lines('Panadol Extra 2 strips Panadol Advance 1 strip')).toEqual([
+      ['Panadol Extra', 2, 'strip'],
+      ['Panadol Advance', 1, 'strip'],
+    ]);
+  });
+
+  it('leaves an unclear sentence as one line for the dispenser to resolve', () => {
+    // No count for the second name, a spoken course and patient context all stay together.
+    expect(lines('Panadol 2 strips cetirizine')).toHaveLength(1);
+    const course = parseVoiceOrder(
+      'Panadol one tablet three times a day for 5 days cetirizine 1 strip',
+    );
+    expect(course.lines).toHaveLength(1);
+    expect(course.lines[0]?.qty).toBeNull();
+    expect(lines('Panadol 2 strips for a child cetirizine 1 strip')).toHaveLength(1);
+  });
+
+  it('keeps stocked names whole, including words such as and, plus or night', () => {
+    expect(isProtectedVoiceName('Day and Night Nurse')).toBe(true);
+    expect(isProtectedVoiceName('Panadol Night')).toBe(true);
+    expect(isProtectedVoiceName('Panadol Extra')).toBe(false);
+    expect(isProtectedVoiceName('Night')).toBe(false);
+    const stock = ['Day and Night Nurse', 'Panadol Night'];
+    expect(lines('Day and Night Nurse two strips and Panadol one strip', stock)).toEqual([
+      ['Day and Night Nurse', 2, 'strip'],
+      ['Panadol', 1, 'strip'],
+    ]);
+    expect(lines('Panadol Night two strips', stock)).toEqual([['Panadol Night', 2, 'strip']]);
+    // Without the stocked name, "night" is still read as a time and the count is held.
+    expect(lines('Panadol two strips at night', stock)[0]?.[1]).toBeNull();
+    expect(splitVoiceSegments('Day and Night Nurse two strips')).toHaveLength(2);
+  });
+});
+
+describe('voice sale: close-sounding names', () => {
+  it('hears common slips as the stocked name', () => {
+    for (const [heard, name] of [
+      ['banado', 'Panadol'],
+      ['panadoll', 'Panadol'],
+      ['panadolo', 'Panadol'],
+      ['amoxyl', 'Amoxil'],
+      ['setirizine', 'Cetirizine'],
+      ['brufen', 'Prufen'],
+      ['coartam', 'Coartem'],
+    ])
+      expect(soundsLike(heard ?? '', name ?? '')).toBe(true);
+    for (const [heard, name] of [
+      ['panadol', 'Panadol'],
+      ['banado', 'Benadryl'],
+      ['pan', 'Panadol'],
+      ['banado extra', 'Panadol'],
+    ])
+      expect(soundsLike(heard ?? '', name ?? '')).toBe(false);
+  });
+
+  it('offers a close-sounding name as a choice only, never picked, and keeps the strength check', () => {
+    const products = [
+      makeProduct({ id: 'pan', brandName: 'Panadol', genericName: 'Paracetamol' }),
+      makeProduct({ id: 'ben', brandName: 'Benadryl', genericName: 'Diphenhydramine' }),
+    ];
+    const ids = phoneticCandidates(
+      'banado',
+      products.map((p) => ({ id: p.id, names: [p.brandName, p.genericName] })),
+    );
+    expect(ids).toEqual(['pan']);
+    const match = (text: string) => {
+      const parsed = parseVoiceOrder(text).lines[0];
+      if (!parsed) throw new Error('No line');
+      return resolveVoiceLineMatch({
+        parsed,
+        hits: [],
+        productsById: new Map(products.map((p) => [p.id, p])),
+        ndaRegistered: new Set(['pan', 'ben']),
+        soundsLikeIds: ids,
+      });
+    };
+    const heard = match('banado two strips');
+    expect(heard.selectedProduct).toBeNull();
+    expect(heard.needsAttention).toBe(true);
+    expect(heard.candidates.map((c) => c.product.id)).toEqual(['pan']);
+    expect(match('banado 250 mg two strips').selectedProduct).toBeNull();
+  });
 });
