@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { onRequest } from '../functions/whisper-model/[[path]].js';
-import manifest from '../apps/web/src/voice-sale/whisper-files.json' with { type: 'json' };
+import manifest from '../apps/web/src/voice-sale/whisper-files.mjs';
 
 const base = 'https://example.com/whisper-model/' + manifest.revision + '/';
 

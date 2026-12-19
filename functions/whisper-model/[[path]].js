@@ -1,4 +1,4 @@
-import manifest from '../../apps/web/src/voice-sale/whisper-files.json' with { type: 'json' };
+import manifest from '../../apps/web/src/voice-sale/whisper-files.mjs';
 
 // Same-origin, read-only Pages route. Never forward request headers, cookies, query or body.
 export async function onRequest({ request }) {

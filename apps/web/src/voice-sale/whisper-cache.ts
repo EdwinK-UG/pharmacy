@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import manifest from './whisper-files.json';
+import manifest from './whisper-files.mjs';
 
 export const MODEL = manifest.revision;
 export const MODEL_ROOT = '/whisper-model/';

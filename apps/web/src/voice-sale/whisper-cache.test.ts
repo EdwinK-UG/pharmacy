@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { downloadModel, installed, localModelFile, MODEL_ROOT, MODEL } from './whisper-cache.js';
 
-vi.mock('./whisper-files.json', () => ({
+vi.mock('./whisper-files.mjs', () => ({
   default: {
     revision: 'fixture',
     files: {
