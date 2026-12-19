@@ -83,23 +83,31 @@ function extractWords(text: string): string[] {
     .filter((w) => w.length >= 4);
 }
 
-/**
- * Checks whether the spoken phrase or any candidate medicine name belongs to a sound-alike group.
- * Returns the pair label (e.g. "cetirizine / sertraline") so the confirm screen forces the
- * dispenser to verify the exact product, or null when no sound-alike pair is involved.
- */
+// Keep the provisional explicit-choice safeguard separate from the warning.
+// A group member alone is never evidence of a competing product.
+const screened = new Set(SOUND_ALIKE_GROUPS.flatMap((group) => group.names));
+
+export function needsNameCheck(name: string): boolean {
+  return extractWords(name).some((word) => screened.has(word));
+}
+
+/** Pass only distinct eligible competitors within the close-score window. */
 export function detectSoundAlike(
   spokenPhrase: string,
-  candidateTexts: readonly string[] = [],
+  competitorNames: readonly string[] = [],
 ): SoundAlikeGroup | null {
-  const words = new Set<string>(extractWords(spokenPhrase));
-  for (const c of candidateTexts) {
-    for (const w of extractWords(c)) words.add(w);
-  }
+  const heard = new Set(extractWords(spokenPhrase));
+  const rivals = new Set(competitorNames.flatMap(extractWords));
   for (const group of SOUND_ALIKE_GROUPS) {
-    if (group.names.some((name) => words.has(name))) {
-      return group;
-    }
+    if (!group.names.some((name) => heard.has(name))) continue;
+    if (!group.names.some((name) => rivals.has(name) && !heard.has(name))) continue;
+    // A three- or four-member group can have only two members competing today.
+    const names = group.names.filter((name) => heard.has(name) || rivals.has(name));
+    const label = group.label
+      .split(' / ')
+      .filter((name) => names.includes(name.toLowerCase()))
+      .join(' / ');
+    return { ...group, names, label };
   }
   return null;
 }

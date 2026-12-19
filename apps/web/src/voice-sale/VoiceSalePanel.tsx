@@ -17,32 +17,35 @@ import {
   type VoiceSaleInput,
 } from '@dawa/core';
 import {
-  detectSoundAlike,
   exactVoiceIdentity,
   isEligibleVoiceProduct,
   isProtectedVoiceName,
   phoneticCandidates,
-  voiceStrengthMatches,
   VOICE_SALE_RECORD_MAX_LINES,
-  SOUND_ALIKE_STATUS,
-  buildWorkingText,
-  formatBaseUnitBreakdown,
   parseVoiceOrder,
   buildSpeechHints,
   resolveSpokenQuantity,
   resolveVoiceLineMatch,
-  type ParsedVoiceLine,
   type VoiceMatchProduct,
-  type VoiceMatchedCandidate,
-  type VoiceMatchedLine,
   type VoiceSearchHit,
 } from '@dawa/core/voice-sale';
 import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ApprovalOutcome, ApprovalRequest } from '../auth/ApprovalPrompt.js';
 import { getAppLedger } from '../db/client.js';
 import type { PosProductRecord } from '../pos/RetailPos.js';
-import { Banner, Button, Input, Modal, Pill } from '../ui/components.js';
+import { Banner, Button, Modal } from '../ui/components.js';
 import { peekVoiceDraft, recordPendingVoiceDraft } from './draft-store.js';
+import { VoiceSaleRow } from './VoiceSaleRow.js';
+import {
+  buildRowFromMatch,
+  rowSelectedProduct,
+  rowSelectedUnit,
+  rowParsedQty,
+  rowNeedsContextTick,
+  rowProblem,
+  type ConfirmRowState,
+  displayUnit,
+} from './confirm-row.js';
 import { SpeechPackPrompt } from './SpeechPackPrompt.js';
 import { TALK_KEY_EVENT, readTalkKey, talkKeyApplies, talkKeyLabel } from './talk-key.js';
 import {
@@ -106,10 +109,6 @@ async function loadNdaRegisteredIds(): Promise<ReadonlySet<string>> {
   return new Set(rows.filter((row) => row.nda_reg_no?.trim()).map((row) => row.id));
 }
 
-function displayUnit(name: string) {
-  return name.replace(/blister/gi, 'strip');
-}
-
 function toVoiceMatchProduct(p: PosProductRecord): VoiceMatchProduct {
   return {
     id: p.id,
@@ -124,149 +123,6 @@ function toVoiceMatchProduct(p: PosProductRecord): VoiceMatchProduct {
     totalSellableBase: p.totalSellableBase,
     units: p.units,
   };
-}
-
-function canSellUnitAlone(
-  unit: { baseQty: number; splittable: boolean },
-  all: readonly { baseQty: number; splittable: boolean }[],
-): boolean {
-  return all.every(
-    (l) => !(l.baseQty > unit.baseQty && !l.splittable && l.baseQty % unit.baseQty === 0),
-  );
-}
-
-interface ConfirmRowState {
-  rowId: string;
-  matched: VoiceMatchedLine;
-  selectedProductId: string | null;
-  selectedRank: 1 | 2 | 3 | null;
-  productChanged: boolean;
-  unitLevel: string | null;
-  qtyText: string;
-  qtyChanged: boolean;
-  /** Dispenser ticked to accept default 1 strip when no quantity was heard. */
-  defaultQtyConfirmed: boolean;
-  /** Dispenser ticked to acknowledge patient context flag (child, pregnant, elderly, etc.). */
-  contextChecked: boolean;
-  /** Compact inline manual search query for swapping product. */
-  manualSearchOpen: boolean;
-  manualSearchQuery: string;
-  manualSearchHits: VoiceMatchProduct[];
-}
-
-function rowSelectedProduct(
-  row: ConfirmRowState,
-  productsById: ReadonlyMap<string, VoiceMatchProduct>,
-): VoiceMatchProduct | null {
-  return row.selectedProductId ? (productsById.get(row.selectedProductId) ?? null) : null;
-}
-
-function rowParsedQty(row: ConfirmRowState): number | null {
-  const trimmed = row.qtyText.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const n = Number.parseInt(trimmed, 10);
-  return Number.isSafeInteger(n) && n >= 1 ? n : null;
-}
-
-function rowSelectedUnit(row: ConfirmRowState, prod: VoiceMatchProduct | null) {
-  if (!prod || !row.unitLevel) return null;
-  const found = prod.units.find((u) => u.level === row.unitLevel) ?? null;
-  if (!found) return null;
-  return canSellUnitAlone(found, prod.units) ? found : null;
-}
-
-function rowNeedsContextTick(parsed: ParsedVoiceLine): boolean {
-  return (
-    parsed.contextKinds.length > 0 ||
-    (parsed.flags.includes('duration_without_regimen') && parsed.qty !== null)
-  );
-}
-
-/** Directions cannot be transferred to a different medicine. */
-function conflictsWithOrder(row: ConfirmRowState, prod: VoiceMatchProduct): boolean {
-  const parsed = row.matched.parsed;
-  return (
-    !voiceStrengthMatches(parsed, prod) || (!!parsed.regimen && !exactVoiceIdentity(parsed, prod))
-  );
-}
-
-function isRowAmber(
-  row: ConfirmRowState,
-  productsById: ReadonlyMap<string, VoiceMatchProduct>,
-): boolean {
-  const prod = rowSelectedProduct(row, productsById);
-  if (!prod || row.manualSearchQuery.trim() || conflictsWithOrder(row, prod)) return true;
-  const unit = rowSelectedUnit(row, prod);
-  if (!unit) return true;
-  const qty = rowParsedQty(row);
-  if (qty === null || qty * unit.baseQty > prod.totalSellableBase || qty * unit.baseQty > 1_000_000)
-    return true;
-  if (
-    row.matched.parsed.regimen &&
-    (row.matched.quantity.qtyBase === null || qty * unit.baseQty !== row.matched.quantity.qtyBase)
-  )
-    return true;
-  if (row.matched.quantity.usedDefaultQty && !row.defaultQtyConfirmed && !row.qtyChanged) {
-    return true;
-  }
-  if (rowNeedsContextTick(row.matched.parsed) && !row.contextChecked) {
-    return true;
-  }
-  return false;
-}
-
-function buildRowFromMatch(matched: VoiceMatchedLine): ConfirmRowState {
-  const selectedProductId = matched.selectedProduct?.id ?? null;
-  const unitLevel = matched.quantity.unitLevel;
-  const qtyText = matched.quantity.qtyInUnit !== null ? String(matched.quantity.qtyInUnit) : '';
-  return {
-    rowId: `vrow-${String(matched.parsed.index)}`,
-    matched,
-    selectedProductId,
-    selectedRank: matched.selectedRank,
-    productChanged: false,
-    unitLevel,
-    qtyText,
-    qtyChanged: false,
-    defaultQtyConfirmed: !matched.quantity.usedDefaultQty,
-    contextChecked: !rowNeedsContextTick(matched.parsed),
-    manualSearchOpen: false,
-    manualSearchQuery: '',
-    manualSearchHits: [],
-  };
-}
-
-function flagLabel(flag: VoiceSaleFlag): string {
-  switch (flag) {
-    case 'quantity_unclear':
-      return 'Check quantity and unit manually';
-    case 'no_quantity':
-      return 'No quantity heard';
-    case 'close_match':
-      return 'Close match — choose';
-    case 'sound_alike':
-      return 'Sound-alike — check carefully';
-    case 'context_child':
-      return 'Child / infant mentioned';
-    case 'context_pregnant':
-      return 'Pregnancy mentioned';
-    case 'context_breastfeeding':
-      return 'Breastfeeding mentioned';
-    case 'context_elderly':
-      return 'Elderly patient mentioned';
-    case 'duration_without_regimen':
-      return 'Duration without regimen';
-    case 'fraction_not_allowed':
-      return 'Whole units only';
-    case 'unit_unavailable':
-      return 'Unit not on this product';
-    case 'non_splittable':
-      return 'Cannot split pack';
-    case 'rx_only':
-      return 'Rx only (pharmacist approval)';
-    case 'regimen_parsed':
-      return 'Regimen parsed';
-  }
 }
 
 function noticeAlreadySeen(): boolean {
@@ -634,10 +490,17 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    const onVisibility = () => {
+      if (document.hidden) stopListening();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', stopListening);
     window.addEventListener('blur', stopListening);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', stopListening);
       window.removeEventListener('blur', stopListening);
     };
   }, [open, locked, userId, canSpeak, pressTalk, releaseTalk, stopListening, talkKey]);
@@ -647,14 +510,13 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     setAddError(null);
     const seq = ++understandSeqRef.current;
     if (!ndaIds) return;
+    setSpeechError(null);
     const order = parseVoiceOrder(text, { protectedNames });
     setConfirmActive(false);
     setRows([]);
     const hitsPerLine = await Promise.all(
-      order.lines.map((line) =>
-        line.searchQuery
-          ? Promise.resolve(searchCatalogue(line.searchQuery, 48))
-          : Promise.resolve([]),
+      order.lines.map(async (line) =>
+        line.productPhrase ? searchCatalogue(line.searchQuery, 48) : [],
       ),
     ).catch(() => null);
     if (understandSeqRef.current !== seq) return;
@@ -662,21 +524,8 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
       setSpeechError('Stock search failed. Check the order again.');
       return;
     }
-    let stockNames: { id: string; names: string[] }[] | null = null;
-    const soundsLikeStock = (phrase: string) => {
-      stockNames ??= [...matchProductsById.values()]
-        .filter((p) => isEligibleVoiceProduct(p, ndaIds))
-        .map((p) => ({ id: p.id, names: [p.brandName, p.genericName] }));
-      return phoneticCandidates(phrase, stockNames);
-    };
     const nextRows = order.lines.map((line, i) => {
       const hits = hitsPerLine[i] ?? [];
-      // Offer close-sounding stock names ("banado" for Panadol) only when the search found no
-      // product with the spoken name. They are choices, never an automatic pick.
-      const named = hits.some((h) => {
-        const p = matchProductsById.get(h.productId);
-        return !!p && isEligibleVoiceProduct(p, ndaIds) && exactVoiceIdentity(line, p);
-      });
       const matched = resolveVoiceLineMatch({
         parsed: line,
         hits,
@@ -684,7 +533,6 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
         ndaRegistered: ndaIds,
         defaultUnitChoice,
         dutyScope,
-        soundsLikeIds: named || !line.productPhrase ? [] : soundsLikeStock(line.productPhrase),
       });
       return buildRowFromMatch(matched);
     });
@@ -703,35 +551,53 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
   ]);
 
   const runManualSearch = useCallback(
-    async (rowId: string, query: string) => {
-      const seq = understandSeqRef.current;
+    async (rowId: string, query: string, phonetic = false) => {
       const trimmed = query.trim();
-      if (!trimmed) {
-        setRows((prev) =>
-          prev.map((r) => (r.rowId === rowId ? { ...r, manualSearchHits: [] } : r)),
-        );
-        return;
-      }
-      const hits = await Promise.resolve(searchCatalogue(trimmed, 48)).catch(() => []);
-      if (seq !== understandSeqRef.current) return;
-      const eligible = (p: VoiceMatchProduct | undefined): p is VoiceMatchProduct =>
-        p !== undefined && isEligibleVoiceProduct(p, ndaIds ?? null);
-      const found = hits.map((h) => matchProductsById.get(h.productId)).filter(eligible);
-      // A typed or heard spelling such as "banado" also offers close-sounding stock names.
-      const sounds = phoneticCandidates(
-        trimmed,
-        [...matchProductsById.values()]
-          .filter(eligible)
-          .map((p) => ({ id: p.id, names: [p.brandName, p.genericName] })),
-      )
-        .map((id) => matchProductsById.get(id))
-        .filter(eligible)
-        .filter((p) => !found.includes(p));
-      const matched = [...found, ...sounds];
+      const searchId = ++understandSeqRef.current;
+      // Each row owns its pending result. Editing another row must not discard it.
       setRows((prev) =>
         prev.map((r) =>
-          r.rowId === rowId && r.manualSearchQuery === query
-            ? { ...r, manualSearchHits: matched }
+          r.rowId === rowId
+            ? {
+                ...r,
+                manualSearchQuery: query,
+                manualSearchHits: [],
+                searchId: trimmed ? searchId : null,
+              }
+            : r,
+        ),
+      );
+      if (!trimmed) return;
+      // A manual search is independent of the order. Only show spelling suggestions
+      // when the dispenser requests them. Sell's synonym expansion can cross brands.
+      const hits = phonetic
+        ? phoneticCandidates(
+            trimmed,
+            [...matchProductsById.values()].map((p) => ({
+              id: p.id,
+              names: [p.brandName, p.genericName],
+            })),
+          ).map((productId) => ({ productId }))
+        : await Promise.resolve()
+            .then(() => searchCatalogue(trimmed, 48))
+            .catch(() => []);
+      const terms = trimmed
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(Boolean);
+      const matched = hits
+        .map((h) => matchProductsById.get(h.productId))
+        .filter((p): p is VoiceMatchProduct => {
+          if (!p || !isEligibleVoiceProduct(p, ndaIds)) return false;
+          const name = [p.brandName, p.genericName, p.strengthValue + p.strengthUnit, p.dosageForm]
+            .join(' ')
+            .toLowerCase();
+          return phonetic || (terms.length > 0 && terms.every((term) => name.includes(term)));
+        });
+      setRows((prev) =>
+        prev.map((r) =>
+          r.rowId === rowId && r.searchId === searchId
+            ? { ...r, searchId: null, manualSearchHits: matched }
             : r,
         ),
       );
@@ -745,10 +611,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
       prev.map((row) => {
         if (row.rowId !== rowId) return row;
         const resolvedQty = resolveSpokenQuantity(row.matched.parsed, prod, defaultUnitChoice);
-        const warning = detectSoundAlike(row.matched.parsed.productPhrase, [
-          prod.brandName,
-          prod.genericName,
-        ]);
+        const warning = rank === null ? null : row.matched.soundAlikeLabel;
         const reset = !resolvedQty.usedDefaultQty && !exactVoiceIdentity(row.matched.parsed, prod);
         const topId = row.matched.candidates[0]?.product.id ?? null;
         return {
@@ -756,7 +619,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
           matched: {
             ...row.matched,
             selectedProduct: prod,
-            soundAlikeLabel: warning?.label ?? null,
+            soundAlikeLabel: warning,
             selectedRank: rank,
             quantity: resolvedQty,
             flags: [
@@ -775,9 +638,13 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
           selectedRank: rank,
           productChanged: prod.id !== topId,
           unitLevel: reset ? null : resolvedQty.unitLevel,
-          qtyText: !reset && resolvedQty.qtyInUnit !== null ? String(resolvedQty.qtyInUnit) : '',
+          qtyText:
+            !reset && !resolvedQty.usedDefaultQty && resolvedQty.qtyInUnit !== null
+              ? String(resolvedQty.qtyInUnit)
+              : '',
           defaultQtyConfirmed: !resolvedQty.usedDefaultQty,
           manualSearchOpen: false,
+          searchId: null,
           manualSearchQuery: '',
           manualSearchHits: [],
         };
@@ -795,8 +662,8 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     setRows((prev) => prev.filter((r) => r.rowId !== rowId));
   };
 
-  const amberCount = useMemo(
-    () => rows.filter((r) => isRowAmber(r, matchProductsById)).length,
+  const problems = useMemo(
+    () => rows.map((r) => rowProblem(r, rowSelectedProduct(r, matchProductsById))),
     [rows, matchProductsById],
   );
 
@@ -816,7 +683,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     !transcribing &&
     !locked &&
     rows.length > 0 &&
-    amberCount === 0 &&
+    problems.every((problem) => problem === null) &&
     !adding;
   const isPharmacistSignedIn = (userRole === 'owner' || userRole === 'pharmacist') && canDutySignIn;
 
@@ -846,7 +713,12 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
             product.strengthValue + product.strengthUnit,
             product.dosageForm,
             product.regClass,
-            String(qty) + ' ' + unit.name + ' (' + String(qty * unit.baseQty) + ' base units)',
+            String(qty) +
+              ' ' +
+              displayUnit(unit.name) +
+              ' (' +
+              String(qty * unit.baseQty) +
+              ' base units)',
             row.matched.parsed.regimen?.shorthand,
           ]
             .filter(Boolean)
@@ -941,38 +813,38 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
 
   if (!open) return null;
 
+  const cancel = () => {
+    wipeMemory();
+    onClose();
+  };
+
   return (
     <Modal label="Voice sale (experimental)" size="md">
       <fieldset
         hidden={locked || !userId}
         disabled={adding || locked || !userId}
-        className="max-h-[85vh] space-y-4 overflow-y-auto p-4 text-sm"
+        className="min-w-0 space-y-2 text-sm"
         data-testid="voice-sale-panel"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="text-base font-semibold">Voice sale</h2>
-            <Pill tone="neutral">Experimental</Pill>
-          </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              wipeMemory();
-              onClose();
-            }}
-            data-testid="voice-sale-close"
-          >
-            Close
-          </Button>
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold">Voice sale</h2>
+          {text.trim() && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={wipeMemory}
+              data-testid="voice-sale-clear-btn"
+            >
+              Clear
+            </Button>
+          )}
         </div>
-
         {showNotice && (
           <Banner tone="low" data-testid="voice-sale-privacy-notice">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span>
-                Say medicine names and quantities only — not the patient&rsquo;s name or illness.
-                Speech stays on this computer.
+                Keep patient names and illnesses private. Say only medicines and quantities. Speech
+                stays on this computer.
               </span>
               <Button
                 size="sm"
@@ -982,112 +854,88 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
                 }}
                 data-testid="voice-sale-notice-ok"
               >
-                OK, got it
+                Got it
               </Button>
             </div>
           </Banner>
         )}
 
-        {/* Input section: always-available text box + strictly on-device push-to-talk */}
         <div className="space-y-2">
-          <label className="block space-y-1">
-            <span className="font-medium">Speak or type the order</span>
-            <textarea
-              autoComplete="off"
-              spellCheck={false}
-              autoCorrect="off"
-              rows={3}
-              value={locked || !userId ? '' : text}
-              onChange={(e) => {
-                invalidate();
-                stopListening();
-                setText(e.target.value);
-                setInputMode('typed');
-              }}
-              placeholder="e.g. Panadol 30 tablets, cetirizine one strip and hydrochlorothiazide two strips"
-              className="w-full rounded border border-slate-300 bg-white px-3 py-2 text-sm"
-              data-testid="voice-sale-input"
-            />
-          </label>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {canSpeak && (
-              <Button
-                variant={listening ? 'danger' : 'secondary'}
-                disabled={transcribing || locked || (usingWhisper && !ndaIds)}
-                onPointerDown={(event) => {
-                  if (event.button !== 0) return;
-                  event.currentTarget.setPointerCapture?.(event.pointerId);
-                  pressTalk();
-                }}
-                onPointerUp={releaseTalk}
-                onPointerCancel={stopListening}
-                onKeyDown={(event) => {
-                  if (event.key === ' ' || event.key === 'Enter') {
-                    event.preventDefault();
-                    if (!event.repeat) pressTalk();
-                  }
-                }}
-                onKeyUp={(event) => {
-                  if (event.key === ' ' || event.key === 'Enter') {
-                    event.preventDefault();
-                    releaseTalk();
-                  }
-                }}
-                onBlur={() => {
-                  if (listening) stopListening();
-                }}
-                data-testid="voice-sale-mic-btn"
-              >
-                {transcribing
-                  ? 'Transcribing on this computer…'
-                  : listening
-                    ? `Listening… tap to stop (${talkKeyLabel(talkKey)})`
-                    : `Tap or hold to talk (${talkKeyLabel(talkKey)})`}
-              </Button>
-            )}
-            {canSpeak && listening && (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={stopListening}
-                data-testid="voice-sale-mic-cancel-btn"
-              >
-                Cancel
-              </Button>
-            )}
-
-            {!ndaIds && <span>Checking stock registration…</span>}
-            {(browserAvailability === 'downloadable' || browserAvailability === 'downloading') && (
-              <SpeechPackPrompt
-                status={browserAvailability}
-                globalObj={speechGlobalOverride}
-                onChanged={recheckSpeech}
-              />
-            )}
+          {canSpeak && (
             <Button
-              variant="primary"
-              onClick={() => void handleUnderstand()}
-              disabled={!ndaIds || !text.trim() || listening || transcribing}
-              data-testid="voice-sale-understand-btn"
+              size="xl"
+              className="w-full touch-none select-none"
+              style={{ whiteSpace: 'normal' }}
+              aria-pressed={listening}
+              variant={listening ? 'danger' : 'tonal'}
+              disabled={transcribing || locked || (usingWhisper && !ndaIds)}
+              onPointerDown={(event) => {
+                if (event.button !== 0) return;
+                event.currentTarget.setPointerCapture?.(event.pointerId);
+                pressTalk();
+              }}
+              onPointerUp={releaseTalk}
+              onPointerCancel={stopListening}
+              onKeyDown={(event) => {
+                if (event.key === ' ' || event.key === 'Enter') {
+                  event.preventDefault();
+                  if (!event.repeat) pressTalk();
+                }
+              }}
+              onKeyUp={(event) => {
+                if (event.key === ' ' || event.key === 'Enter') {
+                  event.preventDefault();
+                  releaseTalk();
+                }
+              }}
+              onBlur={() => {
+                if (listening) stopListening();
+              }}
+              data-testid="voice-sale-mic-btn"
             >
-              Check order
+              {transcribing
+                ? 'Transcribing on this computer…'
+                : listening
+                  ? `Listening… tap to stop (${talkKeyLabel(talkKey)})`
+                  : `Tap or hold to talk (${talkKeyLabel(talkKey)})`}
             </Button>
+          )}
+          {canSpeak && (listening || transcribing) && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={stopListening}
+              data-testid="voice-sale-mic-cancel-btn"
+            >
+              Discard recording
+            </Button>
+          )}
 
-            {text.trim() && (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  wipeMemory();
-                }}
-                data-testid="voice-sale-clear-btn"
-              >
-                Clear
-              </Button>
-            )}
-          </div>
-
+          {!ndaIds && <span>Checking stock registration…</span>}
+          {(browserAvailability === 'downloadable' || browserAvailability === 'downloading') && (
+            <SpeechPackPrompt
+              status={browserAvailability}
+              globalObj={speechGlobalOverride}
+              onChanged={recheckSpeech}
+            />
+          )}
+          <textarea
+            autoComplete="off"
+            spellCheck={false}
+            autoCorrect="off"
+            rows={2}
+            aria-label="Speak or type the order"
+            value={locked || !userId ? '' : text}
+            onChange={(e) => {
+              invalidate();
+              stopListening();
+              setText(e.target.value);
+              setInputMode('typed');
+            }}
+            placeholder="Type an order, e.g. Panadol 3 tablets"
+            className="w-full rounded border border-slate-300 bg-white px-3 py-2 text-sm"
+            data-testid="voice-sale-input"
+          />
           {browserAvailability === 'unavailable' && (
             <p className="text-xs text-fg-3" data-testid="voice-sale-unavailable-msg">
               {VOICE_UNAVAILABLE_MESSAGE}
@@ -1101,392 +949,60 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
           )}
         </div>
 
-        {/* Confirm screen: nothing reaches the cart without passing through here */}
         {confirmActive && (
-          <div
-            className="space-y-3 border-t border-slate-200 pt-3"
-            data-testid="voice-sale-confirm"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-semibold">Confirm items ({String(rows.length)})</h3>
-              {amberCount > 0 && (
-                <Pill tone="low" data-testid="voice-sale-amber-count">
-                  {String(amberCount)} {amberCount === 1 ? 'line needs' : 'lines need'} checking
-                </Pill>
-              )}
-            </div>
-
-            {needsPharmacistContextCheck && (
-              <Banner tone="low" data-testid="voice-sale-context-banner">
-                A pharmacist must check the order. Verify age, pregnancy or breastfeeding as
-                applicable.
-              </Banner>
-            )}
-
-            {rows.length === 0 && (
-              <p className="text-fg-3">
-                Nothing understood yet. Say or type a medicine name and quantity above.
+          <div className="space-y-2" data-testid="voice-sale-confirm">
+            {rows.length === 0 && <p>Say or type a medicine and quantity above.</p>}
+            {rows.map((row, i) => (
+              <VoiceSaleRow
+                key={row.rowId}
+                row={row}
+                product={rowSelectedProduct(row, matchProductsById)}
+                problem={problems[i] ?? null}
+                update={(change) => updateRow(row.rowId, (r) => ({ ...r, ...change }))}
+                pick={(product, rank) => pickProductForRow(row.rowId, product, rank)}
+                search={(query, phonetic) => void runManualSearch(row.rowId, query, phonetic)}
+                remove={() => removeRow(row.rowId)}
+              />
+            ))}
+            {(needsPharmacistContextCheck || rxProductsInRows.length > 0) && (
+              <p className="text-xs font-medium" data-testid="voice-sale-context-banner">
+                {needsPharmacistContextCheck
+                  ? 'Pharmacist check required for patient details.'
+                  : 'Pharmacist check required for prescription items.'}
               </p>
             )}
-
-            {rows.map((row) => {
-              const prod = rowSelectedProduct(row, matchProductsById);
-              const unit = rowSelectedUnit(row, prod);
-              const qtyNum = rowParsedQty(row);
-              const amber = isRowAmber(row, matchProductsById);
-              const sellableUnits = prod
-                ? prod.units.filter((u) => canSellUnitAlone(u, prod.units))
-                : [];
-              const liveQtyBase = prod && unit && qtyNum !== null ? qtyNum * unit.baseQty : null;
-              const liveWorking =
-                prod && liveQtyBase !== null
-                  ? row.matched.parsed.regimen &&
-                    liveQtyBase === row.matched.quantity.qtyBase &&
-                    unit?.level === row.matched.quantity.unitLevel
-                    ? buildWorkingText(row.matched.parsed, prod, row.matched.quantity)
-                    : `${String(qtyNum)} ${displayUnit(unit?.name.toLowerCase() ?? 'unit')} = ${formatBaseUnitBreakdown(liveQtyBase, prod.units) || `${String(liveQtyBase)} base units`}`
-                  : null;
-              const manualHits = row.manualSearchHits;
-
-              return (
-                <div
-                  key={row.rowId}
-                  data-testid={`voice-row-${String(row.matched.parsed.index)}`}
-                  data-amber={amber ? 'true' : 'false'}
-                  className={`space-y-2 rounded-lg border p-3 ${
-                    amber ? 'border-amber-400 bg-amber-50/70' : 'border-slate-200 bg-white'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="space-y-1">
-                      <div className="text-xs text-fg-3">
-                        Heard:{' '}
-                        <span className="font-mono text-fg-1">
-                          &ldquo;{row.matched.parsed.rawText}&rdquo;
-                        </span>
-                      </div>
-                      <div
-                        className="flex flex-wrap gap-1"
-                        data-testid={`voice-tokens-${String(row.matched.parsed.index)}`}
-                      >
-                        {row.matched.parsed.tokens.map((tok, idx) => (
-                          <span
-                            key={`${row.rowId}-t-${String(idx)}`}
-                            className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-700"
-                            title={tok.note ?? tok.role}
-                          >
-                            {tok.text} <span className="text-slate-400">[{tok.role}]</span>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => removeRow(row.rowId)}
-                      data-testid={`voice-remove-${String(row.matched.parsed.index)}`}
-                    >
-                      Remove
-                    </Button>
-                  </div>
-
-                  {/* Flags */}
-                  {row.matched.flags.length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {row.matched.flags.map((f) => (
-                        <Pill
-                          key={f}
-                          tone={f === 'rx_only' ? 'expired' : f === 'regimen_parsed' ? 'ok' : 'low'}
-                        >
-                          {flagLabel(f)}
-                        </Pill>
-                      ))}
-                    </div>
-                  )}
-
-                  {row.matched.soundAlikeLabel && (
-                    <p
-                      className="text-xs font-medium text-amber-900"
-                      data-testid={`voice-sound-alike-${String(row.matched.parsed.index)}`}
-                    >
-                      Similar names ({row.matched.soundAlikeLabel}) — choose the exact medicine
-                      below ({SOUND_ALIKE_STATUS}).
-                    </p>
-                  )}
-
-                  {row.matched.parsed.promptNote && (
-                    <p
-                      className="text-xs font-medium text-amber-900"
-                      data-testid={`voice-prompt-note-${String(row.matched.parsed.index)}`}
-                    >
-                      {row.matched.parsed.promptNote}
-                    </p>
-                  )}
-
-                  {row.matched.quantity.note && !row.matched.parsed.promptNote && (
-                    <p className="text-xs text-amber-900">{row.matched.quantity.note}</p>
-                  )}
-
-                  {/* Selected product + alternatives */}
-                  <div className="space-y-1.5">
-                    {prod && conflictsWithOrder(row, prod) && (
-                      <p role="alert">
-                        Strength or directions do not match. Correct the order and check again.
-                      </p>
-                    )}
-                    {prod && row.manualSearchQuery.trim() && (
-                      <p>Choose a replacement or clear the search to keep this product.</p>
-                    )}
-                    {prod ? (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className="font-semibold"
-                          data-testid={`voice-picked-${String(row.matched.parsed.index)}`}
-                        >
-                          {prod.brandName}
-                        </span>
-                        <span className="text-fg-2">
-                          {prod.genericName} {prod.strengthValue}
-                          {prod.strengthUnit} · {prod.dosageForm}
-                        </span>
-                        <Pill
-                          tone={isPomRegClass(prod.regClass, dutyScope) ? 'expired' : 'neutral'}
-                        >
-                          {prod.regClass}
-                        </Pill>
-                      </div>
-                    ) : (
-                      <p className="text-xs font-medium text-amber-900">
-                        {row.matched.candidates.length > 0
-                          ? 'Pick one of the matching products below:'
-                          : 'No matching in-stock NDA-registered product found. Search below or remove this line.'}
-                      </p>
-                    )}
-
-                    {/* Candidate buttons (up to 3) */}
-                    {row.matched.candidates.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {row.matched.candidates.map((cand: VoiceMatchedCandidate) => {
-                          const active = cand.product.id === row.selectedProductId;
-                          return (
-                            <Button
-                              key={cand.product.id}
-                              size="sm"
-                              variant={active ? 'primary' : 'secondary'}
-                              onClick={() => pickProductForRow(row.rowId, cand.product, cand.rank)}
-                              data-testid={`voice-cand-${String(row.matched.parsed.index)}-${String(cand.rank)}`}
-                            >
-                              {cand.product.brandName} ({cand.product.genericName}{' '}
-                              {cand.product.strengthValue}
-                              {cand.product.strengthUnit} · {cand.product.dosageForm})
-                            </Button>
-                          );
-                        })}
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() =>
-                            updateRow(row.rowId, (r) => ({
-                              ...r,
-                              manualSearchOpen: !r.manualSearchOpen,
-                              manualSearchHits: [],
-                              manualSearchQuery: '',
-                            }))
-                          }
-                        >
-                          {row.manualSearchOpen ? 'Hide search' : 'Other product…'}
-                        </Button>
-                      </div>
-                    )}
-
-                    {(row.matched.candidates.length === 0 || row.manualSearchOpen) && (
-                      <div className="space-y-1">
-                        <Input
-                          value={row.manualSearchQuery}
-                          onChange={(e) => {
-                            const nextQ = e.target.value;
-                            updateRow(row.rowId, (r) => ({
-                              ...r,
-                              manualSearchOpen: true,
-                              manualSearchQuery: nextQ,
-                              manualSearchHits: [],
-                            }));
-                            void runManualSearch(row.rowId, nextQ);
-                          }}
-                          autoComplete="off"
-                          spellCheck={false}
-                          placeholder="Search stock by brand or generic…"
-                          className="max-w-xs"
-                        />
-                        {manualHits.length > 0 && (
-                          <div className="flex max-h-48 flex-wrap gap-1 overflow-auto">
-                            {manualHits.map((mp) => (
-                              <Button
-                                key={mp.id}
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => pickProductForRow(row.rowId, mp, null)}
-                              >
-                                {mp.brandName} ({mp.genericName} {mp.strengthValue}
-                                {mp.strengthUnit} · {mp.dosageForm})
-                              </Button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Quantity & unit editor */}
-                  {prod && (
-                    <div className="flex flex-wrap items-end gap-3">
-                      <label className="space-y-0.5">
-                        <span className="block text-xs text-fg-2">Quantity</span>
-                        <Input
-                          type="number"
-                          min={1}
-                          step={1}
-                          value={row.qtyText}
-                          onChange={(e) =>
-                            updateRow(row.rowId, (r) => ({
-                              ...r,
-                              qtyText: e.target.value,
-                              contextChecked: !rowNeedsContextTick(r.matched.parsed),
-                              qtyChanged: true,
-                              defaultQtyConfirmed: true,
-                            }))
-                          }
-                          className="w-24"
-                          data-testid={`voice-qty-${String(row.matched.parsed.index)}`}
-                        />
-                      </label>
-
-                      <label className="space-y-0.5">
-                        <span className="block text-xs text-fg-2">Unit</span>
-                        <select
-                          value={row.unitLevel ?? ''}
-                          onChange={(e) =>
-                            updateRow(row.rowId, (r) => ({
-                              ...r,
-                              unitLevel: e.target.value,
-                              qtyText: '',
-                              contextChecked: !rowNeedsContextTick(r.matched.parsed),
-                              qtyChanged: true,
-                              defaultQtyConfirmed: false,
-                            }))
-                          }
-                          className="rounded border border-slate-300 bg-white px-2 py-1.5 text-sm"
-                          data-testid={`voice-unit-${String(row.matched.parsed.index)}`}
-                        >
-                          {!row.unitLevel && <option value="">Pick unit…</option>}
-                          {sellableUnits.map((u) => (
-                            <option key={u.level} value={u.level}>
-                              {displayUnit(u.name)}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-
-                      {row.matched.quantity.usedDefaultQty &&
-                        !row.defaultQtyConfirmed &&
-                        !row.qtyChanged && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() =>
-                              updateRow(row.rowId, (r) => ({ ...r, defaultQtyConfirmed: true }))
-                            }
-                            data-testid={`voice-confirm-default-${String(row.matched.parsed.index)}`}
-                          >
-                            Confirm 1 {displayUnit(unit?.name.toLowerCase() ?? 'strip')}
-                          </Button>
-                        )}
-                    </div>
-                  )}
-
-                  {liveQtyBase !== null && prod && liveQtyBase > prod.totalSellableBase && (
-                    <p>Insufficient stock. Check the quantity.</p>
-                  )}
-                  {row.matched.parsed.regimen &&
-                    (row.matched.quantity.qtyBase === null ||
-                      liveQtyBase !== row.matched.quantity.qtyBase) && (
-                      <p>
-                        Quantity or unit does not match the regimen. Correct the order and check
-                        again.
-                      </p>
-                    )}
-                  {/* Working explanation */}
-                  {liveWorking && (
-                    <p
-                      className="text-xs text-fg-2"
-                      data-testid={`voice-working-${String(row.matched.parsed.index)}`}
-                    >
-                      Working: {liveWorking}
-                    </p>
-                  )}
-
-                  {/* Version 2 clinical rule suggestion slot (always null in Version 1) */}
-                  {row.matched.parsed.suggestedByRule && (
-                    <p className="text-xs text-fg-2">
-                      Suggested by approved rule {row.matched.parsed.suggestedByRule.ruleId} (
-                      {row.matched.parsed.suggestedByRule.citation}):{' '}
-                      {row.matched.parsed.suggestedByRule.working}
-                    </p>
-                  )}
-
-                  {/* Context word acknowledgement checkbox */}
-                  {rowNeedsContextTick(row.matched.parsed) && (
-                    <label className="flex items-center gap-2 text-xs font-medium text-amber-900">
-                      <input
-                        type="checkbox"
-                        checked={row.contextChecked}
-                        onChange={(e) =>
-                          updateRow(row.rowId, (r) => ({ ...r, contextChecked: e.target.checked }))
-                        }
-                        data-testid={`voice-context-check-${String(row.matched.parsed.index)}`}
-                      />
-                      <span>
-                        {row.matched.parsed.contextKinds.length > 0
-                          ? 'Patient context noted (' +
-                            row.matched.parsed.contextKinds.join(', ') +
-                            ') — quantity verified manually'
-                          : 'Duration noted. I checked the quantity.'}
-                      </span>
-                    </label>
-                  )}
-                </div>
-              );
-            })}
-
             {addError && (
               <Banner tone="expired" role="alert">
                 {addError}
               </Banner>
             )}
-
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  wipeMemory();
-                  onClose();
-                }}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                disabled={!canAdd}
-                onClick={() => void handleAddToCart()}
-                data-testid="voice-sale-add-btn"
-              >
-                {adding
-                  ? 'Adding…'
-                  : `Add ${String(rows.length)} ${rows.length === 1 ? 'item' : 'items'} to cart`}
-              </Button>
-            </div>
           </div>
         )}
+
+        <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t border-slate-200 bg-white pt-2">
+          <Button variant="ghost" onClick={cancel} data-testid="voice-sale-close">
+            Cancel
+          </Button>
+          {confirmActive ? (
+            <Button
+              variant="primary"
+              disabled={!canAdd}
+              onClick={() => void handleAddToCart()}
+              data-testid="voice-sale-add-btn"
+            >
+              {adding ? 'Adding…' : `Add ${String(rows.length)} to cart`}
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              onClick={() => void handleUnderstand()}
+              disabled={!ndaIds || !text.trim() || listening || transcribing}
+              data-testid="voice-sale-understand-btn"
+            >
+              Check order
+            </Button>
+          )}
+        </div>
       </fieldset>
     </Modal>
   );

@@ -2,7 +2,7 @@ import { isPomRegClass } from '@dawa/rules';
 import { baseQty, decomposeBaseUnits, defaultSaleUnit, type SaleUnitChoice } from '../units.js';
 import type { ParsedVoiceLine } from './parser.js';
 import type { VoiceSaleFlag } from './record.js';
-import { detectSoundAlike } from './sound-alike.js';
+import { detectSoundAlike, needsNameCheck } from './sound-alike.js';
 import { BASE_UNIT_KINDS, UNIT_WORDS, type SpokenUnitKind } from './words.js';
 
 export interface VoiceMatchUnit extends SaleUnitChoice {
@@ -211,10 +211,13 @@ export function resolveSpokenQuantity(
     parsed.flags.includes('fraction_not_allowed') ||
     parsed.flags.includes('quantity_unclear')
   ) {
+    const unit = parsed.unitKind
+      ? findUnitForSpokenKind(product.units, parsed.unitKind).unit
+      : fallbackUnit;
     return {
-      unitLevel: fallbackUnit?.level ?? null,
-      unitName: fallbackUnit?.name ?? null,
-      unitBaseQty: fallbackUnit?.baseQty ?? 1,
+      unitLevel: unit?.level ?? null,
+      unitName: unit?.name ?? null,
+      unitBaseQty: unit?.baseQty ?? 1,
       qtyInUnit: null,
       qtyBase: null,
       usedDefaultQty: false,
@@ -450,9 +453,10 @@ export function voiceStrengthMatches(line: ParsedVoiceLine, product: VoiceMatchP
   const value = normalized(product.strengthValue);
   const unit = normalized(product.strengthUnit);
   if (!value) return false;
-  if (heard === value || heard === value + unit) return true;
+  if (heard === value + unit || (heard === value && /^\d+(?:\.\d+)?$/.test(heard))) return true;
   const heardMass = massInMcg(heard);
-  const productMass = massInMcg(value, /^\d/.test(unit) ? '' : unit) ?? massInMcg(value);
+  // A concentration is never equivalent to a single mass.
+  const productMass = massInMcg(value, unit);
   return heardMass !== null && productMass !== null && heardMass === productMass;
 }
 
@@ -487,13 +491,27 @@ function brandCore(product: VoiceMatchProduct): string {
   return kept.join(' ');
 }
 
-export function exactVoiceIdentity(line: ParsedVoiceLine, product: VoiceMatchProduct): boolean {
-  const query = identity(line.productPhrase);
+// Tablets and capsules are both counts and explicit form requests. A stale
+// unit name in the register must not override a conflicting dosage form.
+export function voiceFormMatches(line: ParsedVoiceLine, product: VoiceMatchProduct): boolean {
+  if (line.unitKind === 'tablet') return /\b(?:tab|tablet|caplet)s?\b/i.test(product.dosageForm);
+  if (line.unitKind === 'capsule') return /\b(?:cap|capsule)s?\b/i.test(product.dosageForm);
+  return true;
+}
+
+function sameVoiceName(query: string, product: VoiceMatchProduct): boolean {
   return (
     !!query &&
     (identity(product.brandName) === query ||
       brandCore(product) === query ||
-      identity(product.genericName) === query) &&
+      identity(product.genericName) === query)
+  );
+}
+
+export function exactVoiceIdentity(line: ParsedVoiceLine, product: VoiceMatchProduct): boolean {
+  return (
+    sameVoiceName(identity(line.productPhrase), product) &&
+    voiceFormMatches(line, product) &&
     voiceStrengthMatches(line, product)
   );
 }
@@ -535,42 +553,58 @@ export function resolveVoiceLineMatch(params: {
 
   const flags = new Set<VoiceSaleFlag>(parsed.flags);
 
-  const top = eligible[0] ?? null;
-  const second = eligible[1] ?? null;
-  const closeMatch =
-    top !== null &&
-    second !== null &&
-    top.score > 0 &&
-    second.score / top.score >= CLOSE_MATCH_RATIO;
-  if (closeMatch) flags.add('close_match');
-
-  const soundAlike = detectSoundAlike(
-    parsed.productPhrase,
-    eligible
-      .filter((c) => c === top || c.score >= (top?.score ?? 0) * CLOSE_MATCH_RATIO)
-      .flatMap((c) => [c.product.brandName, c.product.genericName]),
+  // Sell deliberately searches synonyms and partial words. Those scores can veto
+  // an automatic choice but cannot supply a different brand for the order.
+  const query = identity(parsed.productPhrase);
+  const named = eligible.filter((c) => sameVoiceName(query, c.product));
+  const exact = named.filter(
+    (c) => voiceStrengthMatches(parsed, c.product) && voiceFormMatches(parsed, c.product),
   );
+  const choices = exact.length
+    ? exact
+    : named.length
+      ? named
+      : eligible.filter((c) => suggested.has(c.product.id));
+  const top = eligible[0];
+  const close =
+    top && top.score > 0 ? eligible.filter((c) => c.score / top.score >= CLOSE_MATCH_RATIO) : [];
+  const closeMatch = close.length > 1 || exact.length > 1;
+  if (closeMatch && named.length) flags.add('close_match');
+
+  const soundAlike = close.some((c) => exact.includes(c))
+    ? detectSoundAlike(
+        parsed.productPhrase,
+        close
+          .filter(
+            (c) =>
+              !named.includes(c) &&
+              voiceStrengthMatches(parsed, c.product) &&
+              voiceFormMatches(parsed, c.product),
+          )
+          .flatMap((c) => [c.product.brandName, c.product.genericName]),
+      )
+    : null;
   if (soundAlike) flags.add('sound_alike');
 
-  // Never pick automatically on close match or sound-alike
-  const exact = top && exactVoiceIdentity(parsed, top.product);
-  const competingVariant =
-    top && eligible.slice(1).some((c) => exactVoiceIdentity(parsed, c.product));
-  const autoPicked = top && exact && !competingVariant && !closeMatch && !soundAlike ? top : null;
+  // Keep the existing explicit pick for screened names even when no rival is in stock.
+  const autoPicked =
+    top &&
+    top === exact[0] &&
+    !suggested.has(top.product.id) &&
+    !closeMatch &&
+    !needsNameCheck(top.product.brandName) &&
+    !needsNameCheck(top.product.genericName)
+      ? top
+      : null;
   const selectedProduct = autoPicked?.product ?? null;
   const selectedRank = autoPicked ? 1 : null;
 
-  if (competingVariant) flags.add('close_match');
   if (autoPicked?.rxOnly) flags.add('rx_only');
 
-  const quantity = resolveSpokenQuantity(
-    parsed,
-    selectedProduct ?? top?.product ?? null,
-    defaultUnitChoice,
-  );
+  const quantity = resolveSpokenQuantity(parsed, choices[0]?.product ?? null, defaultUnitChoice);
   for (const f of quantity.flags) flags.add(f);
 
-  const workingText = buildWorkingText(parsed, selectedProduct ?? top?.product ?? null, quantity);
+  const workingText = buildWorkingText(parsed, choices[0]?.product ?? null, quantity);
 
   const amberFlags: readonly VoiceSaleFlag[] = [
     'no_quantity',
@@ -591,15 +625,7 @@ export function resolveVoiceLineMatch(params: {
   return {
     parsed,
     // A correct product outside the first three hits must still be offered as a quick choice.
-    candidates: [
-      ...eligible.filter((c) => exactVoiceIdentity(parsed, c.product)),
-      ...eligible.filter(
-        (c) => !exactVoiceIdentity(parsed, c.product) && suggested.has(c.product.id),
-      ),
-      ...eligible.filter(
-        (c) => !exactVoiceIdentity(parsed, c.product) && !suggested.has(c.product.id),
-      ),
-    ]
+    candidates: choices
       .slice(0, 3)
       .map((candidate, index) => ({ ...candidate, rank: (index + 1) as 1 | 2 | 3 })),
     selectedProduct,

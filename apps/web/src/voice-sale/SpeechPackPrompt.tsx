@@ -25,6 +25,14 @@ export function SpeechPackPrompt({
     };
   }, []);
 
+  // When another window started the download, no install promise will notify
+  // this panel. Recheck availability locally until it leaves the pending state.
+  useEffect(() => {
+    if (status !== 'downloading') return;
+    const timer = window.setInterval(onChanged, 2500);
+    return () => window.clearInterval(timer);
+  }, [status, onChanged]);
+
   if (status === 'downloading' || state === 'downloading') {
     return (
       <span data-testid="voice-sale-pack-downloading">

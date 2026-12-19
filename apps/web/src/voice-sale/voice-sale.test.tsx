@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { DEFAULT_PHARMACY_SYNONYMS, PharmacySearchIndex, indexSaleProduct } from '@dawa/search';
+import { TalkKeySetting } from './TalkKeySetting.js';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -667,6 +669,153 @@ async function checkOrder(text: string) {
   );
 }
 
+function byId(id: string) {
+  const element = container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  if (!element) throw new Error('Missing ' + id);
+  return element;
+}
+
+async function manualQuery(query: string) {
+  const field = container.querySelector<HTMLInputElement>('input[placeholder^="Search stock"]');
+  if (!field) throw new Error('Missing stock search');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, query);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+describe('voice sale: counter orders', () => {
+  it('checks the two typed medicines separately against the Sell index and only adds on confirmation', async () => {
+    const products = [
+      { ...PANADOL, id: 'c', brandName: 'Cetamol', synonyms: ['Panadol'] },
+      { ...PANADOL, id: 's', brandName: 'Simdol' },
+      { ...CETIRIZINE, id: 'z', brandName: 'Codimex-ct' },
+    ];
+    const index = new PharmacySearchIndex(
+      products.map((p) => indexSaleProduct(p, 0)),
+      DEFAULT_PHARMACY_SYNONYMS,
+    );
+    const searchCatalogue = vi.fn((q: string, n: number) => index.search(q, n));
+    const panel = renderPanel({
+      productsById: new Map(products.map((p) => [p.id, p])),
+      ndaRegisteredOverride: new Set(products.map((p) => p.id)),
+      searchCatalogue,
+    });
+    await checkOrder('Three tablets of Panadol Two tablets of cetirizine');
+    expect(searchCatalogue.mock.calls).toEqual([
+      ['Panadol', 48],
+      ['cetirizine', 48],
+    ]);
+    expect(container.querySelectorAll('[data-amber]')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-variant="primary"]')).toHaveLength(1);
+    expect(container.querySelector('[data-testid^="voice-tokens"]')).toBeNull();
+    expect(container.textContent).not.toMatch(
+      /\[product\]|\[ignored\]|multiple numbers|Sertraline|Cetamol|Simdol|Paracetamol/i,
+    );
+    const missing = byId('voice-row-0');
+    expect(missing.textContent).toContain("Panadol isn't in your stock");
+    expect(missing.textContent).toContain('3 tablets');
+    expect(missing.querySelector('input[type=search]')).not.toBeNull();
+    expect(missing.textContent).not.toMatch(/codimex|cetirizine/i);
+    expect(byId('voice-row-1').textContent).not.toContain('Panadol');
+    expect(byId('voice-row-1').querySelector('details')?.open).toBe(false);
+    expect(byId('voice-cand-1-1').textContent).toMatch(/Codimex-ct.*Cetirizine.*10mg.*tablet/);
+    expect(addButton()?.disabled).toBe(true);
+    expect(addButton()?.textContent).toBe('Add 2 to cart');
+    act(() => byId('voice-cand-1-1').click());
+    expect(byId('voice-row-1').textContent).toContain('Ready');
+    expect(byId('voice-qty-1')).toHaveProperty('value', '2');
+    expect(byId('voice-unit-1')).toHaveProperty('value', 'tablet');
+    expect(addButton()?.disabled).toBe(true);
+    await manualQuery('Panadol');
+    expect(missing.textContent).not.toContain('Cetamol');
+    act(() => byId('voice-remove-0').click());
+    expect(addButton()?.disabled).toBe(false);
+    expect(addButton()?.textContent).toBe('Add 1 to cart');
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+    await act(async () => addButton()?.click());
+    expect(panel.onAddLines).toHaveBeenCalledWith([
+      { productId: 'z', qty: 2, targetUnitLevel: 'tablet' },
+    ]);
+    expect(container.querySelector('textarea')?.value).toBe('');
+  });
+
+  it('shows one reason at a time and requires a deliberate quantity choice', async () => {
+    const panel = renderPanel();
+    await checkOrder('Panadol for a child');
+    expect(byId('voice-reason-0').textContent).toBe('Say how many');
+    expect(byId('voice-qty-0')).toHaveProperty('value', '');
+    act(() => byId('voice-confirm-default-0').click());
+    expect(byId('voice-reason-0').textContent).toBe('Check patient details');
+    expect(addButton()?.disabled).toBe(true);
+    act(() => byId('voice-context-check-0').click());
+    expect(addButton()?.disabled).toBe(false);
+    act(() => byId('voice-sale-close').click());
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+    expect(panel.onClose).toHaveBeenCalledOnce();
+  });
+
+  it('blocks a conflicting register form even after a manual pick and count', async () => {
+    const panel = renderPanel({
+      productsById: new Map([[PANADOL.id, { ...PANADOL, dosageForm: 'capsule' }]]),
+    });
+    await checkOrder('Panadol two tablets');
+    expect(byId('voice-reason-0').textContent).toBe('Check the dosage form');
+    act(() => byId('voice-cand-0-1').click());
+    expect(byId('voice-reason-0').textContent).toContain('Dosage form does not match');
+    const select = byId('voice-unit-0') as HTMLSelectElement;
+    act(() => {
+      select.value = 'tablet';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    act(() => {
+      const input = byId('voice-qty-0');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, '2');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(addButton()?.disabled).toBe(true);
+    await act(async () => addButton()?.click());
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+  });
+
+  it('keeps manual results scoped to their row through other edits and out of order responses', async () => {
+    const pending = new Map<string, (hits: ReturnType<typeof simpleSearch>) => void>();
+    renderPanel({
+      searchCatalogue: (query) =>
+        query.startsWith('P')
+          ? new Promise<ReturnType<typeof simpleSearch>>((resolve) => pending.set(query, resolve))
+          : simpleSearch(query),
+    });
+    await checkOrder('Unknown two tablets and cetirizine 1 strip');
+    await manualQuery('Pa');
+    await manualQuery('Panadol');
+    act(() => byId('voice-cand-1-1').click());
+    await act(async () => pending.get('Panadol')?.(simpleSearch('Panadol')));
+    await act(async () => pending.get('Pa')?.([]));
+    expect(byId('voice-result-0').textContent).toContain('Panadol');
+    expect(byId('voice-row-1').textContent).not.toContain('Panadol');
+    expect(addButton()?.disabled).toBe(true);
+  });
+
+  it('leaves a phonetic lookup and its selection to the dispenser', async () => {
+    renderPanel();
+    await checkOrder('Banado 2 strips');
+    expect(byId('voice-row-0').textContent).not.toContain('Panadol');
+    await manualQuery('Banado');
+    act(() =>
+      [...container.querySelectorAll('button')]
+        .find((b) => b.textContent === 'Sounds like…')
+        ?.click(),
+    );
+    expect(byId('voice-result-0').textContent).toContain('Panadol');
+    expect(addButton()?.disabled).toBe(true);
+    act(() => byId('voice-result-0').click());
+    expect(byId('voice-unit-0')).toHaveProperty('value', '');
+    expect(byId('voice-qty-0')).toHaveProperty('value', '');
+    expect(addButton()?.disabled).toBe(true);
+  });
+});
+
 describe('voice sale: VoiceSalePanel UI and safety gates', () => {
   it.each([
     'one-half a tablet twice daily for five days',
@@ -801,9 +950,14 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
     });
     await checkOrder('Panadol two strips');
     expect(addButton()?.disabled).toBe(false);
+    expect(container.querySelector('[data-testid="voice-cand-0-2"]')).toBeNull();
     act(() =>
-      container.querySelector<HTMLButtonElement>('[data-testid="voice-cand-0-2"]')?.click(),
+      [...container.querySelectorAll('button')]
+        .find((b) => b.textContent?.includes('Other product'))
+        ?.click(),
     );
+    await manualQuery('Other');
+    act(() => byId('voice-result-0').click());
     expect(addButton()?.disabled).toBe(true);
     expect(container.querySelector<HTMLInputElement>('[data-testid="voice-qty-0"]')?.value).toBe(
       '',
@@ -960,7 +1114,21 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
   });
 
   it('forces a manual product choice for sound-alike medicines', async () => {
-    renderPanel();
+    const rival = {
+      ...CETIRIZINE,
+      id: 'rival',
+      brandName: 'Other',
+      genericName: 'Sertraline',
+      strengthValue: '50',
+    };
+    renderPanel({
+      productsById: new Map([...PRODUCTS_MAP, [rival.id, rival]]),
+      ndaRegisteredOverride: new Set([...NDA_IDS, rival.id]),
+      searchCatalogue: () => [
+        { productId: CETIRIZINE.id, score: 100 },
+        { productId: rival.id, score: 91 },
+      ],
+    });
     const input = container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]');
     const checkBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="voice-sale-understand-btn"]',
@@ -1267,6 +1435,23 @@ describe('voice sale: downloading the local English speech pack', () => {
     expect(q('voice-sale-mic-btn')).toBeNull();
   });
 
+  it('rechecks a download already in progress and stops polling once ready', async () => {
+    vi.useFakeTimers();
+    try {
+      const { globalObj, available } = browserWith(['downloading', 'available']);
+      await act(async () => {
+        renderPanel({ speechGlobalOverride: globalObj, speechAvailabilityOverride: undefined });
+      });
+      expect(q('voice-sale-pack-downloading')).not.toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(2500));
+      expect(q('voice-sale-mic-btn')).not.toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      expect(available).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('says plainly when the browser cannot download the pack, and shows a download in progress', async () => {
     const { globalObj } = browserWith(['downloadable']);
     renderPanel({ speechGlobalOverride: globalObj, speechAvailabilityOverride: undefined });
@@ -1378,6 +1563,32 @@ describe('voice sale: tap to talk and the talk button', () => {
     expect(q('voice-sale-mic-cancel-btn')).toBeNull();
   });
 
+  it('discards a tapped session, including late final speech, when the page is hidden', async () => {
+    const { Local, sessions, abort } = localSpeech();
+    await act(async () => {
+      renderPanel({
+        speechGlobalOverride: { SpeechRecognition: Local },
+        speechAvailabilityOverride: 'available',
+      });
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6' }));
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'F6' }));
+    });
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        sessions[0]?.stop();
+      });
+      expect(abort).toHaveBeenCalledOnce();
+      expect(byId('voice-sale-input')).toHaveProperty('value', '');
+      expect(q('voice-sale-mic-cancel-btn')).toBeNull();
+    } finally {
+      hidden.mockRestore();
+    }
+  });
+
   it('uses the talk button chosen for this computer and leaves cursor keys to the text box', async () => {
     window.localStorage.setItem('dawa.voiceSale.talkKey', 'PageDown');
     const { Local, sessions } = localSpeech();
@@ -1398,6 +1609,23 @@ describe('voice sale: tap to talk and the talk button', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown' }));
     });
     expect(sessions).toHaveLength(1);
+  });
+
+  it('refuses every reserved till key during Set talk button without losing a valid key', () => {
+    root = createRoot(container);
+    act(() => root?.render(<TalkKeySetting />));
+    const bind = (key: string) => {
+      act(() => byId('voice-sale-talk-key-set').click());
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      });
+    };
+    bind('F7');
+    for (const key of ['F2', 'F4', 'F8', 'F9', 'F10', 'Enter']) {
+      bind(key);
+      expect(byId('voice-sale-talk-key-msg').textContent).toContain('already used');
+      expect(window.localStorage.getItem('dawa.voiceSale.talkKey')).toBe('F7');
+    }
   });
 
   it('refuses talk buttons that type or that Sell already uses', async () => {

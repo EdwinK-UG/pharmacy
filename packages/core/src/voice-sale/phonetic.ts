@@ -33,13 +33,18 @@ function wordKey(word: string): string {
   return mapped.replace(/(.)\1+/g, '$1');
 }
 
+// Only catalogue spellings may be cached. Never retain words from an order.
 const variantCache = new Map<string, string[]>();
 /** The keys a word may be heard as: as is, or without its last sound. */
 function wordVariants(word: string): string[] {
+  const key = wordKey(word);
+  return key.length > 3 ? [key, key.slice(0, -1)] : [key];
+}
+
+function stockVariants(word: string): string[] {
   const cached = variantCache.get(word);
   if (cached) return cached;
-  const key = wordKey(word);
-  const variants = key.length > 3 ? [key, key.slice(0, -1)] : [key];
+  const variants = wordVariants(word);
   if (variantCache.size > 100_000) variantCache.clear();
   variantCache.set(word, variants);
   return variants;
@@ -67,7 +72,7 @@ export function soundsLike(spoken: string, name: string): boolean {
     if (w === other) return true;
     if (w.length < MIN_LETTERS || other.length < MIN_LETTERS) return false;
     const mine = wordVariants(w);
-    return wordVariants(other).some((v) => mine.includes(v));
+    return stockVariants(other).some((v) => mine.includes(v));
   });
 }
 

@@ -299,6 +299,10 @@ export function splitVoiceSegments(raw: string, options: VoiceParseOptions = {})
     .replace(/\b(one|a)[-\s]+(half|quarter|third)\b/gi, '$1 $2')
     .replace(/\r\n?/g, '\n')
     .replace(/[;•]+/g, '\n')
+    .replace(/\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-([a-z]+)\b/gi, '$1 $2')
+    // A stop between words may arrive without a space. Keep decimal strengths and
+    // leading fractions intact. Validate both items before accepting a soft break.
+    .replace(/([a-z])\.(?=[a-z])/gi, '$1. ')
     .replace(/,/g, '\n');
 
   const chunks: string[] = [];
@@ -353,123 +357,74 @@ export function splitVoiceSegments(raw: string, options: VoiceParseOptions = {})
     }
   }
 
-  return chunks.filter((c) => c.length > 0).flatMap(splitAtQuantityBoundaries);
+  return chunks.flatMap((chunk) => splitAtQuantityBoundaries(chunk, protectedNames));
 }
 
-// Words that belong to a quantity, a course, a strength or patient context. They never start
-// a new medicine name.
-const NOT_A_NAME = new Set([
-  'times',
-  'time',
-  'day',
-  'days',
-  'daily',
-  'week',
-  'weeks',
-  'hour',
-  'hours',
-  'hourly',
-  'per',
-  'every',
-  'each',
-  'and',
-  'or',
-  'to',
-  'x',
-  'old',
-  'only',
-  'more',
-  'extra',
-]);
-const COURSE_WORDS = new Set([
-  'times',
-  'time',
-  'daily',
-  'every',
-  'hourly',
-  'once',
-  'twice',
-  'thrice',
-]);
-
-function isNameWord(word: string): boolean {
-  return (
-    /^[a-z][a-z'-]*$/.test(word) &&
-    !(word in UNIT_WORDS) &&
-    !(word in NUMBER_UNITS) &&
-    !(word in NUMBER_TENS) &&
-    !(word in CONTEXT_WORD_MAP) &&
-    !FILLER_WORDS.has(word) &&
-    !STRENGTH_UNITS.has(word) &&
-    !FRACTION_WORDS.has(word) &&
-    !NOT_A_NAME.has(word)
-  );
-}
-
-/**
- * Speech often arrives as one sentence: "Panadol 2 strips cetirizine 1 strip" or
- * "2 strips Panadol 3 strips cetirizine". Split only where each side is a whole item, a name
- * with a count and unit. Anything less clear stays one line, which the dispenser must resolve.
- */
-function splitAtQuantityBoundaries(chunk: string): string[] {
-  const parts = chunk.split(/\s+/);
-  const lows = parts.map(cleanWord);
-  // Spoken courses carry several numbers; leave them to the dispenser rather than guess.
-  if (lows.some((w) => COURSE_WORDS.has(w))) return [chunk];
+// Speech recognition often omits punctuation. Locate explicit counts first, then verify
+// each proposed item with the same rules used for the actual order. This keeps "of",
+// compound quantities, registered names and strength tokens out of the boundary rules.
+function splitAtQuantityBoundaries(
+  chunk: string,
+  protectedNames: readonly (readonly string[])[],
+): string[] {
+  // "Panadol.2 tablets" may be the start of the next item or a leading
+  // decimal. Try the break only between complete items. On failure return
+  // the original chunk so the fraction check still sees the decimal point.
+  const parts = chunk
+    .replace(/([a-z])\.(?=\d+\s+([a-z]+)\b)/gi, (raw: string, letter: string, unit: string) =>
+      Object.hasOwn(UNIT_WORDS, unit.toLowerCase()) ? letter + '. ' : raw,
+    )
+    .split(/\s+/);
+  const lows = parts.map((part) => part.toLowerCase().replace(/[.,:!?]+$/g, ''));
   const pairs: { start: number; end: number }[] = [];
   for (let i = 0; i < lows.length; i += 1) {
-    const low = lows[i] ?? '';
-    if (/^\d+x\d+x\d+$/.test(low)) {
+    if (/^\d+x\d+x\d+$/.test(lows[i] ?? '')) {
       pairs.push({ start: i, end: i + 1 });
       continue;
     }
-    const num = /^\d+$/.test(low) ? { consumed: 1 } : parseEnglishNumberAt(lows, i, false);
-    if (!num) continue;
-    const unit = lows[i + num.consumed] ?? '';
-    if (unit in UNIT_WORDS) {
+    const num = parseEnglishNumberAt(lows, i, true);
+    if (num && Object.hasOwn(UNIT_WORDS, lows[i + num.consumed] ?? '')) {
       pairs.push({ start: i, end: i + num.consumed + 1 });
       i += num.consumed;
     }
   }
   if (pairs.length < 2) return [chunk];
-  const hasName = (from: number, to: number) => lows.slice(from, to).some(isNameWord);
-  const cuts: number[] = [];
-  const quantityFirst = pairs[0]?.start === 0;
-  for (let k = 0; k < pairs.length - 1; k += 1) {
-    const pair = pairs[k];
-    const next = pairs[k + 1];
-    if (!pair || !next) continue;
-    const from = cuts.at(-1) ?? 0;
-    if (quantityFirst) {
-      // "2 strips Panadol | 3 strips cetirizine"
-      if (
-        isNameWord(lows[next.start - 1] ?? '') &&
-        hasName(pair.end, next.start) &&
-        lows.slice(pair.end, next.start).every(isNameWord) &&
-        hasName(next.end, k + 2 < pairs.length ? (pairs[k + 2]?.start ?? lows.length) : lows.length)
-      )
-        cuts.push(next.start);
-    } else if (
-      // "Panadol 2 strips | cetirizine 1 strip"
-      isNameWord(lows[pair.end] ?? '') &&
-      hasName(from, pair.start) &&
-      lows
-        .slice(pair.end, next.start)
-        .every((w) => isNameWord(w) || STRENGTH_UNITS.has(w) || /^\d/.test(w)) &&
-      hasName(pair.end, next.start)
-    ) {
-      cuts.push(pair.end);
+
+  const items: string[] = [];
+  let start = 0;
+  for (const [i, pair] of pairs.entries()) {
+    const next = pairs[i + 1];
+    if (pair.start > start && parts[pair.start - 1]?.endsWith('.')) return [chunk];
+    // "Panadol 2 strips | cetirizine 1 strip" or "2 strips of Panadol | 1 strip of cetirizine".
+    // Never take a name from the following item to complete an incomplete one.
+    const nameFirst =
+      pair.start > start && lows.slice(start, pair.start).some((w) => !FILLER_WORDS.has(w));
+    let end = !next ? parts.length : nameFirst ? pair.end : next.start;
+    // A sentence stop can separate a count-first item from a name-first one.
+    // Only cut between two explicit counts and keep decimal points inside numbers.
+    if (next) {
+      for (let j = pair.end - 1; j < next.start; j++) {
+        if (parts[j]?.endsWith('.')) {
+          end = j + 1;
+          break;
+        }
+      }
     }
+    const item = parts.slice(start, end).join(' ');
+    const line = parseVoiceSegment(item, i, protectedNames);
+    if (
+      !line.productPhrase ||
+      !line.qty ||
+      (!line.unitKind && !line.regimen) ||
+      line.contextKinds.length ||
+      line.flags.some((flag) => flag !== 'regimen_parsed') ||
+      line.tokens.some((t) => t.role === 'ignored' && !/^(of|the|please)$/i.test(t.text))
+    )
+      return [chunk];
+    items.push(item);
+    start = end;
   }
-  if (!cuts.length) return [chunk];
-  const out: string[] = [];
-  let from = 0;
-  for (const cut of cuts) {
-    out.push(parts.slice(from, cut).join(' '));
-    from = cut;
-  }
-  out.push(parts.slice(from).join(' '));
-  return out;
+  return items;
 }
 
 interface RawToken {
@@ -480,14 +435,13 @@ interface RawToken {
 }
 
 function tokenizeSegment(segment: string): RawToken[] {
-  // Keep hyphenated number words ("twenty-one") split into two tokens, while keeping
-  // ratios like "20/120" and shorthands like "1x3x7" intact.
+  // Keep ratios like "20/120" and shorthands like "1x3x7" intact.
   const pre = segment
     .replace(/(\d)\s*([x×*])\s*(?=\d)/gi, '$1$2')
     .replace(/(\d)\s*\/\s*(?=\d)/g, '$1/')
+    .replace(/([a-z])\.(?=\d)/gi, '$1 .')
     .replace(/(^|\s)\.(?=\d)/g, '$10.')
     .replace(/([a-z]+|\d+)-(year|month|week)s?-old\b/gi, '$1 $2 old')
-    .replace(/\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-([a-z]+)\b/gi, '$1 $2')
     .replace(/[()]/g, ' ');
   return pre
     .split(/\s+/)
@@ -1050,14 +1004,31 @@ function parseVoiceSegment(
     flags.add('quantity_unclear');
     promptNote = 'Check the quantity or enter the complete regimen.';
   }
-  // Also strip dangling unit words when fraction/duration left them behind
+  // Unresolved counts and units must never broaden a name search. In particular,
+  // keep an extra unit from silently changing a count into the default sale unit.
+  const unassignedUnits = tokens.filter((t) => t.role === null && Object.hasOwn(UNIT_WORDS, t.low));
+  if (unassignedUnits.length && !hasFraction && !hasDurationWithoutRegimen) {
+    qty = null;
+    flags.add('quantity_unclear');
+    unitKind =
+      !unitKind && unassignedUnits.length === 1
+        ? (UNIT_WORDS[unassignedUnits[0]?.low ?? ''] ?? null)
+        : null;
+  }
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
     if (!tok || tok.role !== null) continue;
     if (FILLER_WORDS.has(tok.low)) {
       tok.role = 'ignored';
-    } else if ((hasFraction || hasDurationWithoutRegimen) && tok.low in UNIT_WORDS) {
+    } else if (Object.hasOwn(UNIT_WORDS, tok.low)) {
       tok.role = 'unit';
+    } else if (parseEnglishNumberAt(lows, i) || /^\d+$/.test(tok.low)) {
+      tok.role = 'quantity';
+      // A number outside the safe integer range cannot silently disappear.
+      if (!hasFraction && !hasDurationWithoutRegimen && !flags.has('quantity_unclear')) {
+        flags.add('quantity_unclear');
+        qty = null;
+      }
     } else {
       tok.role = 'product';
     }

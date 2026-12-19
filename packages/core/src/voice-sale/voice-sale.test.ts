@@ -123,7 +123,8 @@ describe('voice sale: parser', () => {
       expect(resolveVoiceLineMatch({ ...opts, ndaRegistered: null }).candidates).toEqual([]);
       const match = resolveVoiceLineMatch({ ...opts, ndaRegistered: new Set(['p']) });
       expect(match.selectedProduct).toBeNull();
-      expect(match.flags).toContain('sound_alike');
+      expect(match.flags).not.toContain('sound_alike');
+      expect(match.soundAlikeLabel).toBeNull();
     }
   });
   it('parses spoken example order with digits, number words, and units', () => {
@@ -338,9 +339,9 @@ describe('voice sale: sound-alike and stock matching', () => {
       expect(order.lines[0]?.qty).toBeNull();
       expect(order.lines[0]?.searchQuery).toContain(name.split(' ')[1]);
     }
-    expect(detectSoundAlike('Clarix500')).toBeTruthy();
-    expect(detectSoundAlike('Vermorex')).toBeTruthy();
-    expect(detectSoundAlike('Agohal')).toBeTruthy();
+    expect(detectSoundAlike('Clarix500', ['Clavix'])).toBeTruthy();
+    expect(detectSoundAlike('Vermorex', ['Vermox'])).toBeTruthy();
+    expect(detectSoundAlike('Agohal', ['Agocal'])).toBeTruthy();
   });
   it('never treats pack contents as sale units or substitutes the largest unit', () => {
     const product = makeProduct({ id: 'p', brandName: 'P', genericName: 'G' });
@@ -448,6 +449,30 @@ describe('voice sale: sound-alike and stock matching', () => {
       }).selectedProduct,
     ).toBeNull();
   });
+  it('rejects a conflicting form or a concentration even with a matching brand and sale unit', () => {
+    const parsed = parseVoiceOrder('Two tablets of Example 1 g').lines[0];
+    if (!parsed) throw new Error('No line');
+    const product = makeProduct({
+      id: 'p',
+      brandName: 'Example',
+      genericName: 'Ingredient',
+      strengthValue: '1000',
+    });
+    for (const other of [
+      { ...product, dosageForm: 'capsule' },
+      { ...product, strengthValue: '1000mg', strengthUnit: '/5ml' },
+    ]) {
+      const match = resolveVoiceLineMatch({
+        parsed,
+        hits: [{ productId: 'p', score: 100 }],
+        productsById: new Map([['p', other]]),
+        ndaRegistered: new Set(['p']),
+      });
+      expect(match.selectedProduct).toBeNull();
+      expect(match.needsAttention).toBe(true);
+    }
+  });
+
   it('offers an exact name outside the first three hits as a quick choice, without picking it', () => {
     const names = ['Brustan', 'Bruzon', 'Brumax', 'Brufox', 'Brufen'];
     const products = names.map((n) => makeProduct({ id: n, brandName: n, genericName: 'I' }));
@@ -461,35 +486,104 @@ describe('voice sale: sound-alike and stock matching', () => {
     });
     expect(match.selectedProduct).toBeNull();
     expect(match.candidates.map((c) => c.product.id)).toContain('Brufen');
-    expect(match.candidates.map((c) => c.rank)).toEqual([1, 2, 3]);
+    expect(match.candidates.map((c) => c.rank)).toEqual([1]);
   });
-  it('flags sound-alike medicines and forces a manual choice', () => {
-    expect(SOUND_ALIKE_GROUPS.length).toBeGreaterThanOrEqual(4);
-    expect(detectSoundAlike('hydralazine', ['Hydralazine 25mg'])).not.toBeNull();
-    expect(detectSoundAlike('cetirizine', ['Cetirizine 10mg'])).not.toBeNull();
-    expect(detectSoundAlike('chlorpromazine', ['Chlorpromazine'])).not.toBeNull();
-    expect(detectSoundAlike('clonidine', ['Clonidine'])).not.toBeNull();
-    expect(detectSoundAlike('paracetamol', ['Panadol', 'Paracetamol'])).toBeNull();
-
-    const cetirizine = makeProduct({
-      id: 'p-cet',
-      brandName: 'Zyrtec',
+  it('requires a distinct close, eligible competitor in the same provisional group', () => {
+    for (const group of SOUND_ALIKE_GROUPS) {
+      const [name, rival] = group.names;
+      if (!name || !rival) throw new Error('Missing name');
+      expect(detectSoundAlike(name, [name])).toBeNull();
+      expect(detectSoundAlike(name, [rival])?.id).toBe(group.id);
+      expect(detectSoundAlike('unrelated', [name, rival])).toBeNull();
+    }
+    expect(detectSoundAlike('Vermor', ['Vermox'])?.label).toBe('Vermor / Vermox');
+    const cet = makeProduct({
+      id: 'cet',
+      brandName: 'Codimex-ct',
       genericName: 'Cetirizine',
       strengthValue: '10',
     });
-    const parsed = parseVoiceOrder('cetirizine 1 strip').lines[0];
-    expect(parsed).toBeDefined();
-    if (!parsed) return;
-    const matched = resolveVoiceLineMatch({
-      parsed,
-      hits: [{ productId: 'p-cet', score: 100 }],
-      productsById: new Map([[cetirizine.id, cetirizine]]),
-      ndaRegistered: new Set(['p-cet']),
+    const ser = makeProduct({
+      id: 'ser',
+      brandName: 'Other',
+      genericName: 'Sertraline',
+      strengthValue: '50',
     });
-    expect(matched.flags).toContain('sound_alike');
-    expect(matched.selectedProduct).toBeNull();
-    expect(matched.needsAttention).toBe(true);
-    expect(matched.candidates).toHaveLength(1);
+    const match = (
+      score: number,
+      rival = ser,
+      ndaRegistered = new Set(['cet', 'ser']),
+      strength = '',
+    ) => {
+      const parsed = parseVoiceOrder('cetirizine ' + strength + ' 1 strip').lines[0];
+      if (!parsed) throw new Error('No line');
+      return resolveVoiceLineMatch({
+        parsed,
+        hits: [
+          { productId: 'cet', score: 100 },
+          { productId: 'ser', score },
+        ],
+        productsById: new Map([
+          ['cet', cet],
+          ['ser', rival],
+        ]),
+        ndaRegistered,
+      });
+    };
+    const close = match(88);
+    expect(close.flags).toContain('sound_alike');
+    expect(close.soundAlikeLabel).toBe('cetirizine / sertraline');
+    expect(close.selectedProduct).toBeNull();
+    expect(close.candidates.map((c) => c.product.id)).toEqual(['cet']);
+    for (const result of [
+      match(87),
+      match(99, { ...ser, totalSellableBase: 0 }),
+      match(99, { ...ser, active: false }),
+      match(99, ser, new Set(['cet'])),
+      match(99, ser, undefined, '10 mg'),
+      match(99, { ...cet, id: 'ser' }),
+      match(99, { ...ser, genericName: 'Paracetamol' }),
+    ]) {
+      expect(result.flags).not.toContain('sound_alike');
+      expect(result.soundAlikeLabel).toBeNull();
+    }
+  });
+
+  it('does not offer synonyms, other brands, shared strength hits or products from another line', () => {
+    const products = [
+      makeProduct({ id: 'c', brandName: 'Cetamol', genericName: 'Paracetamol' }),
+      makeProduct({
+        id: 'z',
+        brandName: 'Codimex-ct',
+        genericName: 'Cetirizine',
+        strengthValue: '10',
+      }),
+      makeProduct({ id: 's', brandName: 'Simdol', genericName: 'Paracetamol' }),
+      makeProduct({
+        id: 'p',
+        brandName: 'Panadol',
+        genericName: 'Paracetamol',
+        totalSellableBase: 0,
+      }),
+    ];
+    const matches = parseVoiceOrder(
+      'Three tablets of Panadol Two tablets of cetirizine, Paracetamol 500 mg one strip',
+    ).lines.map((parsed) =>
+      resolveVoiceLineMatch({
+        parsed,
+        hits: products.map((p) => ({ productId: p.id, score: 100 })),
+        productsById: new Map(products.map((p) => [p.id, p])),
+        ndaRegistered: new Set(products.map((p) => p.id)),
+      }),
+    );
+    expect(matches.map((m) => m.candidates.map((c) => c.product.id))).toEqual([
+      [],
+      ['z'],
+      ['c', 's'],
+    ]);
+    expect(matches[0]?.selectedProduct).toBeNull();
+    expect(matches[0]?.quantity.qtyBase).toBeNull();
+    expect(matches[1]?.soundAlikeLabel).toBeNull();
   });
 
   it('filters to active, in-stock, NDA-registered medicines and blocks auto-pick on close scores', () => {
@@ -513,7 +607,7 @@ describe('voice sale: sound-alike and stock matching', () => {
       active: false,
     });
 
-    const parsed = parseVoiceOrder('panadol 2 strips').lines[0];
+    const parsed = parseVoiceOrder('paracetamol 2 strips').lines[0];
     expect(parsed).toBeDefined();
     if (!parsed) return;
 
@@ -1063,6 +1157,89 @@ describe('voice sale: one spoken sentence with several medicines', () => {
       l.qty,
       l.unitKind,
     ]);
+
+  it.each([' ', ' and ', ', ', '. ', '.', ', AND ', '\n'])(
+    'keeps the two quantities and stock queries separate with separator %j',
+    (separator) => {
+      const order = parseVoiceOrder(
+        'Three tablets of Panadol' + separator + 'Two tablets of cetirizine',
+      );
+      expect(order.lines).toHaveLength(2);
+      expect(order.lines[0]).toMatchObject({
+        productPhrase: 'Panadol',
+        searchQuery: 'Panadol',
+        qty: 3,
+        unitKind: 'tablet',
+        flags: [],
+      });
+      expect(order.lines[1]).toMatchObject({
+        productPhrase: 'cetirizine',
+        searchQuery: 'cetirizine',
+        qty: 2,
+        unitKind: 'tablet',
+        flags: [],
+      });
+      for (const line of order.lines) {
+        expect(line.tokens.map((t) => t.role)).toEqual(['quantity', 'unit', 'ignored', 'product']);
+      }
+    },
+  );
+
+  it.each([
+    'tHrEe TABLETS oF Panadol 2 TaBlEtS cetirizine',
+    '3 tablets Panadol TWO tablets OF cetirizine.',
+    'Panadol THREE taBs cetirizine 2 tablets',
+    'Panadol 3 tablets tWo tablets of cetirizine',
+    'THREE Tablets of Panadol. cetirizine 2 tablets.',
+    'Panadol 3 tablets.2 Tablets of cetirizine',
+  ])('accepts both word orders and mixed case in %s', (order) => {
+    expect(lines(order)).toEqual([
+      ['Panadol', 3, 'tablet'],
+      ['cetirizine', 2, 'tablet'],
+    ]);
+  });
+
+  it('keeps compound counts, registered names, strengths and decimals on their own line', () => {
+    const text =
+      'Twenty-one tablets of Panadol Extra 500 mg Two strips of Day and Night Nurse a bottle of Dropsol 0.5%';
+    const order = parseVoiceOrder(text, { protectedNames: ['Day and Night Nurse'] });
+    expect(order.lines.map((l) => [l.productPhrase, l.qty, l.unitKind, l.strengthHint])).toEqual([
+      ['Panadol Extra', 21, 'tablet', '500mg'],
+      ['Day and Night Nurse', 2, 'strip', null],
+      ['Dropsol', 1, 'bottle', '0.5%'],
+    ]);
+    expect(parseVoiceOrder('1.5 tablets of Panadol').lines[0]?.qty).toBeNull();
+  });
+
+  it('never promotes a leading decimal to a whole count or a tenfold strength', () => {
+    expect(parseVoiceOrder('Panadol.5 tablets').lines[0]).toMatchObject({
+      qty: null,
+      flags: ['fraction_not_allowed'],
+    });
+    expect(parseVoiceOrder('Panadol.5 mg 2 tablets').lines[0]).toMatchObject({
+      qty: 2,
+      strengthHint: '0.5mg',
+    });
+    expect(lines('3 tablets of Panadol.2 tablets of cetirizine')).toEqual([
+      ['Panadol', 3, 'tablet'],
+      ['cetirizine', 2, 'tablet'],
+    ]);
+  });
+
+  it('keeps stray units and conflicting counts out of product names without picking a count', () => {
+    for (const text of [
+      'Panadol two tablets three strips',
+      'Panadol tablets',
+      'Panadol 3 tablets capsules',
+    ]) {
+      const line = parseVoiceOrder(text).lines[0];
+      expect(line?.productPhrase).toBe('Panadol');
+      expect(line?.qty).toBeNull();
+      expect(line?.tokens.filter((t) => t.role === 'product').map((t) => t.text)).toEqual([
+        'Panadol',
+      ]);
+    }
+  });
 
   it('splits at each name with its own count and unit, either way round', () => {
     expect(lines('Panadol 2 strips cetirizine 1 strip amoxil one pack')).toEqual([
