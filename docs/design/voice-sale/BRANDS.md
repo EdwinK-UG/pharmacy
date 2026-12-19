@@ -1,9 +1,10 @@
-# Brand names that require an explicit choice
+# Brand names screened for similar sounds
 
-The till highlights similar names and asks the dispenser to check the brand,
-ingredient, strength and form. It never adds a medicine because a different
-name sounded similar. Only eligible local products can be chosen. Even when
-one member is in stock, it still needs an explicit selection.
+The till preselects the highest-ranked eligible match. When names sound alike,
+the amber row identifies the competing product and lists alternatives first
+in the dropdown. The dispenser can keep the selection with the normal Add
+confirmation. A name on this list alone triggers no warning. Strength, form
+and prescription checks still apply.
 
 ## Uganda register screen
 

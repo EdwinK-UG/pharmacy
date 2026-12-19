@@ -60,6 +60,19 @@ function productDetail(product: VoiceMatchProduct) {
     .join(' · ');
 }
 
+function alternativeName(
+  selected: VoiceMatchProduct,
+  rival: VoiceMatchProduct,
+  pair: string | null,
+) {
+  const names = pair?.toLowerCase().split(' / ') ?? [];
+  if (names.includes(rival.genericName.toLowerCase())) return rival.genericName;
+  if (rival.brandName !== selected.brandName) return rival.brandName;
+  return [rival.brandName, rival.strengthValue + rival.strengthUnit, rival.dosageForm]
+    .filter(Boolean)
+    .join(' ');
+}
+
 interface VoiceSaleRowProps {
   row: ConfirmRowState;
   product: VoiceMatchProduct | null;
@@ -100,6 +113,15 @@ export function VoiceSaleRow({
   const missing = !product && !candidates.length;
   const showSearch = missing || row.manualSearchOpen;
   const needsCheck = rowNeedsContextTick(parsed);
+  const alternatives = candidates.filter((c) => c.product.id !== product?.id);
+  const selected = candidates.find((c) => c.product.id === product?.id);
+  const rival = alternatives[0]?.product;
+  const similar = flags.includes('sound_alike');
+  const advisory =
+    selected && rival && (similar || flags.includes('close_match'))
+      ? `${similar ? 'Also sounds like' : 'Also matches'} ${alternativeName(selected.product, rival, soundAlikeLabel)}`
+      : null;
+  const amber = !!(problem || advisory);
   const option = (p: VoiceMatchProduct, rank: ConfirmRowState['selectedRank']) => (
     <Button
       key={p.id}
@@ -119,28 +141,52 @@ export function VoiceSaleRow({
     <section
       aria-label={name}
       data-testid={`voice-row-${index}`}
-      data-amber={!!problem}
-      className={`min-w-0 space-y-1.5 rounded-xl border px-3 py-2 [overflow-wrap:anywhere] ${problem ? 'border-amber-300 bg-amber-50' : 'border-emerald-200 bg-emerald-50'}`}
+      data-amber={amber}
+      className={`min-w-0 space-y-1.5 rounded-xl border px-3 py-2 [overflow-wrap:anywhere] ${amber ? 'border-amber-300 bg-amber-50' : 'border-emerald-200 bg-emerald-50'}`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="font-semibold" data-testid={product ? `voice-picked-${index}` : undefined}>
-            {name}
-          </h3>
+          {selected && alternatives.length ? (
+            <select
+              aria-label={`Medicine for line ${String(parsed.index + 1)}`}
+              data-testid={`voice-product-${index}`}
+              className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold"
+              value={selected.product.id}
+              onChange={(event) => {
+                const choice = candidates.find((c) => c.product.id === event.target.value);
+                if (choice) pick(choice.product, choice.rank);
+              }}
+            >
+              {[...alternatives, selected].map((c) => (
+                <option key={c.product.id} value={c.product.id}>
+                  {c.product.id === selected.product.id
+                    ? c.product.brandName
+                    : `${c.product.brandName} · ${productDetail(c.product)}`}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <h3
+              className="font-semibold"
+              data-testid={product ? `voice-picked-${index}` : undefined}
+            >
+              {name}
+            </h3>
+          )}
           <p className="text-xs text-fg-2">
             {product
               ? [productDetail(product), parsed.regimen?.shorthand].filter(Boolean).join(' · ')
               : [parsed.strengthHint, heardQty].filter(Boolean).join(' · ')}
           </p>
         </div>
-        <Pill tone={problem ? 'low' : 'ok'} dot>
-          {problem ? 'Needs a choice' : 'Ready'}
+        <Pill tone={amber ? 'low' : 'ok'} dot>
+          {problem ? 'Needs a choice' : advisory ? 'Check match' : 'Ready'}
         </Pill>
       </div>
 
-      {problem && (
+      {(problem || advisory) && (
         <p className="font-medium text-amber-900" data-testid={`voice-reason-${index}`}>
-          {problem}
+          {problem ?? advisory}
         </p>
       )}
 

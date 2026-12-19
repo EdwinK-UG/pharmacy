@@ -719,10 +719,9 @@ describe('voice sale: counter orders', () => {
     expect(missing.textContent).not.toMatch(/codimex|cetirizine/i);
     expect(byId('voice-row-1').textContent).not.toContain('Panadol');
     expect(byId('voice-row-1').querySelector('details')?.open).toBe(false);
-    expect(byId('voice-cand-1-1').textContent).toMatch(/Codimex-ct.*Cetirizine.*10mg.*tablet/);
+    expect(byId('voice-row-1').textContent).toMatch(/Codimex-ct.*Cetirizine.*10mg.*tablet/);
     expect(addButton()?.disabled).toBe(true);
     expect(addButton()?.textContent).toBe('Add 2 to cart');
-    act(() => byId('voice-cand-1-1').click());
     expect(byId('voice-row-1').textContent).toContain('Ready');
     expect(byId('voice-qty-1')).toHaveProperty('value', '2');
     expect(byId('voice-unit-1')).toHaveProperty('value', 'tablet');
@@ -789,7 +788,11 @@ describe('voice sale: counter orders', () => {
     await checkOrder('Unknown two tablets and cetirizine 1 strip');
     await manualQuery('Pa');
     await manualQuery('Panadol');
-    act(() => byId('voice-cand-1-1').click());
+    act(() => {
+      const qty = byId('voice-qty-1');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(qty, '2');
+      qty.dispatchEvent(new Event('input', { bubbles: true }));
+    });
     await act(async () => pending.get('Panadol')?.(simpleSearch('Panadol')));
     await act(async () => pending.get('Pa')?.([]));
     expect(byId('voice-result-0').textContent).toContain('Panadol');
@@ -910,11 +913,15 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
   it('does not transfer a count or dose to an incompatible selected strength', async () => {
     const panel = renderPanel();
     await checkOrder('Panadol 250 mg 1x2x5');
+    expect(byId('voice-reason-0').textContent).toContain('Heard 250mg');
+    expect(byId('voice-cand-0-1').textContent).toContain('500mg');
+    expect(addButton()?.disabled).toBe(true);
     const choice = container.querySelector<HTMLButtonElement>('[data-testid="voice-cand-0-1"]');
     if (!choice) throw new Error('Missing product');
     act(() => choice.click());
+    expect(byId('voice-qty-0')).toHaveProperty('value', '');
     expect(addButton()?.disabled).toBe(true);
-    expect(container.textContent).toContain('Strength or directions do not match');
+    expect(byId('voice-reason-0').textContent).toContain('Heard 250mg');
     expect(panel.onAddLines).not.toHaveBeenCalled();
   });
 
@@ -1079,7 +1086,7 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
     expect(container.querySelector('[data-testid="voice-sale-input"]')).not.toBeNull();
   });
 
-  it('blocks Add while any line is amber (no quantity or duration without regimen)', async () => {
+  it('blocks Add for an unresolved count (no quantity or duration without regimen)', async () => {
     renderPanel();
     const input = container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]');
     const checkBtn = container.querySelector<HTMLButtonElement>(
@@ -1113,7 +1120,69 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
     expect(addBtn?.disabled).toBe(false);
   });
 
-  it('forces a manual product choice for sound-alike medicines', async () => {
+  it('preselects the higher scoring spelling of a name heard two ways with the Sell index', async () => {
+    const products = ['Alarid', 'Alerid'].map((brandName) => ({
+      ...PANADOL,
+      id: brandName,
+      brandName,
+      genericName: 'Ingredient',
+    }));
+    const index = new PharmacySearchIndex(
+      products.map((p, i) => indexSaleProduct(p, i)),
+      DEFAULT_PHARMACY_SYNONYMS,
+    );
+    const panel = renderPanel({
+      productsById: new Map(products.map((p) => [p.id, p])),
+      ndaRegisteredOverride: new Set(products.map((p) => p.id)),
+      searchCatalogue: (q, n) => index.search(q, n),
+    });
+    await checkOrder('Alorid two tablets');
+    const select = byId('voice-product-0') as HTMLSelectElement;
+    expect(select.value).toBe('Alerid');
+    expect(Array.from(select.options, (o) => o.value)).toEqual(['Alarid', 'Alerid']);
+    expect(byId('voice-row-0').getAttribute('data-amber')).toBe('true');
+    expect(byId('voice-reason-0').textContent).toBe('Also sounds like Alarid');
+    expect(addButton()?.disabled).toBe(false);
+    expect(panel.onAddLines).not.toHaveBeenCalled();
+    await act(async () => addButton()?.click());
+    expect(panel.onAddLines).toHaveBeenCalledWith([
+      { productId: 'Alerid', qty: 2, targetUnitLevel: 'tablet' },
+    ]);
+    expect(peekVoiceDraft()?.lines[0]).toMatchObject({
+      matchRank: 1,
+      flags: expect.arrayContaining(['sound_alike']),
+    });
+  });
+
+  it('keeps prescription approval for the preselected close match and lists alternatives first', async () => {
+    const products = ['Simdol', 'Cetamol', 'Third'].map((brandName, i) => ({
+      ...PANADOL,
+      id: brandName,
+      brandName,
+      regClass: i === 0 ? 'ClassB' : 'OTC',
+    }));
+    const panel = renderPanel({
+      productsById: new Map(products.map((p) => [p.id, p])),
+      ndaRegisteredOverride: new Set(products.map((p) => p.id)),
+      searchCatalogue: () => products.map((p, i) => ({ productId: p.id, score: 100 - i * 10 })),
+    });
+    await checkOrder('paracetamol 2 tablets');
+    const select = byId('voice-product-0') as HTMLSelectElement;
+    expect(select.value).toBe('Simdol');
+    expect(Array.from(select.options, (o) => o.value)).toEqual(['Cetamol', 'Third', 'Simdol']);
+    expect(byId('voice-reason-0').textContent).toBe('Also matches Cetamol');
+    expect(byId('voice-row-0').getAttribute('data-amber')).toBe('true');
+    expect(addButton()?.disabled).toBe(false);
+    await act(async () => addButton()?.click());
+    expect(panel.requestApproval).toHaveBeenCalledWith(
+      expect.objectContaining({ detail: expect.stringContaining('Simdol') }),
+    );
+    expect(panel.onAddLines).toHaveBeenCalledWith([
+      { productId: 'Simdol', qty: 2, targetUnitLevel: 'tablet', reviewedBy: 'usr-pharm' },
+    ]);
+  });
+
+  it('shows a stocked sound-alike first in the dropdown and rechecks the chosen product', async () => {
     const rival = {
       ...CETIRIZINE,
       id: 'rival',
@@ -1121,42 +1190,33 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
       genericName: 'Sertraline',
       strengthValue: '50',
     };
-    renderPanel({
-      productsById: new Map([...PRODUCTS_MAP, [rival.id, rival]]),
+    const panel = renderPanel({
+      productsById: new Map([...PRODUCTS_MAP, [rival.id, { ...rival, regClass: 'ClassB' }]]),
       ndaRegisteredOverride: new Set([...NDA_IDS, rival.id]),
       searchCatalogue: () => [
         { productId: CETIRIZINE.id, score: 100 },
         { productId: rival.id, score: 91 },
       ],
     });
-    const input = container.querySelector<HTMLTextAreaElement>('[data-testid="voice-sale-input"]');
-    const checkBtn = container.querySelector<HTMLButtonElement>(
-      '[data-testid="voice-sale-understand-btn"]',
-    );
-    if (!input || !checkBtn) return;
-
+    await checkOrder('cetirizine 1 strip');
+    expect(byId('voice-row-0').getAttribute('data-amber')).toBe('true');
+    expect(byId('voice-reason-0').textContent).toBe('Also sounds like Sertraline');
+    expect(addButton()?.disabled).toBe(false);
+    const select = byId('voice-product-0') as HTMLSelectElement;
+    expect(select.value).toBe(CETIRIZINE.id);
+    expect(select.options[0]?.value).toBe('rival');
     act(() => {
-      setTextareaValue(input, 'cetirizine 1 strip');
+      select.value = 'rival';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    await act(async () => {
-      checkBtn.click();
-    });
-
-    const row0 = container.querySelector('[data-testid="voice-row-0"]');
-    expect(row0?.getAttribute('data-amber')).toBe('true');
-    expect(container.querySelector('[data-testid="voice-sound-alike-0"]')?.textContent).toContain(
-      'cetirizine / sertraline',
-    );
-    const addBtn = container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-add-btn"]');
-    expect(addBtn?.disabled).toBe(true);
-
-    // Choosing candidate 1 resolves sound-alike selection
-    const cand1 = container.querySelector<HTMLButtonElement>('[data-testid="voice-cand-0-1"]');
-    act(() => {
-      cand1?.click();
-    });
-    expect(row0?.getAttribute('data-amber')).toBe('false');
-    expect(addBtn?.disabled).toBe(false);
+    expect(byId('voice-reason-0').textContent).toBe('Also sounds like Cetirizine');
+    expect(addButton()?.disabled).toBe(false);
+    await act(async () => addButton()?.click());
+    expect(panel.requestApproval).toHaveBeenCalledOnce();
+    expect(panel.onAddLines).toHaveBeenCalledWith([
+      { productId: 'rival', qty: 1, targetUnitLevel: 'strip', reviewedBy: 'usr-pharm' },
+    ]);
+    expect(peekVoiceDraft()?.lines[0]).toMatchObject({ productChanged: true, matchRank: 2 });
   });
 
   it('requests pharmacist approval for Rx lines (unless pharmacist is already signed in)', async () => {

@@ -2,9 +2,8 @@
  * Close-sounding names for Voice Sale suggestions ("banado" for Panadol).
  *
  * Tuned to common speech-to-text slips with Ugandan English: b/p, d/t, g/k, l/r, v/f and s/z
- * swaps, vowel changes, a dropped last consonant or vowel, and an extra last vowel. A phonetic
- * hit is only ever offered as a choice. It is never picked automatically, never overrides the
- * strength or form checks, and adds no sound-alike group.
+ * swaps, vowel changes, a dropped last consonant or vowel, and an extra last vowel.
+ * Strength and form checks apply independently of name similarity.
  */
 
 function wordKey(word: string): string {

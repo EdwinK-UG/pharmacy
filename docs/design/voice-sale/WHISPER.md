@@ -109,8 +109,8 @@ The JSON contains aggregate word error rate (case and punctuation folded), drug-
 after Voice sale matching, the number of product rows requiring a choice, model loading time,
 and the measured times for 10-second clips. Accuracy compares the best eligible candidate for
 each parsed line with the expected brand, generic, or product ID, in spoken order. Extra and
-missing products count as errors. The confirmation screen still requires selection on sound-alike
-and close matches.
+missing products count as errors. The confirmation screen preselects the top compatible product and shows an amber
+advisory for sound-alike and close matches. Count these as preselected when evaluating errors.
 
 On a four-core CPU machine, compare the median and slowest 10-second inference times with the
 three-second budget. Keep cold start separate. Compare the joint line results, omissions,

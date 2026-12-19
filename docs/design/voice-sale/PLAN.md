@@ -19,7 +19,7 @@ Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
    - The input accepts English text and digits. Prefer verified desktop [Whisper](WHISPER.md), then browser speech with explicit local support, then typing. No online fallback.
    - Tap or hold: pressing F6 (or the talk button the owner set for this computer), the pointer, or Space or Enter on the mic starts capture. A short tap keeps listening through pauses until the next tap; releasing a press held half a second or longer finishes. Cancel discards. Losing focus cancels. Starting a new capture, editing text or changing the catalogue invalidates confirmation.
    - One spoken sentence is split where each part is a whole item (a name with its own count and unit). Stocked names containing and, plus, night or similar words stay whole. Anything less clear stays one line for the dispenser.
-   - When the search finds no product with the spoken name, close-sounding stock names ("banado" for Panadol) are offered as choices only. They are never picked automatically.
+   - Ranked spelling variants can match similar stock names. A missing brand with no matching candidate leaves a search field. Manual search also supports a sounds-like lookup.
    - Push to talk only: never listens in the background. Automatically stops listening after 30 seconds, or immediately on panel close, sign-out, or lock.
 3. **Pure, deterministic understanding (`@dawa/core/voice-sale`).**
    - Splits multi-item orders on commas, `and` (keeping common fixed-combination names like *artemether and lumefantrine* together unless preceded by a quantity/unit), `plus`, `also`, `then`, and new lines.
@@ -33,12 +33,12 @@ Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
    - The parser applies deterministic local rules. Unsupported or ambiguous requests can require correction. It does not validate clinical appropriateness.
 4. **Stock matching (reusing Sell's `PharmacySearchIndex`).**
    - Searches active products with sellable stock today, and an NDA registration number for medicines.
-   - Shows the top match plus up to two alternatives (plus an inline search box to pick another product).
-   - Never auto-picks when the top two scores are close (`second / top >= 0.88`) or when a sound-alike medicine is detected (`sound-alike.ts`, [brand screening and sources](BRANDS.md)).
-   - Uses spoken unit if available and sellable; uses the product's default sale unit (ADR-032, strip by default) when no unit is spoken; flags unavailable or non-splittable units; fills the till default (1 strip) in amber when no quantity was heard at all.
+   - Preselects the highest-ranked eligible product consistent with the strength and form heard. A conflict shows the heard value and blocks Add.
+   - Close scores (`second / top >= 0.88`) or [sound-alike names](BRANDS.md) show an amber advisory naming the alternative. The dropdown lists alternatives first. The dispenser can keep the top match without another tap.
+   - Uses the spoken unit if sellable and the product's default sale unit when omitted (ADR-032). A missing count stays blank until entered or explicitly confirmed.
 5. **Mandatory Confirm screen.**
-   - Shows every parsed line: what was heard + word-by-word badges, picked product (brand, generic, strength, dosage form, regulatory class), editable quantity and unit, working calculation (e.g. `1 x 3 x 7 = 21 tablets = 2 strips + 1 tablet`), and flags.
-   - `"Add N items to cart"` stays disabled while any line is amber (unpicked product, sound-alike, close match, unconfirmed default qty, duration without regimen, fraction, unit problem, or unticked patient context).
+   - Shows the selected medicine, strength, form, quantity and unit. The Why? toggle shows the original line, flags and calculation.
+   - `Add N to cart` requires all missing products, incompatible strengths or forms, unconfirmed quantities, unit problems and patient checks to be resolved or removed. A match advisory alone leaves Add available.
    - **Approvals before adding to cart:**
      - The configured duty scope determines whether Class C joins Class A, Class B and Controlled products. An owner or pharmacist with `duty.sign_in` can check their own order. Otherwise a second person in one of those roles must approve.
      - The provisional whole-order check includes child, pregnancy and breastfeeding terms and recognised variants. Edwin must confirm the policy. Approval shows selected products, strengths, forms, counts, units and any parsed directions.
@@ -66,7 +66,7 @@ Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
 - First use on a device displays a dismissible one-time notice: *"Say medicine names and quantities only — not the patient's name or illness. Speech stays on this computer."*
 - Modal panel with:
   1. **Input area:** text box (always visible), optional talk button (`Tap or hold to talk (F6)`) or unavailable fallback notice, and **"Check order"** button.
-  2. **Confirm area:** one card per parsed line (amber background while unresolved, white once ready), candidate picker buttons, editable quantity & unit dropdown, working breakdown, flags, Remove button, and **"Add N items to cart"** button.
+  2. **Confirm area** shows one row per medicine. An amber Check match row allows confirmation. A Needs a choice row requires action. Add N to cart and Cancel share the footer.
 
 ---
 

@@ -100,7 +100,7 @@ describe('voice sale: parser', () => {
       expect(resolveSpokenQuantity(line, p).qtyBase).toBeNull();
     }
   });
-  it('requires explicit selection for registered brand candidates even with only one hit', () => {
+  it('preselects a lone screened name without an advisory', () => {
     for (const name of [
       'Alarid',
       'Alerid',
@@ -122,7 +122,8 @@ describe('voice sale: parser', () => {
       };
       expect(resolveVoiceLineMatch({ ...opts, ndaRegistered: null }).candidates).toEqual([]);
       const match = resolveVoiceLineMatch({ ...opts, ndaRegistered: new Set(['p']) });
-      expect(match.selectedProduct).toBeNull();
+      expect(match.selectedProduct).toBe(p);
+      expect(match.needsAttention).toBe(false);
       expect(match.flags).not.toContain('sound_alike');
       expect(match.soundAlikeLabel).toBeNull();
     }
@@ -372,11 +373,11 @@ describe('voice sale: sound-alike and stock matching', () => {
         ndaRegistered: new Set(names.map((p) => p.id)),
       });
     expect(match(products.slice(0, 1)).selectedProduct).toBeNull();
-    expect(match(products).selectedProduct).toBeNull();
+    expect(match(products).selectedProduct?.id).toBe('Panadol Extra');
     const exact = products[3];
     if (!exact) throw new Error('Missing fixture');
     const variant = { ...exact, id: 'different', strengthValue: '250' };
-    expect(match([exact, ...products.slice(0, 2), variant]).selectedProduct).toBeNull();
+    expect(match([exact, ...products.slice(0, 2), variant]).selectedProduct).toBe(exact);
   });
   it('matches a strip on products saved with the older blister level', () => {
     const line = parseVoiceOrder('Panadol two strips').lines[0];
@@ -420,7 +421,7 @@ describe('voice sale: sound-alike and stock matching', () => {
     });
     const m5 = { ...m10, id: 'm5', brandName: 'Montelair 5MG Tablet', strengthValue: '5' };
     expect(pick('Montelair 10 mg two strips', [m10, m5]).selectedProduct?.id).toBe('m10');
-    expect(pick('Montelair two strips', [m10, m5]).selectedProduct).toBeNull();
+    expect(pick('Montelair two strips', [m10, m5]).selectedProduct).toBe(m10);
   });
   it('accepts the same single strength written in grams or milligrams', () => {
     const amoxil = makeProduct({
@@ -473,7 +474,7 @@ describe('voice sale: sound-alike and stock matching', () => {
     }
   });
 
-  it('offers an exact name outside the first three hits as a quick choice, without picking it', () => {
+  it('preselects the exact name even outside the first three raw hits', () => {
     const names = ['Brustan', 'Bruzon', 'Brumax', 'Brufox', 'Brufen'];
     const products = names.map((n) => makeProduct({ id: n, brandName: n, genericName: 'I' }));
     const parsed = parseVoiceOrder('Brufen two tablets').lines[0];
@@ -484,7 +485,7 @@ describe('voice sale: sound-alike and stock matching', () => {
       productsById: new Map(products.map((p) => [p.id, p])),
       ndaRegistered: new Set(names),
     });
-    expect(match.selectedProduct).toBeNull();
+    expect(match.selectedProduct?.id).toBe('Brufen');
     expect(match.candidates.map((c) => c.product.id)).toContain('Brufen');
     expect(match.candidates.map((c) => c.rank)).toEqual([1]);
   });
@@ -533,8 +534,12 @@ describe('voice sale: sound-alike and stock matching', () => {
     const close = match(88);
     expect(close.flags).toContain('sound_alike');
     expect(close.soundAlikeLabel).toBe('cetirizine / sertraline');
-    expect(close.selectedProduct).toBeNull();
-    expect(close.candidates.map((c) => c.product.id)).toEqual(['cet']);
+    expect(close.selectedProduct).toBe(cet);
+    expect(close.selectedRank).toBe(1);
+    expect(close.needsAttention).toBe(false);
+    expect(close.candidates.map((c) => c.product.id)).toEqual(['cet', 'ser']);
+    expect(match(87).flags).not.toContain('close_match');
+    expect(match(99, ser, undefined, '10 mg').candidates.map((c) => c.product.id)).toEqual(['cet']);
     for (const result of [
       match(87),
       match(99, { ...ser, totalSellableBase: 0 }),
@@ -586,7 +591,7 @@ describe('voice sale: sound-alike and stock matching', () => {
     expect(matches[1]?.soundAlikeLabel).toBeNull();
   });
 
-  it('filters to active, in-stock, NDA-registered medicines and blocks auto-pick on close scores', () => {
+  it('filters to active, in-stock, NDA-registered medicines and preselects the closest eligible result', () => {
     const p1 = makeProduct({ id: 'p1', brandName: 'Panadol Extra', genericName: 'Paracetamol' });
     const p2 = makeProduct({ id: 'p2', brandName: 'Panadol Advance', genericName: 'Paracetamol' });
     const pOos = makeProduct({
@@ -628,8 +633,9 @@ describe('voice sale: sound-alike and stock matching', () => {
 
     expect(matched.candidates.map((c) => c.product.id)).toEqual(['p1', 'p2']);
     expect(matched.flags).toContain('close_match');
-    expect(matched.selectedProduct).toBeNull();
-    expect(matched.needsAttention).toBe(true);
+    expect(matched.selectedProduct).toBe(p1);
+    expect(matched.selectedRank).toBe(1);
+    expect(matched.needsAttention).toBe(false);
   });
 
   it('resolves spoken units, defaults to strip (ADR-032), and flags unavailable or non-splittable units', () => {
@@ -1311,7 +1317,50 @@ describe('voice sale: close-sounding names', () => {
       expect(soundsLike(heard ?? '', name ?? '')).toBe(false);
   });
 
-  it('offers a close-sounding name as a choice only, never picked, and keeps the strength check', () => {
+  it('warns on two screened brands of the requested generic even when sales frequency separates scores', () => {
+    const parsed = parseVoiceOrder('Ingredient two tablets').lines[0];
+    if (!parsed) throw new Error('No line');
+    const products = ['Alarid', 'Alerid'].map((name) =>
+      makeProduct({ id: name, brandName: name, genericName: 'Ingredient' }),
+    );
+    const result = resolveVoiceLineMatch({
+      parsed,
+      hits: [
+        { productId: 'Alarid', score: 100 },
+        { productId: 'Alerid', score: 85 },
+      ],
+      productsById: new Map(products.map((p) => [p.id, p])),
+      ndaRegistered: new Set(products.map((p) => p.id)),
+    });
+    expect(result.selectedProduct?.id).toBe('Alarid');
+    expect(result.flags).toContain('sound_alike');
+    expect(result.flags).not.toContain('close_match');
+    expect(result.needsAttention).toBe(false);
+  });
+
+  it('ranks both sides of a misheard screened pair and treats the warning as advisory', () => {
+    const parsed = parseVoiceOrder('Alorid two tablets').lines[0];
+    if (!parsed) throw new Error('No line');
+    const products = ['Alarid', 'Alerid'].map((name) =>
+      makeProduct({ id: name, brandName: name, genericName: 'Ingredient' }),
+    );
+    const result = resolveVoiceLineMatch({
+      parsed,
+      hits: [
+        { productId: 'Alarid', score: 96 },
+        { productId: 'Alerid', score: 100 },
+      ],
+      productsById: new Map(products.map((p) => [p.id, p])),
+      ndaRegistered: new Set(products.map((p) => p.id)),
+    });
+    expect(result.selectedProduct?.id).toBe('Alerid');
+    expect(result.candidates.map((c) => c.product.id)).toEqual(['Alerid', 'Alarid']);
+    expect(result.flags).toEqual(expect.arrayContaining(['sound_alike', 'close_match']));
+    expect(result.needsAttention).toBe(false);
+    expect(result.quantity.qtyInUnit).toBe(2);
+  });
+
+  it('preselects a ranked phonetic match and keeps the strength check', () => {
     const products = [
       makeProduct({ id: 'pan', brandName: 'Panadol', genericName: 'Paracetamol' }),
       makeProduct({ id: 'ben', brandName: 'Benadryl', genericName: 'Diphenhydramine' }),
@@ -1333,8 +1382,8 @@ describe('voice sale: close-sounding names', () => {
       });
     };
     const heard = match('banado two strips');
-    expect(heard.selectedProduct).toBeNull();
-    expect(heard.needsAttention).toBe(true);
+    expect(heard.selectedProduct?.id).toBe('pan');
+    expect(heard.needsAttention).toBe(false);
     expect(heard.candidates.map((c) => c.product.id)).toEqual(['pan']);
     expect(match('banado 250 mg two strips').selectedProduct).toBeNull();
   });

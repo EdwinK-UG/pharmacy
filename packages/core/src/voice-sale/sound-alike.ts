@@ -1,7 +1,7 @@
 /**
  * Sound-alike medicine groups for Voice Sale (ADR-038).
  *
- * A warning forces an explicit choice. It never recommends a substitute.
+ * A warning highlights a competing stocked name during order confirmation.
  * Register rows are screening candidates, not documented incidents.
  * See docs/design/voice-sale/BRANDS.md for provenance and limits.
  */
@@ -81,14 +81,6 @@ function extractWords(text: string): string[] {
     .trim()
     .split(/\s+/)
     .filter((w) => w.length >= 4);
-}
-
-// Keep the provisional explicit-choice safeguard separate from the warning.
-// A group member alone is never evidence of a competing product.
-const screened = new Set(SOUND_ALIKE_GROUPS.flatMap((group) => group.names));
-
-export function needsNameCheck(name: string): boolean {
-  return extractWords(name).some((word) => screened.has(word));
 }
 
 /** Pass only distinct eligible competitors within the close-score window. */

@@ -612,7 +612,12 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
         if (row.rowId !== rowId) return row;
         const resolvedQty = resolveSpokenQuantity(row.matched.parsed, prod, defaultUnitChoice);
         const warning = rank === null ? null : row.matched.soundAlikeLabel;
-        const reset = !resolvedQty.usedDefaultQty && !exactVoiceIdentity(row.matched.parsed, prod);
+        // Only the ranked dropdown contains compatible alternatives. Keep fresh
+        // entry for manual replacements and mismatches shown for correction.
+        const reset =
+          (rank === null || !row.matched.selectedProduct) &&
+          !resolvedQty.usedDefaultQty &&
+          !exactVoiceIdentity(row.matched.parsed, prod);
         const topId = row.matched.candidates[0]?.product.id ?? null;
         return {
           ...row,
@@ -625,8 +630,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
             flags: [
               ...new Set<VoiceSaleFlag>([
                 ...row.matched.parsed.flags,
-                ...row.matched.flags.filter((f) => f === 'close_match'),
-                ...(warning ? ['sound_alike' as const] : []),
+                ...row.matched.flags.filter((f) => f === 'close_match' || f === 'sound_alike'),
                 ...resolvedQty.flags,
                 ...(isPomRegClass(prod.regClass, dutyScope) ? ['rx_only' as const] : []),
               ]),

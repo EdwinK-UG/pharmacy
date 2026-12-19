@@ -78,20 +78,22 @@ export function conflictsWithOrder(row: ConfirmRowState, prod: VoiceMatchProduct
   );
 }
 
-// The visible reason and the cart gate use the same checks. Resolving one
-// reveals the next, so a second problem can never be obscured by a ready state.
+// Only blocking checks belong here. A match advisory never disables Add.
 export function rowProblem(row: ConfirmRowState, prod: VoiceMatchProduct | null): string | null {
-  const { parsed, candidates, soundAlikeLabel, quantity } = row.matched;
+  const { parsed, candidates, quantity } = row.matched;
+  const strengthConflict =
+    parsed.strengthHint &&
+    (prod
+      ? !voiceStrengthMatches(parsed, prod)
+      : candidates.length > 0 && candidates.every((c) => !voiceStrengthMatches(parsed, c.product)));
   if (row.manualSearchQuery.trim()) {
     if (row.searchId !== null) return 'Searching stock…';
     return row.manualSearchHits.length ? 'Choose a search result' : 'No matching product';
   }
+  if (strengthConflict) return `Heard ${parsed.strengthHint} · strength differs`;
   if (!prod) {
     if (!parsed.productPhrase) return 'Choose a medicine';
     if (!candidates.length) return `${parsed.productPhrase} isn't in your stock`;
-    if (soundAlikeLabel) return `Similar names · ${soundAlikeLabel}`;
-    if (candidates.every((c) => !voiceStrengthMatches(parsed, c.product)))
-      return 'Check the strength';
     if (candidates.every((c) => !voiceFormMatches(parsed, c.product)))
       return 'Check the dosage form';
     return candidates.length === 1

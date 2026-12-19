@@ -2,7 +2,8 @@ import { isPomRegClass } from '@dawa/rules';
 import { baseQty, decomposeBaseUnits, defaultSaleUnit, type SaleUnitChoice } from '../units.js';
 import type { ParsedVoiceLine } from './parser.js';
 import type { VoiceSaleFlag } from './record.js';
-import { detectSoundAlike, needsNameCheck } from './sound-alike.js';
+import { soundsLike } from './phonetic.js';
+import { detectSoundAlike } from './sound-alike.js';
 import { BASE_UNIT_KINDS, UNIT_WORDS, type SpokenUnitKind } from './words.js';
 
 export interface VoiceMatchUnit extends SaleUnitChoice {
@@ -59,12 +60,12 @@ export interface VoiceMatchedLine {
   parsed: ParsedVoiceLine;
   /** Best match + up to 2 alternatives (eligible active, in-stock, NDA-registered for medicines). */
   candidates: VoiceMatchedCandidate[];
-  /** Auto-selected top product, or null when no match / close scores / sound-alike requires a choice. */
+  /** Highest ranked compatible product, or null if no compatible match exists. */
   selectedProduct: VoiceMatchProduct | null;
   /** 1 when auto-selected, null when dispenser must choose. */
   selectedRank: 1 | 2 | 3 | null;
   quantity: ResolvedSpokenQuantity;
-  /** Sound-alike warning label if detected (forces choice, never blocks sale). */
+  /** Advisory label for competing sound-alike names. */
   soundAlikeLabel: string | null;
   /** Human-readable working line (e.g. "1 x 3 x 7 = 21 tablets = 2 strips + 1 tablet"). */
   workingText: string | null;
@@ -74,7 +75,7 @@ export interface VoiceMatchedLine {
   needsAttention: boolean;
 }
 
-/** Relative score gap below which the top two matches are considered too close to auto-pick. */
+/** Minimum relative score for a competing product to trigger an advisory. */
 export const CLOSE_MATCH_RATIO = 0.88;
 
 type VoiceStockProduct = Pick<VoiceMatchProduct, 'id' | 'kind' | 'active' | 'totalSellableBase'>;
@@ -520,7 +521,7 @@ export function exactVoiceIdentity(line: ParsedVoiceLine, product: VoiceMatchPro
  * Matches one parsed voice line against search hits from the Sell screen's search engine.
  * - Filters to active products with sellable stock today and (for medicines) an NDA reg number.
  * - Keeps top match + up to 2 alternatives (3 total).
- * - Never auto-picks when the top two scores are close, or when a sound-alike group is triggered.
+ * - Close scores and similar names are advisory. No match can bypass strength and form checks.
  */
 export function resolveVoiceLineMatch(params: {
   parsed: ParsedVoiceLine;
@@ -530,7 +531,7 @@ export function resolveVoiceLineMatch(params: {
   ndaRegistered: ReadonlySet<string> | null;
   dutyScope?: Parameters<typeof isPomRegClass>[1];
   defaultUnitChoice?: 'strip' | 'pack' | 'single';
-  /** Close-sounding product ids, offered as choices only. Never picked automatically. */
+  /** Optional phonetic matches, ordered by likelihood after scored search results. */
   soundsLikeIds?: readonly string[];
 }): VoiceMatchedLine {
   const { parsed, productsById, ndaRegistered, defaultUnitChoice = 'strip' } = params;
@@ -553,49 +554,51 @@ export function resolveVoiceLineMatch(params: {
 
   const flags = new Set<VoiceSaleFlag>(parsed.flags);
 
-  // Sell deliberately searches synonyms and partial words. Those scores can veto
-  // an automatic choice but cannot supply a different brand for the order.
+  // Sell can return unrelated hits on a shared strength or synonym. Compare
+  // candidates within this medicine only, before truncating the dropdown.
+  eligible.sort((a, b) => b.score - a.score);
   const query = identity(parsed.productPhrase);
   const named = eligible.filter((c) => sameVoiceName(query, c.product));
-  const exact = named.filter(
-    (c) => voiceStrengthMatches(parsed, c.product) && voiceFormMatches(parsed, c.product),
-  );
-  const choices = exact.length
-    ? exact
-    : named.length
-      ? named
-      : eligible.filter((c) => suggested.has(c.product.id));
-  const top = eligible[0];
-  const close =
-    top && top.score > 0 ? eligible.filter((c) => c.score / top.score >= CLOSE_MATCH_RATIO) : [];
-  const closeMatch = close.length > 1 || exact.length > 1;
-  if (closeMatch && named.length) flags.add('close_match');
+  const compatible = (c: (typeof eligible)[number]) =>
+    voiceStrengthMatches(parsed, c.product) && voiceFormMatches(parsed, c.product);
+  const phonetic = (c: (typeof eligible)[number]) =>
+    suggested.has(c.product.id) ||
+    soundsLike(query, brandCore(c.product)) ||
+    soundsLike(query, c.product.genericName);
+  const matches = named.length ? named : eligible.filter(phonetic);
+  const valid = matches.filter(compatible);
+  const best = valid[0];
+  const names = (c: (typeof eligible)[number]) => [c.product.brandName, c.product.genericName];
+  // The search index also ranks spelling variants. Keep its order, but admit
+  // a different name only if it actually competes with this medicine.
+  const choices = best
+    ? eligible.filter((c) => {
+        if (valid.includes(c)) return true;
+        if (!named.length || !compatible(c)) return false;
+        return (
+          phonetic(c) ||
+          (c.score >= best.score * CLOSE_MATCH_RATIO &&
+            !!detectSoundAlike(parsed.productPhrase, names(c)))
+        );
+      })
+    : matches;
+  const autoPicked = best ? choices[0] : undefined;
+  const runnerUp = choices[1];
+  let soundAlikeLabel: string | null = null;
+  if (autoPicked && runnerUp) {
+    const close = runnerUp.score >= autoPicked.score * CLOSE_MATCH_RATIO;
+    if (close) flags.add('close_match');
+    // Compare the two actual names. A transcription like "Alorid" may not
+    // spell either of the two stocked names exactly.
+    const pair = detectSoundAlike(names(autoPicked).join(' '), names(runnerUp));
+    // Frequency boosts can separate scores even when both spellings sound like
+    // the input. Do not let that erase the warning.
+    if (pair || !named.includes(autoPicked) || !named.includes(runnerUp)) {
+      soundAlikeLabel = pair?.label ?? null;
+      flags.add('sound_alike');
+    }
+  }
 
-  const soundAlike = close.some((c) => exact.includes(c))
-    ? detectSoundAlike(
-        parsed.productPhrase,
-        close
-          .filter(
-            (c) =>
-              !named.includes(c) &&
-              voiceStrengthMatches(parsed, c.product) &&
-              voiceFormMatches(parsed, c.product),
-          )
-          .flatMap((c) => [c.product.brandName, c.product.genericName]),
-      )
-    : null;
-  if (soundAlike) flags.add('sound_alike');
-
-  // Keep the existing explicit pick for screened names even when no rival is in stock.
-  const autoPicked =
-    top &&
-    top === exact[0] &&
-    !suggested.has(top.product.id) &&
-    !closeMatch &&
-    !needsNameCheck(top.product.brandName) &&
-    !needsNameCheck(top.product.genericName)
-      ? top
-      : null;
   const selectedProduct = autoPicked?.product ?? null;
   const selectedRank = autoPicked ? 1 : null;
 
@@ -606,10 +609,8 @@ export function resolveVoiceLineMatch(params: {
 
   const workingText = buildWorkingText(parsed, choices[0]?.product ?? null, quantity);
 
-  const amberFlags: readonly VoiceSaleFlag[] = [
+  const blockingFlags: readonly VoiceSaleFlag[] = [
     'no_quantity',
-    'close_match',
-    'sound_alike',
     'context_child',
     'context_pregnant',
     'context_breastfeeding',
@@ -620,7 +621,10 @@ export function resolveVoiceLineMatch(params: {
     'non_splittable',
   ];
   const needsAttention =
-    selectedProduct === null || quantity.qtyBase === null || amberFlags.some((f) => flags.has(f));
+    selectedProduct === null ||
+    (!!parsed.regimen && !exactVoiceIdentity(parsed, selectedProduct)) ||
+    quantity.qtyBase === null ||
+    blockingFlags.some((f) => flags.has(f));
 
   return {
     parsed,
@@ -631,7 +635,7 @@ export function resolveVoiceLineMatch(params: {
     selectedProduct,
     selectedRank,
     quantity,
-    soundAlikeLabel: soundAlike?.label ?? null,
+    soundAlikeLabel,
     workingText,
     flags: [...flags],
     needsAttention,
