@@ -56,6 +56,14 @@ import {
 } from './confirm-row.js';
 import { browserWhisperOn } from '../guided-sale/flag.js';
 import { SpeechPackPrompt } from './SpeechPackPrompt.js';
+import {
+  CLOUD_SPEECH_EVENT,
+  CLOUD_SPEECH_NOTICE,
+  cloudSpeechChosen,
+  cloudSpeechNoticeSeen,
+  markCloudSpeechNoticeSeen,
+} from './cloud-speech.js';
+import { loadCloudIdentity } from '../reading/identity.js';
 import { TALK_KEY_EVENT, readTalkKey, talkKeyApplies, talkKeyLabel } from './talk-key.js';
 import {
   VOICE_UNAVAILABLE_MESSAGE,
@@ -200,9 +208,15 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     browser: speechAvailabilityOverride ?? 'unavailable',
     model: { state: 'unavailable' },
   });
+  const cloudOn = engine.source === 'on_device_whisper' && !!engine.cloud;
+  // First use of cloud speech on this computer: the notice must be read before anything is sent.
+  const [cloudNoticeOk, setCloudNoticeOk] = useState(cloudSpeechNoticeSeen);
+  const [speechNote, setSpeechNote] = useState<string | null>(null);
+  const heardLocallyRef = useRef(false);
   const canSpeak =
     engine.source !== 'typed' &&
-    !(engine.source === 'on_device_whisper' && engine.browserWhisper && !browserTest);
+    !(engine.source === 'on_device_whisper' && engine.browserWhisper && !browserTest) &&
+    !(cloudOn && !cloudNoticeOk);
   const browserAvailability = engine.source === 'on_device_whisper' ? null : engine.browser;
   const [showNotice, setShowNotice] = useState(() => !noticeAlreadySeen());
   // Test hook only: null keeps the panel in its loading state.
@@ -301,6 +315,16 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
 
   const [speechCheck, setSpeechCheck] = useState(0);
   const recheckSpeech = useCallback(() => setSpeechCheck((n) => n + 1), []);
+  const [cloudChoice, setCloudChoice] = useState(cloudSpeechChosen);
+  useEffect(() => {
+    const refresh = () => setCloudChoice(cloudSpeechChosen());
+    window.addEventListener(CLOUD_SPEECH_EVENT, refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      window.removeEventListener(CLOUD_SPEECH_EVENT, refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, []);
   useEffect(() => {
     if (!open || locked || !userId) return;
     let live = true;
@@ -312,11 +336,27 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
         model: { state: 'unavailable' },
         notice: 'Checking Whisper on this device…',
       });
-    void chooseSpeechEngine(speechGlobalOverride, speechAvailabilityOverride, {
-      browserTest: browserTest ? lifetime.signal : undefined,
-    }).then((choice) => {
+    void (async () => {
+      // Cloud speech needs this computer's licence to sign each recording.
+      const identity = cloudChoice ? await loadCloudIdentity().catch(() => null) : null;
+      if (cloudChoice && !identity && live)
+        setSpeechNote('Cloud speech needs an activated licence. Using this computer.');
+      const choice = await chooseSpeechEngine(speechGlobalOverride, speechAvailabilityOverride, {
+        browserTest: browserTest ? lifetime.signal : undefined,
+        ...(identity
+          ? {
+              cloud: {
+                options: { identity },
+                onFallback: (line: string) => {
+                  heardLocallyRef.current = true;
+                  setSpeechNote(line);
+                },
+              },
+            }
+          : {}),
+      });
       if (live) setEngine(choice);
-    });
+    })();
     return () => {
       live = false;
       lifetime.abort();
@@ -329,6 +369,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     speechGlobalOverride,
     speechCheck,
     browserTest,
+    cloudChoice,
   ]);
 
   // Stocked names such as "Day and Night Nurse" stay whole when an order is split.
@@ -412,10 +453,12 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     )
       return;
     setSpeechError(null);
+    setSpeechNote(null);
+    heardLocallyRef.current = false;
     setSeconds(undefined);
     let started: number | undefined;
     const timeStart = () => {
-      if (browserTest) started = performance.now();
+      if (browserTest || cloudOn) started = performance.now();
     };
     invalidate();
     const seq = understandSeqRef.current;
@@ -429,11 +472,11 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
         }).then((next) => {
           if (seq === understandSeqRef.current) {
             setEngine(next);
-            if (browserTest)
+            if (browserTest || cloudOn)
               setSpeechError(
                 next.source === 'on_device'
-                  ? 'Whisper failed. Try again with local browser speech.'
-                  : 'Whisper failed. Type the order instead.',
+                  ? `${cloudOn ? 'Cloud speech' : 'Whisper'} failed. Try again with local browser speech.`
+                  : `${cloudOn ? 'Cloud speech' : 'Whisper'} failed. Type the order instead.`,
               );
           }
         });
@@ -443,7 +486,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     const onTranscript = (spoken: string) => {
       if (seq !== understandSeqRef.current) return;
       if (started !== undefined) setSeconds((performance.now() - started) / 1000);
-      setInputMode('on_device_speech');
+      setInputMode(cloudOn && !heardLocallyRef.current ? 'cloud_speech' : 'on_device_speech');
       setText(baseText ? `${baseText}, ${spoken}` : spoken);
     };
     const onEnd = () => {
@@ -479,6 +522,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
   }, [
     engine,
     canSpeak,
+    cloudOn,
     browserTest,
     hints,
     locked,
@@ -991,13 +1035,45 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
               {engine.notice}
             </p>
           )}
-          {browserTest && engine.source === 'on_device_whisper' && seconds === undefined && (
-            <p className="text-xs text-fg-2">Whisper medium.en · WebGPU</p>
+          {cloudOn && !cloudNoticeOk && (
+            <Banner tone="low" data-testid="voice-sale-cloud-notice">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>{CLOUD_SPEECH_NOTICE}</span>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    markCloudSpeechNoticeSeen();
+                    setCloudNoticeOk(true);
+                  }}
+                  data-testid="voice-sale-cloud-notice-ok"
+                >
+                  OK
+                </Button>
+              </div>
+            </Banner>
           )}
-          {browserTest && seconds !== undefined && (
-            <p className="text-xs text-fg-2" role="status">
-              {usingWhisper ? 'Whisper' : 'Local browser speech'} · Transcribed in{' '}
-              {seconds.toFixed(2)} s
+          {speechNote && (
+            <p className="text-xs text-fg-2" role="status" data-testid="voice-sale-speech-note">
+              {speechNote}
+            </p>
+          )}
+          {browserTest &&
+            !cloudOn &&
+            engine.source === 'on_device_whisper' &&
+            seconds === undefined && (
+              <p className="text-xs text-fg-2">Whisper medium.en · WebGPU</p>
+            )}
+          {cloudOn && seconds === undefined && (
+            <p className="text-xs text-fg-2">Cloud speech · Whisper large v3 turbo</p>
+          )}
+          {(browserTest || cloudOn) && seconds !== undefined && (
+            <p className="text-xs text-fg-2" role="status" data-testid="voice-sale-seconds">
+              {cloudOn && !heardLocallyRef.current
+                ? 'Cloud speech'
+                : usingWhisper
+                  ? 'Whisper'
+                  : 'Local browser speech'}{' '}
+              · Transcribed in {seconds.toFixed(2)} s
             </p>
           )}
           {!ndaIds && <span>Checking stock registration…</span>}

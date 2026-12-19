@@ -319,4 +319,24 @@ export async function requestBinding(
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', all));
   return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+/** Cloud speech (ADR-038 §2.3): where a till sends one recording to be turned into text. */
+export const CLOUD_SPEECH_PATH = '/cloud-speech';
+/** Longest recording accepted: Voice sale stops listening at 30 s. */
+export const CLOUD_SPEECH_MAX_SECONDS = 32;
+/** Longest stock-name hint accepted. */
+export const CLOUD_SPEECH_MAX_PROMPT = 900;
+
+/** What the device signs for one recording and its stock-name hint, so a proof is good for this call only. */
+export async function speechBinding(audio: Uint8Array, prompt: string): Promise<string> {
+  const head = new TextEncoder().encode(
+    `dawa-cloud-speech-v1\n${String(audio.length)}\n${prompt}\n`,
+  );
+  const all = new Uint8Array(head.length + audio.length);
+  all.set(head, 0);
+  all.set(audio, head.length);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', all));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export * from './phone-link.js';

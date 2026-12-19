@@ -30,7 +30,8 @@ export const VOICE_SALE_FLAGS = [
 export const VoiceSaleFlagSchema = z.enum(VOICE_SALE_FLAGS);
 export type VoiceSaleFlag = z.infer<typeof VoiceSaleFlagSchema>;
 
-export const VoiceSaleInputSchema = z.enum(['typed', 'on_device_speech']);
+// 'cloud_speech': heard by Cloudflare Workers AI (ADR-038 §2.3, staging test, 19 Dec 2026).
+export const VoiceSaleInputSchema = z.enum(['typed', 'on_device_speech', 'cloud_speech']);
 export type VoiceSaleInput = z.infer<typeof VoiceSaleInputSchema>;
 
 const identifier = z

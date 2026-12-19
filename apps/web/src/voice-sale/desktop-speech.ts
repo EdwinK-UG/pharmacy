@@ -103,7 +103,8 @@ export function removeDesktopModel(userId: string) {
   return changeModel(userId, 'remove');
 }
 
-const whisper: OnDeviceWhisperEngine = {
+/** The desktop app's own whisper.cpp engine. */
+export const desktopWhisper: OnDeviceWhisperEngine = {
   async transcribe(pcm, prompt, signal) {
     signal.throwIfAborted();
     const id = crypto.randomUUID();
@@ -135,7 +136,7 @@ type WorkletMessage = { pcm: Float32Array; used: number } | { done: true };
 
 export function startWhisperSpeech(
   options: WhisperCaptureOptions,
-  engine = whisper,
+  engine = desktopWhisper,
 ): SpeechSessionHandle {
   const audio = new Float32Array(MAX_SAMPLES);
   const abort = new AbortController();

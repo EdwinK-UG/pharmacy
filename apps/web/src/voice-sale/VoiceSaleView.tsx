@@ -11,6 +11,7 @@ import { isTauriRuntime } from '../pwa.js';
 import { VOICE_UNAVAILABLE_MESSAGE, chooseSpeechEngine, type SpeechEngine } from './speech.js';
 import type { ModelProgress } from './desktop-speech.js';
 import { SpeechPackPrompt } from './SpeechPackPrompt.js';
+import { CloudSpeechSetting } from './CloudSpeechSetting.js';
 import { LearningSetting } from './LearningSetting.js';
 import { TalkKeySetting } from './TalkKeySetting.js';
 
@@ -236,6 +237,7 @@ export function VoiceSaleView() {
           <p className="text-fg-2">{VOICE_UNAVAILABLE_MESSAGE}</p>
         )}
         {speech && <TalkKeySetting />}
+        {owner && <CloudSpeechSetting />}
         {owner && <LearningSetting />}
 
         {desktop &&

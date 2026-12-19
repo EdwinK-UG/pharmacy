@@ -177,6 +177,8 @@ export type SpeechEngine =
       source: 'on_device_whisper';
       model: { state: 'ready'; bytes: number };
       browserWhisper?: boolean;
+      /** Recordings go to cloud speech first (ADR-038 §2.3); `localFallback` hears them if it fails. */
+      cloud?: { localFallback: boolean };
       start: typeof import('./desktop-speech.js').startWhisperSpeech;
     }
   | {
@@ -187,11 +189,47 @@ export type SpeechEngine =
       notice?: string;
     };
 
+export interface CloudSpeechChoice {
+  options: import('./cloud-speech.js').CloudSpeechOptions;
+  /** Shows the one line said when the cloud couldn't hear a recording. */
+  onFallback: (line: string) => void;
+}
+
 export async function chooseSpeechEngine(
   globalObj?: unknown,
   browserOverride?: OnDeviceSpeechAvailability,
-  { skipWhisper, browserTest }: { skipWhisper?: boolean; browserTest?: AbortSignal } = {},
+  opts: { skipWhisper?: boolean; browserTest?: AbortSignal; cloud?: CloudSpeechChoice } = {},
 ): Promise<SpeechEngine> {
+  const local = await chooseLocalSpeechEngine(globalObj, browserOverride, opts);
+  // Cloud speech, when the owner chose it here: the local engine (if any) hears a recording the
+  // cloud couldn't. A fallback after a failure (skipWhisper) never goes back to the cloud.
+  if (!opts.cloud || opts.skipWhisper) return local;
+  const cloudModule = await import('./cloud-speech.js');
+  const desktop = await import('./desktop-speech.js');
+  const localEngine =
+    local.source === 'on_device_whisper'
+      ? local.browserWhisper
+        ? (local.engine ?? null)
+        : desktop.desktopWhisper
+      : null;
+  const engine = cloudModule.cloudSpeechEngine(
+    opts.cloud.options,
+    localEngine,
+    opts.cloud.onFallback,
+  );
+  return {
+    source: 'on_device_whisper',
+    model: { state: 'ready', bytes: 0 },
+    cloud: { localFallback: !!localEngine },
+    start: (options) => desktop.startWhisperSpeech(options, engine),
+  };
+}
+
+async function chooseLocalSpeechEngine(
+  globalObj: unknown,
+  browserOverride: OnDeviceSpeechAvailability | undefined,
+  { skipWhisper, browserTest }: { skipWhisper?: boolean; browserTest?: AbortSignal },
+): Promise<SpeechEngine & { engine?: OnDeviceWhisperEngine }> {
   let model: DesktopModelStatus = { state: 'unavailable' };
   if (!skipWhisper && isTauriRuntime()) {
     try {
@@ -215,6 +253,7 @@ export async function chooseSpeechEngine(
           source: 'on_device_whisper',
           browserWhisper: true,
           model: { state: 'ready', bytes: engine.bytes },
+          engine,
           start: (options) => startWhisperSpeech(options, engine),
         };
       }
