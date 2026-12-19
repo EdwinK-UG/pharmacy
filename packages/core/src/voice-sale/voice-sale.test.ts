@@ -120,8 +120,8 @@ describe('voice sale: parser', () => {
         hits: [{ productId: 'p', score: 100 }],
         productsById: new Map([['p', p]]),
       };
-      expect(resolveVoiceLineMatch({ ...opts, ndaRegistered: null }).candidates).toEqual([]);
-      const match = resolveVoiceLineMatch({ ...opts, ndaRegistered: new Set(['p']) });
+      // An NDA number is no longer required (Edwin, 19 Dec 2026).
+      const match = resolveVoiceLineMatch({ ...opts, ndaRegistered: null });
       expect(match.selectedProduct).toBe(p);
       expect(match.needsAttention).toBe(false);
       expect(match.flags).not.toContain('sound_alike');
@@ -404,8 +404,12 @@ describe('voice sale: sound-alike and stock matching', () => {
     const agosprin = makeProduct({ id: 'a', brandName: 'Agosprin Tablets', genericName: 'ASA' });
     expect(pick('Agosprin two strips', [agosprin]).selectedProduct?.id).toBe('a');
     expect(pick('Agosprin 1x3x5', [agosprin]).selectedProduct?.id).toBe('a');
+    // A longer brand of the heard name is offered (Edwin, 19 Dec 2026), never another name.
     const extra = makeProduct({ id: 'e', brandName: 'Panadol Extra Tablets', genericName: 'X' });
-    expect(pick('Panadol two strips', [extra]).selectedProduct).toBeNull();
+    const family = pick('Panadol two strips', [extra]);
+    expect(family.selectedProduct?.id).toBe('e');
+    expect(family.matchKind).toBe('family');
+    expect(pick('Panado two strips', [extra]).matchKind).toBe('sounds_like');
     const caps = makeProduct({
       id: 'c',
       brandName: 'Amoxil Capsules',
@@ -544,7 +548,6 @@ describe('voice sale: sound-alike and stock matching', () => {
       match(87),
       match(99, { ...ser, totalSellableBase: 0 }),
       match(99, { ...ser, active: false }),
-      match(99, ser, new Set(['cet'])),
       match(99, ser, undefined, '10 mg'),
       match(99, { ...cet, id: 'ser' }),
       match(99, { ...ser, genericName: 'Paracetamol' }),
@@ -591,7 +594,7 @@ describe('voice sale: sound-alike and stock matching', () => {
     expect(matches[1]?.soundAlikeLabel).toBeNull();
   });
 
-  it('filters to active, in-stock, NDA-registered medicines and preselects the closest eligible result', () => {
+  it('filters to active, in-stock medicines (NDA number not required) and preselects the closest eligible result', () => {
     const p1 = makeProduct({ id: 'p1', brandName: 'Panadol Extra', genericName: 'Paracetamol' });
     const p2 = makeProduct({ id: 'p2', brandName: 'Panadol Advance', genericName: 'Paracetamol' });
     const pOos = makeProduct({
@@ -631,9 +634,12 @@ describe('voice sale: sound-alike and stock matching', () => {
       ndaRegistered: nda,
     });
 
-    expect(matched.candidates.map((c) => c.product.id)).toEqual(['p1', 'p2']);
-    expect(matched.flags).toContain('close_match');
-    expect(matched.selectedProduct).toBe(p1);
+    // Edwin, 19 Dec 2026: no NDA number needed, and interchangeable brands (same generic,
+    // strength and form) are a free choice in the dropdown, not a warning.
+    expect(matched.candidates.map((c) => c.product.id)).toEqual(['p4', 'p1', 'p2']);
+    expect(matched.flags).not.toContain('close_match');
+    expect(matched.flags).not.toContain('sound_alike');
+    expect(matched.selectedProduct).toBe(pNoNda);
     expect(matched.selectedRank).toBe(1);
     expect(matched.needsAttention).toBe(false);
   });
@@ -1320,8 +1326,14 @@ describe('voice sale: close-sounding names', () => {
   it('warns on two screened brands of the requested generic even when sales frequency separates scores', () => {
     const parsed = parseVoiceOrder('Ingredient two tablets').lines[0];
     if (!parsed) throw new Error('No line');
-    const products = ['Alarid', 'Alerid'].map((name) =>
-      makeProduct({ id: name, brandName: name, genericName: 'Ingredient' }),
+    // Two screened brands of the requested generic in different strengths.
+    const products = ['Alarid', 'Alerid'].map((name, i) =>
+      makeProduct({
+        id: name,
+        brandName: name,
+        genericName: 'Ingredient',
+        strengthValue: String(250 * (i + 1)),
+      }),
     );
     const result = resolveVoiceLineMatch({
       parsed,
@@ -1336,13 +1348,24 @@ describe('voice sale: close-sounding names', () => {
     expect(result.flags).toContain('sound_alike');
     expect(result.flags).not.toContain('close_match');
     expect(result.needsAttention).toBe(false);
+    // Two brands of one generic, strength and form are interchangeable: no warning.
+    const same = resolveVoiceLineMatch({
+      parsed,
+      hits: [
+        { productId: 'Alarid', score: 100 },
+        { productId: 'Alerid', score: 85 },
+      ],
+      productsById: new Map(products.map((p) => [p.id, { ...p, strengthValue: '500' }] as const)),
+    });
+    expect(same.flags).not.toContain('sound_alike');
+    expect(same.candidates.map((c) => c.product.id)).toEqual(['Alarid', 'Alerid']);
   });
 
   it('ranks both sides of a misheard screened pair and treats the warning as advisory', () => {
     const parsed = parseVoiceOrder('Alorid two tablets').lines[0];
     if (!parsed) throw new Error('No line');
     const products = ['Alarid', 'Alerid'].map((name) =>
-      makeProduct({ id: name, brandName: name, genericName: 'Ingredient' }),
+      makeProduct({ id: name, brandName: name, genericName: name === 'Alarid' ? 'A' : 'B' }),
     );
     const result = resolveVoiceLineMatch({
       parsed,
@@ -1386,5 +1409,219 @@ describe('voice sale: close-sounding names', () => {
     expect(heard.needsAttention).toBe(false);
     expect(heard.candidates.map((c) => c.product.id)).toEqual(['pan']);
     expect(match('banado 250 mg two strips').selectedProduct).toBeNull();
+  });
+});
+
+describe('voice sale: fixes from the 19 Dec 2026 review', () => {
+  const stock = [
+    makeProduct({ id: 'pan', brandName: 'Panadol', genericName: 'Paracetamol' }),
+    makeProduct({ id: 'cetamol', brandName: 'Cetamol', genericName: 'Paracetamol' }),
+    makeProduct({
+      id: 'coartem',
+      brandName: 'Coartem',
+      genericName: 'Artemether/Lumefantrine',
+      strengthValue: '20/120',
+      regClass: 'ClassB',
+    }),
+    makeProduct({
+      id: 'cet',
+      brandName: 'Codimex-ct',
+      genericName: 'Cetirizine',
+      strengthValue: '10',
+    }),
+    makeProduct({
+      id: 'levo',
+      brandName: 'Xyzal',
+      genericName: 'Levocetirizine',
+      strengthValue: '5',
+    }),
+  ];
+  const byId = new Map(stock.map((p) => [p.id, p]));
+  const resolve = (
+    text: string,
+    extra: Partial<Parameters<typeof resolveVoiceLineMatch>[0]> = {},
+    products: ReadonlyMap<string, VoiceMatchProduct> = byId,
+  ) => {
+    const parsed = parseVoiceOrder(text).lines[0];
+    if (!parsed) throw new Error('No line');
+    const all = [...products.values()];
+    return resolveVoiceLineMatch({
+      parsed,
+      // The ordinary search found nothing: only the sounds-like lookup can help.
+      hits: [],
+      productsById: products,
+      soundsLikeIds: phoneticCandidates(
+        parsed.productPhrase,
+        all.map((p) => ({ id: p.id, names: [p.brandName, p.genericName] })),
+      ),
+      ...extra,
+    });
+  };
+
+  it.each([
+    ['banado two strips', 'pan'],
+    ['Panadour two strips', 'pan'],
+    ['panadole two strips', 'pan'],
+    ['satirizine two strips', 'cet'],
+    ['satirizing two strips', 'cet'],
+    ['level satirizine two strips', 'levo'],
+    ['level cetirizine two strips', 'levo'],
+    ['coatem one pack', 'coartem'],
+    ['cortam one pack', 'coartem'],
+  ])('preselects the likely medicine for a misheard name: %s', (text, id) => {
+    const match = resolve(text);
+    expect(match.selectedProduct?.id).toBe(id);
+    expect(match.matchKind).toBe('sounds_like');
+    // Always checked: amber, never a silent green row, and Add is still allowed.
+    expect(match.flags).toContain('sound_alike');
+    expect(match.needsAttention).toBe(false);
+  });
+
+  it('reads split words of a generic as the generic', () => {
+    const match = resolve('levo cetirizine two strips');
+    expect(match.selectedProduct?.id).toBe('levo');
+    expect(match.matchKind).toBe('exact');
+  });
+
+  it('never picks a different generic for "Panadol"', () => {
+    const match = resolve('Panadol two strips', {
+      hits: [
+        { productId: 'cetamol', score: 120 },
+        { productId: 'pan', score: 100 },
+      ],
+    });
+    expect(match.selectedProduct?.id).toBe('pan');
+    expect(match.candidates.map((c) => c.product.id)).toEqual(['pan']);
+  });
+
+  it('matches a longer brand of the heard name and warns when the brands differ', () => {
+    const products = new Map(
+      [
+        makeProduct({ id: 'adv', brandName: 'Panadol Advance', genericName: 'Paracetamol' }),
+        makeProduct({
+          id: 'ext',
+          brandName: 'Panadol Extra With Optizorb',
+          genericName: 'Paracetamol/Caffeine',
+        }),
+        makeProduct({ id: 'cetamol', brandName: 'Cetamol', genericName: 'Paracetamol' }),
+      ].map((p) => [p.id, p]),
+    );
+    const hits = [
+      { productId: 'cetamol', score: 120 },
+      { productId: 'adv', score: 110 },
+      { productId: 'ext', score: 105 },
+    ];
+    const match = resolve('Panadol two strips', { hits }, products);
+    expect(match.selectedProduct?.id).toBe('adv');
+    expect(match.matchKind).toBe('family');
+    expect(match.candidates.map((c) => c.product.id)).toEqual(['adv', 'ext']);
+    expect(match.flags).toContain('close_match');
+    expect(match.rivalProductId).toBe('ext');
+    expect(match.needsAttention).toBe(false);
+    expect(resolve('Panadol Extra two strips', { hits }, products).selectedProduct?.id).toBe('ext');
+    // Directions carry over to a brand of the heard name.
+    const directions = resolve(
+      'Panadol 2 tablets three times a day for 5 days',
+      { hits },
+      products,
+    );
+    expect(directions.selectedProduct?.id).toBe('adv');
+    expect(directions.needsAttention).toBe(false);
+  });
+
+  it('finds a stocked product with the heard name outside the search results', () => {
+    const match = resolve('Coartem one pack', {
+      hits: [{ productId: 'cetamol', score: 50 }],
+      soundsLikeIds: [],
+    });
+    expect(match.selectedProduct?.id).toBe('coartem');
+  });
+
+  it('marks a listed sound-alike swap amber and keeps directions from it', () => {
+    const products = new Map(
+      [
+        makeProduct({
+          id: 'levozin',
+          brandName: 'Levozin',
+          genericName: 'Levocetirizine',
+          strengthValue: '5',
+        }),
+      ].map((p) => [p.id, p]),
+    );
+    const match = resolve(
+      'Levocin two strips',
+      { hits: [{ productId: 'levozin', score: 90 }] },
+      products,
+    );
+    expect(match.selectedProduct?.id).toBe('levozin');
+    expect(match.flags).toContain('sound_alike');
+    expect(match.soundAlikeLabel).toBe('Levocin / Levozin');
+    expect(match.needsAttention).toBe(false);
+    const withDirections = resolve(
+      'Levocin 1 tablet once a day for 5 days',
+      { hits: [{ productId: 'levozin', score: 90 }] },
+      products,
+    );
+    expect(withDirections.needsAttention).toBe(true);
+  });
+
+  it('explains why nothing was offered', () => {
+    const oos = makeProduct({
+      id: 'oos',
+      brandName: 'Panadol',
+      genericName: 'Paracetamol',
+      totalSellableBase: 0,
+    });
+    const off = makeProduct({ id: 'off', brandName: 'Flagyl', genericName: 'M', active: false });
+    const all = new Map([oos, off].map((p) => [p.id, p]));
+    const reason = (text: string) =>
+      resolve(text, { allProductsById: all, soundsLikeIds: [] }, new Map()).missingReason;
+    expect(reason('Panadol two strips')).toEqual({ kind: 'out_of_stock', brandName: 'Panadol' });
+    expect(reason('Flagyl two strips')).toEqual({ kind: 'switched_off', brandName: 'Flagyl' });
+    expect(reason('Brufen two strips')).toEqual({ kind: 'not_found' });
+  });
+
+  it('reads a bare count before the name and uses a learned unit for it', () => {
+    const line = parseVoiceOrder('two Panadol').lines[0];
+    expect(line).toMatchObject({ productPhrase: 'Panadol', qty: 2, unitKind: null });
+    expect(resolve('two Panadol').quantity).toMatchObject({ unitLevel: 'strip', qtyBase: 20 });
+    const learned = resolve('two Panadol', { learnedBareUnit: () => 'tablet' });
+    expect(learned.quantity).toMatchObject({ unitLevel: 'tablet', qtyBase: 2 });
+    // A spoken unit always wins over a learned one.
+    expect(
+      resolve('two strips of Panadol', { learnedBareUnit: () => 'tablet' }).quantity.unitLevel,
+    ).toBe('strip');
+  });
+
+  it('ranks an earlier choice for the same heard name first and keeps it amber', () => {
+    const match = resolve('coatem one pack', { learnedIds: ['coartem'], soundsLikeIds: [] });
+    expect(match.selectedProduct?.id).toBe('coartem');
+    expect(match.learned).toBe(true);
+    expect(match.flags).toContain('sound_alike');
+    // A learned pick still needs the heard strength to agree.
+    expect(
+      resolve('coatem 80/480 one pack', { learnedIds: ['coartem'] }).selectedProduct,
+    ).toBeNull();
+  });
+});
+
+describe('voice sale: misheard names prefer a whole-name match', () => {
+  it('picks "Panadol" over a longer Panadol brand for "Panadour"', () => {
+    const products = [
+      makeProduct({ id: 'adv', brandName: 'Panadol Advance', genericName: 'Paracetamol' }),
+      makeProduct({ id: 'pan', brandName: 'Panadol', genericName: 'Paracetamol' }),
+    ];
+    const parsed = parseVoiceOrder('Panadour two strips').lines[0];
+    if (!parsed) throw new Error('No line');
+    const match = resolveVoiceLineMatch({
+      parsed,
+      hits: [
+        { productId: 'adv', score: 110 },
+        { productId: 'pan', score: 100 },
+      ],
+      productsById: new Map(products.map((p) => [p.id, p])),
+    });
+    expect(match.selectedProduct?.id).toBe('pan');
+    expect(match.candidates.map((c) => c.product.id)).toEqual(['pan', 'adv']);
   });
 });

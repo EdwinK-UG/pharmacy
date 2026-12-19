@@ -32,7 +32,7 @@ Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
      - **Patient context words** (`child`, `baby`, `infant`, `kid`, `son`, `daughter`, ages in years/months, `pregnant`, `breastfeeding`, `elderly`, `old`): always flagged for the dispenser, **never** used to calculate or alter a quantity.
    - The parser applies deterministic local rules. Unsupported or ambiguous requests can require correction. It does not validate clinical appropriateness.
 4. **Stock matching (reusing Sell's `PharmacySearchIndex`).**
-   - Searches active products with sellable stock today, and an NDA registration number for medicines.
+   - Searches active products with sellable stock today (no NDA number needed since 19 Dec 2026), matching exact names, longer brands of the heard name and close-sounding names, plus what this till learned from earlier choices.
    - Preselects the highest-ranked eligible product consistent with the strength and form heard. A conflict shows the heard value and blocks Add.
    - Close scores (`second / top >= 0.88`) or [sound-alike names](BRANDS.md) show an amber advisory naming the alternative. The dropdown lists alternatives first. The dispenser can keep the top match without another tap.
    - Uses the spoken unit if sellable and the product's default sale unit when omitted (ADR-032). A missing count stays blank until entered or explicitly confirmed.

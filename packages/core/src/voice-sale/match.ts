@@ -2,7 +2,7 @@ import { isPomRegClass } from '@dawa/rules';
 import { baseQty, decomposeBaseUnits, defaultSaleUnit, type SaleUnitChoice } from '../units.js';
 import type { ParsedVoiceLine } from './parser.js';
 import type { VoiceSaleFlag } from './record.js';
-import { soundsLike } from './phonetic.js';
+import { soundScore, soundsLike, soundsLikeStart } from './phonetic.js';
 import { detectSoundAlike } from './sound-alike.js';
 import { BASE_UNIT_KINDS, UNIT_WORDS, type SpokenUnitKind } from './words.js';
 
@@ -73,20 +73,48 @@ export interface VoiceMatchedLine {
   flags: VoiceSaleFlag[];
   /** True when the dispenser must resolve or tick this line before "Add to cart" is enabled. */
   needsAttention: boolean;
+  /** How the selected product's name relates to what was heard, or null when nothing was selected. */
+  matchKind: VoiceNameRelation | null;
+  /** True when the selection came from this till's earlier choices for the same heard name. */
+  learned: boolean;
+  /** The competing product named in the advisory, when there is one. */
+  rivalProductId: string | null;
+  /** Why no product could be offered, when no candidate exists. */
+  missingReason: VoiceMissingReason | null;
 }
+
+/**
+ * How a stocked product's name relates to the heard name:
+ * - exact: the same brand, brand without its own form and strength, or generic name
+ * - family: a longer brand that starts with the heard words ("Panadol" -> "Panadol Advance")
+ * - sounds_like: a close-sounding name ("banado" -> Panadol)
+ */
+export type VoiceNameRelation = 'exact' | 'family' | 'sounds_like';
+
+/** Why a line has no candidate. */
+export type VoiceMissingReason =
+  | { kind: 'not_found' }
+  | { kind: 'out_of_stock'; brandName: string }
+  | { kind: 'switched_off'; brandName: string }
+  | { kind: 'not_a_match'; brandName: string };
 
 /** Minimum relative score for a competing product to trigger an advisory. */
 export const CLOSE_MATCH_RATIO = 0.88;
 
 type VoiceStockProduct = Pick<VoiceMatchProduct, 'id' | 'kind' | 'active' | 'totalSellableBase'>;
 
+/**
+ * Active products with sellable stock today. Voice sale sells the same stock as Sell: an NDA
+ * registration number is no longer required (Edwin, 19 Dec 2026), so stock brought in with
+ * Move-in, which carries no NDA number, can be sold by voice. The second argument is kept for
+ * callers written before that decision and is ignored.
+ */
 export function isEligibleVoiceProduct(
   p: VoiceStockProduct,
-  ndaRegistered: ReadonlySet<string> | null,
+  _ndaRegistered?: ReadonlySet<string> | null,
 ): boolean {
   if (p.active === false) return false;
   if (p.totalSellableBase <= 0) return false;
-  if ((p.kind ?? 'medicine') === 'medicine' && !ndaRegistered?.has(p.id)) return false;
   return true;
 }
 
@@ -189,6 +217,8 @@ export function resolveSpokenQuantity(
   parsed: ParsedVoiceLine,
   product: VoiceMatchProduct | null,
   defaultUnitChoice: 'strip' | 'pack' | 'single' = 'strip',
+  /** Unit level this till learned for a bare count ("two Panadol") of this product, if any. */
+  learnedBareUnitLevel: string | null = null,
 ): ResolvedSpokenQuantity {
   if (!product) {
     return {
@@ -350,8 +380,13 @@ export function resolveSpokenQuantity(
     };
   }
 
-  // Spoken quantity with NO unit word -> product's default sale unit (ADR-032)
-  const u = fallbackUnit;
+  // Spoken quantity with NO unit word -> the unit this till learned for a bare count, else the
+  // product's default sale unit (ADR-032).
+  const learnedUnit = learnedBareUnitLevel
+    ? product.units.find((unit) => unit.level === learnedBareUnitLevel)
+    : undefined;
+  const u =
+    learnedUnit && canSellUnitAlone(learnedUnit, product.units) ? learnedUnit : fallbackUnit;
   if (!u) {
     return {
       unitLevel: null,
@@ -500,13 +535,43 @@ export function voiceFormMatches(line: ParsedVoiceLine, product: VoiceMatchProdu
   return true;
 }
 
+const compact = (name: string) => name.replace(/ /g, '');
+
 function sameVoiceName(query: string, product: VoiceMatchProduct): boolean {
-  return (
-    !!query &&
-    (identity(product.brandName) === query ||
-      brandCore(product) === query ||
-      identity(product.genericName) === query)
+  if (!query) return false;
+  const q = compact(query);
+  // Words may be split or joined differently ("levo cetirizine" for Levocetirizine).
+  return [identity(product.brandName), brandCore(product), identity(product.genericName)].some(
+    (name) => !!name && compact(name) === q,
   );
+}
+
+/** A longer brand that starts with every heard word ("Panadol" -> "Panadol Advance"). */
+function brandFamily(query: string, product: VoiceMatchProduct): boolean {
+  if (!query) return false;
+  const heard = query.split(' ');
+  const words = brandCore(product).split(' ');
+  return words.length > heard.length && heard.every((w, i) => words[i] === w);
+}
+
+function soundsLikeName(query: string, product: VoiceMatchProduct): boolean {
+  const core = brandCore(product);
+  return (
+    soundsLike(query, core) ||
+    soundsLikeStart(query, core) ||
+    soundsLike(query, product.genericName)
+  );
+}
+
+/** How the heard name relates to this product's name, or null when it doesn't. */
+export function voiceNameRelation(
+  line: ParsedVoiceLine,
+  product: VoiceMatchProduct,
+): VoiceNameRelation | null {
+  const query = identity(line.productPhrase);
+  if (sameVoiceName(query, product)) return 'exact';
+  if (brandFamily(query, product)) return 'family';
+  return query && soundsLikeName(query, product) ? 'sounds_like' : null;
 }
 
 export function exactVoiceIdentity(line: ParsedVoiceLine, product: VoiceMatchProduct): boolean {
@@ -517,33 +582,90 @@ export function exactVoiceIdentity(line: ParsedVoiceLine, product: VoiceMatchPro
   );
 }
 
+const names = (p: VoiceMatchProduct) => [p.brandName, p.genericName];
+
+/** A listed sound-alike name swapped for another member of its group ("Levocin" -> Levozin). */
+function listedSoundAlikeSwap(line: ParsedVoiceLine, product: VoiceMatchProduct): boolean {
+  return !!detectSoundAlike(line.productPhrase, names(product));
+}
+
+/**
+ * Spoken directions may carry over to the product when its name is the heard name, a brand
+ * of that name ("Panadol" -> "Panadol Advance", Edwin 19 Dec 2026) or a close-sounding name,
+ * and strength and form agree. Never to a different member of a listed sound-alike group.
+ */
+export function voiceDirectionsCarryOver(
+  line: ParsedVoiceLine,
+  product: VoiceMatchProduct,
+): boolean {
+  const relation = voiceNameRelation(line, product);
+  return (
+    relation !== null &&
+    voiceFormMatches(line, product) &&
+    voiceStrengthMatches(line, product) &&
+    (relation === 'exact' || !listedSoundAlikeSwap(line, product))
+  );
+}
+
+/** Same generic, strength and form: interchangeable brands, so no warning between them. */
+export function equivalentVoiceProducts(a: VoiceMatchProduct, b: VoiceMatchProduct): boolean {
+  const strength = (p: VoiceMatchProduct) =>
+    massInMcg(
+      p.strengthValue.toLowerCase().replace(/\s+/g, ''),
+      p.strengthUnit.toLowerCase().replace(/\s+/g, ''),
+    ) ?? (p.strengthValue + p.strengthUnit).toLowerCase().replace(/\s+/g, '');
+  const form = (p: VoiceMatchProduct) =>
+    FORM_WORDS.findIndex(([re]) => re.test(p.dosageForm.toLowerCase()));
+  return (
+    !!identity(a.genericName) &&
+    identity(a.genericName) === identity(b.genericName) &&
+    strength(a) === strength(b) &&
+    (form(a) === -1 ? identity(a.dosageForm) === identity(b.dosageForm) : form(a) === form(b))
+  );
+}
+
 /**
  * Matches one parsed voice line against search hits from the Sell screen's search engine.
- * - Filters to active products with sellable stock today and (for medicines) an NDA reg number.
- * - Keeps top match + up to 2 alternatives (3 total).
- * - Close scores and similar names are advisory. No match can bypass strength and form checks.
+ * - Filters to active products with sellable stock today.
+ * - Names are matched exactly first, then as a longer brand of the heard name, then by sound.
+ * - The most likely compatible product is always preselected (Edwin's decision). Close or
+ *   similar competing names, misheard names and learned picks are advisory: amber, not blocking.
+ * - Interchangeable brands (same generic, strength and form) never warn about each other.
+ * - No match can bypass strength and form checks.
  */
 export function resolveVoiceLineMatch(params: {
   parsed: ParsedVoiceLine;
   hits: readonly VoiceSearchHit[];
   productsById: ReadonlyMap<string, VoiceMatchProduct>;
-  /** Set of product IDs with an NDA registration number (null means not loaded). */
-  ndaRegistered: ReadonlySet<string> | null;
+  /** Ignored since Voice sale stopped requiring NDA numbers; kept for older callers. */
+  ndaRegistered?: ReadonlySet<string> | null;
   dutyScope?: Parameters<typeof isPomRegClass>[1];
   defaultUnitChoice?: 'strip' | 'pack' | 'single';
   /** Optional phonetic matches, ordered by likelihood after scored search results. */
   soundsLikeIds?: readonly string[];
+  /** Products this till chose before for the same heard name, most chosen first. */
+  learnedIds?: readonly string[];
+  /** Every product in the catalogue, eligible or not, to explain an empty line. */
+  allProductsById?: ReadonlyMap<string, VoiceMatchProduct>;
+  /** Unit level this till learned for a bare count of a product. */
+  learnedBareUnit?: (productId: string) => string | null;
 }): VoiceMatchedLine {
-  const { parsed, productsById, ndaRegistered, defaultUnitChoice = 'strip' } = params;
+  const { parsed, productsById, defaultUnitChoice = 'strip' } = params;
   const suggested = new Set(params.soundsLikeIds ?? []);
-  const hits = [...params.hits, ...[...suggested].map((productId) => ({ productId, score: 0 }))];
+  const learnedOrder = [...new Set(params.learnedIds ?? [])];
+  const learnedSet = new Set(learnedOrder);
+  const hits = [
+    ...params.hits,
+    ...[...suggested, ...learnedOrder].map((productId) => ({ productId, score: 0 })),
+  ];
 
-  const eligible: Omit<VoiceMatchedCandidate, 'rank'>[] = [];
+  type Eligible = Omit<VoiceMatchedCandidate, 'rank'>;
+  const eligible: Eligible[] = [];
   const seen = new Set<string>();
   for (const hit of hits) {
     if (seen.has(hit.productId)) continue;
     const prod = productsById.get(hit.productId);
-    if (!prod || !isEligibleVoiceProduct(prod, ndaRegistered)) continue;
+    if (!prod || !isEligibleVoiceProduct(prod)) continue;
     seen.add(hit.productId);
     eligible.push({
       product: prod,
@@ -558,45 +680,108 @@ export function resolveVoiceLineMatch(params: {
   // candidates within this medicine only, before truncating the dropdown.
   eligible.sort((a, b) => b.score - a.score);
   const query = identity(parsed.productPhrase);
-  const named = eligible.filter((c) => sameVoiceName(query, c.product));
-  const compatible = (c: (typeof eligible)[number]) =>
+  let exact = eligible.filter((c) => sameVoiceName(query, c.product));
+  let family = exact.length ? [] : eligible.filter((c) => brandFamily(query, c.product));
+  if (query && !exact.length && !family.length) {
+    // The search keeps only its best hits. A stocked product with the heard name must not
+    // be missed because other products ranked higher.
+    const extra: Eligible[] = [];
+    for (const prod of productsById.values()) {
+      if (seen.has(prod.id) || !isEligibleVoiceProduct(prod)) continue;
+      if (sameVoiceName(query, prod) || brandFamily(query, prod)) {
+        extra.push({
+          product: prod,
+          score: 0,
+          rxOnly: isPomRegClass(prod.regClass, params.dutyScope),
+        });
+      }
+    }
+    eligible.push(...extra);
+    exact = extra.filter((c) => sameVoiceName(query, c.product));
+    family = exact.length ? [] : extra.filter((c) => brandFamily(query, c.product));
+  }
+  const named = exact.length ? exact : family;
+  const kind: VoiceNameRelation | null = exact.length
+    ? 'exact'
+    : family.length
+      ? 'family'
+      : query
+        ? 'sounds_like'
+        : null;
+  const compatible = (c: Eligible) =>
     voiceStrengthMatches(parsed, c.product) && voiceFormMatches(parsed, c.product);
-  const phonetic = (c: (typeof eligible)[number]) =>
-    suggested.has(c.product.id) ||
-    soundsLike(query, brandCore(c.product)) ||
-    soundsLike(query, c.product.genericName);
-  const matches = named.length ? named : eligible.filter(phonetic);
+  const phonetic = (c: Eligible) =>
+    suggested.has(c.product.id) || (!!query && soundsLikeName(query, c.product));
+  // Earlier choices for this heard name come first, then the name matches.
+  const learnedMatches = eligible
+    .filter((c) => learnedSet.has(c.product.id))
+    .sort((a, b) => learnedOrder.indexOf(a.product.id) - learnedOrder.indexOf(b.product.id));
+  // A whole name that sounds like what was heard comes before the start of a longer name.
+  const closeness = (c: Eligible) =>
+    Math.max(
+      soundScore(query, brandCore(c.product)),
+      soundScore(query, c.product.genericName),
+      suggested.has(c.product.id) ? 1 : 0,
+    );
+  const nameMatches = named.length
+    ? named
+    : eligible
+        .filter(phonetic)
+        .map((c, order) => ({ c, order, close: closeness(c) }))
+        .sort((a, b) => b.close - a.close || a.order - b.order)
+        .map(({ c }) => c);
+  const matches = [...learnedMatches, ...nameMatches.filter((c) => !learnedSet.has(c.product.id))];
   const valid = matches.filter(compatible);
   const best = valid[0];
-  const names = (c: (typeof eligible)[number]) => [c.product.brandName, c.product.genericName];
   // The search index also ranks spelling variants. Keep its order, but admit
   // a different name only if it actually competes with this medicine.
   const choices = best
-    ? eligible.filter((c) => {
-        if (valid.includes(c)) return true;
-        if (!named.length || !compatible(c)) return false;
-        return (
-          phonetic(c) ||
-          (c.score >= best.score * CLOSE_MATCH_RATIO &&
-            !!detectSoundAlike(parsed.productPhrase, names(c)))
-        );
-      })
+    ? [
+        ...valid,
+        ...eligible.filter((c) => {
+          if (valid.includes(c)) return false;
+          if (!named.length || !compatible(c)) return false;
+          return (
+            phonetic(c) ||
+            (c.score >= best.score * CLOSE_MATCH_RATIO &&
+              !!detectSoundAlike(parsed.productPhrase, names(c.product)))
+          );
+        }),
+      ]
     : matches;
   const autoPicked = best ? choices[0] : undefined;
-  const runnerUp = choices[1];
+  const learned = !!autoPicked && learnedSet.has(autoPicked.product.id);
+  const pickedRelation: VoiceNameRelation | null = autoPicked
+    ? (voiceNameRelation(parsed, autoPicked.product) ?? (learned ? 'sounds_like' : kind))
+    : null;
+  // Interchangeable brands are a free choice in the dropdown, never a warning.
+  const rival = autoPicked
+    ? choices.slice(1).find((c) => !equivalentVoiceProducts(c.product, autoPicked.product))
+    : undefined;
   let soundAlikeLabel: string | null = null;
-  if (autoPicked && runnerUp) {
-    const close = runnerUp.score >= autoPicked.score * CLOSE_MATCH_RATIO;
-    if (close) flags.add('close_match');
+  if (autoPicked && pickedRelation === 'sounds_like') {
+    // A misheard name is always checked, with or without a competing product.
+    flags.add('sound_alike');
+    soundAlikeLabel =
+      detectSoundAlike(parsed.productPhrase, names(autoPicked.product))?.label ??
+      (rival
+        ? (detectSoundAlike(names(autoPicked.product).join(' '), names(rival.product))?.label ??
+          null)
+        : null);
+  } else if (autoPicked && learned && pickedRelation !== 'exact') {
+    flags.add('sound_alike');
+  }
+  if (autoPicked && rival) {
+    const close = rival.score >= autoPicked.score * CLOSE_MATCH_RATIO;
     // Compare the two actual names. A transcription like "Alorid" may not
     // spell either of the two stocked names exactly.
-    const pair = detectSoundAlike(names(autoPicked).join(' '), names(runnerUp));
-    // Frequency boosts can separate scores even when both spellings sound like
-    // the input. Do not let that erase the warning.
-    if (pair || !named.includes(autoPicked) || !named.includes(runnerUp)) {
-      soundAlikeLabel = pair?.label ?? null;
+    const pair = detectSoundAlike(names(autoPicked.product).join(' '), names(rival.product));
+    if (pair || !named.includes(rival)) {
+      soundAlikeLabel ??= pair?.label ?? null;
       flags.add('sound_alike');
     }
+    // An unspecified brand of a family ("Panadol" with Advance and Extra) is always checked.
+    if (close || pickedRelation === 'family') flags.add('close_match');
   }
 
   const selectedProduct = autoPicked?.product ?? null;
@@ -604,7 +789,12 @@ export function resolveVoiceLineMatch(params: {
 
   if (autoPicked?.rxOnly) flags.add('rx_only');
 
-  const quantity = resolveSpokenQuantity(parsed, choices[0]?.product ?? null, defaultUnitChoice);
+  const quantity = resolveSpokenQuantity(
+    parsed,
+    choices[0]?.product ?? null,
+    defaultUnitChoice,
+    choices[0] ? (params.learnedBareUnit?.(choices[0].product.id) ?? null) : null,
+  );
   for (const f of quantity.flags) flags.add(f);
 
   const workingText = buildWorkingText(parsed, choices[0]?.product ?? null, quantity);
@@ -622,7 +812,7 @@ export function resolveVoiceLineMatch(params: {
   ];
   const needsAttention =
     selectedProduct === null ||
-    (!!parsed.regimen && !exactVoiceIdentity(parsed, selectedProduct)) ||
+    (!!parsed.regimen && !voiceDirectionsCarryOver(parsed, selectedProduct)) ||
     quantity.qtyBase === null ||
     blockingFlags.some((f) => flags.has(f));
 
@@ -639,5 +829,34 @@ export function resolveVoiceLineMatch(params: {
     workingText,
     flags: [...flags],
     needsAttention,
+    matchKind: pickedRelation,
+    learned,
+    rivalProductId: rival?.product.id ?? null,
+    missingReason: choices.length ? null : explainMissing(parsed, params.allProductsById, hits),
   };
+}
+
+/** The real reason no product was offered, so the dispenser isn't told "not in stock" wrongly. */
+function explainMissing(
+  parsed: ParsedVoiceLine,
+  all: ReadonlyMap<string, VoiceMatchProduct> | undefined,
+  hits: readonly VoiceSearchHit[],
+): VoiceMissingReason {
+  const query = identity(parsed.productPhrase);
+  if (!all || !query) return { kind: 'not_found' };
+  // The ordinary search ranks the catalogue; fall back to every product for exact names.
+  const pool = [
+    ...hits.map((h) => all.get(h.productId)).filter((p): p is VoiceMatchProduct => !!p),
+    ...all.values(),
+  ];
+  const named =
+    pool.find((p) => sameVoiceName(query, p)) ??
+    pool.find((p) => brandFamily(query, p)) ??
+    hits
+      .map((h) => all.get(h.productId))
+      .find((p): p is VoiceMatchProduct => !!p && soundsLikeName(query, p));
+  if (!named) return { kind: 'not_found' };
+  if (named.active === false) return { kind: 'switched_off', brandName: named.brandName };
+  if (named.totalSellableBase <= 0) return { kind: 'out_of_stock', brandName: named.brandName };
+  return { kind: 'not_a_match', brandName: named.brandName };
 }

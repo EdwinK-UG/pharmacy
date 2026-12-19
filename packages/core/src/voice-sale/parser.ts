@@ -917,7 +917,8 @@ function parseVoiceSegment(
           !BARE_STRENGTH_NUMBERS.has(c.value) &&
           !contextSet.size &&
           !lows.includes('for') &&
-          c.start + c.numLen === tokens.length &&
+          // A bare count before or after the name ("two Panadol", "Panadol 2").
+          (c.start + c.numLen === tokens.length || c.start === 0) &&
           !/^(?:of|aged?|weighing|every|per|over|under|at)$/i.test(lows[c.start - 1] ?? ''),
       );
     }

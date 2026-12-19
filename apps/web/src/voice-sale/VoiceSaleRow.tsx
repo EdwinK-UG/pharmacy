@@ -1,6 +1,7 @@
 import type { VoiceSaleFlag } from '@dawa/core';
 import {
   buildWorkingText,
+  equivalentVoiceProducts,
   formatBaseUnitBreakdown,
   SOUND_ALIKE_STATUS,
   type VoiceMatchProduct,
@@ -92,7 +93,7 @@ export function VoiceSaleRow({
   search,
   remove,
 }: VoiceSaleRowProps) {
-  const { parsed, quantity, candidates, soundAlikeLabel, flags } = row.matched;
+  const { parsed, quantity, candidates, soundAlikeLabel, flags, matchKind, learned } = row.matched;
   const index = String(parsed.index);
   const unit = rowSelectedUnit(row, product);
   const qty = rowParsedQty(row);
@@ -115,11 +116,37 @@ export function VoiceSaleRow({
   const needsCheck = rowNeedsContextTick(parsed);
   const alternatives = candidates.filter((c) => c.product.id !== product?.id);
   const selected = candidates.find((c) => c.product.id === product?.id);
-  const rival = alternatives[0]?.product;
+  // Interchangeable brands (same generic, strength and form) are never named as a rival.
+  const rival =
+    alternatives.find((c) => c.product.id === row.matched.rivalProductId)?.product ??
+    alternatives.find((c) => product && !equivalentVoiceProducts(c.product, product))?.product;
   const similar = flags.includes('sound_alike');
-  const advisory =
+  const rivalText =
     selected && rival && (similar || flags.includes('close_match'))
       ? `${similar ? 'Also sounds like' : 'Also matches'} ${alternativeName(selected.product, rival, soundAlikeLabel)}`
+      : null;
+  const heard = `Heard "${parsed.productPhrase}"`;
+  // A misheard name or a learned pick is always shown amber, with or without a rival.
+  const checkHeard = selected && similar && (matchKind === 'sounds_like' || learned);
+  const advisory = !selected
+    ? null
+    : checkHeard
+      ? [
+          learned ? 'Learned from earlier choices' : null,
+          matchKind === 'sounds_like' ? heard : null,
+          rivalText ?? (soundAlikeLabel ? `also sounds like ${soundAlikeLabel}` : null),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : rivalText;
+  // A quiet note when the pick is a brand of the heard name or a learned brand choice.
+  const quietNote =
+    selected && !advisory
+      ? learned
+        ? 'Learned from earlier choices'
+        : matchKind === 'family'
+          ? heard
+          : null
       : null;
   const amber = !!(problem || advisory);
   const option = (p: VoiceMatchProduct, rank: ConfirmRowState['selectedRank']) => (
@@ -187,6 +214,11 @@ export function VoiceSaleRow({
       {(problem || advisory) && (
         <p className="font-medium text-amber-900" data-testid={`voice-reason-${index}`}>
           {problem ?? advisory}
+        </p>
+      )}
+      {!problem && quietNote && (
+        <p className="text-xs text-fg-2" data-testid={`voice-note-${index}`}>
+          {quietNote}
         </p>
       )}
 

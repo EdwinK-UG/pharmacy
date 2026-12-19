@@ -17,7 +17,6 @@ import {
   type VoiceSaleInput,
 } from '@dawa/core';
 import {
-  exactVoiceIdentity,
   isEligibleVoiceProduct,
   isProtectedVoiceName,
   phoneticCandidates,
@@ -26,6 +25,8 @@ import {
   buildSpeechHints,
   resolveSpokenQuantity,
   resolveVoiceLineMatch,
+  voiceDirectionsCarryOver,
+  voiceNameRelation,
   type VoiceMatchProduct,
   type VoiceSearchHit,
 } from '@dawa/core/voice-sale';
@@ -35,6 +36,12 @@ import { getAppLedger } from '../db/client.js';
 import type { PosProductRecord } from '../pos/RetailPos.js';
 import { Banner, Button, Modal } from '../ui/components.js';
 import { peekVoiceDraft, recordPendingVoiceDraft } from './draft-store.js';
+import {
+  learnedBareUnitFor,
+  learnedProductsFor,
+  recordVoiceChoices,
+  type VoiceLearningEntry,
+} from './learning.js';
 import { VoiceSaleRow } from './VoiceSaleRow.js';
 import {
   buildRowFromMatch,
@@ -43,6 +50,7 @@ import {
   rowParsedQty,
   rowNeedsContextTick,
   rowProblem,
+  combinedStockProblems,
   type ConfirmRowState,
   displayUnit,
 } from './confirm-row.js';
@@ -98,16 +106,8 @@ export interface VoiceSalePanelProps {
   speechGlobalOverride?: unknown;
 }
 
-async function loadNdaRegisteredIds(): Promise<ReadonlySet<string>> {
-  const { db } = await getAppLedger();
-  const rows = await db
-    .selectFrom('products')
-    .select(['id', 'nda_reg_no'])
-    .where('active', '=', 1)
-    .where('nda_reg_no', 'is not', null)
-    .execute();
-  return new Set(rows.filter((row) => row.nda_reg_no?.trim()).map((row) => row.id));
-}
+// Voice sale no longer needs NDA numbers (Edwin, 19 Dec 2026): stock is ready at once.
+const STOCK_READY: ReadonlySet<string> = new Set();
 
 function toVoiceMatchProduct(p: PosProductRecord): VoiceMatchProduct {
   return {
@@ -139,6 +139,31 @@ function markNoticeSeen(): void {
   } catch {
     // ignore
   }
+}
+
+/**
+ * What this sale teaches Voice sale: heard name -> product for misheard, partial, learned or
+ * changed picks, and the unit used for a bare count. Lines that mention a patient are skipped.
+ */
+function learningEntries(
+  rows: readonly ConfirmRowState[],
+  productsById: ReadonlyMap<string, VoiceMatchProduct>,
+): VoiceLearningEntry[] {
+  const entries: VoiceLearningEntry[] = [];
+  for (const row of rows) {
+    const { parsed, matchKind, learned } = row.matched;
+    const product = rowSelectedProduct(row, productsById);
+    const unit = rowSelectedUnit(row, product);
+    if (!product || !unit || !parsed.productPhrase || parsed.contextKinds.length) continue;
+    entries.push({
+      phrase: parsed.productPhrase,
+      productId: product.id,
+      learnName: row.productChanged || learned || matchKind !== 'exact',
+      bareCountUnit:
+        parsed.qty !== null && parsed.unitKind === null && !parsed.regimen ? unit.level : null,
+    });
+  }
+  return entries;
 }
 
 export default function VoiceSalePanel(props: VoiceSalePanelProps) {
@@ -175,17 +200,8 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
   const canSpeak = engine.source !== 'typed';
   const browserAvailability = engine.source === 'on_device_whisper' ? null : engine.browser;
   const [showNotice, setShowNotice] = useState(() => !noticeAlreadySeen());
-  const [registration, setRegistration] = useState<{
-    version: number;
-    products: typeof productsById;
-    ids: ReadonlySet<string>;
-  }>();
-  const ndaIds =
-    ndaRegisteredOverride !== undefined
-      ? ndaRegisteredOverride
-      : registration?.version === catalogVersion && registration.products === productsById
-        ? registration.ids
-        : null;
+  // Test hook only: null keeps the panel in its loading state.
+  const ndaIds = ndaRegisteredOverride === undefined ? STOCK_READY : ndaRegisteredOverride;
   const [rows, setRows] = useState<ConfirmRowState[]>([]);
   const [needsPharmacistContextCheck, setNeedsPharmacistContextCheck] = useState(false);
   const [confirmActive, setConfirmActive] = useState(false);
@@ -290,25 +306,6 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     };
   }, [open, locked, userId, speechAvailabilityOverride, speechGlobalOverride, speechCheck]);
 
-  // Load NDA-registered product IDs once per catalogue version
-  useEffect(() => {
-    if (!open) return;
-    if (ndaRegisteredOverride !== undefined) return;
-    let live = true;
-    setRegistration(undefined);
-    void loadNdaRegisteredIds()
-      .then((ids) => {
-        if (live) setRegistration({ version: catalogVersion, products: productsById, ids });
-      })
-      .catch(() => {
-        if (live)
-          setSpeechError('Could not verify stock registration. Close and reopen Voice sale.');
-      });
-    return () => {
-      live = false;
-    };
-  }, [open, catalogVersion, productsById, ndaRegisteredOverride]);
-
   // Stocked names such as "Day and Night Nurse" stay whole when an order is split.
   const protectedNames = useMemo(
     () =>
@@ -320,16 +317,17 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
   const matchProductsById = useMemo(() => {
     const map = new Map<string, VoiceMatchProduct>();
     for (const [id, p] of productsById) {
-      if (
-        !ndaIds ||
-        p.totalSellableBase <= 0 ||
-        ((p.kind ?? 'medicine') === 'medicine' && !ndaIds.has(id))
-      )
-        continue;
+      if (!ndaIds || p.totalSellableBase <= 0) continue;
       map.set(id, toVoiceMatchProduct(p));
     }
     return map;
   }, [productsById, ndaIds]);
+  // Every product, eligible or not, so an empty line can say why.
+  const allMatchProductsById = useMemo(() => {
+    const map = new Map<string, VoiceMatchProduct>();
+    for (const [id, p] of productsById) map.set(id, toVoiceMatchProduct(p));
+    return map;
+  }, [productsById]);
 
   const usingWhisper = engine.source === 'on_device_whisper';
   const [salesHistory, setSalesHistory] = useState<ReadonlyMap<string, number>>();
@@ -368,7 +366,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
         ? buildSpeechHints(
             [...matchProductsById.values()].map((product) => ({
               ...product,
-              ndaRegistered: ndaIds.has(product.id),
+              ndaRegistered: true,
             })),
             salesHistory,
           )
@@ -524,15 +522,34 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
       setSpeechError('Stock search failed. Check the order again.');
       return;
     }
+    let stockNames: { id: string; names: string[] }[] | null = null;
+    const soundsLikeStock = (phrase: string) => {
+      stockNames ??= [...matchProductsById.values()].map((p) => ({
+        id: p.id,
+        names: [p.brandName, p.genericName],
+      }));
+      return phoneticCandidates(phrase, stockNames, 5);
+    };
     const nextRows = order.lines.map((line, i) => {
       const hits = hitsPerLine[i] ?? [];
+      // Look for close-sounding stock names ("banado" for Panadol) only when the search found
+      // no product with the heard name or a longer brand of it.
+      const named = hits.some((h) => {
+        const p = matchProductsById.get(h.productId);
+        const relation = p ? voiceNameRelation(line, p) : null;
+        return relation === 'exact' || relation === 'family';
+      });
       const matched = resolveVoiceLineMatch({
         parsed: line,
         hits,
         productsById: matchProductsById,
-        ndaRegistered: ndaIds,
+        allProductsById: allMatchProductsById,
         defaultUnitChoice,
         dutyScope,
+        soundsLikeIds: named || !line.productPhrase ? [] : soundsLikeStock(line.productPhrase),
+        learnedIds:
+          userId && line.productPhrase ? learnedProductsFor(userId, line.productPhrase) : [],
+        learnedBareUnit: (productId) => (userId ? learnedBareUnitFor(userId, productId) : null),
       });
       return buildRowFromMatch(matched);
     });
@@ -544,10 +561,12 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     text,
     searchCatalogue,
     matchProductsById,
+    allMatchProductsById,
     ndaIds,
     defaultUnitChoice,
     dutyScope,
     protectedNames,
+    userId,
   ]);
 
   const runManualSearch = useCallback(
@@ -610,14 +629,19 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     setRows((prev) =>
       prev.map((row) => {
         if (row.rowId !== rowId) return row;
-        const resolvedQty = resolveSpokenQuantity(row.matched.parsed, prod, defaultUnitChoice);
+        const resolvedQty = resolveSpokenQuantity(
+          row.matched.parsed,
+          prod,
+          defaultUnitChoice,
+          userId ? learnedBareUnitFor(userId, prod.id) : null,
+        );
         const warning = rank === null ? null : row.matched.soundAlikeLabel;
         // Only the ranked dropdown contains compatible alternatives. Keep fresh
         // entry for manual replacements and mismatches shown for correction.
         const reset =
           (rank === null || !row.matched.selectedProduct) &&
           !resolvedQty.usedDefaultQty &&
-          !exactVoiceIdentity(row.matched.parsed, prod);
+          !voiceDirectionsCarryOver(row.matched.parsed, prod);
         const topId = row.matched.candidates[0]?.product.id ?? null;
         return {
           ...row,
@@ -666,10 +690,12 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
     setRows((prev) => prev.filter((r) => r.rowId !== rowId));
   };
 
-  const problems = useMemo(
-    () => rows.map((r) => rowProblem(r, rowSelectedProduct(r, matchProductsById))),
-    [rows, matchProductsById],
-  );
+  const problems = useMemo(() => {
+    const own = rows.map((r) => rowProblem(r, rowSelectedProduct(r, matchProductsById)));
+    // The same product on several rows must fit the stock together.
+    const combined = combinedStockProblems(rows, matchProductsById);
+    return own.map((problem, i) => problem ?? combined[i] ?? null);
+  }, [rows, matchProductsById]);
 
   const rxProductsInRows = useMemo(() => {
     const list: VoiceMatchProduct[] = [];
@@ -802,6 +828,7 @@ export default function VoiceSalePanel(props: VoiceSalePanelProps) {
         return;
 
       onAddLines(additions);
+      recordVoiceChoices(userId, learningEntries(rows, matchProductsById));
       recordPendingVoiceDraft(userId, {
         input: inputMode,
         lines: draftLines,

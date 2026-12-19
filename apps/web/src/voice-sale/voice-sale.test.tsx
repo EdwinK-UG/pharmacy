@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { DEFAULT_PHARMACY_SYNONYMS, PharmacySearchIndex, indexSaleProduct } from '@dawa/search';
+import { LearningSetting } from './LearningSetting.js';
+import { recordVoiceChoices } from './learning.js';
 import { TalkKeySetting } from './TalkKeySetting.js';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -800,10 +802,19 @@ describe('voice sale: counter orders', () => {
     expect(addButton()?.disabled).toBe(true);
   });
 
-  it('leaves a phonetic lookup and its selection to the dispenser', async () => {
+  it('preselects a close-sounding stock name in amber and keeps the manual lookup', async () => {
     renderPanel();
     await checkOrder('Banado 2 strips');
-    expect(byId('voice-row-0').textContent).not.toContain('Panadol');
+    // Edwin, 19 Dec 2026: the most likely medicine is preselected, amber, with what was heard.
+    expect(byId('voice-picked-0').textContent).toBe('Panadol');
+    expect(byId('voice-row-0').getAttribute('data-amber')).toBe('true');
+    expect(byId('voice-reason-0').textContent).toContain('Heard "Banado"');
+    expect(addButton()?.disabled).toBe(false);
+    act(() =>
+      [...container.querySelectorAll('button')]
+        .find((b) => b.textContent === 'Other product…')
+        ?.click(),
+    );
     await manualQuery('Banado');
     act(() =>
       [...container.querySelectorAll('button')]
@@ -813,9 +824,10 @@ describe('voice sale: counter orders', () => {
     expect(byId('voice-result-0').textContent).toContain('Panadol');
     expect(addButton()?.disabled).toBe(true);
     act(() => byId('voice-result-0').click());
-    expect(byId('voice-unit-0')).toHaveProperty('value', '');
-    expect(byId('voice-qty-0')).toHaveProperty('value', '');
-    expect(addButton()?.disabled).toBe(true);
+    // The chosen product sounds like what was heard, so the spoken count stays.
+    expect(byId('voice-unit-0')).toHaveProperty('value', 'strip');
+    expect(byId('voice-qty-0')).toHaveProperty('value', '2');
+    expect(addButton()?.disabled).toBe(false);
   });
 });
 
@@ -998,8 +1010,9 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
     await checkOrder('Panadol one strip');
     panel.rerender({ catalogVersion: 2, ndaRegisteredOverride: new Set() });
     expect(addButton()).toBeNull();
+    // An NDA number is no longer required (Edwin, 19 Dec 2026).
     await checkOrder('Panadol one strip');
-    expect(addButton()?.disabled).toBe(true);
+    expect(addButton()?.disabled).toBe(false);
     panel.rerender({ productsById: new Map([[PANADOL.id, { ...PANADOL, totalSellableBase: 0 }]]) });
     await checkOrder('Panadol one strip');
     expect(addButton()?.disabled).toBe(true);
@@ -1141,7 +1154,8 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
     expect(select.value).toBe('Alerid');
     expect(Array.from(select.options, (o) => o.value)).toEqual(['Alarid', 'Alerid']);
     expect(byId('voice-row-0').getAttribute('data-amber')).toBe('true');
-    expect(byId('voice-reason-0').textContent).toBe('Also sounds like Alarid');
+    // Both are the same generic, strength and form, so only the misheard name is shown.
+    expect(byId('voice-reason-0').textContent).toBe('Heard "Alorid"');
     expect(addButton()?.disabled).toBe(false);
     expect(panel.onAddLines).not.toHaveBeenCalled();
     await act(async () => addButton()?.click());
@@ -1154,7 +1168,7 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
     });
   });
 
-  it('keeps prescription approval for the preselected close match and lists alternatives first', async () => {
+  it('keeps prescription approval for the preselected brand and lists alternatives first', async () => {
     const products = ['Simdol', 'Cetamol', 'Third'].map((brandName, i) => ({
       ...PANADOL,
       id: brandName,
@@ -1170,8 +1184,9 @@ describe('voice sale: VoiceSalePanel UI and safety gates', () => {
     const select = byId('voice-product-0') as HTMLSelectElement;
     expect(select.value).toBe('Simdol');
     expect(Array.from(select.options, (o) => o.value)).toEqual(['Cetamol', 'Third', 'Simdol']);
-    expect(byId('voice-reason-0').textContent).toBe('Also matches Cetamol');
-    expect(byId('voice-row-0').getAttribute('data-amber')).toBe('true');
+    // Interchangeable brands of the heard generic are a free choice, not a warning.
+    expect(container.querySelector('[data-testid="voice-reason-0"]')).toBeNull();
+    expect(byId('voice-row-0').getAttribute('data-amber')).toBe('false');
     expect(addButton()?.disabled).toBe(false);
     await act(async () => addButton()?.click());
     expect(panel.requestApproval).toHaveBeenCalledWith(
@@ -1698,5 +1713,133 @@ describe('voice sale: tap to talk and the talk button', () => {
     expect(readTalkKey()).toBe('F6');
     expect(saveTalkKey('F7')).toBeNull();
     expect(readTalkKey()).toBe('F7');
+  });
+});
+
+describe('voice sale: fixes from the 19 Dec 2026 review', () => {
+  const pick = (testId: string, value: string) =>
+    act(() => {
+      const select = byId(testId) as HTMLSelectElement;
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+  it('says a product is out of stock instead of "not in your stock"', async () => {
+    renderPanel({
+      productsById: new Map([...PRODUCTS_MAP, [PANADOL.id, { ...PANADOL, totalSellableBase: 0 }]]),
+    });
+    await checkOrder('Panadol 2 strips');
+    expect(byId('voice-reason-0').textContent).toBe('Panadol is out of stock');
+    expect(addButton()?.disabled).toBe(true);
+  });
+
+  it('checks stock for the same product across rows together', async () => {
+    renderPanel({
+      productsById: new Map([...PRODUCTS_MAP, [PANADOL.id, { ...PANADOL, totalSellableBase: 40 }]]),
+    });
+    await checkOrder('Panadol two strips, Panadol three strips');
+    expect(byId('voice-reason-0').textContent).toBe(
+      'Not enough stock for all rows of this medicine',
+    );
+    expect(addButton()?.disabled).toBe(true);
+    await checkOrder('Panadol two strips, Panadol one strip');
+    expect(addButton()?.disabled).toBe(false);
+  });
+
+  it('asks for a fresh count after a manual pick of an unrelated product', async () => {
+    renderPanel();
+    await checkOrder('Panadol 2 strips');
+    act(() =>
+      [...container.querySelectorAll('button')]
+        .find((b) => b.textContent === 'Other product…')
+        ?.click(),
+    );
+    await manualQuery('Zyrtec');
+    act(() => byId('voice-result-0').click());
+    expect(byId('voice-qty-0')).toHaveProperty('value', '');
+    expect(addButton()?.disabled).toBe(true);
+  });
+
+  it('learns which product a heard name meant, per person first', async () => {
+    const products = new Map<string, PosProductRecord>([
+      [PANADOL.id, PANADOL],
+      [
+        'p-panadol-extra',
+        makePosProduct({
+          id: 'p-panadol-extra',
+          brandName: 'Panadol Extra',
+          genericName: 'Paracetamol/Caffeine',
+        }),
+      ],
+    ]);
+    const search = () => [
+      { productId: PANADOL.id, score: 100 },
+      { productId: 'p-panadol-extra', score: 99 },
+    ];
+    const first = renderPanel({ productsById: products, searchCatalogue: search });
+    await checkOrder('Banado 2 strips');
+    expect((byId('voice-product-0') as HTMLSelectElement).value).toBe(PANADOL.id);
+    pick('voice-product-0', 'p-panadol-extra');
+    await act(async () => addButton()?.click());
+    expect(first.onAddLines).toHaveBeenCalledWith([
+      { productId: 'p-panadol-extra', qty: 2, targetUnitLevel: 'strip' },
+    ]);
+    act(() => root?.unmount());
+    root = null;
+
+    renderPanel({ productsById: products, searchCatalogue: search });
+    await checkOrder('Banado 2 strips');
+    expect((byId('voice-product-0') as HTMLSelectElement).value).toBe('p-panadol-extra');
+    expect(byId('voice-row-0').getAttribute('data-amber')).toBe('true');
+    expect(byId('voice-reason-0').textContent).toContain('Learned from earlier choices');
+    expect(addButton()?.disabled).toBe(false);
+    // Nothing from the order other than the medicine words is kept.
+    const stored = window.localStorage.getItem('dawa.voiceSale.learning.v1') ?? '';
+    expect(stored).toContain('banado');
+    expect(stored).not.toMatch(/strips|"2"/);
+  });
+
+  it('learns whether a bare count means tablets or strips for each person', async () => {
+    const confirmTablets = async (userId: string) => {
+      const panel = renderPanel({ userId });
+      await checkOrder('two Panadol');
+      pick('voice-unit-0', 'tablet');
+      act(() => {
+        const qty = byId('voice-qty-0') as HTMLInputElement;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(qty, '2');
+        qty.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => addButton()?.click());
+      expect(panel.onAddLines).toHaveBeenCalledWith([
+        { productId: PANADOL.id, qty: 2, targetUnitLevel: 'tablet' },
+      ]);
+      act(() => root?.unmount());
+      root = null;
+    };
+    renderPanel({ userId: 'usr-a' });
+    await checkOrder('two Panadol');
+    expect(byId('voice-unit-0')).toHaveProperty('value', 'strip');
+    act(() => root?.unmount());
+    root = null;
+    await confirmTablets('usr-a');
+    await confirmTablets('usr-a');
+    renderPanel({ userId: 'usr-a' });
+    await checkOrder('two Panadol');
+    expect(byId('voice-unit-0')).toHaveProperty('value', 'tablet');
+    expect(byId('voice-qty-0')).toHaveProperty('value', '2');
+  });
+
+  it('lets the owner clear what voice sale has learned', () => {
+    recordVoiceChoices('usr-a', [
+      { phrase: 'banado', productId: PANADOL.id, learnName: true, bareCountUnit: 'tablet' },
+    ]);
+    root = createRoot(container);
+    act(() => root?.render(<LearningSetting />));
+    const clear = byId('voice-sale-learning-clear') as HTMLButtonElement;
+    expect(clear.disabled).toBe(false);
+    act(() => clear.click());
+    expect(window.localStorage.getItem('dawa.voiceSale.learning.v1')).toBeNull();
+    expect(byId('voice-sale-learning-msg').textContent).toContain('forgot');
+    expect(clear.disabled).toBe(true);
   });
 });

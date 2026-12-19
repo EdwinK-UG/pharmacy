@@ -26,9 +26,12 @@ Dispensers at retail counters frequently receive multi-item requests verbally or
 
 ### 2.2 Pure, Deterministic Understanding & Mandatory Confirmation
 - Parsing (`@dawa/core/voice-sale`, imported lazily outside the main till chunk) is pure TypeScript with zero randomness, zero ML models, and zero network calls. The same text always produces identical parsed lines and word-by-word token annotations.
-- Matching reuses Sell's existing `PharmacySearchIndex`, filtered to active products with sellable stock today and an NDA registration number for medicines.
+- Matching reuses Sell's existing `PharmacySearchIndex`, filtered to active products with sellable stock today. Since 19 Dec 2026 an NDA registration number is not required (Edwin): stock brought in with Move-in has none, and Sell already sells it.
+- Names match exactly first (brand, brand without its own form and strength, or generic, with words split or joined either way), then as a longer brand of the heard name ("Panadol" -> "Panadol Advance"), then by sound ("banado" -> Panadol, "coatem" -> Coartem). A stocked product with the heard name is found even outside the search's best hits. A line with no product says why: not in stock, out of stock or switched off.
 - **Safety gating on the Confirm screen:**
-  - The highest-ranked eligible match is preselected. Close scores (`secondScore / topScore >= 0.88`) or [sound-alike names](../design/voice-sale/BRANDS.md) show an amber advisory with alternatives first in the dropdown. The dispenser can confirm the order without an extra tap. A strength or form conflict still blocks Add and the heard strength remains visible.
+  - The highest-ranked eligible match is preselected. Close scores (`secondScore / topScore >= 0.88`) or [sound-alike names](../design/voice-sale/BRANDS.md) show an amber advisory with alternatives first in the dropdown. A pick made by sound, or from earlier choices, is always amber and shows what was heard. Brands with the same generic, strength and form never warn about each other (Edwin, 19 Dec 2026). The dispenser can confirm the order without an extra tap. A strength or form conflict still blocks Add and the heard strength remains visible.
+  - Spoken directions carry over to the heard name, a brand of it or a close-sounding spelling with the same strength and form, never to another member of a listed sound-alike group.
+  - The same product on several rows must fit the sellable stock together.
   - Fractions (`half`, `1.5`, `1/2`), durations without a regimen (`for a week`), unavailable units, non-splittable units, missing quantities (defaulting to 1 strip per ADR-032), and patient context words (`child`, `pregnant`, `breastfeeding`, `elderly`, ages) turn the row amber and disable `Add N to cart` until resolved or removed.
   - Patient context words **never** calculate or alter a quantity in Version 1.
   - Use the shop's configured duty scope for restricted items. Keep child, pregnancy and breastfeeding context checks provisional. A qualified role in this implementation means an owner or pharmacist with `duty.sign_in`. This only establishes an application permission. See [open policy decisions](../design/voice-sale/ROLLOUT.md).
@@ -38,6 +41,7 @@ Dispensers at retail counters frequently receive multi-item requests verbally or
 - Microphone capture and transcription use temporary local buffers. The app does not save, log or upload the audio.
 - The spoken/typed text exists only in React component memory and is cleared immediately on panel close, after `"Add to cart"`, on sign-out / user switch, and on screen lock.
 - First use on a device displays a one-time reminder not to speak patient names or illnesses.
+- **Exception, learning (Edwin, 19 Dec 2026).** When lines are added to the cart, the till keeps, in this browser's local storage only: the heard medicine-name words (normalised, at most four words) with the product chosen for them, and the unit confirmed for a bare count ("two Panadol" as tablets or strips), each per person and for everyone on the till. Product ids, unit levels and counts only. No audio, whole transcript, quantity or patient word, and lines that mention a patient are skipped. It is not synced. The owner can clear it on the Voice sale owner screen. This replaces the earlier rule that no word from an order is ever retained. Adapting the speech model itself to a person's accent is out of scope.
 
 ### 2.4 Ledger Op (`voice_sale.recorded`) & Sync Compatibility Caveat
 - Setting key: `voiceSale.enabled` (boolean, default `false`, requires `settings.manage`).

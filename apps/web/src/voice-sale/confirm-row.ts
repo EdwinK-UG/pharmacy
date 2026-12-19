@@ -1,5 +1,5 @@
 import {
-  exactVoiceIdentity,
+  voiceDirectionsCarryOver,
   voiceStrengthMatches,
   voiceFormMatches,
   type ParsedVoiceLine,
@@ -68,13 +68,54 @@ export function rowNeedsContextTick(parsed: ParsedVoiceLine): boolean {
   );
 }
 
-/** Directions cannot be transferred to a different medicine. */
+/**
+ * Directions cannot be transferred to a different medicine. They may follow the heard name to
+ * a brand of it or a close-sounding spelling, never to another member of a sound-alike group.
+ */
 export function conflictsWithOrder(row: ConfirmRowState, prod: VoiceMatchProduct): boolean {
   const parsed = row.matched.parsed;
   return (
     !voiceFormMatches(parsed, prod) ||
     !voiceStrengthMatches(parsed, prod) ||
-    (!!parsed.regimen && !exactVoiceIdentity(parsed, prod))
+    (!!parsed.regimen && !voiceDirectionsCarryOver(parsed, prod))
+  );
+}
+
+/** Why a line has no product, in the counter's words. */
+export function missingText(matched: VoiceMatchedLine): string {
+  const phrase = matched.parsed.productPhrase;
+  const reason = matched.missingReason;
+  switch (reason?.kind) {
+    case 'out_of_stock':
+      return `${reason.brandName} is out of stock`;
+    case 'switched_off':
+      return `${reason.brandName} is switched off in Products`;
+    case 'not_a_match':
+      return `Search stock for ${reason.brandName}`;
+    default:
+      return `${phrase} isn't in your stock`;
+  }
+}
+
+/** A message for each row whose product is also on other rows and together exceeds stock. */
+export function combinedStockProblems(
+  rows: readonly ConfirmRowState[],
+  productsById: ReadonlyMap<string, VoiceMatchProduct>,
+): (string | null)[] {
+  const totals = new Map<string, number>();
+  const lines = rows.map((row) => {
+    const prod = rowSelectedProduct(row, productsById);
+    const unit = rowSelectedUnit(row, prod);
+    const qty = rowParsedQty(row);
+    if (!prod || !unit || qty === null) return null;
+    const base = qty * unit.baseQty;
+    totals.set(prod.id, (totals.get(prod.id) ?? 0) + base);
+    return prod;
+  });
+  return lines.map((prod) =>
+    prod && (totals.get(prod.id) ?? 0) > prod.totalSellableBase
+      ? 'Not enough stock for all rows of this medicine'
+      : null,
   );
 }
 
@@ -93,7 +134,7 @@ export function rowProblem(row: ConfirmRowState, prod: VoiceMatchProduct | null)
   if (strengthConflict) return `Heard ${parsed.strengthHint} · strength differs`;
   if (!prod) {
     if (!parsed.productPhrase) return 'Choose a medicine';
-    if (!candidates.length) return `${parsed.productPhrase} isn't in your stock`;
+    if (!candidates.length) return missingText(row.matched);
     if (candidates.every((c) => !voiceFormMatches(parsed, c.product)))
       return 'Check the dosage form';
     return candidates.length === 1

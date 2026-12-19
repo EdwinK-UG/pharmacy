@@ -10,6 +10,7 @@ import { isTauriRuntime } from '../pwa.js';
 import { VOICE_UNAVAILABLE_MESSAGE, chooseSpeechEngine, type SpeechEngine } from './speech.js';
 import type { ModelProgress } from './desktop-speech.js';
 import { SpeechPackPrompt } from './SpeechPackPrompt.js';
+import { LearningSetting } from './LearningSetting.js';
 import { TalkKeySetting } from './TalkKeySetting.js';
 
 const formatSize = (bytes: number) => `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
@@ -209,6 +210,7 @@ export function VoiceSaleView() {
         )}
         {browser === 'unavailable' && <p className="text-fg-2">{VOICE_UNAVAILABLE_MESSAGE}</p>}
         {speech && <TalkKeySetting />}
+        {owner && <LearningSetting />}
 
         {desktop &&
           owner &&

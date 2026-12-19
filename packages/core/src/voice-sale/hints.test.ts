@@ -41,8 +41,10 @@ describe('buildSpeechHints', () => {
       item('Sertraline', { active: false }),
       item('Prednisone', { ndaRegistered: false }),
     ]);
-    expect(result.endsWith(', hydroxyzine.')).toBe(true);
     expect(result.length).toBeLessThanOrEqual(800);
-    expect(result).not.toMatch(/Cetirizine|Sertraline|Prednisone/i);
+    expect(result).not.toMatch(/Cetirizine|Sertraline/i);
+    // Stock without an NDA number is sellable by voice since 19 Dec 2026, so it is hinted too.
+    expect(result).toMatch(/hydroxyzine/);
+    expect(result).toMatch(/prednisone/i);
   });
 });
