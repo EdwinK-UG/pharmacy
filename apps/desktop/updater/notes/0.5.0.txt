@@ -1,0 +1,9 @@
+Search and backups are faster.
+
+Stronger security. After this update, each staff member sets their PIN again on each till. Please update every till on the same day.
+
+Invoice photos are now read in the cloud by Gemini or DeepSeek.
+
+Prescriptions are typed in for now. Reading prescription photos comes back once patients have agreed to the new wording.
+
+Selling by the strip and wholesale selling work better.
