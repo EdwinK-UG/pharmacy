@@ -6,11 +6,12 @@ import { z } from 'zod';
  * Written once, best effort, right after `sale.completed` and never in the way of it.
  * Holds ONLY structured ids, integer quantities, match rank, and fixed-enum flags:
  * NO audio, NO transcript, NO spoken words, NO patient data, NO prices.
- * Unknown fields are dropped by Zod rather than refused so replay stays forward-compatible.
+ * Reject extra keys before remote ingestion stores the original ledger bytes.
  */
 export const VOICE_SALE_RECORD_MAX_LINES = 40;
 
 export const VOICE_SALE_FLAGS = [
+  'quantity_unclear',
   'no_quantity',
   'close_match',
   'sound_alike',
@@ -32,29 +33,36 @@ export type VoiceSaleFlag = z.infer<typeof VoiceSaleFlagSchema>;
 export const VoiceSaleInputSchema = z.enum(['typed', 'on_device_speech']);
 export type VoiceSaleInput = z.infer<typeof VoiceSaleInputSchema>;
 
-export const VoiceSaleRecordedLineSchema = z.object({
-  productId: z.string().min(1).max(80),
+const identifier = z
+  .string()
+  .max(80)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
+export const VoiceSaleRecordedLineSchema = z.strictObject({
+  productId: identifier,
   /** Base units understood from speech/text before dispenser edits, or null if none was heard. */
   heardQtyBase: z.number().int().min(0).max(1_000_000).nullable(),
   /** Final base units added to the cart after confirmation. */
   finalQtyBase: z.number().int().min(1).max(1_000_000),
-  finalUnitLevel: z.string().min(1).max(40),
+  finalUnitLevel: z
+    .string()
+    .max(40)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/),
   productChanged: z.boolean(),
   qtyChanged: z.boolean(),
   /** 1 = top match, 2 or 3 = chosen alternative, null = picked manually outside top 3. */
   matchRank: z.union([z.literal(1), z.literal(2), z.literal(3)]).nullable(),
-  flags: z.array(VoiceSaleFlagSchema).max(16),
+  flags: z.array(VoiceSaleFlagSchema.refine((flag) => !flag.startsWith('context_'))).max(16),
   /** Approving pharmacist/owner user id when an approval prompt ran, else null. */
-  approverUserId: z.string().min(1).max(80).nullable(),
+  approverUserId: identifier.nullable(),
 });
 
 export type VoiceSaleRecordedLine = z.infer<typeof VoiceSaleRecordedLineSchema>;
 
-export const VoiceSaleRecordedPayloadSchema = z.object({
-  saleId: z.string().min(1).max(80),
-  at: z.string().min(1).max(40),
+export const VoiceSaleRecordedPayloadSchema = z.strictObject({
+  saleId: identifier,
+  at: z.iso.datetime(),
   input: VoiceSaleInputSchema,
-  lines: z.array(VoiceSaleRecordedLineSchema).max(VOICE_SALE_RECORD_MAX_LINES),
+  lines: z.array(VoiceSaleRecordedLineSchema).min(1).max(VOICE_SALE_RECORD_MAX_LINES),
 });
 
 export type VoiceSaleRecordedPayload = z.infer<typeof VoiceSaleRecordedPayloadSchema>;
@@ -94,8 +102,9 @@ export function buildVoiceSaleRecord(input: {
     productChanged: Boolean(line.productChanged),
     qtyChanged: Boolean(line.qtyChanged),
     matchRank: line.matchRank,
-    flags: [...new Set(line.flags)].filter((f): f is VoiceSaleFlag =>
-      (VOICE_SALE_FLAGS as readonly string[]).includes(f),
+    flags: [...new Set(line.flags)].filter(
+      (f): f is VoiceSaleFlag =>
+        (VOICE_SALE_FLAGS as readonly string[]).includes(f) && !f.startsWith('context_'),
     ),
     approverUserId: line.approverUserId ?? null,
   }));

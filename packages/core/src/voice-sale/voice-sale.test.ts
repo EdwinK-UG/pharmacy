@@ -1,3 +1,4 @@
+import { rebuildProjections, rowToOp } from '../projections.js';
 import {
   DEFAULT_PHARMACY_SYNONYMS,
   PharmacySearchIndex,
@@ -54,6 +55,71 @@ describe('voice sale: settings', () => {
 });
 
 describe('voice sale: parser', () => {
+  it.each([
+    '.5 tablets',
+    '½ tablet',
+    'half a tablet twice daily for five days',
+    '1 / 2 tablet',
+    'one and a half tablets twice a day for seven days',
+    '1/10 tablet',
+  ])('refuses %s before parsing a dose', (expression) => {
+    const line = parseVoiceOrder('Panadol ' + expression).lines[0];
+    expect(line).toMatchObject({ qty: null, regimen: null });
+    expect(line?.flags).toContain('fraction_not_allowed');
+  });
+  it.each([
+    'for a child aged 5',
+    'baby 8 months',
+    'pregnant 24 weeks',
+    'five milligrams',
+    '20',
+    'two pieces',
+    'two cards',
+    'one tablet twice daily for a month',
+    '0',
+    'two strips three tablets',
+  ])('does not supply a count from %s', (text) => {
+    expect(parseVoiceOrder('Panadol ' + text).lines[0]).toMatchObject({ qty: null, regimen: null });
+  });
+  it('keeps unresolved segments and matches only compatible units', () => {
+    const p = makeProduct({ id: 'p', brandName: 'Panadol', genericName: 'paracetamol' });
+    expect(parseVoiceOrder('Panadol 500 mg and ibuprofen two strips').lines).toHaveLength(2);
+    expect(parseVoiceOrder('Panadol one strip and two tablets').lines.map((l) => l.qty)).toEqual([
+      1, 2,
+    ]);
+    expect(parseVoiceOrder('Panadol 1 x 3 x 7').lines[0]?.qty).toBe(21);
+    for (const text of ['two sachets', 'two capsules', 'one capsule twice daily for five days']) {
+      const line = parseVoiceOrder('Panadol ' + text).lines[0];
+      if (!line) throw new Error('Missing row');
+      expect(resolveSpokenQuantity(line, p).qtyBase).toBeNull();
+    }
+  });
+  it('requires explicit selection for registered brand candidates even with only one hit', () => {
+    for (const name of [
+      'Alarid',
+      'Alerid',
+      'Vermor',
+      'Vermox',
+      'Brumax',
+      'Brumox',
+      'NovoRapid',
+      'Agopen',
+      'Lasix',
+    ]) {
+      const p = makeProduct({ id: 'p', brandName: name, genericName: 'ingredient' });
+      const parsed = parseVoiceOrder(name + ' one strip').lines[0];
+      if (!parsed) throw new Error('Missing row');
+      const opts = {
+        parsed,
+        hits: [{ productId: 'p', score: 100 }],
+        productsById: new Map([['p', p]]),
+      };
+      expect(resolveVoiceLineMatch({ ...opts, ndaRegistered: null }).candidates).toEqual([]);
+      const match = resolveVoiceLineMatch({ ...opts, ndaRegistered: new Set(['p']) });
+      expect(match.selectedProduct).toBeNull();
+      expect(match.flags).toContain('sound_alike');
+    }
+  });
   it('parses spoken example order with digits, number words, and units', () => {
     const order = parseVoiceOrder(
       'Panadol 30 tablets, cetirizine one strip and hydrochlorothiazide two strips',
@@ -441,7 +507,11 @@ describe('voice sale: record builder, op validation, permissions, audit and guar
           productChanged: false,
           qtyChanged: true,
           matchRank: 1 as const,
-          flags: ['rx_only', 'not_a_valid_flag'] as unknown as (typeof VOICE_SALE_FLAGS)[number][],
+          flags: [
+            'rx_only',
+            'context_child',
+            'not_a_valid_flag',
+          ] as unknown as (typeof VOICE_SALE_FLAGS)[number][],
           approverUserId: 'usr-pharm',
           rawWords: 'SHOULD BE DROPPED',
           priceUgx: 9999,
@@ -454,6 +524,14 @@ describe('voice sale: record builder, op validation, permissions, audit and guar
       draft: draftWithExtra,
     });
     const parsed = VoiceSaleRecordedPayloadSchema.parse(built);
+    for (const invalid of [
+      { ...built, audio: 'raw' },
+      { ...built, at: 'free text' },
+      { ...built, lines: [{ ...built.lines[0], words: 'raw' }] },
+      { ...built, lines: [{ ...built.lines[0], finalUnitLevel: 'free text' }] },
+    ]) {
+      expect(VoiceSaleRecordedPayloadSchema.safeParse(invalid).success).toBe(false);
+    }
     expect(parsed).toEqual({
       saleId: 'sale-1',
       at: '2026-12-18T10:00:00.000Z',
@@ -627,9 +705,31 @@ describe('voice sale: record builder, op validation, permissions, audit and guar
         h.bus.dispatch(makeCmd('sale-v1'), h.ctx({ actorUserId: 'usr-other' })),
       ).rejects.toThrow(/person who made the sale/);
 
+      const excessive = makeCmd('sale-v1');
+      excessive.payload.lines.push(...excessive.payload.lines);
+      await expect(h.bus.dispatch(excessive, h.ctx({ actorUserId: 'usr-a' }))).rejects.toThrow(
+        /present/,
+      );
       // Valid record succeeds
       await h.bus.dispatch(makeCmd('sale-v1'), h.ctx({ actorUserId: 'usr-a' }));
 
+      const peer = await setupHarness('peer');
+      try {
+        const ops = await h.db.selectFrom('ops').selectAll().execute();
+        await peer.bus.ingestRemoteOps(
+          ops.map(rowToOp).reverse(),
+          Date.parse('2026-12-19T00:00:00Z'),
+        );
+        await rebuildProjections(peer.db);
+        const record = await peer.db
+          .selectFrom('ops')
+          .select('payload')
+          .where('type', '=', 'voice_sale.recorded')
+          .executeTakeFirstOrThrow();
+        expect(JSON.parse(record.payload)).toEqual(makeCmd('sale-v1').payload);
+      } finally {
+        peer.close();
+      }
       // Duplicate record refused
       await expect(
         h.bus.dispatch(makeCmd('sale-v1'), h.ctx({ actorUserId: 'usr-a' })),

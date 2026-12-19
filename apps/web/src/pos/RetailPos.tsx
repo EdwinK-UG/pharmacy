@@ -115,7 +115,14 @@ const GuidedSalePanel = lazy(() => import('../guided-sale/GuidedSalePanel.js'));
 // Experimental voice sale (docs/design/voice-sale/PLAN.md): loaded only when enabled and opened.
 const VoiceSalePanel = lazy(() => import('../voice-sale/VoiceSalePanel.js'));
 import type { VoiceSaleCartAddition } from '../voice-sale/VoiceSalePanel.js';
-import { claimVoiceDraft, clearVoiceDraft, takeVoiceDraft } from '../voice-sale/draft-store.js';
+import {
+  parkVoiceDraft,
+  resumeVoiceDraft,
+  reconcileVoiceDraft,
+  claimVoiceDraft,
+  clearVoiceDraft,
+  takeVoiceDraft,
+} from '../voice-sale/draft-store.js';
 import { ACTIVE_DRAFT_CART_ID, loadDraftToRestore, writeActiveDraft } from './active-draft.js';
 import {
   clearSoldCart,
@@ -489,7 +496,7 @@ export function RetailPos({
   useEffect(() => {
     if (locked || !voiceSaleEnabled) {
       setVoiceOpen(false);
-      if (locked) clearVoiceDraft();
+      if (locked || !voiceSaleEnabled) claimVoiceDraft(null);
     }
   }, [locked, voiceSaleEnabled]);
   useEffect(() => {
@@ -658,6 +665,7 @@ export function RetailPos({
   const updateCart = useCallback((updater: (prev: CartLine[]) => CartLine[]) => {
     cartTouchedRef.current = true;
     const next = updater(cartRef.current);
+    reconcileVoiceDraft(next);
     cartRef.current = next;
     setCart(next);
   }, []);
@@ -830,8 +838,12 @@ export function RetailPos({
         useCatalogPrice?: boolean;
         /** Optional label dosage shorthand (e.g. from Voice sale spoken regimen "1x3x7"). */
         dosageShorthand?: string;
+        /** Stage the complete confirmed order before publishing any line. */
+        voiceCart?: CartLine[];
       },
     ): void {
+      if (options?.voiceCart && (cartChanging.current || !catalogue.isCurrent(catalogVersion)))
+        throw new Error('Stock or cart changed. Check the order again.');
       if (cartChanging.current) {
         setRescanRequired(true);
         return;
@@ -843,6 +855,8 @@ export function RetailPos({
       setSafetyAlert(null);
       setStatusBanner(null);
       const prod = catalogue.snapshot().productsById.get(productId);
+      if (options?.voiceCart && !prod?.units.some((u) => u.level === options.targetUnitLevel))
+        throw new Error('Product or unit changed. Check the order again.');
       if (!prod) {
         setSafetyAlert(`Product not found: ${productId}`);
         return;
@@ -859,7 +873,7 @@ export function RetailPos({
           splittable: true,
         };
 
-      const currentCart = cartRef.current;
+      const currentCart = options?.voiceCart ?? cartRef.current;
       /** A scan or a search (not a change to a line already in the cart). */
       const fromScan = (options?.replaceKeys ?? []).length === 0;
       // Another scan or search of a product already in the cart, in the same unit: one more of that
@@ -876,6 +890,12 @@ export function RetailPos({
       }
       const generation = cartGeneration.current;
       const replaced = currentCart.filter((l) => replaceKeys.includes(lineGroupKey(l)));
+      if (
+        options?.voiceCart &&
+        replaced.length &&
+        (options.dosageShorthand || replaced.some((l) => l.dosageShorthand || l.labelInstructions))
+      )
+        throw new Error('Review duplicate items with instructions separately in Sell.');
       const existingAllocations = currentCart
         .filter((l) => l.productId === productId && !replaceKeys.includes(lineGroupKey(l)))
         .map((l) => ({ batchId: l.batchId, qtyBase: l.qty * l.unitBaseQty }));
@@ -898,6 +918,11 @@ export function RetailPos({
               };
             })
           : newLines;
+        if (options?.voiceCart) {
+          const staged = replaceGroups(currentCart, replaceKeys, finalLines);
+          currentCart.splice(0, currentCart.length, ...staged);
+          return;
+        }
         updateCart((prev) => replaceGroups(prev, replaceKeys, finalLines));
         if (fromScan) {
           setQuery('');
@@ -936,6 +961,8 @@ export function RetailPos({
           return;
         }
 
+        if (options?.voiceCart)
+          throw new Error('Insufficient sellable stock. Check quantities or use Sell.');
         // Check if all existing batches are hard-blocked (expired/recalled/quarantined/damaged)
         const hasAnyBatches = prod.batches.length > 0;
         const hasOnlyBlockedStock =
@@ -972,6 +999,7 @@ export function RetailPos({
           setSafetyAlert(`Out of stock: ${prod.brandName}`);
         }
       } catch (err) {
+        if (options?.voiceCart) throw err;
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
@@ -983,15 +1011,26 @@ export function RetailPos({
   );
   const addVoiceLines = useCallback(
     (lines: readonly VoiceSaleCartAddition[]) => {
+      if (
+        !voiceSaleEnabled ||
+        !signedInUser ||
+        getCurrentUser()?.id !== signedInUser.id ||
+        productsById !== catalogue.snapshot().productsById
+      )
+        throw new Error('Session or stock changed. Check the order again.');
+      const voiceCart = [...cartRef.current];
       for (const line of lines) {
         addProductToCart(line.productId, line.qty, undefined, {
+          voiceCart,
           targetUnitLevel: line.targetUnitLevel,
           focusSearch: false,
           ...(line.dosageShorthand ? { dosageShorthand: line.dosageShorthand } : {}),
         });
       }
+      updateCart(() => voiceCart);
+      setQuery('');
     },
-    [addProductToCart],
+    [addProductToCart, updateCart, voiceSaleEnabled, signedInUser, productsById, catalogue],
   );
 
   const handleBarcodeOrGs1Scan = useCallback(
@@ -1585,6 +1624,7 @@ export function RetailPos({
       const parkedId = await parkCart({ db, deviceId }, draftSaver, lines, label);
       // The guide notes go with the cart, so this customer's guide comes back with it.
       parkGuidedDraft(parkedId);
+      parkVoiceDraft(parkedId);
       parkSeqRef.current += 1;
       updateCart(() => []);
       resetTender();
@@ -1628,6 +1668,8 @@ export function RetailPos({
           lines: re.cart,
         });
         if (parkedId) parkGuidedDraft(parkedId);
+        if (parkedId) parkVoiceDraft(parkedId);
+        resumeVoiceDraft(parked.id);
         resumeGuidedDraft(parked.id);
         if (parkedAs) parkSeqRef.current += 1;
         updateCart(() => re.cart);

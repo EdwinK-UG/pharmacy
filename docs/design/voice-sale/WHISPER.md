@@ -11,15 +11,12 @@ selecting the deployment size.
 
 1. Obtain or quantise the chosen OpenAI checkpoint outside the repository. Keep the MIT
    copyright and licence notices with any copy you distribute.
-2. Host that file on a domain you control. A bucket behind a dedicated HTTPS hostname works.
-   Serve the object directly with a content length if available. The desktop installer uses
-   HTTPS on port 443, with an exact host match and zero redirects. Put access controls at the
-   hosting layer without embedding credentials or signed links in the URL.
-3. On each Windows till create the `voice` folder under the Tauri local application data
-   directory, normally `%LOCALAPPDATA%\ug.dawa.pharmacy.pos\voice`. If the installer uses a
-   different application identifier, use that identifier. Add `allowed-hosts.json` in that folder
-   as a JSON array of lowercase hostnames, for example `["models.example.com"]`. Leave existing
-   application policy files and network allowlists as supplied.
+2. Serve the file directly on the HTTPS host already configured for desktop updates
+   in the packaged build. Use port 443, no redirects, credentials, tokens or query strings.
+   A build without a configured HTTPS update host refuses installation.
+3. Sign in as the active owner with settings access. Confirm the owner password if
+   prompted. The desktop checks a fresh, single-use signed authorization for each
+   install or removal. The app creates its local model directory automatically.
 4. Compute the file's hash in PowerShell using
    `(Get-FileHash -Algorithm SHA256 'C:\DawaModels\ggml-medium.en-q5_0.bin').Hash`.
 5. In **More → Voice sale**, confirm owner access, enter the direct **Model URL** and **Expected
@@ -28,7 +25,7 @@ selecting the deployment size.
    model is kept under the till's app data directory. Use **Remove model** to clear it.
 
 Model configuration is device-local. The model URL and hash form starts empty. The verified file
-and its hash stay on the till. Roll out the updated app to every till before enabling the existing
+and its hash stay on the till. Roll out the updated app to every till before the first change to the
 synced Voice sale switch. [ADR-038](../../adr/038-voice-sale.md)
 
 The panel selects verified desktop Whisper, then the browser's strictly local English recognizer,
@@ -43,15 +40,28 @@ computers can use the existing fallback order.
 
 ## Model preparation
 
-For a native OpenAI `.pt` checkpoint, install the converter's Python dependencies
-(`torch` and `numpy`) in an environment outside DawaTill and run from whisper.cpp. Use
-`small`, `small.en`, `medium.en` and `large-v3-turbo` as model names when preparing the matrix.
+Use [whisper.cpp v1.8.3](https://github.com/ggml-org/whisper.cpp/tree/v1.8.3)
+and an OpenAI Whisper source checkout at C:/src/whisper. Install torch and
+numpy outside the till app. Place the four OpenAI checkpoints in C:/DawaModels
+under the model names below with a .pt extension. From a Visual Studio
+developer PowerShell in the whisper.cpp checkout, run the following.
 
 ```powershell
-python models/convert-pt-to-ggml.py C:/DawaModels/small.en.pt C:/src/whisper C:/DawaModels
-cmake -S . -B build
+git switch --detach v1.8.3
+if ($LASTEXITCODE) { throw 'Missing whisper.cpp v1.8.3' }
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+if ($LASTEXITCODE) { throw 'CMake configuration failed' }
 cmake --build build --config Release --target whisper-quantize
-./build/bin/Release/whisper-quantize.exe C:/DawaModels/ggml-small.en.bin C:/DawaModels/ggml-small.en-q5_0.bin q5_0
+if ($LASTEXITCODE) { throw 'Quantizer build failed' }
+foreach ($name in @('small','small.en','medium.en','large-v3-turbo')) {
+  $q = if ($name -in @('small','small.en')) { 'q5_1' } else { 'q5_0' }
+  $dir = "C:/DawaModels/converted/$name"
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  python models/convert-pt-to-ggml.py "C:/DawaModels/$name.pt" C:/src/whisper $dir
+  if ($LASTEXITCODE) { throw "Conversion failed for $name" }
+  ./build/bin/Release/whisper-quantize.exe "$dir/ggml-model.bin" "C:/DawaModels/ggml-$name-$q.bin" $q
+  if ($LASTEXITCODE) { throw "Quantization failed for $name" }
+}
 ```
 
 For a local Transformers checkpoint, install `transformers` as well and run the other converter
@@ -63,13 +73,15 @@ python models/convert-h5-to-ggml.py C:/DawaModels/local-transformers-checkpoint 
 ./build/bin/Release/whisper-quantize.exe C:/DawaModels/converted/ggml-model.bin C:/DawaModels/converted/model-q5_0.bin q5_0
 ```
 
-Use the same quantisation for each comparable candidate. Try `q8_0` as a comparison if
+Record the quantisation used for each candidate. Try `q8_0` as a comparison if
 accuracy is the constraint. The benchmark optionally accepts a local Sunbird SALT large v3
 conversion after Edwin has confirmed the download terms. It is an evaluation candidate only.
 Keep every checkpoint and converted file outside the repository. [whisper.cpp conversion
 scripts](https://github.com/ggml-org/whisper.cpp/tree/master/models)
 
 ## Run the benchmark on Windows
+
+Return to the pharmacy repository root.
 
 Open a Visual Studio developer PowerShell with C++ build tools, CMake, LLVM/libclang, the
 repository-pinned Rust toolchain, pnpm and Node. Where LLVM is installed separately, set
@@ -81,7 +93,7 @@ app calls. The example expects the privately held recordings and stock fixture d
 pnpm install --frozen-lockfile
 pnpm --filter '@dawa/web^...' run build
 cargo build --locked --release --manifest-path apps/desktop/voice-whisper/Cargo.toml
-node scripts/voice-eval/evaluate.mjs --data C:/DawaVoiceEval --transcriber apps/desktop/voice-whisper/target/release/dawa-voice-eval.exe --model small=C:/DawaModels/ggml-small-q5_0.bin --model small.en=C:/DawaModels/ggml-small.en-q5_0.bin --model medium.en=C:/DawaModels/ggml-medium.en-q5_0.bin --model large-v3-turbo=C:/DawaModels/ggml-large-v3-turbo-q5_0.bin --beam 1 --beam 3 --out perf/voice-windows.json
+node scripts/voice-eval/evaluate.mjs --data C:/DawaVoiceEval --transcriber apps/desktop/voice-whisper/target/release/dawa-voice-eval.exe --model small=C:/DawaModels/ggml-small-q5_1.bin --model small.en=C:/DawaModels/ggml-small.en-q5_1.bin --model medium.en=C:/DawaModels/ggml-medium.en-q5_0.bin --model large-v3-turbo=C:/DawaModels/ggml-large-v3-turbo-q5_0.bin --beam 1 --beam 3 --out perf/voice-windows.json
 pnpm --filter @dawa/desktop build:windows
 ```
 

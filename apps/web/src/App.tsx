@@ -328,9 +328,12 @@ function AppShell() {
       delete win.__DAWA_TEST_POS_CATALOGUE__;
     };
   }, [posCatalogVersion]);
+  const refreshAuth = auth.refresh;
   useEffect(
     () =>
       onRemoteChanges((change) => {
+        if (!change || change.opTypes.includes('setting.changed'))
+          void refreshAuth().catch(() => undefined);
         const effect = remoteCatalogueEffect(change);
         const pos = getPosCatalogue();
         if (effect === 'catalogue') pos.markRemoteEdit();
@@ -346,7 +349,7 @@ function AppShell() {
         setCatalogVersion((v) => v + 1);
         onStockChanged();
       }),
-    [onStockChanged],
+    [onStockChanged, refreshAuth],
   );
   // Something changed here: send it to the other devices soon.
   useEffect(() => {

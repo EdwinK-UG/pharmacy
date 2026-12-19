@@ -17,7 +17,7 @@ use tauri::{AppHandle, Manager, State, Wry};
 
 const MAX_MODEL_BYTES: u64 = 3 * 1024 * 1024 * 1024;
 const POINTER: &str = "current-sha256";
-const HOSTS: &str = "allowed-hosts.json";
+const OWNER_REQUIRED: &str = "Confirm the owner password to manage speech models.";
 const NO_MODEL: &str = "Model not installed.";
 const MODEL_INVALID: &str = "The speech model is invalid. Reinstall it in Voice sale settings.";
 
@@ -56,6 +56,7 @@ struct VoiceState {
     mutation: AtomicBool,
     progress: Mutex<Option<Progress>>,
     recording: Mutex<Recording>,
+    challenge: Mutex<Option<(String, std::time::Instant)>>,
 }
 
 pub fn plugin() -> TauriPlugin<Wry> {
@@ -67,6 +68,7 @@ pub fn plugin() -> TauriPlugin<Wry> {
         .invoke_handler(tauri::generate_handler![
             voice_model_status,
             voice_model_progress,
+            voice_model_challenge,
             voice_model_install,
             voice_model_remove,
             voice_transcribe,
@@ -188,7 +190,7 @@ fn approved_url(raw: &str, hosts: &[String]) -> Result<Url, &'static str> {
         );
     }
     if !hosts.iter().any(|host| url.host_str() == Some(host.trim())) {
-        return Err("This model host is not approved in the desktop voice host list.");
+        return Err("Use the HTTPS download host configured for this desktop build.");
     }
     Ok(url)
 }
@@ -320,8 +322,94 @@ fn discard_old_models(root: &Path, keep: Option<&str>) -> io::Result<()> {
     Ok(())
 }
 
+// One use, scoped to this process and bound to the exact action and model.
+// The owner role always holds settings.manage (ADR-035). No password or
+// signing secret crosses the desktop bridge.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ModelApproval {
+    user_id: String,
+    signature: String,
+}
+
+#[tauri::command(async)]
+fn voice_model_challenge(
+    state: State<'_, Arc<VoiceState>>,
+    db: State<'_, crate::db::DbState>,
+) -> Result<String, String> {
+    let nonce: String =
+        db.0.lock()
+            .map_err(|_| OWNER_REQUIRED)?
+            .as_ref()
+            .ok_or(OWNER_REQUIRED)?
+            .query_row("SELECT hex(randomblob(32))", [], |row| row.get(0))
+            .map_err(|_| OWNER_REQUIRED)?;
+    *state.challenge.lock().map_err(|_| OWNER_REQUIRED)? =
+        Some((nonce.clone(), std::time::Instant::now()));
+    Ok(nonce)
+}
+
+fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != N * 2 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0; N];
+    for (i, b) in bytes.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(bytes)
+}
+
+fn authorize_model_change(
+    state: &VoiceState,
+    db: &crate::db::DbState,
+    approval: &ModelApproval,
+    action: &str,
+    url: &str,
+    hash: &str,
+) -> Result<(), &'static str> {
+    let (nonce, issued) = state
+        .challenge
+        .lock()
+        .map_err(|_| OWNER_REQUIRED)?
+        .take()
+        .ok_or(OWNER_REQUIRED)?;
+    if issued.elapsed() > Duration::from_secs(30) {
+        return Err(OWNER_REQUIRED);
+    }
+    let key: String =
+        db.0.lock()
+            .map_err(|_| OWNER_REQUIRED)?
+            .as_ref()
+            .ok_or(OWNER_REQUIRED)?
+            .query_row(
+                "SELECT signing_public_key FROM users WHERE id=?1 AND active=1 AND role='owner'",
+                [&approval.user_id],
+                |row| row.get(0),
+            )
+            .map_err(|_| OWNER_REQUIRED)?;
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&decode_hex(&key).ok_or(OWNER_REQUIRED)?)
+        .map_err(|_| OWNER_REQUIRED)?;
+    let sig = ed25519_dalek::Signature::from_bytes(
+        &decode_hex(&approval.signature).ok_or(OWNER_REQUIRED)?,
+    );
+    let message = serde_json::to_vec(&[
+        "voice-model-v1",
+        &nonce,
+        &approval.user_id,
+        action,
+        url,
+        hash,
+    ])
+    .map_err(|_| OWNER_REQUIRED)?;
+    key.verify_strict(&message, &sig)
+        .map_err(|_| OWNER_REQUIRED)
+}
+
 #[tauri::command]
 async fn voice_model_install(
+    db: State<'_, crate::db::DbState>,
+    approval: ModelApproval,
     app: AppHandle,
     state: State<'_, Arc<VoiceState>>,
     url: String,
@@ -330,17 +418,29 @@ async fn voice_model_install(
     if !cpu_supported() {
         return Err("This computer's CPU does not support the desktop Whisper engine.".into());
     }
+    authorize_model_change(&state, &db, &approval, "install", &url, &sha256)?;
     let expected = sha256.trim().to_ascii_lowercase();
     if !is_sha256(&expected) {
         return Err("Enter the model's 64-character SHA-256.".into());
     }
     let root = model_dir(&app)?;
     let mutation = ModelMutation::start(Arc::clone(state.inner()))?;
-    let hosts: Vec<String> = fs::read(root.join(HOSTS))
-        .ok()
-        .and_then(|contents| serde_json::from_slice(&contents).ok())
-        .ok_or("Add the model's HTTPS host to voice/allowed-hosts.json on this till first.")?;
+    // Reuse only the existing packaged HTTPS update origin. No writable host list.
+    let hosts: Vec<String> = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|u| u.get("endpoints"))
+        .and_then(|e| e.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| Url::parse(v.as_str()?).ok())
+        .filter(|u| u.scheme() == "https" && u.port().is_none())
+        .filter_map(|u| u.host_str().map(str::to_owned))
+        .collect();
     let url = approved_url(url.trim(), &hosts)?;
+    fs::create_dir_all(&root).map_err(|_| "Could not create the speech model folder.")?;
     let is_installed = {
         let root = root.clone();
         let state = Arc::clone(&mutation.0);
@@ -373,30 +473,38 @@ async fn voice_model_install(
 
 #[tauri::command]
 async fn voice_model_remove(
+    db: State<'_, crate::db::DbState>,
+    approval: ModelApproval,
     app: AppHandle,
     state: State<'_, Arc<VoiceState>>,
 ) -> Result<(), String> {
+    authorize_model_change(&state, &db, &approval, "remove", "", "")?;
     let root = model_dir(&app)?;
     let mutation = ModelMutation::start(Arc::clone(state.inner()))?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut cache = mutation
-            .0
-            .model
-            .lock()
-            .map_err(|_| "Could not remove the speech model.")?;
-        discard_old_models(&root, None).map_err(|_| "Could not remove the speech model file.")?;
-        match fs::remove_file(root.join(POINTER)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err("Could not remove the speech model."),
+    tauri::async_runtime::spawn_blocking(move || remove_model_files(&root, &mutation.0))
+        .await
+        .map_err(|_| "Could not remove the speech model.")?
+        .map_err(String::from)
+}
+
+fn remove_model_files(root: &Path, state: &VoiceState) -> Result<(), &'static str> {
+    let mut cache = state
+        .model
+        .lock()
+        .map_err(|_| "Could not remove the speech model.")?;
+    discard_old_models(root, None).map_err(|_| "Could not remove the speech model file.")?;
+    match fs::remove_file(root.join(POINTER)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err("Could not remove the speech model."),
+    }
+    *cache = None;
+    if let Err(error) = fs::remove_file(root.join("model.part")) {
+        if error.kind() != io::ErrorKind::NotFound {
+            return Err("Could not remove the partial download.");
         }
-        *cache = None;
-        let _ = fs::remove_file(root.join("model.part"));
-        Ok(())
-    })
-    .await
-    .map_err(|_| "Could not remove the speech model.")?
-    .map_err(String::from)
+    }
+    Ok(())
 }
 
 fn valid_recording_id(id: &str) -> bool {
@@ -523,6 +631,89 @@ mod tests {
         );
         assert!(!root.join(POINTER).exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remove_clears_model_and_partial_and_preserves_other_files() {
+        let root = std::env::temp_dir().join(format!(
+            "dawa-remove-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let hash = "0".repeat(64);
+        fs::write(root.join(POINTER), &hash).unwrap();
+        fs::write(model_path(&root, &hash), b"invalid").unwrap();
+        fs::write(root.join("model.part"), b"partial").unwrap();
+        fs::write(root.join("other"), b"other").unwrap();
+        let state = VoiceState::default();
+        assert!(load_installed(&root, &state).is_err());
+        remove_model_files(&root, &state).unwrap();
+        remove_model_files(&root, &state).unwrap();
+        assert!(matches!(
+            load_installed(&root, &state),
+            Ok((ModelStatus::Missing, None))
+        ));
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert!(root.join("other").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn owner_confirmation_is_required_bound_and_consumed() {
+        use ed25519_dalek::{Signer, SigningKey};
+        let signing = SigningKey::from_bytes(&[7; 32]);
+        let hex = |bytes: &[u8]| bytes.iter().map(|v| format!("{v:02x}")).collect::<String>();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE users(id TEXT, active INTEGER, role TEXT, signing_public_key TEXT)",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO users VALUES('u',1,'owner',?1)",
+            [hex(signing.verifying_key().as_bytes())],
+        )
+        .unwrap();
+        let db = crate::db::DbState(Mutex::new(Some(conn)));
+        let state = VoiceState::default();
+        let msg = br#"["voice-model-v1","nonce","u","remove","",""]"#;
+        let approval = ModelApproval {
+            user_id: "u".into(),
+            signature: hex(&signing.sign(msg).to_bytes()),
+        };
+        let arm =
+            || *state.challenge.lock().unwrap() = Some(("nonce".into(), std::time::Instant::now()));
+        let remove = || authorize_model_change(&state, &db, &approval, "remove", "", "");
+        assert!(remove().is_err());
+        arm();
+        assert!(authorize_model_change(
+            &state,
+            &db,
+            &approval,
+            "install",
+            "https://example.com",
+            "abc"
+        )
+        .is_err());
+        arm();
+        assert!(remove().is_ok());
+        assert!(remove().is_err());
+        for change in [
+            "UPDATE users SET active=0",
+            "UPDATE users SET active=1,role='dispenser'",
+        ] {
+            db.0.lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .execute_batch(change)
+                .unwrap();
+            arm();
+            assert!(remove().is_err());
+        }
     }
 
     #[test]

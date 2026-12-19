@@ -32,3 +32,23 @@ test('voice eval accepts 16 kHz mono PCM and rejects wrong rates and truncated d
   wav.writeUInt32LE(44100, 24);
   assert.throws(() => wavPcm(wav), /mono 16 kHz/);
 });
+
+import { PharmacySearchIndex, indexSaleProduct } from '../packages/search/dist/index.js';
+
+test('Sell and speech evaluation rank distinct sales independently of units sold', () => {
+  const common = {
+    brandName: 'Example',
+    genericName: 'Example',
+    totalSellableBase: 150,
+    strengthValue: '20',
+    strengthUnit: 'mg',
+  };
+  const stock = [
+    { ...common, id: 'bulk', unitsSold90d: 100, salesCount90d: 1 },
+    { ...common, id: 'frequent', unitsSold90d: 9, salesCount90d: 9 },
+  ];
+  const docs = stock.map((p) => indexSaleProduct(p, p.salesCount90d));
+  assert.equal(docs[1].salesFreq, 8);
+  assert.equal(docs[0].strength, '20mg');
+  assert.equal(new PharmacySearchIndex(docs).search('Example', 2)[0].productId, 'frequent');
+});

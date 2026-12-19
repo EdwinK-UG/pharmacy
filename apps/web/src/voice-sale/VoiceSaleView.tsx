@@ -7,12 +7,7 @@ import { useAuth } from '../auth/context.js';
 import { getAppLedger } from '../db/client.js';
 import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { isTauriRuntime } from '../pwa.js';
-import {
-  VOICE_UNAVAILABLE_MESSAGE,
-  chooseSpeechEngine,
-  installOnDeviceSpeechPack,
-  type SpeechEngine,
-} from './speech.js';
+import { VOICE_UNAVAILABLE_MESSAGE, chooseSpeechEngine, type SpeechEngine } from './speech.js';
 import type { ModelProgress } from './desktop-speech.js';
 
 const formatSize = (bytes: number) => `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
@@ -25,7 +20,8 @@ export function VoiceSaleView() {
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
   const [speech, setSpeech] = useState<SpeechEngine>();
-  const [installingPack, setInstallingPack] = useState(false);
+  const owner = canSettings && !auth.locked && auth.user?.role === 'owner' ? auth.user.id : null;
+  const unchanged = enabled === (auth.voiceSale?.enabled ?? false);
   const [modelUrl, setModelUrl] = useState('');
   const [modelSha256, setModelSha256] = useState('');
   const [modelAction, setModelAction] = useState<'install' | 'remove'>();
@@ -63,7 +59,7 @@ export function VoiceSaleView() {
   }, [modelAction]);
 
   const changeModel = async (action: 'install' | 'remove') => {
-    if (!desktop || !canSettings || modelAction) return;
+    if (!desktop || !owner || modelAction) return;
     setError(null);
     setOk(null);
     setProgress(null);
@@ -71,10 +67,10 @@ export function VoiceSaleView() {
     try {
       const bridge = await import('./desktop-speech.js');
       if (action === 'install') {
-        await bridge.installDesktopModel(modelUrl.trim(), modelSha256.trim());
+        await bridge.installDesktopModel(owner, modelUrl.trim(), modelSha256.trim());
         setOk('Speech model installed and verified.');
       } else {
-        await bridge.removeDesktopModel();
+        await bridge.removeDesktopModel(owner);
         setOk('Speech model removed from this computer.');
       }
     } catch (err) {
@@ -86,7 +82,7 @@ export function VoiceSaleView() {
   };
 
   const save = async () => {
-    if (!canSettings) return;
+    if (!canSettings || unchanged || saving) return;
     setError(null);
     setOk(null);
     setSaving(true);
@@ -102,21 +98,6 @@ export function VoiceSaleView() {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
-    }
-  };
-
-  const installPack = async () => {
-    if (!canSettings) return;
-    setInstallingPack(true);
-    setError(null);
-    try {
-      const installed = await installOnDeviceSpeechPack('en-US');
-      if (!installed) {
-        setError('Could not download the on-device English speech pack on this computer.');
-      }
-      await checkSpeech();
-    } finally {
-      setInstallingPack(false);
     }
   };
 
@@ -160,8 +141,8 @@ export function VoiceSaleView() {
         </label>
 
         <Banner tone="low">
-          <strong>Update every till first:</strong> a device on an older version stops syncing when
-          it meets this setting or a voice-sale record, until it is updated.
+          <strong>Update every till before saving.</strong> A device on an older version stops
+          syncing when it meets this setting or a voice-sale record, until it is updated.
         </Banner>
 
         <div className="space-y-1 text-fg-2">
@@ -181,7 +162,7 @@ export function VoiceSaleView() {
           <Button
             variant="primary"
             onClick={() => void save()}
-            disabled={saving}
+            disabled={saving || unchanged}
             data-testid="voice-sale-save"
           >
             {saving ? 'Saving…' : 'Save'}
@@ -219,81 +200,75 @@ export function VoiceSaleView() {
         {desktop && speech?.model.state === 'unsupportedCpu' && (
           <p className="text-fg-2">This computer’s CPU cannot run the desktop Whisper engine.</p>
         )}
-        {browser === 'downloadable' && (
-          <Button
-            size="sm"
-            onClick={() => void installPack()}
-            disabled={installingPack}
-            data-testid="voice-sale-install-pack"
-          >
-            {installingPack ? 'Downloading pack…' : 'Download on-device English voice pack'}
-          </Button>
-        )}
+        {browser === 'downloadable' && <p>Local English speech pack missing. Type the order.</p>}
         {browser === 'downloading' && <p className="text-fg-2">English voice pack downloading.</p>}
         {browser === 'unavailable' && <p className="text-fg-2">{VOICE_UNAVAILABLE_MESSAGE}</p>}
 
-        {desktop && speech && ['missing', 'invalid', 'ready'].includes(speech.model.state) && (
-          <form
-            className="space-y-3 border-t border-slate-200 pt-3"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void changeModel('install');
-            }}
-          >
-            <label className="block space-y-1">
-              <span>Model URL</span>
-              <Input
-                type="url"
-                placeholder="https://"
-                value={modelUrl}
-                onChange={(event) => setModelUrl(event.target.value)}
-                disabled={Boolean(modelAction)}
-                required
-              />
-            </label>
-            <label className="block space-y-1">
-              <span>Expected SHA-256</span>
-              <Input
-                value={modelSha256}
-                pattern="[0-9A-Fa-f]{64}"
-                maxLength={64}
-                onChange={(event) => setModelSha256(event.target.value)}
-                disabled={Boolean(modelAction)}
-                required
-              />
-            </label>
-            <div className="flex flex-wrap gap-2">
-              <Button type="submit" variant="primary" disabled={Boolean(modelAction)}>
-                Install speech model
-              </Button>
-              {(speech.model.state === 'ready' || speech.model.state === 'invalid') && (
-                <Button
-                  type="button"
-                  variant="secondary"
+        {desktop &&
+          owner &&
+          speech &&
+          ['missing', 'invalid', 'ready'].includes(speech.model.state) && (
+            <form
+              className="space-y-3 border-t border-slate-200 pt-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void changeModel('install');
+              }}
+            >
+              <label className="block space-y-1">
+                <span>Model URL</span>
+                <Input
+                  type="url"
+                  placeholder="https://"
+                  value={modelUrl}
+                  onChange={(event) => setModelUrl(event.target.value)}
                   disabled={Boolean(modelAction)}
-                  onClick={() => void changeModel('remove')}
-                >
-                  Remove model
-                </Button>
-              )}
-            </div>
-            {modelAction === 'install' && (
-              <div role="status" className="space-y-1">
-                <progress
-                  aria-label="Speech model download"
-                  className="w-full"
-                  max={progress?.totalBytes ?? undefined}
-                  value={progress?.totalBytes ? progress.bytes : undefined}
+                  required
                 />
-                <p>
-                  {progress
-                    ? `${formatSize(progress.bytes)}${progress.totalBytes ? ` of ${formatSize(progress.totalBytes)}` : ''}`
-                    : 'Connecting to the model host…'}
-                </p>
+              </label>
+              <label className="block space-y-1">
+                <span>Expected SHA-256</span>
+                <Input
+                  value={modelSha256}
+                  pattern="[0-9A-Fa-f]{64}"
+                  maxLength={64}
+                  onChange={(event) => setModelSha256(event.target.value)}
+                  disabled={Boolean(modelAction)}
+                  required
+                />
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" variant="primary" disabled={Boolean(modelAction)}>
+                  Install speech model
+                </Button>
+                {(speech.model.state === 'ready' || speech.model.state === 'invalid') && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={Boolean(modelAction)}
+                    onClick={() => void changeModel('remove')}
+                  >
+                    Remove model
+                  </Button>
+                )}
               </div>
-            )}
-          </form>
-        )}
+              {modelAction === 'install' && (
+                <div role="status" className="space-y-1">
+                  <progress
+                    aria-label="Speech model download"
+                    className="w-full"
+                    max={progress?.totalBytes ?? undefined}
+                    value={progress?.totalBytes ? progress.bytes : undefined}
+                  />
+                  <p>
+                    {progress
+                      ? `${formatSize(progress.bytes)}${progress.totalBytes ? ` of ${formatSize(progress.totalBytes)}` : ''}`
+                      : 'Connecting to the model host…'}
+                  </p>
+                </div>
+              )}
+            </form>
+          )}
       </GlassPanel>
     </div>
   );

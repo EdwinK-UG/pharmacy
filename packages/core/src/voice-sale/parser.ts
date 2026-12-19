@@ -83,25 +83,13 @@ export interface ParsedVoiceOrder {
 
 export const DURATION_PROMPT_TEXT = 'How many a day? Say or type the regimen, for example 1x3x7';
 
-const COMBINATION_SECOND_WORDS = new Set([
-  'lumefantrine',
-  'clavulanate',
-  'clavulanic',
-  'trimethoprim',
-  'sulfamethoxazole',
-  'caffeine',
-  'codeine',
-  'hydrochlorothiazide',
-  'amlodipine',
-  'losartan',
-  'diclofenac',
-  'ibuprofen',
-  'paracetamol',
-  'chlorpheniramine',
-  'phenylephrine',
-  'dextromethorphan',
-  'guaifenesin',
-  'zinc',
+// Keep complete, known combination names together. A second ingredient alone is ambiguous.
+const COMBINATIONS = new Set([
+  'artemether and lumefantrine',
+  'amoxicillin and clavulanate',
+  'amoxicillin and clavulanic',
+  'sulfamethoxazole and trimethoprim',
+  'trimethoprim and sulfamethoxazole',
 ]);
 
 const FILLER_WORDS = new Set([
@@ -271,16 +259,12 @@ export function splitVoiceSegments(raw: string): string[] {
           FRACTION_WORDS.has(next1) ||
           ((next1 === 'a' || next1 === 'an') && FRACTION_WORDS.has(next2));
         const isHundredAnd = prev1 === 'hundred' && (next1 in NUMBER_UNITS || next1 in NUMBER_TENS);
-        const isPrevQtyOrUnit =
-          prev1 in UNIT_WORDS ||
-          /^\d+$/.test(prev1) ||
-          prev1 in NUMBER_UNITS ||
-          prev1 in NUMBER_TENS;
-        const isComboAnd = !isPrevQtyOrUnit && COMBINATION_SECOND_WORDS.has(next1);
+        const isComboAnd = COMBINATIONS.has([prev1, 'and', next1].join(' '));
         isAndSep = !isFractionAnd && !isHundredAnd && !isComboAnd;
       }
 
-      if ((isHardSep || isAndSep) && current.length > 0) {
+      if (isHardSep || isAndSep) {
+        if (!current.length) continue;
         chunks.push(current.join(' ').trim());
         current = [];
       } else {
@@ -306,6 +290,10 @@ function tokenizeSegment(segment: string): RawToken[] {
   // Keep hyphenated number words ("twenty-one") split into two tokens, while keeping
   // ratios like "20/120" and shorthands like "1x3x7" intact.
   const pre = segment
+    .replace(/(\d)\s*([x×*])\s*(?=\d)/gi, '$1$2')
+    .replace(/(\d)\s*\/\s*(?=\d)/g, '$1/')
+    .replace(/(^|\s)\.(?=\d)/g, '$10.')
+    .replace(/(\d+)-(year|month|week)s?-old\b/gi, '$1 $2 old')
     .replace(/\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-([a-z]+)\b/gi, '$1 $2')
     .replace(/[()]/g, ' ');
   return pre
@@ -339,7 +327,8 @@ function daysFromPeriod(count: number, unitWord: string): number | null {
   if (count <= 0) return null;
   if (unitWord === 'day' || unitWord === 'days') return count;
   if (unitWord === 'week' || unitWord === 'weeks') return count * 7;
-  if (unitWord === 'month' || unitWord === 'months') return count * 30;
+  // Months have no fixed day count. A duration still blocks automatic quantity.
+  if (unitWord === 'month' || unitWord === 'months') return 0;
   return null;
 }
 
@@ -467,17 +456,18 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
       const nextAfterUnit = lows[i + num.consumed + 1] ?? '';
       const prevWord = lows[i - 1] ?? '';
       // Distinguish "for 5 months" (duration) from "5 months old" / "age 5 months" / "4 years old"
-      const isAgeContext =
-        nextAfterUnit === 'old' ||
+      const markedAge =
         prevWord === 'age' ||
         prevWord === 'aged' ||
-        ((u === 'year' || u === 'years' || u === 'yr' || u === 'yrs') && prevWord !== 'for');
-      if (isAgeUnit && isAgeContext) {
-        const len = num.consumed + 1 + (nextAfterUnit === 'old' ? 1 : 0);
+        (CONTEXT_WORD_MAP[prevWord] === 'child' && !u && !isAgeUnit);
+      const isAgeContext = nextAfterUnit === 'old' || markedAge || prevWord !== 'for';
+      const weeks = (u === 'week' || u === 'weeks') && prevWord !== 'for';
+      if ((isAgeUnit && isAgeContext) || markedAge || weeks) {
+        const len = num.consumed + Number(isAgeUnit || weeks) + (nextAfterUnit === 'old' ? 1 : 0);
         if ((u.startsWith('year') || u.startsWith('yr')) && num.value >= 65) {
           contextSet.add('elderly');
           markRange(tokens, i, len, 'context', 'elderly');
-        } else if (u.startsWith('month') || u.startsWith('mo') || num.value < 18) {
+        } else if (!weeks && (u.startsWith('month') || u.startsWith('mo') || num.value < 18)) {
           contextSet.add('child');
           markRange(tokens, i, len, 'context', 'child');
         } else {
@@ -505,8 +495,7 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
     // Combined token: "500mg", "125mg/5ml", "20/120mg", "20/120", "1g", "0.5%"
     const slashBareMatch = /^(\d+)\/(\d+)$/.exec(low);
     const isBareComboStrength =
-      slashBareMatch !== null &&
-      (Number(slashBareMatch[1]) >= 5 || Number(slashBareMatch[2]) >= 10);
+      slashBareMatch !== null && Number(slashBareMatch[1]) >= 5 && Number(slashBareMatch[2]) >= 10;
     if (
       /^\d+(?:\.\d+)?(?:mg|mcg|ug|g|gm|ml|iu|%)$/i.test(low) ||
       /^\d+(?:\.\d+)?(?:mg|mcg|ug|g)\/\d+(?:\.\d+)?(?:mg|mcg|ug|ml|g)?$/i.test(low) ||
@@ -518,6 +507,20 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
       continue;
     }
 
+    const wordStrength = parseEnglishNumberAt(lows, i, true);
+    if (
+      wordStrength &&
+      !/^\d+$/.test(low) &&
+      STRENGTH_UNITS.has(lows[i + wordStrength.consumed] ?? '')
+    ) {
+      const u = lows[i + wordStrength.consumed] ?? '';
+      strengthParts.push(
+        String(wordStrength.value) + u.replace(/^milligrams?$/, 'mg').replace(/^grams?$/, 'g'),
+      );
+      markRange(tokens, i, wordStrength.consumed + 1, 'strength', 'strength hint');
+      i += wordStrength.consumed;
+      continue;
+    }
     // Two-token strength: "500 mg", "250 milligrams", "1 gram", "100 ml"
     if (/^\d+(?:\.\d+)?$/.test(low)) {
       const nextLow = lows[i + 1] ?? '';
@@ -535,6 +538,11 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
     }
   }
 
+  // Refuse the entire expression before a trailing "a tablet" can become a dose.
+  const fractional = tokens.some(
+    (t) =>
+      t.role === null && (FRACTION_WORDS.has(t.low) || /[½¼¾⅓⅔⅛⅜⅝⅞]|\d[./]\d|^point$/.test(t.low)),
+  );
   // 3. Detect regimen (AxBxC shorthand OR spoken regimen) -> pass to parseDosageShorthand
   let regimen: ParsedDosageShorthand | null = null;
   let qty: number | null = null;
@@ -543,11 +551,12 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
   // 3a. Direct shorthand token ("1x3x7", "2*2*5", "1×3×5")
   for (let i = 0; i < tokens.length; i += 1) {
     if (tokens[i]?.role !== null) continue;
+    if (fractional) break;
     const parsed = parseDosageShorthand(tokens[i]?.raw ?? '');
     if (parsed) {
       regimen = parsed;
       qty = parsed.suggestedBaseQty;
-      unitKind = 'tablet';
+      unitKind = null;
       flags.add('regimen_parsed');
       markRange(
         tokens,
@@ -561,7 +570,7 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
   }
 
   // 3b. Spoken regimen: "<dose> [tablet(s)/capsule(s)] <frequency> for <duration>"
-  if (!regimen) {
+  if (!regimen && !fractional) {
     for (let i = 0; i < tokens.length; i += 1) {
       if (tokens[i]?.role !== null) continue;
       const doseNum = parseEnglishNumberAt(lows, i, true);
@@ -583,7 +592,7 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
       cursor += freq.consumed;
 
       const dur = parseForDurationAt(lows, cursor);
-      if (!dur) continue;
+      if (!dur || !dur.days) continue;
       cursor += dur.consumed;
 
       const shorthand = `${String(doseNum.value)}x${String(freq.timesPerDay)}x${String(dur.days)}`;
@@ -591,7 +600,7 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
       if (parsed) {
         regimen = parsed;
         qty = parsed.suggestedBaseQty;
-        unitKind = doseUnit ?? 'tablet';
+        unitKind = doseUnit;
         flags.add('regimen_parsed');
         markRange(
           tokens,
@@ -622,7 +631,8 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
   }
 
   // 5. Detect fractions ("half", "one and a half", "1/2", "1.5") — refused in Version 1
-  let hasFraction = false;
+  let hasFraction = fractional;
+  if (fractional) flags.add('fraction_not_allowed');
   for (let i = 0; i < tokens.length; i += 1) {
     if (tokens[i]?.role !== null) continue;
     const low = lows[i] ?? '';
@@ -713,9 +723,9 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
     let chosen: QtyMatch | undefined = withUnit;
 
     if (!chosen) {
-      // Bare number without unit: treat >= 100 common strengths ("Panadol 500", "Amoxicillin 250")
+      // Bare number without unit: treat common strengths ("Panadol 500", "Amoxicillin 250")
       // as strength hints rather than quantities!
-      chosen = candidates.find((c) => !(c.value >= 100 && BARE_STRENGTH_NUMBERS.has(c.value)));
+      chosen = candidates.find((c) => !BARE_STRENGTH_NUMBERS.has(c.value));
     }
 
     // Any OTHER bare number that looks like a strength (e.g. "Panadol 500 two strips" or "Omeprazole 20 one strip")
@@ -727,6 +737,13 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
       }
     }
 
+    if (
+      candidates.some((c) => c !== chosen && (c.hasUnit || !BARE_STRENGTH_NUMBERS.has(c.value)))
+    ) {
+      chosen = undefined;
+      flags.add('quantity_unclear');
+      promptNote = 'Multiple numbers heard. Check each quantity and unit.';
+    }
     if (chosen) {
       qty = chosen.value;
       unitKind = chosen.unit;
@@ -751,6 +768,27 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
     }
   }
 
+  // A partial regimen or an explicit zero is never a request for a default unit.
+  if (
+    tokens.some(
+      (t) =>
+        (t.role === null &&
+          !!regimen &&
+          (t.low in UNIT_WORDS || t.low in NUMBER_UNITS || /^\d+$/.test(t.low))) ||
+        (t.role === null &&
+          /^(?:cards?|pieces?|tins?|[-−]\d+|zero|0+|once|twice|thrice|times|daily|every|[x×*]|\d+[x×*].*|days?|weeks?|hours?|hrs?)$/.test(
+            t.low,
+          )),
+    ) &&
+    !hasFraction &&
+    !hasDurationWithoutRegimen
+  ) {
+    qty = null;
+    regimen = null;
+    flags.delete('regimen_parsed');
+    flags.add('quantity_unclear');
+    promptNote = 'Check the quantity or enter the complete regimen.';
+  }
   // Also strip dangling unit words when fraction/duration left them behind
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
@@ -764,7 +802,12 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
     }
   }
 
-  if (qty === null && !hasFraction && !hasDurationWithoutRegimen) {
+  if (
+    qty === null &&
+    !hasFraction &&
+    !hasDurationWithoutRegimen &&
+    !flags.has('quantity_unclear')
+  ) {
     flags.add('no_quantity');
   }
 
@@ -808,12 +851,7 @@ function parseVoiceSegment(segment: string, index: number): ParsedVoiceLine {
  */
 export function parseVoiceOrder(text: string): ParsedVoiceOrder {
   const segments = splitVoiceSegments(text);
-  const lines = segments
-    .map((seg, i) => parseVoiceSegment(seg, i))
-    .filter(
-      (line) =>
-        line.productPhrase.length > 0 || line.searchQuery.length > 0 || line.flags.length > 0,
-    );
+  const lines = segments.map((seg, i) => parseVoiceSegment(seg, i));
 
   const allContexts = new Set<VoiceContextKind>();
   let needsPharmacistContextCheck = false;

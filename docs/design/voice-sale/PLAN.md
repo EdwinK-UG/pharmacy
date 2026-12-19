@@ -16,17 +16,15 @@ Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
 
 1. **Off by default, zero cost when off.** Controlled by owner setting `voiceSale.enabled` (boolean, default `false`, editable only by `settings.manage`). An owner can preview the settings screen on a device by opening `?experiments=voice-sale` (remembered in `localStorage["dawa.experiments"]`, supporting multiple comma-separated experiments alongside `guided-sale`; `?experiments=` clears all).
 2. **Input: push to talk (on-device only) or type.**
-   - A plain text box is always present and always works (typing, or the device's own keyboard voice typing such as Windows voice typing or an Android keyboard microphone).
-   - A push-to-talk microphone button (and hold-to-talk key `F6`) appears **only** when the browser reports that strictly on-device speech recognition (`SpeechRecognition.available({ langs: ['en-US'], processLocally: true })`) is `'available'` or `'downloadable'`.
-   - Online browser speech recognition is **never** used as a fallback. When on-device recognition is unavailable (including most Windows WebView2 builds today), the microphone button is hidden and the panel says:
-     > "Voice on this computer is not available yet. Type, or use your keyboard's voice typing."
+   - The input accepts English text and digits. Prefer verified desktop [Whisper](WHISPER.md), then browser speech with explicit local support, then typing. No online fallback.
+   - Holding F6, the pointer or Space or Enter on the mic starts capture. Release finishes. Losing focus cancels. Starting a new capture, editing text or changing the catalogue invalidates confirmation.
    - Push to talk only: never listens in the background. Automatically stops listening after 30 seconds, or immediately on panel close, sign-out, or lock.
 3. **Pure, deterministic understanding (`@dawa/core/voice-sale`).**
    - Splits multi-item orders on commas, `and` (keeping common fixed-combination names like *artemether and lumefantrine* together unless preceded by a quantity/unit), `plus`, `also`, `then`, and new lines.
    - Extracts:
      - **Product phrase** and **strength hints** (`500`, `500 mg`, `250 milligrams`, `20/120`), keeping strengths for search ranking and never mistaking them for quantities.
      - **Quantities**: digits or English number words (`a`/`an` = 1, `one` through compound hundreds). Fractions (`half`, `one and a half`, `1.5`, `1/2`) are refused and flagged so the dispenser enters a whole unit.
-     - **Unit words**: `tablet(s)`, `tab(s)`, `capsule(s)`, `cap(s)`, `strip(s)`, `pack(s)`, `box(es)`, `bottle(s)`, `tube(s)`, `sachet(s)` (never "blister"), kept in one file (`words.ts`) so Luganda/Swahili words can be added later.
+     - **Unit words**: `tablet(s)`, `tab(s)`, `capsule(s)`, `cap(s)`, `strip(s)`, `pack(s)`, `box(es)`, `bottle(s)`, `tube(s)`, `sachet(s)` (never "blister"), kept in one file (`words.ts`).
      - **Spoken or shorthand regimens**: `"one tablet three times a day for seven days"` → `1x3x7` → `parseDosageShorthand` → 21 base units + label text; `"two twice daily for five days"` → `2x2x5` → 20; `"1x3x5"` → 15.
      - **Durations without a regimen** (`"for a week"`, `"for five days"`, `"enough for a month"`): leave quantity empty and show *"How many a day? Say or type the regimen, for example 1x3x7"*.
      - **Patient context words** (`child`, `baby`, `infant`, `kid`, `son`, `daughter`, ages in years/months, `pregnant`, `breastfeeding`, `elderly`, `old`): always flagged for the dispenser, **never** used to calculate or alter a quantity.
@@ -34,7 +32,7 @@ Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
 4. **Stock matching (reusing Sell's `PharmacySearchIndex`).**
    - Searches active products with sellable stock today, and an NDA registration number for medicines.
    - Shows the top match plus up to two alternatives (plus an inline search box to pick another product).
-   - Never auto-picks when the top two scores are close (`second / top >= 0.88`) or when a sound-alike medicine is detected (`sound-alike.ts`, starter list marked `TEST ONLY — NOT FOR CLINICAL USE`).
+   - Never auto-picks when the top two scores are close (`second / top >= 0.88`) or when a sound-alike medicine is detected (`sound-alike.ts`, [brand screening and sources](BRANDS.md)).
    - Uses spoken unit if available and sellable; uses the product's default sale unit (ADR-032, strip by default) when no unit is spoken; flags unavailable or non-splittable units; fills the till default (1 strip) in amber when no quantity was heard at all.
 5. **Mandatory Confirm screen.**
    - Shows every parsed line: what was heard + word-by-word badges, picked product (brand, generic, strength, dosage form, regulatory class), editable quantity and unit, working calculation (e.g. `1 x 3 x 7 = 21 tablets = 2 strips + 1 tablet`), and flags.
@@ -58,7 +56,7 @@ Version 1 adds an optional **Voice sale** flow beside the normal Sell screen:
   - Toggle checkbox: *"Switch Voice sale on for this pharmacy"*.
   - Sync compatibility notice: update every till before switching on.
   - Plain-language privacy explanation (on-device speech stays on the computer; no audio stored or uploaded; transcript cleared on close/add/sign-out/lock).
-  - Live on-device speech status card, with a one-tap download button when the browser reports `'downloadable'`.
+  - The owner can install or remove the desktop model. The app never requests browser pack downloads. Update every till before the first setting change. Saving an unchanged setting is disabled.
 
 ### B. Sell Screen Entry + Voice Sale Panel
 - A **"Voice sale"** button appears in the Sell header **only** when `voiceSale.enabled === true` and the signed-in user has `sale.create`.
@@ -78,15 +76,13 @@ Once the pharmacist-approved dispensing rule library (`packages/core/src/dispens
 
 ---
 
-## 4. Open Questions for Edwin (Product Owner / Pharmacist)
+## 4. Counter workflow and remaining decisions
 
-1. **Local counter words (`packages/core/src/voice-sale/words.ts`):**
-   We added three starter counter words marked `TEST ONLY`: `card(s)` → strip, `tin(s)` → pack, `piece(s)` → tablet. Which local counter words should we keep, change, or remove?
-2. **Luganda and Swahili number/unit words (`words.ts`):**
-   Version 1 uses English words and digits only, with all number and unit tables in one file (`packages/core/src/voice-sale/words.ts`). Please provide the approved Luganda and Swahili number/unit word list when ready for a follow-up PR.
-3. **Child / pregnancy pharmacist approval rule (`VoiceSalePanel.tsx`, marked `TEST ONLY`):**
-   Currently, hearing `pregnant`, `breastfeeding`, `child`, `baby`, or `infant` anywhere in the order triggers a whole-order pharmacist approval prompt (*"Pharmacist check needed: the patient may be a child or pregnant."*), even for OTC items like Paracetamol or ORS. Should this remain a pharmacist PIN prompt, become a dispenser confirmation tick only for OTC items, or apply only to specific classes?
-4. **Hold-to-talk keyboard shortcut (`VOICE_HOLD_TO_TALK_KEY`):**
-   `F2` (customer), `F4` (park), `F8` (tender), `F9` (exact cash), and `F10` (mobile money) are already used on the Sell screen. Version 1 uses **`F6`** for hold-to-talk. Does `F6` feel comfortable on your till keyboards, or would you prefer another key (e.g. `F7` or `Alt+V`)?
-5. **Sound-alike starter list (`packages/core/src/voice-sale/sound-alike.ts`, marked `TEST ONLY — NOT FOR CLINICAL USE`):**
-   Version 1 includes 7 starter pairs (`hydralazine/hydroxyzine`, `cetirizine/sertraline`, `chlorpromazine/chlorpropamide`, `clonidine/clonazepam`, `prednisone/prednisolone`, `carbamazepine/oxcarbazepine`, `amlodipine/amiloride`). Which additional Uganda pharmacy look-alike / sound-alike pairs should be added?
+Use English and digits only. Ambiguous units such as card, tin and piece
+require manual entry. A month has no fixed day count. Name warnings come from
+the [brand screen](BRANDS.md) and existing generic groups. F6 remains the shortcut.
+
+The existing whole-order check for child, baby, infant, pregnant and breastfeeding
+also covers over-the-counter orders. Edwin should confirm whether those orders
+need pharmacist sign-off or whether a dispenser check would suffice. Until then
+the existing gate stays in place. The audit omits patient context flags.

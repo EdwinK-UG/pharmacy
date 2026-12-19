@@ -1,3 +1,4 @@
+import { SOUND_ALIKE_GROUPS } from './sound-alike.js';
 import { describe, expect, it } from 'vitest';
 import { buildSpeechHints, type SpeechHintProduct } from './hints.js';
 
@@ -23,6 +24,12 @@ describe('buildSpeechHints', () => {
     expect(buildSpeechHints([...items].reverse(), sales)).toBe(buildSpeechHints(items, sales));
   });
 
+  it('fits every eligible warning name, including brand names, inside the hard limit', () => {
+    const names = SOUND_ALIKE_GROUPS.flatMap((g) => g.names);
+    const result = buildSpeechHints(names.map((name) => item(name)));
+    expect(result.length).toBeLessThanOrEqual(800);
+    for (const name of names) expect(result).toContain(name);
+  });
   it('reserves eligible sound-alike spellings inside the budget and excludes unsellable stock', () => {
     const filler = Array.from({ length: 100 }, (_, i) =>
       item('Very Long Product Name ' + 'A'.repeat(i + 5)),

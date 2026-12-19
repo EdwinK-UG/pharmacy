@@ -2,10 +2,10 @@
  * Single word table for Voice Sale (ADR-038).
  *
  * Version 1 supports English words and digits only. Keep all number, unit, and context word tables
- * in this one file so Luganda and Swahili words can be added cleanly from Edwin's confirmed list.
+ * in this one file.
  */
 
-/** English cardinal number words (Luganda and Swahili tables can be merged here in a later PR). */
+/** English cardinal number words. */
 export const NUMBER_UNITS: Readonly<Record<string, number>> = {
   zero: 0,
   one: 1,
@@ -98,13 +98,6 @@ export const UNIT_WORDS: Readonly<Record<string, SpokenUnitKind>> = {
   tubes: 'tube',
   sachet: 'sachet',
   sachets: 'sachet',
-  // TEST ONLY — local counter words for Edwin to confirm or remove:
-  card: 'strip',
-  cards: 'strip',
-  tin: 'pack',
-  tins: 'pack',
-  piece: 'tablet',
-  pieces: 'tablet',
 };
 
 /** Unit kinds that map directly to a product's single smallest base unit (baseQty = 1). */

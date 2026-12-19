@@ -46,6 +46,20 @@ export async function guardVoiceSaleRecorded(
   if (sale.cashier_id !== actorUserId) {
     throw new VoiceSaleRecordError('Only the person who made the sale can record its voice sale.');
   }
+  const sold = await trx
+    .selectFrom('sale_lines')
+    .select(['product_id', 'qty_base'])
+    .where('sale_id', '=', payload.saleId)
+    .execute();
+  const remaining = new Map<string, number>();
+  for (const row of sold)
+    remaining.set(row.product_id, (remaining.get(row.product_id) ?? 0) + row.qty_base);
+  for (const line of payload.lines) {
+    const left = (remaining.get(line.productId) ?? 0) - line.finalQtyBase;
+    if (left < 0)
+      throw new VoiceSaleRecordError('Confirmed items must be present in the completed sale.');
+    remaining.set(line.productId, left);
+  }
   const already = await trx
     .selectFrom('ops')
     .select('hlc')

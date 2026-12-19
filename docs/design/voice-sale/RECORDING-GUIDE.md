@@ -33,7 +33,11 @@ u03_s02_004.wav,"Panadol six tablets, and cetirizine one strip",Panadol;cetirizi
 
 Use `catalogue.json` in the same folder to model the stock and likely alternatives. Include
 eligible stock and confusable products, including products that do not appear in the evaluation
-scripts. Record current stock and the preceding 90 days of sales in base units if available.
+scripts. Record current stock and two separate figures for the preceding 90 days.
+Use `salesCount90d` for distinct non-voided sales containing the product. The till
+rounds this down to a power of two for search ranking. Use `unitsSold90d` for
+base units in completed sales to rank speech hints. Missing values default to
+zero. Include the same synonyms and barcodes as the till where available.
 The evaluator needs product names, availability and the sale-unit structure. Use synthetic prices
 and exclude customer, staff and pharmacy details.
 
@@ -52,6 +56,7 @@ and exclude customer, staff and pharmacy details.
     "ndaRegistered": true,
     "totalSellableBase": 50,
     "unitsSold90d": 25,
+    "salesCount90d": 4,
     "units": [{"level":"tablet","name":"Tablet","baseQty":1,"sellPriceUgx":1,"splittable":true}]
   }
 ]

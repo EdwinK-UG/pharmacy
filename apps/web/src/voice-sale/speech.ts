@@ -80,7 +80,6 @@ export interface BrowserSpeechRecognitionInstance {
 export interface BrowserSpeechRecognitionConstructor {
   new (): BrowserSpeechRecognitionInstance;
   available?: (options: { langs: string[]; processLocally: boolean }) => Promise<string> | string;
-  install?: (options: { langs: string[] }) => Promise<boolean> | boolean;
 }
 
 function getSpeechRecognitionCtor(
@@ -118,24 +117,6 @@ export async function checkOnDeviceSpeechAvailability(
   }
 }
 
-/**
- * Triggers on-device language pack installation after an explicit user/owner tap.
- */
-export async function installOnDeviceSpeechPack(
-  lang = 'en-US',
-  globalObj?: unknown,
-): Promise<boolean> {
-  const Ctor = getSpeechRecognitionCtor(globalObj);
-  if (!Ctor || typeof Ctor.install !== 'function') {
-    return false;
-  }
-  try {
-    return Boolean(await Ctor.install({ langs: [lang] }));
-  } catch {
-    return false;
-  }
-}
-
 export interface SpeechSessionHandle {
   /** Release push-to-talk and deliver the final transcript. */
   finish: () => void;
@@ -162,9 +143,10 @@ export type SpeechEngine =
 export async function chooseSpeechEngine(
   globalObj?: unknown,
   browserOverride?: OnDeviceSpeechAvailability,
+  skipWhisper = false,
 ): Promise<SpeechEngine> {
   let model: DesktopModelStatus = { state: 'unavailable' };
-  if (isTauriRuntime()) {
+  if (!skipWhisper && isTauriRuntime()) {
     try {
       const desktop = await import('./desktop-speech.js');
       model = await desktop.desktopModelStatus();

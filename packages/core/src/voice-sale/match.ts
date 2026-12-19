@@ -85,8 +85,7 @@ export function isEligibleVoiceProduct(
 ): boolean {
   if (p.active === false) return false;
   if (p.totalSellableBase <= 0) return false;
-  if (ndaRegistered !== null && (p.kind ?? 'medicine') === 'medicine' && !ndaRegistered.has(p.id))
-    return false;
+  if ((p.kind ?? 'medicine') === 'medicine' && !ndaRegistered?.has(p.id)) return false;
   return true;
 }
 
@@ -103,7 +102,6 @@ function findUnitForSpokenKind(
 ): { unit: VoiceMatchUnit | null; nonSplittable: boolean } {
   if (units.length === 0) return { unit: null, nonSplittable: false };
   const bigFirst = [...units].sort((a, b) => b.baseQty - a.baseQty);
-  const smallFirst = [...bigFirst].reverse();
   const pack = bigFirst[0];
 
   const byWord = (re: RegExp) => units.find((u) => re.test(`${u.level} ${u.name}`.toLowerCase()));
@@ -111,13 +109,16 @@ function findUnitForSpokenKind(
   let matched: VoiceMatchUnit | undefined;
 
   if (BASE_UNIT_KINDS.has(kind)) {
-    matched = smallFirst.find((u) => u.baseQty === 1) ?? byWord(new RegExp(`\\b${kind}s?\\b`, 'i'));
+    matched = units.find(
+      (u) =>
+        u.baseQty === 1 && new RegExp('\\b' + kind + 's?\\b', 'i').test(u.level + ' ' + u.name),
+    );
   } else if (kind === 'strip') {
-    matched = byWord(/\bstrips?\b/i) ?? smallFirst.find((u) => u.baseQty > 1 && u !== pack);
+    matched = byWord(/\b(?:strips?|blisters?)\b/i);
   } else if (kind === 'box') {
     matched = byWord(/\b(box|boxes|carton)\b/i) ?? (pack && pack.baseQty > 1 ? pack : undefined);
   } else if (kind === 'pack') {
-    matched = byWord(/\b(pack|packs|pkt|tin)\b/i) ?? pack;
+    matched = byWord(/\b(pack|packs|pkt)\b/i) ?? (pack && pack.baseQty > 1 ? pack : undefined);
   } else if (kind === 'bottle') {
     matched = byWord(/\b(bottle|btl|syrup|susp)\b/i);
   } else if (kind === 'tube') {
@@ -206,7 +207,8 @@ export function resolveSpokenQuantity(
   // Duration without regimen or fraction refused: keep quantity empty so dispenser enters it
   if (
     parsed.flags.includes('duration_without_regimen') ||
-    parsed.flags.includes('fraction_not_allowed')
+    parsed.flags.includes('fraction_not_allowed') ||
+    parsed.flags.includes('quantity_unclear')
   ) {
     return {
       unitLevel: fallbackUnit?.level ?? null,
@@ -232,7 +234,7 @@ export function resolveSpokenQuantity(
       usedDefaultQty: true,
       flags: ['no_quantity'],
       note: u
-        ? `No quantity heard — defaulting to 1 ${u.name.toLowerCase()}. Please confirm.`
+        ? `No quantity heard — defaulting to 1 ${u.name.toLowerCase().replace(/blister/g, 'strip')}. Please confirm.`
         : null,
     };
   }
@@ -240,6 +242,33 @@ export function resolveSpokenQuantity(
   // Regimen spoken: quantity is already in base units (tablets/capsules)
   if (parsed.regimen) {
     const baseUnit = product.units.find((u) => u.baseQty === 1);
+    const form = product.dosageForm.toLowerCase();
+    const kind =
+      parsed.unitKind ??
+      (/\btablets?\b/.test(form)
+        ? 'tablet'
+        : /\bcapsules?\b/.test(form)
+          ? 'capsule'
+          : /\bsachets?\b/.test(form)
+            ? 'sachet'
+            : null);
+    if (
+      !kind ||
+      !baseUnit ||
+      !new RegExp('\\b' + kind + 's?\\b', 'i').test(baseUnit.level + ' ' + baseUnit.name) ||
+      !new RegExp('\\b' + kind + 's?\\b', 'i').test(form)
+    ) {
+      return {
+        unitLevel: null,
+        unitName: null,
+        unitBaseQty: 1,
+        qtyInUnit: null,
+        qtyBase: null,
+        usedDefaultQty: false,
+        flags: ['unit_unavailable'],
+        note: 'Check the product and dose unit. Re-enter the order without an incompatible regimen.',
+      };
+    }
     if (baseUnit && canSellUnitAlone(baseUnit, product.units)) {
       return {
         unitLevel: baseUnit.level,
@@ -262,7 +291,7 @@ export function resolveSpokenQuantity(
         qtyBase: null,
         usedDefaultQty: false,
         flags: ['non_splittable'],
-        note: `${product.brandName} cannot be split into ${String(parsed.qty)} single units. Choose whole ${fallbackUnit.name.toLowerCase()}s.`,
+        note: `${product.brandName} cannot be split into ${String(parsed.qty)} single units. Choose whole ${fallbackUnit.name.toLowerCase().replace(/blister/g, 'strip')}s.`,
       };
     }
     return {
@@ -294,8 +323,8 @@ export function resolveSpokenQuantity(
     }
     if (!found.unit) {
       return {
-        unitLevel: fallbackUnit?.level ?? null,
-        unitName: fallbackUnit?.name ?? null,
+        unitLevel: null,
+        unitName: null,
         unitBaseQty: fallbackUnit?.baseQty ?? 1,
         qtyInUnit: null,
         qtyBase: null,
@@ -372,10 +401,16 @@ export function buildWorkingText(
   if (qty.qtyInUnit !== null && qty.unitName) {
     const unitLabel =
       qty.qtyInUnit === 1
-        ? qty.unitName.replace(/s$/i, '').toLowerCase()
-        : qty.unitName.toLowerCase().endsWith('s')
-          ? qty.unitName.toLowerCase()
-          : `${qty.unitName.toLowerCase()}s`;
+        ? qty.unitName
+            .replace(/blister/gi, 'strip')
+            .replace(/s$/i, '')
+            .toLowerCase()
+        : qty.unitName
+              .toLowerCase()
+              .replace(/blister/g, 'strip')
+              .endsWith('s')
+          ? qty.unitName.toLowerCase().replace(/blister/g, 'strip')
+          : `${qty.unitName.toLowerCase().replace(/blister/g, 'strip')}s`;
     if (qty.unitBaseQty > 1) {
       return `${String(qty.qtyInUnit)} ${unitLabel} = ${String(qty.qtyBase)} base units`;
     }
@@ -398,7 +433,7 @@ export function resolveVoiceLineMatch(params: {
   parsed: ParsedVoiceLine;
   hits: readonly VoiceSearchHit[];
   productsById: ReadonlyMap<string, VoiceMatchProduct>;
-  /** Set of product IDs with an NDA registration number (pass null only when NDA check is skipped). */
+  /** Set of product IDs with an NDA registration number (null means not loaded). */
   ndaRegistered: ReadonlySet<string> | null;
   defaultUnitChoice?: 'strip' | 'pack' | 'single';
 }): VoiceMatchedLine {

@@ -1,12 +1,11 @@
 /**
  * Sound-alike medicine groups for Voice Sale (ADR-038).
  *
- * TEST ONLY — NOT FOR CLINICAL USE.
- * Provided as a small starter list for Edwin (pharmacist) to review and extend.
- * A hit here ONLY forces the dispenser to choose/confirm on the Confirm screen (amber flag);
- * it never blocks a sale.
+ * A warning forces an explicit choice. It never recommends a substitute.
+ * Register rows are screening candidates, not documented incidents.
+ * See docs/design/voice-sale/BRANDS.md for provenance and limits.
  */
-export const SOUND_ALIKE_STATUS = 'TEST ONLY — NOT FOR CLINICAL USE';
+export const SOUND_ALIKE_STATUS = 'Verify brand, ingredient, strength and form';
 
 export interface SoundAlikeGroup {
   id: string;
@@ -16,6 +15,25 @@ export interface SoundAlikeGroup {
 }
 
 export const SOUND_ALIKE_GROUPS: readonly SoundAlikeGroup[] = [
+  ...[
+    ['Alarid', 'Alerid'],
+    ['Brumax', 'Brumox'],
+    ['Clarix', 'Clavix'],
+    ['Finadol', 'Finazol'],
+    ['Levocin', 'Levozin'],
+    ['Malacur', 'Malacure'],
+    ['Medomol', 'Medomox'],
+    ['Vermor', 'Vermox'],
+    ['Agoben', 'Agofen', 'Agopen', 'Agofer'],
+    ['Agoclox', 'Agoflox'],
+    ['Humulin', 'Humalog'],
+    ['NovoMix', 'NovoRapid'],
+    ['Losec', 'Lasix'],
+    ['OxyNorm', 'OxyContin'],
+  ].map((brands) => {
+    const names = brands.map((brand) => brand.toLowerCase());
+    return { id: 'sa-' + names.join('-'), names, label: brands.join(' / ') };
+  }),
   {
     id: 'sa-hydralazine-hydroxyzine',
     names: ['hydralazine', 'hydroxyzine'],

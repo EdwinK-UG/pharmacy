@@ -1,10 +1,16 @@
 // @vitest-environment happy-dom
+import { markOwnerConfirmed, clearOwnerConfirm } from '../auth/owner-confirm.js';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VoiceSaleView } from './VoiceSaleView.js';
 
-const auth = vi.hoisted(() => ({ can: vi.fn(), voiceSale: { enabled: true } }));
+const auth = vi.hoisted(() => ({
+  user: { role: 'owner', id: 'owner' },
+  locked: false,
+  can: vi.fn(),
+  voiceSale: { enabled: true },
+}));
 vi.mock('../auth/context.js', () => ({ useAuth: () => auth }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -17,15 +23,39 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   auth.can.mockReset();
+  auth.locked = false;
+  markOwnerConfirmed('owner', Date.now(), '01'.repeat(32));
 });
 
 afterEach(() => {
   act(() => root.unmount());
+  clearOwnerConfirm();
   container.remove();
   Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
 });
 
 describe('owner speech-model installation', () => {
+  it('refuses a lock during authorization and skips unchanged saves', async () => {
+    auth.can.mockReturnValue(true);
+    const invoke = vi.fn(async (command: string) => {
+      if (command.endsWith('challenge')) {
+        clearOwnerConfirm();
+        return 'nonce';
+      }
+      return { state: 'missing' };
+    });
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: { invoke } });
+    await act(async () => root.render(<VoiceSaleView />));
+    expect(
+      container.querySelector<HTMLButtonElement>('[data-testid="voice-sale-save"]')?.disabled,
+    ).toBe(true);
+    const { removeDesktopModel } = await import('./desktop-speech.js');
+    await act(async () => {
+      await expect(removeDesktopModel('owner')).rejects.toThrow(/owner password/);
+    });
+    expect(invoke.mock.calls.some(([cmd]) => cmd.endsWith('remove'))).toBe(false);
+  });
+
   it('keeps model settings behind settings.manage', async () => {
     const invoke = vi.fn();
     Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: { invoke } });
@@ -40,6 +70,8 @@ describe('owner speech-model installation', () => {
     let installed = false;
     const invoke = vi.fn(async (command: string) => {
       switch (command) {
+        case 'plugin:voice|voice_model_challenge':
+          return 'nonce';
         case 'plugin:voice|voice_model_install':
           installed = true;
           return;
@@ -73,7 +105,11 @@ describe('owner speech-model installation', () => {
     });
     expect(invoke).toHaveBeenCalledWith(
       'plugin:voice|voice_model_install',
-      { url: 'https://models.example.com/model.bin', sha256: 'a'.repeat(64) },
+      {
+        url: 'https://models.example.com/model.bin',
+        sha256: 'a'.repeat(64),
+        approval: { userId: 'owner', signature: expect.stringMatching(/^[a-f0-9]{128}$/) },
+      },
       undefined,
     );
     expect(container.textContent).toContain('Verified Whisper model installed');
@@ -82,7 +118,11 @@ describe('owner speech-model installation', () => {
         .find((button) => button.textContent === 'Remove model')
         ?.click();
     });
-    expect(invoke).toHaveBeenCalledWith('plugin:voice|voice_model_remove', undefined, undefined);
+    expect(invoke).toHaveBeenCalledWith(
+      'plugin:voice|voice_model_remove',
+      { approval: { userId: 'owner', signature: expect.any(String) } },
+      undefined,
+    );
     expect(container.textContent).toContain('Model not installed.');
   });
 });

@@ -12,7 +12,7 @@ import {
   parseVoiceOrder,
   resolveVoiceLineMatch,
 } from '../../packages/core/dist/voice-sale/index.js';
-import { PharmacySearchIndex } from '../../packages/search/dist/index.js';
+import { PharmacySearchIndex, indexSaleProduct } from '../../packages/search/dist/index.js';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const sampleRate = 16_000;
@@ -158,6 +158,8 @@ async function readSpeechInputs(dataDir) {
         typeof p.ndaRegistered !== 'boolean' ||
         !Number.isFinite(p.totalSellableBase) ||
         !Array.isArray(p.units) ||
+        (p.salesCount90d !== undefined &&
+          (!Number.isSafeInteger(p.salesCount90d) || p.salesCount90d < 0)) ||
         (p.unitsSold90d !== undefined && !Number.isFinite(p.unitsSold90d)),
     )
   )
@@ -296,17 +298,7 @@ async function main() {
   inputs.search = new PharmacySearchIndex(
     inputs.catalogue
       .filter((p) => p.active !== false)
-      .map((p) => ({
-        id: p.id,
-        brandName: p.brandName,
-        genericName: p.genericName,
-        synonyms: p.synonyms ?? [],
-        strength: [p.strengthValue, p.strengthUnit].filter(Boolean).join(' '),
-        dosageForm: p.dosageForm ?? '',
-        barcodes: [],
-        salesFreq: sales.get(p.id),
-        inStock: p.totalSellableBase > 0,
-      })),
+      .map((p) => indexSaleProduct(p, p.salesCount90d ?? 0)),
   );
   const prompt = buildSpeechHints(inputs.catalogue, sales);
   if (!prompt)

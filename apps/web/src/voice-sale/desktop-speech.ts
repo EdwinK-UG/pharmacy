@@ -1,3 +1,6 @@
+import { signOpMessage } from '@dawa/core';
+import { heldSigningSecret } from '../auth/owner-confirm.js';
+import { requireSigningSecret } from '../auth/signing.js';
 import { getTauriInvoke } from '../db/client.js';
 import workletUrl from './pcm-worklet.ts?worker&url';
 import {
@@ -41,12 +44,27 @@ export function desktopModelProgress(): Promise<ModelProgress | null> {
   return invoke('voice_model_progress');
 }
 
-export function installDesktopModel(url: string, sha256: string): Promise<void> {
-  return invoke('voice_model_install', { url, sha256 });
+async function modelApproval(userId: string, action: 'install' | 'remove', url = '', hash = '') {
+  const denied = 'Confirm the owner password to manage speech models.';
+  if (!(await requireSigningSecret(userId))) throw new Error(denied);
+  const nonce = await invoke<string>('voice_model_challenge');
+  const secret = heldSigningSecret(userId);
+  if (!secret || !nonce) throw new Error(denied);
+  const message = JSON.stringify(['voice-model-v1', nonce, userId, action, url, hash]);
+  return { userId, signature: signOpMessage(secret, new TextEncoder().encode(message)) };
 }
 
-export function removeDesktopModel(): Promise<void> {
-  return invoke('voice_model_remove');
+export async function installDesktopModel(
+  userId: string,
+  url: string,
+  sha256: string,
+): Promise<void> {
+  const approval = await modelApproval(userId, 'install', url, sha256);
+  return invoke('voice_model_install', { url, sha256, approval });
+}
+
+export async function removeDesktopModel(userId: string): Promise<void> {
+  return invoke('voice_model_remove', { approval: await modelApproval(userId, 'remove') });
 }
 
 const whisper: OnDeviceWhisperEngine = {
@@ -74,7 +92,7 @@ export interface WhisperCaptureOptions {
   onProcessing: () => void;
   onTranscript: (text: string) => void;
   onEnd: () => void;
-  onError: (message: string) => void;
+  onError: (message: string, engineFailed?: boolean) => void;
 }
 
 type WorkletMessage = { pcm: Float32Array; used: number } | { done: true };
@@ -124,10 +142,10 @@ export function startWhisperSpeech(
     cleanup();
   };
 
-  const fail = (message: string) => {
+  const fail = (message: string, engineFailed = false) => {
     if (abort.signal.aborted) return;
     cleanup();
-    options.onError(message);
+    options.onError(message, engineFailed);
     options.onEnd();
   };
 
@@ -150,7 +168,9 @@ export function startWhisperSpeech(
         else options.onError('No speech heard. Try again or type instead.');
         options.onEnd();
       })
-      .catch(() => fail('Whisper could not transcribe this recording. Try again or type instead.'));
+      .catch(() =>
+        fail('Whisper could not transcribe this recording. Try again or type instead.', true),
+      );
   };
 
   const finish = () => {
