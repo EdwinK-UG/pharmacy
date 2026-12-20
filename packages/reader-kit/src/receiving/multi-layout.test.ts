@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { rereadFromTokens } from '@dawa/ingest';
+import { DEFAULT_READER_FLAGS, rereadFromTokens } from '@dawa/ingest';
 import { parseLayoutRows } from './multi-layout.js';
 
 describe('multi-layout offline draft', () => {
@@ -26,7 +26,7 @@ describe('multi-layout offline draft', () => {
   });
   it('keeps previous pages, renumbers lines, and marks every cell for review', () => {
     const page = { tokens: [], width: 800, layoutRows: parseLayoutRows([row]) };
-    const result = rereadFromTokens([page, page], {});
+    const result = rereadFromTokens([page, page], { flags: DEFAULT_READER_FLAGS });
     expect(result.lines.map((l) => l.lineIndex)).toEqual([0, 1]);
     expect(result.totalUgx).toBe(5000);
     expect(result.confidences).toHaveLength(16);
