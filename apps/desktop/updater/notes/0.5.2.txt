@@ -1,0 +1,1 @@
+Voice sale now has its own full screen. Press Space or F6 to start and stop recording. Review the order before adding it to the cart. Voice sale stays open between orders and after payment until you select Exit voice.
