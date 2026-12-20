@@ -26,7 +26,7 @@ int main(int argc,char**argv){
  return Server::HandlerResponse::Unhandled;
  });
  server.Get("/ready",[](const Request&,Response&s){s.set_content("dawa-native-1","text/plain");});
- server.Post("/orders",[&](const Request&r,Response&s){
+ server.Post(R"(/orders(?:/plain)?)",[&](const Request&r,Response&s){
  if(r.get_header_value("Content-Type")!="application/octet-stream"||r.body.size()%2||r.body.size()<6400){s.status=400;return;}
  std::unique_lock<std::mutex> lock(gate,std::try_to_lock);
  if(!lock){s.status=429;return;}
@@ -43,6 +43,7 @@ int main(int argc,char**argv){
  p.initial_prompt="Pharmacy orders. Tablets, capsules, bottles, strips, vials, tubes, inhalers and sachets.";
  // Encoder windows use 50 frames per second. Retain context for quiet final syllables.
  p.audio_ctx=std::min(1500,std::max(300,int((x.size()+319)/320)+64));
+ if(r.path=="/orders/plain")p.initial_prompt="";
  if(whisper_full(ctx,p,x.data(),int(x.size()))){s.status=500;return;}
  std::string result;
  for(int i=0;i<whisper_full_n_segments(ctx);++i)result+=whisper_full_get_segment_text(ctx,i);

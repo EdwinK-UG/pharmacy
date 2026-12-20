@@ -9,3 +9,7 @@ The helper binds 127.0.0.1:18796 and restricts browser origins. Only use on trus
 ## Validation
 
 With the helper running and Node 24, run `node apps/voice/benchmark.mjs ~/dawatill-speech-test`. The local research fixtures are not distributed. The benchmark reads the original WAV files from SQLite, sends only the samples to the helper and uses the web order parser and matcher with the CSV inventory. It approximates available units from dosage form. It times audio preparation, recognition and matching, excluding browser recording, compressed audio decoding, rendering and human review. The hit count requires quantity, unit and a product ID belonging to the prompted drug in sequence. This does not validate pack size or strength. Top five is a correction aid. Evaluate detected line counts and exact baskets separately.
+
+## Confidence fallback
+
+First decode with pharmacy vocabulary. Rank inventory name families by spelling, phonetic similarity, consonants, weighted substitutions and prefix overlap. Adjust for unit availability and the number of catalogue products per family. A match score below 0.45 on any line triggers one unprompted native pass. This threshold is a similarity score, not a probability. Merge by position only when both passes agree on quantities and units. Otherwise choose one intact reading. Require review for inferred units, phonetic collisions and second passes. Never treat a suggested pack as proof of the intended strength.

@@ -3,7 +3,7 @@ import { useStableCallback } from './use-stable-callback.js';
 import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '../ui/components.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
-import { orders, ranked, unitFor, label } from './voice-match.js';
+import { matchList, merge, needsRetry, unitFor, label } from './voice-match.js';
 import { nativeReady, installed, install, warm, recognize } from './voice-engine.js';
 export type PickLine = { id: string; qty: number; level: string };
 type Row = PickLine & { name: string; unit: string; choices: Product[] };
@@ -66,21 +66,43 @@ export function VoiceOrder({ products, close, apply }: Props) {
         if (!alive.current) return;
         set('Reading locally…');
         void loading
-          .then(() => recognize(new Blob(parts, { type: rec.mimeType }), native))
-          .then((result) => {
+          .then(async () => {
+            const blob = new Blob(parts, { type: rec.mimeType });
+            const result = await recognize(blob, native);
             if (!alive.current) return;
-            heard(result);
+            let lines = matchList(products, result);
+            let transcript = result;
+            const retry = native && needsRetry(lines);
+            if (retry) {
+              try {
+                const second = await recognize(blob, true, true);
+                if (!alive.current) return;
+                lines = merge(lines, matchList(products, second));
+                transcript += ' / ' + second;
+              } catch {
+                if (!alive.current) return;
+                fail('Second pass unavailable. Check the first reading.');
+              }
+            }
+            heard(transcript);
             select(-1);
             search('');
             change(
-              orders(result).map((line) => {
-                const choices = ranked(products, line.name, line.unit);
+              lines.map((line) => {
+                const choices = line.choices;
                 const first = choices[0];
                 const exact = choices.filter(
                   (p) => p.brandName.toLowerCase() === line.name.toLowerCase(),
                 );
                 const match =
-                  first && exact.length === 1 && first === exact[0] && unitFor(first, line.unit)
+                  !retry &&
+                  !line.inferred &&
+                  !line.ambiguous &&
+                  line.gap >= 0.075 &&
+                  first &&
+                  exact.length === 1 &&
+                  first === exact[0] &&
+                  unitFor(first, line.unit)
                     ? first
                     : null;
                 return {

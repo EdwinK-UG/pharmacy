@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { orders, ranked } from '../web/src/pos/voice-match.ts';
+import { matchList, merge, needsRetry } from '../web/src/pos/voice-match.ts';
 import { speechWindow } from '../web/src/pos/voice-engine.ts';
 const root = process.argv[2];
 const read = (file) => JSON.parse(readFileSync(root + '/' + file, 'utf8'));
@@ -50,18 +50,19 @@ for (const { i, wav, seconds } of db
   .iterate()) {
   const start = performance.now();
   const x = speechWindow(Float32Array.from(new Int16Array(wav.slice(44).buffer), (v) => v / 32768));
-  const r = await fetch('http://127.0.0.1:18796/orders', {
-    method: 'POST',
-    headers: { Origin: 'http://127.0.0.1:4186', 'Content-Type': 'application/octet-stream' },
-    body: Int16Array.from(x, (v) => Math.round(v * 32768)),
-  });
-  if (!r.ok) throw Error(String(r.status));
-  const text = (await r.json()).text;
-  const decode = performance.now();
-  const lines = orders(text).map((o) => ({
-    ...o,
-    ids: ranked(products, o.name, o.unit).map((p) => p.id),
-  }));
+  async function decode(suffix) {
+    const r = await fetch('http://127.0.0.1:18796/orders' + suffix, {
+      method: 'POST',
+      headers: { Origin: 'http://127.0.0.1:4186', 'Content-Type': 'application/octet-stream' },
+      body: Int16Array.from(x, (v) => Math.round(v * 32768)),
+    });
+    if (!r.ok) throw Error(String(r.status));
+    return matchList(products, (await r.json()).text);
+  }
+  const first = await decode('');
+  const retry = needsRetry(first);
+  const chosen = retry ? merge(first, await decode('/plain')) : first;
+  const lines = chosen.map((l) => ({ ...l, ids: l.choices.map((p) => p.id) }));
   const elapsed = performance.now() - start;
   const expected = manifest.plan[i].map((j) => manifest.orders[j]);
   console.log(
@@ -70,7 +71,7 @@ for (const { i, wav, seconds } of db
       n: expected.length,
       detected: lines.length,
       ms: elapsed,
-      decode: decode - start,
+      retry,
       previous: seconds,
       hit: score(expected, lines, 1),
       top5: score(expected, lines, 5),

@@ -69,14 +69,14 @@ export function speechWindow(samples: Float32Array) {
 export function audioFrames(length: number) {
   return Math.min(1500, Math.max(160, Math.ceil(length / 320) + 64));
 }
-export async function recognize(blob: Blob, native = false) {
+export async function recognize(blob: Blob, native = false, retry = false) {
   const context = new OfflineAudioContext(1, 1, 16000);
   const pcm = await context.decodeAudioData(await blob.arrayBuffer());
   const data = speechWindow(pcm.getChannelData(0));
   if (data.length < 4800 || !data.some((v) => Math.abs(v) > 0.01))
     throw Error('No clear speech. Try again.');
   if (native) {
-    const r = await fetch(nativeHost + '/orders', {
+    const r = await fetch(nativeHost + (retry ? '/orders/plain' : '/orders'), {
       method: 'POST',
       credentials: 'omit',
       redirect: 'error',

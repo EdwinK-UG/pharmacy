@@ -100,3 +100,172 @@ export function ranked(products: ReadonlyMap<string, Product>, name: string, uni
 export function label(p: Product) {
   return [p.brandName, p.strengthValue + p.strengthUnit, p.dosageForm].filter(Boolean).join(' ');
 }
+
+type Entry = { key: string; phone: string; skel: string; items: Product[] };
+type Index = Entry[];
+const indexes = new WeakMap<ReadonlyMap<string, Product>, Index>();
+const letters = (x: string) => x.toLowerCase().replace(/[^a-z]/g, '');
+const phone = (w: string) =>
+  w
+    .replace(/r(?=[^aeiou]|$)/g, '')
+    .replace(/ph/g, 'f')
+    .replace(/ch|qu/g, 'k')
+    .replace(/x/g, 'ks')
+    .replace(/c(?=[iey])/g, 's')
+    .replace(/c/g, 'k')
+    .replace(/z/g, 's')
+    .replace(/y/g, 'i')
+    .replace(/th/g, 't')
+    .replace(/ai/g, 'e')
+    .replace(/ee/g, 'i')
+    .replace(/oo/g, 'u')
+    .replace(/e$/, '')
+    .replace(/(.)\1+/g, '$1');
+function entry(key: string): Entry {
+  const p = phone(key);
+  return { key, phone: p, skel: p.replace(/[aeiou]/g, ''), items: [] };
+}
+function dictionary(products: ReadonlyMap<string, Product>) {
+  const cached = indexes.get(products);
+  if (cached) return cached;
+  const map = new Map<string, Entry>();
+  for (const p of products.values()) {
+    for (const name of [p.brandName, p.genericName, ...p.synonyms]) {
+      const key = letters(
+        name
+          .toLowerCase()
+          .split(
+            /[\d(,+/%:;]|\b(?:inhalers?|sachets?|drops?|inj|injections?|vials?|syrups?|syrp|syp|syr|suspension|susp|creams?|ointments?|oint|gel|lotion|tabs?|tablets?|caps?|capsules?|eye|ear|nasal|oral|sugar|adult|junior|baby|india|uk|mg|mls?|extra|forte|plus|advance|xr|sr|dry|powder|solution|spray|pack|bottle|original)\b/,
+          )[0] ?? '',
+      );
+      if (
+        /^(?:vitamin|sodium|calcium|oral|water|cream|capsule|acid|oil|syrup|sterile)$/.test(key) ||
+        key.length < 4 ||
+        key.length > 35
+      )
+        continue;
+      const e = map.get(key) ?? entry(key);
+      if (!e.items.includes(p)) e.items.push(p);
+      map.set(key, e);
+    }
+  }
+  const result = [...map.values()];
+  indexes.set(products, result);
+  return result;
+}
+const groups = ['aeiouy', 'bp', 'vf', 'kgqc', 'sz', 'lr', 'td', 'mn'];
+const group = (c: string) => groups.find((g) => g.includes(c)) ?? c;
+const costs = Array.from({ length: 26 }, (_, i) => group(String.fromCharCode(97 + i)));
+// Synchronous edit distance, with a shared row for bounded inventory keys.
+const work = new Float32Array(100);
+function sim(a: string, b: string, weighted = false) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const d = work;
+  for (let j = 0; j <= b.length; j++) d[j] = j;
+  for (let i = 0; i < a.length; i++) {
+    let prev = i;
+    d[0] = i + 1;
+    for (let j = 0; j < b.length; j++) {
+      const old = d[j + 1] ?? 0;
+      const sub =
+        a[i] === b[j]
+          ? 0
+          : weighted && costs[a.charCodeAt(i) - 97] === costs[b.charCodeAt(j) - 97]
+            ? 0.25
+            : 1;
+      d[j + 1] = Math.min(old + 1, (d[j] ?? 0) + 1, prev + sub);
+      prev = old;
+    }
+  }
+  return 1 - (d[b.length] ?? 0) / Math.max(a.length, b.length);
+}
+function prefix(a: string, b: string) {
+  let i = 0;
+  while (i < 4 && i < a.length && a[i] === b[i]) i++;
+  return i / 4;
+}
+export function decodeLines(text: string) {
+  const normalized = text
+    .replace(/\bcups? of\b/gi, 'capsules of')
+    .replace(/\bvariants of\b/gi, 'vials of')
+    .replace(/\b(circuits?|sockets?|saccades|searchits) of\b/gi, 'sachets of')
+    .replace(/\b(via|vale|veil|virus|vio|vile|vayov|viles|viols?)\s+of\b/gi, 'vial of')
+    .replace(/\b(streets?|ships?) of\b/gi, 'strips of')
+    .replace(/\bbutters? of\b/gi, 'bottles of')
+    .replace(/\bfirst strips?\b/gi, 'four strips')
+    .replace(/\b(\d+)[.,]\s+/g, '$1 ');
+  return orders(normalized).map((r) => ({ ...r, inferred: normalized !== text }));
+}
+export function matchList(
+  products: ReadonlyMap<string, Product>,
+  text: string,
+  penalty = 0.2,
+  prior = 0.055,
+) {
+  const lex = dictionary(products);
+  return decodeLines(text).map((line) => {
+    const q = entry(letters(line.name).slice(0, 40));
+    const scores = [];
+    for (const e of lex) {
+      if (!q.key || e.key.length > q.key.length * 2 || q.key.length > e.key.length * 2) continue;
+      const edit = sim(q.key, e.key),
+        phonetic = sim(q.phone, e.phone),
+        skel = sim(q.skel, e.skel),
+        weighted = sim(q.key, e.key, true);
+      const raw =
+        q.key === e.key
+          ? 1
+          : 0.25 * edit +
+            0.3 * phonetic +
+            0.15 * skel +
+            0.25 * weighted +
+            0.05 * prefix(q.key, e.key);
+      const compatible = e.items.some((p) => unitFor(p, line.unit));
+      // Treat phonetic twins as a tie before unit and catalogue frequency adjustments.
+      const score =
+        (q.phone === e.phone ? 1 : raw) +
+        prior * Math.min(2, Math.log(e.items.length)) -
+        (compatible ? 0 : penalty);
+      scores.push({ raw, score, e, compatible });
+    }
+    scores.sort((a, b) => b.score - a.score);
+    const best = scores[0];
+    const choices = [
+      ...new Set(
+        scores
+          .slice(0, 12)
+          .flatMap((s) =>
+            s.e.items
+              .slice()
+              .sort((a, b) => Number(!!unitFor(b, line.unit)) - Number(!!unitFor(a, line.unit))),
+          ),
+      ),
+    ];
+    return {
+      ...line,
+      ambiguous: scores.some((s) => s.e !== best?.e && s.e.phone === best?.e.phone),
+      choices: choices.slice(0, 16),
+      confidence: best?.compatible && line.qty ? best.raw : 0,
+      gap: (best?.score ?? 0) - (scores[1]?.score ?? 0),
+    };
+  });
+}
+
+export function merge<T extends { qty: number; unit: string; confidence: number; gap: number }>(
+  a: T[],
+  b: T[],
+) {
+  const quality = (l: T) => l.confidence + Math.min(0.15, l.gap);
+  const total = (ls: T[]) => ls.reduce((s, l) => s + quality(l) - 0.45, 0);
+  if (a.length !== b.length || a.some((l, i) => l.qty !== b[i]?.qty || l.unit !== b[i]?.unit))
+    return total(b) > total(a) ? b : a;
+  return a.map((l, i) => {
+    const alt = b[i];
+    return alt && quality(alt) > quality(l) ? alt : l;
+  });
+}
+
+export function needsRetry(lines: ReturnType<typeof matchList>) {
+  return !lines.length || lines.some((l) => l.confidence < 0.45);
+}
