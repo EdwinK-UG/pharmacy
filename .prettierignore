@@ -11,3 +11,6 @@ docs/
 data/fixtures-private/
 packages/print/src/__golden__/
 apps/web/src/reference/nda-dictionary.json
+packages/multilayout/models/
+apps/invoice-reader/public/ocr-models/
+apps/invoice-reader/public/ort/

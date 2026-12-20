@@ -1,0 +1,14 @@
+PaddleOCR from PaddlePaddle, and ONNX conversions from RapidAI/RapidOCR. Apache 2.0.
+https://github.com/PaddlePaddle/PaddleOCR
+https://www.modelscope.cn/models/RapidAI/RapidOCR
+det.onnx and tiny.onnx with tiny.json use PP-OCRv6 tiny detection and recognition.
+en_PP-OCRv5_rec_mobile.onnx uses the English PP-OCRv5 mobile recognizer.
+latin.onnx uses DawaTill's experimental adaptation of latin_PP-OCRv5_mobile_rec.
+The Latin projection was reduced to printable ASCII and blended with a projection trained on simulated text, with large floating-point parameters stored in half precision.
+temp.onnx removes that network's final projection to expose the input to the CTC layer.
+lot.npz holds the replacement projection fitted on first-dataset batch crops, variations and synthetic codes.
+ink.onnx is a synthetic ink-removal experiment. All network outputs are provisional.
+No patient records, invoice images or local product list are bundled in the kit.
+Pyodide 0.28.3 (MPL-2.0). Source https://github.com/pyodide/pyodide/tree/0.28.3
+Runtime files are pinned from https://cdn.jsdelivr.net/pyodide/v0.28.3/full/ at the file names in scripts/prepare-multilayout.mjs.
+The build removes CDN fallback and disables dynamic evaluation in the JS glue. NumPy and OpenCV notices are inside the distributed wheels. No externally hosted code is loaded by the reader.

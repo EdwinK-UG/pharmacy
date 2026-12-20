@@ -1,3 +1,4 @@
+import './prepare-multilayout.mjs';
 import './prepare-voice.mjs';
 import { createHash } from 'node:crypto';
 import {
@@ -173,6 +174,7 @@ function copyOrtWasmFiles() {
   }
   const distDir = join(pnpmDir, ortPkgDir, 'node_modules/onnxruntime-web/dist');
   mkdirSync(ortDir, { recursive: true });
+  copyFileSync(join(distDir, 'ort.wasm.min.mjs'), join(ortDir, 'ort.wasm.min.mjs'));
 
   const wanted = (f) =>
     f.startsWith('ort-wasm-simd-threaded') && (f.endsWith('.wasm') || f.endsWith('.mjs'));

@@ -2451,6 +2451,7 @@ export function reconstructInvoiceFromPages(
     width?: number | undefined;
     /** `width` is the reach of the tokens, not the size of the photo. */
     widthEstimated?: boolean | undefined;
+    layoutRows?: DraftInvoiceLine[] | undefined;
   }>,
   sourceTier: 'T0_PDF' | 'T1_OCR',
   options: ReconstructOptions = {},
@@ -2480,6 +2481,44 @@ export function reconstructInvoiceFromPages(
       carry,
       page.widthEstimated === true,
     );
+    // Manual corrections win. Never discard free units, pack conversions or a more complete page.
+    const candidate = page.layoutRows;
+    if (
+      sourceTier === 'T1_OCR' &&
+      !options.columnOverride &&
+      !options.template &&
+      candidate?.length &&
+      // A split row can leave a nameless batch/price fragment. Ignore it only
+      // when the new read has already recovered its batch and amount.
+      candidate.length >=
+        parsed.lines.filter(
+          (line) =>
+            line.description.trim() ||
+            !line.batchNo ||
+            !candidate.some(
+              (r) => r.batchNo === line.batchNo && r.lineTotalUgx === line.lineTotalUgx,
+            ),
+        ).length &&
+      !parsed.lines.some((l) => l.freeQty || l.freeQtyIssue || l.packBaseQty > 1 || l.qtyIssue)
+    ) {
+      parsed.lines = candidate;
+      parsed.stats.lines = candidate.length;
+      parsed.confidences = [];
+      for (const line of candidate) {
+        const fields: Array<[CellFieldName, string]> = [
+          ['description', line.description],
+          ['pack', ''],
+          ['invoicedQty', String(line.invoicedQty)],
+          ['freeQty', ''],
+          ['batchNo', line.batchNo],
+          ['expiryDate', line.expiryDate ?? ''],
+          ['unitCostUgx', String(line.unitCostUgx)],
+          ['lineTotalUgx', String(line.lineTotalUgx)],
+        ];
+        for (const [field, rawText] of fields)
+          parsed.confidences.push({ lineIndex: line.lineIndex, field, rawText, confidence: 0.5 });
+      }
+    }
     sources.push(parsed.layout?.source ?? null);
     pageStats.push(parsed.stats);
     if (parsed.templateRejected) anyRejected = true;

@@ -182,7 +182,7 @@ export default defineConfig({
             options: {
               cacheName: 'dawa-invoice-reader-ocr-v1',
               expiration: {
-                maxEntries: 28,
+                maxEntries: 80,
                 maxAgeSeconds: 60 * 60 * 24 * 365,
               },
               cacheableResponse: {

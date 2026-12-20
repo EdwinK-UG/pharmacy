@@ -1,3 +1,4 @@
+import { readLayout } from './multi-layout.js';
 import {
   rereadFromTokens,
   type PhotoColumnLayout,
@@ -37,6 +38,11 @@ export async function extractInvoiceFromImageFile(
   const flags = options.flags ?? resolveReaderFlags();
   // Read in a worker, so the app keeps working while the page is read (review R5).
   const newPages = await ocrClient().readInvoicePage(file, flags, resolveOcrMaxSide());
+  // Keep tokens for invoice headers, totals, manual column overrides and unsupported layouts.
+  if (newPages.length === 1 && newPages[0] && !options.columnOverride && !options.template) {
+    const rows = await readLayout(file);
+    if (rows.length) newPages[0].layoutRows = rows;
+  }
   const pages = [...(options.previousPages ?? []), ...newPages];
   return {
     draft: rereadFromTokens(pages, {
