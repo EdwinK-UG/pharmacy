@@ -3,6 +3,20 @@ const cacheName = 'dawa-voice-small-en-v1';
 const modelPath = () => new URL('/voice-v1/ggml-small.en-q5_0.bin', location.href).href;
 let engine: Promise<Whisper.WhisperContext> | undefined;
 let runtime: typeof Whisper | undefined;
+const nativeHost = 'http://127.0.0.1:18796';
+export async function nativeReady() {
+  try {
+    const r = await fetch(nativeHost + '/ready', {
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      signal: AbortSignal.timeout(4000),
+    });
+    return r.ok && (await r.text()) === 'dawa-native-1';
+  } catch {
+    return false;
+  }
+}
 export async function installed() {
   return !!(await (await caches.open(cacheName)).match(modelPath()));
 }
@@ -55,12 +69,31 @@ export function speechWindow(samples: Float32Array) {
 export function audioFrames(length: number) {
   return Math.min(1500, Math.max(160, Math.ceil(length / 320) + 64));
 }
-export async function recognize(blob: Blob) {
+export async function recognize(blob: Blob, native = false) {
   const context = new OfflineAudioContext(1, 1, 16000);
   const pcm = await context.decodeAudioData(await blob.arrayBuffer());
   const data = speechWindow(pcm.getChannelData(0));
   if (data.length < 4800 || !data.some((v) => Math.abs(v) > 0.01))
     throw Error('No clear speech. Try again.');
+  if (native) {
+    const r = await fetch(nativeHost + '/orders', {
+      method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: Int16Array.from(data, (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32768)))),
+      signal: AbortSignal.timeout(90000),
+    });
+    if (!r.ok)
+      throw Error(
+        r.status === 429
+          ? 'Voice engine is busy. Try again.'
+          : 'Native engine unavailable. Restart DawaTill and retry.',
+      );
+    const result = (await r.json()) as { text?: string };
+    if (!result.text?.trim()) throw Error('No orders heard. Try again.');
+    return result.text.trim();
+  }
   const model = await warm();
   const result = await model.transcribeData(data, {
     language: 'en',

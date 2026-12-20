@@ -146,6 +146,16 @@ pub fn run() {
         .manage(wipe::WipeConfirm::default())
         .setup(|app| {
             WINDOW_OPENED.store(true, Ordering::SeqCst);
+            #[cfg(target_os = "windows")]
+            if let Ok(resources) = app.path().resource_dir() {
+                use std::os::windows::process::CommandExt;
+                let voice = resources.join("voice");
+                let _ = std::process::Command::new(voice.join("dawa-voice.exe"))
+                    .current_dir(voice)
+                    .arg("ggml-small.en-q5_0.bin")
+                    .creation_flags(0x08000000)
+                    .spawn();
+            }
             update::register(app)
         })
         .invoke_handler(tauri::generate_handler![

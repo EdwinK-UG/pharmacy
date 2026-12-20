@@ -11,3 +11,38 @@ it('trims quiet edges and retains both orders and the pause between them', () =>
   expect(audioFrames(27000)).toBe(160);
   expect(audioFrames(16000 * 60)).toBe(1500);
 });
+
+import { vi } from 'vitest';
+import { nativeReady, recognize } from './voice-engine.js';
+it('checks the native helper and keeps audio on the loopback endpoint', async () => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(new Response('dawa-native-1'))
+    .mockResolvedValueOnce(Response.json({ text: 'Two tablets of Panadol' }));
+  vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal(
+    'OfflineAudioContext',
+    class {
+      decodeAudioData() {
+        return Promise.resolve({ getChannelData: () => new Float32Array(16000).fill(0.1) });
+      }
+    },
+  );
+  try {
+    expect(await nativeReady()).toBe(true);
+    expect(await recognize(new Blob(), true)).toBe('Two tablets of Panadol');
+    expect(fetcher).toHaveBeenLastCalledWith(
+      'http://127.0.0.1:18796/orders',
+      expect.objectContaining({
+        method: 'POST',
+        body: expect.any(Int16Array),
+        redirect: 'error',
+        credentials: 'omit',
+      }),
+    );
+    fetcher.mockResolvedValueOnce(new Response('other'));
+    expect(await nativeReady()).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

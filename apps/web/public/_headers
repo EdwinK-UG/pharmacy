@@ -18,7 +18,7 @@
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY
   X-Robots-Tag: noindex, nofollow
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com https://reader.dawatill.app wss://reader.dawatill.app https://reader-staging.dawatill.app wss://reader-staging.dawatill.app; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:18796 https://www.googleapis.com https://oauth2.googleapis.com https://reader.dawatill.app wss://reader.dawatill.app https://reader-staging.dawatill.app wss://reader-staging.dawatill.app; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'
 
 # Never long-cache the page, the service worker or anything that names the current version.
 # A stale index.html or sw.js would pin a pharmacy to an old app (or an old licence rule).

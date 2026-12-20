@@ -1,0 +1,54 @@
+#include "httplib.h"
+#include "json.hpp"
+#include <whisper.h>
+#include <mutex>
+#include <set>
+#include <cmath>
+#include <cstring>
+using namespace httplib;
+int main(int argc,char**argv){
+ if(argc!=2)return 1;
+ Server server;
+ std::mutex gate;
+ whisper_context* ctx=nullptr;
+ const std::set<std::string> origins={"https://app.dawatill.app","https://feature-voice-sale.pharmacy-64p.pages.dev","https://dev-phase-1.pharmacy-64p.pages.dev","https://staging.dawatill.app","http://tauri.localhost","https://tauri.localhost","http://127.0.0.1:4186","http://localhost:5173"};
+ server.set_payload_max_length(16000*2*91);
+ server.set_pre_routing_handler([&](const Request&r,Response&s){
+ auto o=r.get_header_value("Origin");
+ if(!origins.count(o)||r.get_header_value("Host")!="127.0.0.1:18796"){
+ s.status=403;return Server::HandlerResponse::Handled;}
+ s.set_header("Access-Control-Allow-Origin",o);
+ s.set_header("Cache-Control","no-store");
+ s.set_header("Access-Control-Allow-Private-Network","true");
+ s.set_header("Access-Control-Allow-Headers","Content-Type");
+ s.set_header("Access-Control-Allow-Methods","POST, GET, OPTIONS");
+ if(r.method=="OPTIONS"){s.status=204;return Server::HandlerResponse::Handled;}
+ return Server::HandlerResponse::Unhandled;
+ });
+ server.Get("/ready",[](const Request&,Response&s){s.set_content("dawa-native-1","text/plain");});
+ server.Post("/orders",[&](const Request&r,Response&s){
+ if(r.get_header_value("Content-Type")!="application/octet-stream"||r.body.size()%2||r.body.size()<6400){s.status=400;return;}
+ std::unique_lock<std::mutex> lock(gate,std::try_to_lock);
+ if(!lock){s.status=429;return;}
+ if(!ctx){
+ auto cp=whisper_context_default_params();cp.use_gpu=false;cp.flash_attn=true;
+ ctx=whisper_init_from_file_with_params(argv[1],cp);
+ if(!ctx){s.status=503;return;}
+ }
+ std::vector<float>x(r.body.size()/2);
+ for(size_t i=0;i<x.size();i++){int16_t v;memcpy(&v,&r.body[i*2],2);x[i]=v/32768.f;}
+ auto p=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+ p.n_threads=4;p.language="en";p.no_context=true;p.print_progress=false;p.print_realtime=false;p.print_timestamps=false;
+ p.no_timestamps=true;p.greedy.best_of=1;p.temperature_inc=0;p.temperature=0;
+ p.initial_prompt="Pharmacy orders. Tablets, capsules, bottles, strips, vials, tubes, inhalers and sachets.";
+ // Encoder windows use 50 frames per second. Retain context for quiet final syllables.
+ p.audio_ctx=std::min(1500,std::max(300,int((x.size()+319)/320)+64));
+ if(whisper_full(ctx,p,x.data(),int(x.size()))){s.status=500;return;}
+ std::string result;
+ for(int i=0;i<whisper_full_n_segments(ctx);++i)result+=whisper_full_get_segment_text(ctx,i);
+ s.set_content(nlohmann::json({{"text",result}}).dump(),"application/json");
+ });
+ bool ok=server.listen("127.0.0.1",18796);
+ if(ctx)whisper_free(ctx);
+ return ok?0:1;
+}

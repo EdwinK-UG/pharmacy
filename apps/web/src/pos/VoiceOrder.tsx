@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '../ui/components.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
 import { orders, ranked, unitFor, label } from './voice-match.js';
-import { installed, install, warm, recognize } from './voice-engine.js';
+import { nativeReady, installed, install, warm, recognize } from './voice-engine.js';
 export type PickLine = { id: string; qty: number; level: string };
 type Row = PickLine & { name: string; unit: string; choices: Product[] };
 type Props = {
@@ -13,6 +13,7 @@ type Props = {
   apply: (rows: PickLine[], pay: boolean) => string;
 };
 export function VoiceOrder({ products, close, apply }: Props) {
+  const [nativeMode, setNativeMode] = useState(false);
   const [phase, set] = useState('Starting…'),
     [error, fail] = useState(''),
     [text, heard] = useState('');
@@ -34,7 +35,9 @@ export function VoiceOrder({ products, close, apply }: Props) {
     set('Starting…');
     let stream: MediaStream | undefined;
     try {
-      if (!(await installed())) {
+      const native = await nativeReady();
+      setNativeMode(native);
+      if (!native && !(await installed())) {
         set('Install');
         return;
       }
@@ -43,7 +46,7 @@ export function VoiceOrder({ products, close, apply }: Props) {
         set('Ready');
         return;
       }
-      const loading = warm().catch(() => undefined);
+      const loading = native ? Promise.resolve() : warm().catch(() => undefined);
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, noiseSuppression: true },
       });
@@ -63,7 +66,7 @@ export function VoiceOrder({ products, close, apply }: Props) {
         if (!alive.current) return;
         set('Reading locally…');
         void loading
-          .then(() => recognize(new Blob(parts, { type: rec.mimeType })))
+          .then(() => recognize(new Blob(parts, { type: rec.mimeType }), native))
           .then((result) => {
             if (!alive.current) return;
             heard(result);
@@ -162,7 +165,9 @@ export function VoiceOrder({ products, close, apply }: Props) {
       <div className="flex flex-col gap-4">
         <div className="flex items-center gap-3">
           <strong className="text-lg">Voice sale</strong>
-          <span className="voice-local">Offline</span>
+          <span className="voice-local">
+            {nativeMode ? 'Native · Offline' : 'Browser · Offline'}
+          </span>
           <Button size="sm" variant="ghost" onClick={close}>
             Cancel
           </Button>

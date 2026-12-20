@@ -73,3 +73,6 @@ tmp/
 
 # Pinned Whisper browser runtime copied during dev/build
 /apps/web/public/voice-v1/
+
+/apps/voice/build/
+/apps/desktop/src-tauri/voice/
