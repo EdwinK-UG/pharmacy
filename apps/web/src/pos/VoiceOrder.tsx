@@ -1,3 +1,4 @@
+import './voice-order.css';
 import { useStableCallback } from './use-stable-callback.js';
 import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '../ui/components.js';
@@ -148,6 +149,7 @@ export function VoiceOrder({ products, close, apply }: Props) {
   return (
     <Modal
       label="Voice sale"
+      className="voice-panel"
       size="md"
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
@@ -157,9 +159,10 @@ export function VoiceOrder({ products, close, apply }: Props) {
         }
       }}
     >
-      <div className="flex flex-col gap-3 p-4">
-        <div className="flex items-center justify-between">
-          <strong>Voice sale · Offline</strong>
+      <div className="flex flex-col gap-4">
+        <div className="flex items-center gap-3">
+          <strong className="text-lg">Voice sale</strong>
+          <span className="voice-local">Offline</span>
           <Button size="sm" variant="ghost" onClick={close}>
             Cancel
           </Button>
@@ -205,7 +208,7 @@ export function VoiceOrder({ products, close, apply }: Props) {
             {text && (
               <details className="text-sm">
                 <summary className="cursor-pointer">
-                  {rows.length} lines · Check products and quantities
+                  {rows.length} {rows.length === 1 ? 'item' : 'items'} · Show transcript
                 </summary>
                 “{text}”
               </details>
@@ -214,7 +217,7 @@ export function VoiceOrder({ products, close, apply }: Props) {
               const p = products.get(r.id);
               return (
                 <div key={i}>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="voice-line">
                     <input
                       className="w-16 rounded border p-2"
                       type="number"
@@ -225,12 +228,13 @@ export function VoiceOrder({ products, close, apply }: Props) {
                       onChange={(e) => patch(i, { qty: Number(e.target.value) })}
                     />
                     <select
-                      className="max-w-32 rounded border p-2"
+                      className="rounded border p-2"
                       aria-label={'Unit ' + String(i + 1)}
+                      disabled={!p}
                       value={r.level}
                       onChange={(e) => patch(i, { level: e.target.value })}
                     >
-                      <option value="">{r.unit || 'Unit'} ?</option>
+                      <option value="">{p ? 'Select unit' : r.unit || 'Unit'}</option>
                       {p?.units.map((u) => (
                         <option key={u.level} value={u.level}>
                           {u.name}
@@ -238,15 +242,25 @@ export function VoiceOrder({ products, close, apply }: Props) {
                       ))}
                     </select>
                     <Button
-                      className="min-w-32 flex-1 whitespace-normal"
-                      variant={p ? 'secondary' : 'warm'}
+                      className="voice-choice"
+                      variant="secondary"
+                      data-review={!p}
                       onClick={() => {
                         select(edit === i ? -1 : i);
                         search('');
                       }}
                     >
-                      {p ? label(p) : r.choices[0] ? label(r.choices[0]) + ' ?' : 'Choose product'}{' '}
-                      ▾
+                      <span>
+                        {!p && (
+                          <small>{r.choices.length ? 'Confirm product' : 'Select product'}</small>
+                        )}
+                        {p
+                          ? label(p)
+                          : r.choices[0]
+                            ? label(r.choices[0])
+                            : r.name || 'Search inventory'}
+                      </span>
+                      <span aria-hidden="true">▾</span>
                     </Button>
                     <Button
                       variant="ghost"
@@ -301,7 +315,7 @@ export function VoiceOrder({ products, close, apply }: Props) {
                 </div>
               );
             })}
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="voice-actions">
               <Button size="sm" onClick={() => void record()}>
                 {rows.length ? 'Retake' : 'Record'}
               </Button>

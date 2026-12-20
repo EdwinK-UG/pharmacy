@@ -1,0 +1,103 @@
+.ds-modal.voice-panel {
+  max-width: 39rem;
+  overflow-wrap: anywhere;
+}
+.voice-local {
+  margin-right: auto;
+  color: var(--accent-ink);
+  font-size: 0.8rem;
+}
+.voice-local::before {
+  content: '';
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  background: currentColor;
+  border-radius: 50%;
+  margin-right: 0.4rem;
+}
+.voice-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4rem 7rem 2.5rem;
+  align-items: center;
+  gap: 0.5rem;
+}
+.voice-line > * {
+  min-width: 0;
+  width: 100%;
+}
+.voice-line input,
+.voice-line select {
+  height: 2.8rem;
+  border-color: var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--fg-1);
+}
+.voice-panel .voice-choice {
+  grid-area: 1/1;
+  white-space: normal;
+  text-align: left;
+  justify-content: space-between;
+  line-height: 1.35;
+  padding: 0.55rem 0.75rem;
+  min-height: 2.8rem;
+  height: auto;
+}
+.voice-choice span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.voice-panel .voice-choice[data-review='true'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+}
+.voice-choice small {
+  display: block;
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+.voice-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+  align-items: center;
+}
+.voice-actions button:nth-child(2) {
+  margin-right: auto;
+}
+.voice-panel details {
+  color: var(--fg-2);
+}
+.voice-panel summary {
+  font-weight: 550;
+}
+.voice-panel [role='status'] {
+  color: var(--accent-ink);
+}
+.voice-panel input[type='file'] {
+  max-width: 100%;
+}
+@media (max-width: 580px) {
+  .voice-line {
+    grid-template-columns: 4rem minmax(0, 1fr) 2.5rem;
+  }
+  .voice-panel .voice-choice {
+    grid-column: 1/3;
+  }
+  .voice-line button:last-child {
+    grid-area: 1/3;
+  }
+  .voice-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .voice-actions .ds-btn {
+    width: 100%;
+    white-space: normal;
+    padding: 0.5rem;
+    min-width: 0;
+  }
+}
