@@ -7,6 +7,7 @@ import { usePrintIsolation } from '../print-isolation.js';
 import { testStamp } from '../test-build.js';
 import { useTenantIdentity } from '../tenant.js';
 import { documentDateText, dueDateText, onAccountUgx } from './document-text.js';
+import { isAndroidShell } from '../android-shell.js';
 
 interface PreviewLine {
   id: string;
@@ -186,14 +187,17 @@ export function DocumentPreview({
           </button>
         </div>
         <div className="flex gap-2">
-          <button
-            type="button"
-            data-testid="ws-doc-print"
-            onClick={() => window.print()}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-          >
-            Print
-          </button>
+          {/* Android phone app: the WebView has no print dialog, so no Print button. */}
+          {!isAndroidShell() && (
+            <button
+              type="button"
+              data-testid="ws-doc-print"
+              onClick={() => window.print()}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+            >
+              Print
+            </button>
+          )}
           <button
             type="button"
             data-testid="ws-doc-close"

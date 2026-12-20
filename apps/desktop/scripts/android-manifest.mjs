@@ -1,0 +1,55 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * The Android phone app's manifest additions. `tauri android init` writes the Android project into
+ * src-tauri/gen/android (git-ignored, like every generated folder); the APK workflow
+ * (.github/workflows/android-apk.yml) runs this script after it, so the generated manifest also:
+ *
+ * - may use the camera (barcode and invoice photos in the page; Android asks the user once), and
+ *   still installs on a phone without one;
+ * - keeps the app's data out of Android's automatic cloud backup: the ledger and this device's
+ *   keys live in the app's own storage, and a pharmacy's records must not go to a Google account
+ *   by themselves.
+ *
+ * Idempotent: running it twice changes nothing the second time.
+ */
+
+const ADDITIONS = [
+  '<uses-permission android:name="android.permission.CAMERA" />',
+  '<uses-feature android:name="android.hardware.camera" android:required="false" />',
+];
+
+/** Returns the manifest text with the additions; throws when the shape is not the one expected. */
+export function patchManifest(xml) {
+  if (!/<manifest\b[^>]*>/.test(xml) || !/<application\b/.test(xml)) {
+    throw new Error('Not an Android manifest (no <manifest> or <application>)');
+  }
+  let out = xml;
+  const missing = ADDITIONS.filter((line) => !out.includes(line));
+  if (missing.length > 0) {
+    out = out.replace(/(<manifest\b[^>]*>\r?\n?)/, (open) => {
+      const nl = open.endsWith('\n') ? '' : '\n';
+      return `${open}${nl}${missing.map((l) => `    ${l}\n`).join('')}`;
+    });
+  }
+  out = out.replace(/<application\b[^>]*?>/s, (tag) => {
+    if (/android:allowBackup\s*=/.test(tag)) {
+      return tag.replace(/android:allowBackup\s*=\s*"[^"]*"/, 'android:allowBackup="false"');
+    }
+    return tag.replace(/<application\b/, '<application\n        android:allowBackup="false"');
+  });
+  return out;
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const path =
+    process.argv[2] ?? resolve(here, '../src-tauri/gen/android/app/src/main/AndroidManifest.xml');
+  const before = readFileSync(path, 'utf8');
+  const after = patchManifest(before);
+  if (after !== before) writeFileSync(path, after);
+  console.log(`Android manifest ready: ${path}`);
+}

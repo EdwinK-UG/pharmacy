@@ -35,6 +35,7 @@ import { addUserHere } from './auth/device-pins.js';
 import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
 import { remoteCatalogueEffect } from './pos/remote-change.js';
+import { isAndroidShell } from './android-shell.js';
 import { isTauriRuntime, useServiceWorker } from './pwa.js';
 import { prefetchQuickAddSoon, prefetchScreensLater } from './screens-prefetch.js';
 import { BrandMark } from './brand/BrandMark.js';
@@ -239,7 +240,8 @@ function AppShell() {
   // In-app updates (desktop app, whoever may run backups: the owner by default): one quiet check a little while after
   // sign-in, behind the first screen. It never blocks selling and stays silent when offline.
   const appUpdateVersion = useAvailableVersion();
-  const canCheckUpdates = isTauriRuntime() && auth.can('backup.manage');
+  // Not in the Android phone app: it gets a newer version as a new APK, not through the updater.
+  const canCheckUpdates = isTauriRuntime() && !isAndroidShell() && auth.can('backup.manage');
   useEffect(() => {
     if (!canCheckUpdates) return;
     const t = window.setTimeout(() => void silentUpdateCheck(), 20_000);

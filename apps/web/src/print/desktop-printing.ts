@@ -1,4 +1,5 @@
 import { getTauriInvoke } from '../db/client.js';
+import { isAndroidShell } from '../android-shell.js';
 import { isTauriRuntime } from '../pwa.js';
 
 /**
@@ -9,7 +10,8 @@ import { isTauriRuntime } from '../pwa.js';
  */
 
 export function directPrintingAvailable(): boolean {
-  return isTauriRuntime() && getTauriInvoke() !== null;
+  // The Android phone app has no Windows print spooler: receipts show on screen instead.
+  return isTauriRuntime() && !isAndroidShell() && getTauriInvoke() !== null;
 }
 
 /** Installed printers by Windows name; empty in a browser or when the shell cannot list them. */

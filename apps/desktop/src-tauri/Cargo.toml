@@ -16,11 +16,6 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 # Opens the Google sign-in page in the user's own browser (a plain window.open does nothing in WebView2).
 tauri-plugin-opener = "2"
-# In-app updates (UPD1): signed update bundles from the brand's own feed (src/update.rs).
-tauri-plugin-updater = "2"
-# One DawaTill per computer (review R6-M1): a second launch focuses the open window and exits.
-# Pinned exactly: the newest 2.x for Tauri 2 (3.x is for Tauri 3). Licence: Apache-2.0 OR MIT.
-tauri-plugin-single-instance = "=2.5.5"
 # The computer's own yes/no window before erasing (src/wipe.rs). Licence: Apache-2.0 OR MIT.
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
@@ -32,6 +27,15 @@ base64 = "0.22"
 # The local-network hub (ADR-027): WebRTC data channels and its own store, in its own crate.
 dawa-lan-hub = { path = "../lan-hub" }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls", "ring", "webpki-roots"] }
+
+# Desktop only (Windows, and the Linux test build): neither plugin exists on Android, whose test
+# build gets its updates as a new APK (src/update_mobile.rs) and has one app instance by design.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# In-app updates (UPD1): signed update bundles from the brand's own feed (src/update.rs).
+tauri-plugin-updater = "2"
+# One DawaTill per computer (review R6-M1): a second launch focuses the open window and exits.
+# Pinned exactly: the newest 2.x for Tauri 2 (3.x is for Tauri 3). Licence: Apache-2.0 OR MIT.
+tauri-plugin-single-instance = "=2.5.5"
 
 # The password lives in the OS credential store (never in the ledger or the browser).
 [target.'cfg(windows)'.dependencies]

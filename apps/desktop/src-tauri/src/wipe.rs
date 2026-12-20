@@ -121,6 +121,7 @@ fn confirm_text(reason: &str) -> &'static str {
 }
 
 fn ask<R: Runtime>(app: &AppHandle<R>, reason: &str) -> bool {
+    #[cfg_attr(mobile, allow(unused_mut))]
     let mut dialog = app
         .dialog()
         .message(confirm_text(reason))
@@ -130,6 +131,8 @@ fn ask<R: Runtime>(app: &AppHandle<R>, reason: &str) -> bool {
             "Erase".to_string(),
             "Keep my records".to_string(),
         ));
+    // Desktop: the question sits over the till's window. On Android the dialog is the app's own.
+    #[cfg(desktop)]
     if let Some(window) = app.get_webview_window("main") {
         dialog = dialog.parent(&window);
     }

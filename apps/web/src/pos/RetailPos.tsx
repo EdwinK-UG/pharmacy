@@ -76,6 +76,7 @@ import { PrinterModelSetup } from '../print/PrinterModelSetup.js';
 import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill } from '../ui/components.js';
 import { phoneHub } from '../phone-link/hub.js';
 import { isTauriRuntime } from '../pwa.js';
+import { isAndroidShell } from '../android-shell.js';
 import { SellScanControl } from './SellScanControl.js';
 import { Icon } from '../ui/Icon.js';
 import { useMedia } from '../ui/use-media.js';
@@ -258,8 +259,12 @@ export function RetailPos({
 }: RetailPosProps) {
   const tenant = useTenantIdentity();
   const phone = useMedia('(max-width: 639px)');
-  // A narrow computer window still has the desktop scan controls.
-  const isPhone = !isTauriRuntime() && /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent);
+  // A narrow computer window still has the desktop scan controls. The Android phone app is a phone.
+  const isPhone =
+    (!isTauriRuntime() || isAndroidShell()) &&
+    /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent);
+  // Voice sale needs the Windows speech engine (or a 175 MB model in Chrome): not on the phone app.
+  const voiceSaleAvailable = !isAndroidShell();
   // Phone: the cart line whose options (unit, discount, dose) are open. Desktop shows them always.
   const [openLineKey, setOpenLineKey] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -2500,35 +2505,37 @@ export function RetailPos({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-4">
           <h2 className="text-2xl font-bold text-fg-1">Sell</h2>{' '}
-          <Button
-            aria-label="Voice sale"
-            className="voice-entry"
-            size="sm"
-            variant="tonal"
-            title="Speak an order"
-            disabled={submittingSale || !productsById.size}
-            onClick={() =>
-              setVoice({
-                generation: cartGeneration.current,
-                user: getCurrentUser(),
-                catalog: productsById,
-              })
-            }
-          >
-            <svg
-              width="18"
-              height="18"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              aria-hidden="true"
+          {voiceSaleAvailable && (
+            <Button
+              aria-label="Voice sale"
+              className="voice-entry"
+              size="sm"
+              variant="tonal"
+              title="Speak an order"
+              disabled={submittingSale || !productsById.size}
+              onClick={() =>
+                setVoice({
+                  generation: cartGeneration.current,
+                  user: getCurrentUser(),
+                  catalog: productsById,
+                })
+              }
             >
-              <rect x="9" y="2" width="6" height="13" rx="3" />
-              <path d="M5 10v2a7 7 0 0014 0v-2M12 19v4" />
-            </svg>
-            Voice sale
-          </Button>
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+              >
+                <rect x="9" y="2" width="6" height="13" rx="3" />
+                <path d="M5 10v2a7 7 0 0014 0v-2M12 19v4" />
+              </svg>
+              Voice sale
+            </Button>
+          )}
           {voice && !tenderOpen && !shiftModalOpen && !submittingSale && !approvalOpen && (
             <VoiceOrder
               key={voiceTake}

@@ -9,6 +9,11 @@ mod savefile;
 mod secrets;
 mod smtp;
 mod smtp_core;
+#[cfg(desktop)]
+mod update;
+// Android: the same commands, answering "not set up" (no in-app updater on a phone).
+#[cfg(mobile)]
+#[path = "update_mobile.rs"]
 mod update;
 mod wipe;
 
@@ -59,6 +64,8 @@ fn save_download(app: AppHandle, request: Request<'_>) -> Result<String, String>
 }
 
 /// Brings the window that is already open to the front (a second launch of DawaTill lands here).
+/// Desktop only: a phone has one app instance and no window to raise.
+#[cfg(desktop)]
 fn show_existing_window(app: &AppHandle) {
     let window = app
         .get_webview_window("main")
@@ -128,14 +135,16 @@ pub fn run() {
         .product_name
         .clone()
         .unwrap_or_else(|| "DawaTill".to_string());
-    let builder = tauri::Builder::default()
-        // FIRST, before anything else starts: a second launch (the owner clicks the icon again while
-        // a slow PC is still starting) brings the open window to the front and exits, so two
-        // processes never share the ledger, the hub store or the sync loop (review R6-M1). The
-        // lock on dawa.lock (db.rs) stands behind it.
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            show_existing_window(app)
-        }))
+    let builder = tauri::Builder::default();
+    // FIRST, before anything else starts: a second launch (the owner clicks the icon again while
+    // a slow PC is still starting) brings the open window to the front and exits, so two
+    // processes never share the ledger, the hub store or the sync loop (review R6-M1). The
+    // lock on dawa.lock (db.rs) stands behind it. Android runs one instance of an app by itself.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        show_existing_window(app)
+    }));
+    let builder = builder
         .plugin(tauri_plugin_opener::init())
         // Only the shell itself shows these windows (wipe.rs): the page is given no dialog commands.
         .plugin(tauri_plugin_dialog::init())

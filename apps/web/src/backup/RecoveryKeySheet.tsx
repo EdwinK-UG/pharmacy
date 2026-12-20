@@ -2,6 +2,7 @@ import { renderSVG } from 'uqr';
 import { useState } from 'react';
 import { usePrintIsolation } from '../print-isolation.js';
 import { LOSS_WARNING } from './wording.js';
+import { isAndroidShell } from '../android-shell.js';
 
 /**
  * The recovery key, shown once, to print and keep somewhere safe: 24 words and the same text as a
@@ -65,14 +66,17 @@ export function RecoveryKeySheet({
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          data-testid="recovery-print"
-          onClick={() => window.print()}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium"
-        >
-          Print this sheet
-        </button>
+        {/* Android phone app: the WebView has no print dialog, so no Print button. */}
+        {!isAndroidShell() && (
+          <button
+            type="button"
+            data-testid="recovery-print"
+            onClick={() => window.print()}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium"
+          >
+            Print this sheet
+          </button>
+        )}
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"

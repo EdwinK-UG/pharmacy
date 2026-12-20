@@ -1,0 +1,138 @@
+name: Android phone app (test APK)
+
+# Builds the DawaTill phone app for Android: the same Tauri shell and web app as the Windows till,
+# built for Android, as a TEST build (DAWA_ENV=staging: it licenses itself with the built-in test
+# licence and stamps everything "TEST, NOT FOR SALE", ADR-016). The APK is debug-signed, for trying
+# on a phone only: it is not a Play Store build and holds no release signing key.
+#
+# The APK is the run's artifact "DawaTill-android-test-apk" (a zip with one .apk inside).
+# Runs on pull requests that touch the app, and by hand: Actions -> this workflow -> Run workflow.
+
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop/src-tauri/**'
+      - 'apps/desktop/lan-hub/**'
+      - 'apps/desktop/scripts/android-manifest.mjs'
+      - 'apps/web/**'
+      - 'packages/**'
+      - 'pnpm-lock.yaml'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/android-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: Build the Android test APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      # TEST build: the built-in test licence, test stamps, never the real vendor keys.
+      DAWA_ENV: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Rust (pinned in rust-toolchain.toml) with the Android targets
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          # 64-bit phones, and 32-bit ones (many low-cost "Android Go" phones run 32-bit).
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: android
+
+      # The same debug key for every run of a branch, so a newer test APK installs over the older
+      # one on the phone (Android refuses an update signed with another key). Made by Gradle on the
+      # first run; a debug key only, never a release key.
+      - name: Keep the debug signing key between runs
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+
+      # Only the packages the app needs: Tauri's beforeBuildCommand builds @dawa/web itself (once).
+      - name: Build workspace packages
+        run: pnpm -r --filter "@dawa/web^..." run build
+
+      - name: Prepare the OCR models
+        env:
+          # read-only workflow token: lets it fetch the OCR models from this repo's release
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/prepare-ocr-assets.mjs
+
+      # The Android project is generated (src-tauri/gen is git-ignored), then given the camera
+      # permission and no cloud backup (apps/desktop/scripts/android-manifest.mjs).
+      - name: Generate the Android project
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          pnpm --filter @dawa/desktop exec tauri android init --ci
+          node apps/desktop/scripts/android-manifest.mjs
+          pnpm --filter @dawa/desktop exec tauri icon src-tauri/icons/icon.png
+
+      - name: Build the APK (debug-signed, 64-bit and 32-bit ARM)
+        env:
+          # A debug build, so it is signed with the debug key above and can be inspected; the Rust
+          # side is still optimised so the ledger is quick on a phone.
+          CARGO_PROFILE_DEV_OPT_LEVEL: '2'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          pnpm --filter @dawa/desktop exec tauri android build --debug --apk --target aarch64 armv7
+
+      - name: Name the APK
+        id: apk
+        run: |
+          src="$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -n 1)"
+          if [ -z "$src" ]; then
+            echo "No APK was built" >&2
+            exit 1
+          fi
+          version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          out="DawaTill-test-${version}-${GITHUB_SHA::7}.apk"
+          cp "$src" "$out"
+          ls -l "$out"
+          echo "file=$out" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DawaTill-android-test-apk
+          path: ${{ steps.apk.outputs.file }}
+          # An APK is already compressed.
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
