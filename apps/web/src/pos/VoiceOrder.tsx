@@ -1,5 +1,5 @@
 import './voice-order.css';
-import { useStableCallback } from './use-stable-callback.js';
+
 import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '../ui/components.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
@@ -14,7 +14,7 @@ type Props = {
 };
 export function VoiceOrder({ products, close, apply }: Props) {
   const [nativeMode, setNativeMode] = useState(false);
-  const [phase, set] = useState('Starting…'),
+  const [phase, set] = useState('Idle'),
     [error, fail] = useState(''),
     [text, heard] = useState('');
   const [rows, change] = useState<Row[]>([]),
@@ -26,10 +26,10 @@ export function VoiceOrder({ products, close, apply }: Props) {
   const starting = useRef(false);
   function report(e: unknown) {
     fail(e instanceof Error ? e.message : 'Could not read the order.');
-    set('Ready');
+    set(rows.length || text ? 'Ready' : 'Idle');
   }
   async function record() {
-    if (starting.current) return;
+    if (document.hidden || starting.current || recorder.current?.state === 'recording') return;
     starting.current = true;
     fail('');
     set('Starting…');
@@ -43,7 +43,7 @@ export function VoiceOrder({ products, close, apply }: Props) {
       }
       if (!alive.current) return;
       if (document.hidden) {
-        set('Ready');
+        set('Idle');
         return;
       }
       const loading = native ? Promise.resolve() : warm().catch(() => undefined);
@@ -51,7 +51,7 @@ export function VoiceOrder({ products, close, apply }: Props) {
         audio: { channelCount: 1, noiseSuppression: true },
       });
       if (!alive.current || document.hidden) {
-        if (alive.current) set('Ready');
+        if (alive.current) set(rows.length ? 'Ready' : 'Idle');
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -129,10 +129,10 @@ export function VoiceOrder({ products, close, apply }: Props) {
       starting.current = false;
     }
   }
-  const begin = useStableCallback(record);
+
   useEffect(() => {
     alive.current = true;
-    const start = window.setTimeout(() => void begin(), 0);
+
     function stop() {
       if (recorder.current?.state === 'recording') recorder.current.stop();
     }
@@ -142,11 +142,11 @@ export function VoiceOrder({ products, close, apply }: Props) {
     document.addEventListener('visibilitychange', hidden);
     return () => {
       alive.current = false;
-      clearTimeout(start);
+
       document.removeEventListener('visibilitychange', hidden);
       stop();
     };
-  }, [begin]);
+  }, []);
   const patch = (i: number, v: Partial<Row>) =>
     change(rows.map((r, j) => (i === j ? { ...r, ...v } : r)));
   function submit(pay: boolean) {
@@ -171,12 +171,40 @@ export function VoiceOrder({ products, close, apply }: Props) {
       : picking?.choices.length
         ? picking.choices
         : recent.current;
+  const listening = phase === 'Listening';
+  const idle = phase === 'Idle';
+  function toggle() {
+    if (listening) {
+      if (recorder.current?.state === 'recording') recorder.current.stop();
+    } else if (idle) void record();
+  }
   return (
     <Modal
       label="Voice sale"
       className="voice-panel"
       size="md"
       onKeyDown={(e) => {
+        if (
+          (listening || idle) &&
+          (e.code === 'Space' || e.key === 'F6') &&
+          !e.altKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.shiftKey &&
+          !e.nativeEvent.isComposing &&
+          !(e.target as HTMLElement).closest('input,select,textarea,[contenteditable=true]')
+        ) {
+          if (
+            idle &&
+            e.code === 'Space' &&
+            (e.target as HTMLElement).closest('button:not(.voice-mic)')
+          )
+            return;
+          e.stopPropagation();
+          e.preventDefault();
+          if (!e.repeat) toggle();
+          return;
+        }
         if (e.key === 'Escape') {
           e.stopPropagation();
           if (edit >= 0) select(-1);
@@ -184,16 +212,16 @@ export function VoiceOrder({ products, close, apply }: Props) {
         }
       }}
     >
-      <div className="flex flex-col gap-4">
-        <div className="flex items-center gap-3">
-          <strong className="text-lg">Voice sale</strong>
-          <span className="voice-local">
-            {nativeMode ? 'Native · Offline' : 'Browser · Offline'}
-          </span>
+      <div className="voice-workspace">
+        <header className="voice-head">
           <Button size="sm" variant="ghost" onClick={close}>
-            Cancel
+            ‹ Sell
           </Button>
-        </div>
+          <strong>Voice sale</strong>
+          <span className="voice-local">
+            {idle ? 'Offline' : nativeMode ? 'Native · Offline' : 'Browser · Offline'}
+          </span>
+        </header>
         {phase === 'Install' ? (
           <label>
             Choose ggml-small.en-q5_0.bin once to enable offline voice orders.
@@ -215,33 +243,57 @@ export function VoiceOrder({ products, close, apply }: Props) {
               }}
             />
           </label>
-        ) : phase === 'Listening' ? (
-          <>
-            <div className="voice-listen" role="status">
-              <div aria-hidden="true" className="voice-wave">
-                {[12, 24, 38, 20, 48, 32, 18, 36, 16].map((height, i) => (
-                  <i key={i} style={{ height, animationDelay: -i * 0.17 + 's' }} />
-                ))}
-              </div>
-              <strong>Listening…</strong>
-              <span>Say the whole order, then stop.</span>
-            </div>
-            <Button
-              variant="primary"
+        ) : idle || listening ? (
+          <div className="voice-stage" data-live={listening}>
+            <button
+              type="button"
+              className="voice-mic"
               autoFocus
-              onClick={() => {
-                if (recorder.current?.state === 'recording') recorder.current.stop();
-              }}
+              aria-keyshortcuts="Space F6"
+              aria-label={listening ? 'Stop & review' : 'Start recording'}
+              onClick={toggle}
             >
-              Stop & review
-            </Button>
-          </>
+              <svg
+                width="52"
+                height="52"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                {listening ? (
+                  <rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor" />
+                ) : (
+                  <>
+                    <rect x="9" y="2" width="6" height="13" rx="3" />
+                    <path d="M5 10v2a7 7 0 0014 0v-2M12 19v3" />
+                  </>
+                )}
+              </svg>
+            </button>
+            <h2 role="status">{listening ? 'Listening…' : 'Speak your order'}</h2>
+            <p>
+              {listening
+                ? 'Say all the items in one go.'
+                : '“Two strips of Panadol, ten tablets of metformin…”'}
+            </p>
+            <div className="voice-keys">
+              <kbd>Space</kbd> or <kbd>F6</kbd> to {listening ? 'stop and review' : 'start'}
+            </div>
+            <div className="voice-touch">
+              {listening ? 'Tap to stop and review' : 'Tap the microphone to start'}
+            </div>
+            {error && <p role="alert">{error}</p>}
+          </div>
         ) : phase !== 'Ready' ? (
           <div className="voice-listen" role="status">
             <strong>{phase}</strong>
           </div>
         ) : (
           <>
+            <h2 className="voice-review">Review order</h2>
             {text && (
               <details className="text-sm">
                 <summary className="cursor-pointer">
@@ -375,7 +427,7 @@ export function VoiceOrder({ products, close, apply }: Props) {
             </div>
           </>
         )}
-        {error && <p role="alert">{error}</p>}
+        {!idle && !listening && error && <p role="alert">{error}</p>}
       </div>
     </Modal>
   );
