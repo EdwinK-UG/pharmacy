@@ -5,9 +5,25 @@
 #include <set>
 #include <cmath>
 #include <cstring>
+#ifdef _WIN32
+#include <windows.h>
+#include <thread>
+#endif
 using namespace httplib;
 int main(int argc,char**argv){
+#ifdef _WIN32
+ // Release the installed executable and model even if the updater terminates the shell.
+ if(argc!=3)return 1;
+ HANDLE parent=OpenProcess(SYNCHRONIZE,FALSE,static_cast<DWORD>(std::stoul(argv[2])));
+ if(!parent)return 1;
+ std::thread([parent]{
+   WaitForSingleObject(parent,INFINITE);
+   CloseHandle(parent);
+   ExitProcess(0);
+ }).detach();
+#else
  if(argc!=2)return 1;
+#endif
  Server server;
  std::mutex gate;
  whisper_context* ctx=nullptr;

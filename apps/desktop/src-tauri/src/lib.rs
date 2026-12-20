@@ -153,6 +153,7 @@ pub fn run() {
                 let _ = std::process::Command::new(voice.join("dawa-voice.exe"))
                     .current_dir(voice)
                     .arg("ggml-small.en-q5_0.bin")
+                    .arg(std::process::id().to_string())
                     .creation_flags(0x08000000)
                     .spawn();
             }

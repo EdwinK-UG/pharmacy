@@ -217,7 +217,15 @@ export function VoiceOrder({ products, close, apply }: Props) {
           </label>
         ) : phase === 'Listening' ? (
           <>
-            <span role="status">Listening… Say the whole order, then stop.</span>
+            <div className="voice-listen" role="status">
+              <div aria-hidden="true" className="voice-wave">
+                {[12, 24, 38, 20, 48, 32, 18, 36, 16].map((height, i) => (
+                  <i key={i} style={{ height, animationDelay: -i * 0.17 + 's' }} />
+                ))}
+              </div>
+              <strong>Listening…</strong>
+              <span>Say the whole order, then stop.</span>
+            </div>
             <Button
               variant="primary"
               autoFocus
@@ -229,7 +237,9 @@ export function VoiceOrder({ products, close, apply }: Props) {
             </Button>
           </>
         ) : phase !== 'Ready' ? (
-          <span role="status">{phase}</span>
+          <div className="voice-listen" role="status">
+            <strong>{phase}</strong>
+          </div>
         ) : (
           <>
             {text && (
@@ -243,7 +253,7 @@ export function VoiceOrder({ products, close, apply }: Props) {
             {rows.map((r, i) => {
               const p = products.get(r.id);
               return (
-                <div key={i}>
+                <div className="voice-item" key={i}>
                   <div className="voice-line">
                     <input
                       className="w-16 rounded border p-2"
@@ -318,7 +328,7 @@ export function VoiceOrder({ products, close, apply }: Props) {
                               ? 'Recently selected'
                               : 'Type a name to search inventory'}
                       </small>
-                      <div className="max-h-52 overflow-auto">
+                      <div className="voice-options max-h-52 overflow-auto">
                         {options.map((o) => (
                           <button
                             type="button"

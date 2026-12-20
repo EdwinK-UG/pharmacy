@@ -101,3 +101,107 @@
     min-width: 0;
   }
 }
+.ds-modal.voice-panel {
+  max-width: 43rem;
+  border-radius: 1.6rem;
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  backdrop-filter: blur(22px);
+  box-shadow:
+    0 22px 80px #001c252e,
+    0 2px 8px #001c2512;
+  padding: clamp(1rem, 3vw, 1.5rem);
+  scrollbar-gutter: stable;
+}
+.voice-panel .voice-local {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  border-radius: 1rem;
+  padding: 0.25rem 0.6rem;
+  font-size: 0.75rem;
+}
+.voice-listen {
+  display: grid;
+  justify-items: center;
+  gap: 0.4rem;
+  padding: 2rem 0;
+  text-align: center;
+}
+.voice-listen strong {
+  font-size: 1.45rem;
+  letter-spacing: -0.035em;
+  color: var(--fg-1);
+}
+.voice-listen span {
+  color: var(--fg-2);
+}
+.voice-wave {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 4rem;
+  margin-bottom: 0.7rem;
+}
+.voice-wave i {
+  width: 5px;
+  background: currentColor;
+  border-radius: 8px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .voice-wave i {
+    animation: voice-pulse 0.85s ease-in-out infinite alternate;
+  }
+  @keyframes voice-pulse {
+    from {
+      transform: scaleY(0.38);
+    }
+    to {
+      transform: scaleY(1);
+    }
+  }
+}
+.voice-panel .ds-btn,
+.voice-panel input,
+.voice-panel select {
+  border-radius: 0.85rem;
+}
+.voice-item + .voice-item {
+  margin-top: -0.45rem;
+}
+.voice-panel .voice-options button {
+  border: 0;
+  border-radius: 0.7rem;
+  padding: 0.7rem;
+}
+.voice-panel .voice-options button:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  text-decoration: none;
+}
+.voice-panel .voice-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--surface);
+  padding-block: 0.75rem;
+  box-shadow: 0 1rem 0 var(--surface);
+}
+@media (max-width: 580px) {
+  .ds-modal.voice-panel {
+    scrollbar-gutter: auto;
+    padding: 0.85rem;
+    border-radius: 1.25rem;
+  }
+  .voice-panel .voice-local {
+    font-size: 0.68rem;
+    padding: 0.2rem 0.4rem;
+  }
+  .voice-panel .voice-line select {
+    grid-column: 2/4;
+  }
+  .voice-panel .voice-line input {
+    grid-column: 1;
+  }
+  .voice-panel .ds-btn {
+    min-height: 44px;
+  }
+  .voice-panel .voice-actions {
+    padding-bottom: max(0.25rem, env(safe-area-inset-bottom));
+  }
+}
