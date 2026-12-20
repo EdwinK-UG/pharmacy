@@ -129,6 +129,14 @@ Each is switchable so the private set can be A/B-tested without a code change
 | `row-check`     | 2d. Flags a row whose qty x rate differs from its amount (0.5 %) and ambers the three cells.                                                                                                                                                                                                                                                                                                                           | on          |
 | `cleanup`       | 2e. Batch cell: drops strike-through runs and tick marks, flags a struck cell (amber, "check it against the pack"); empties a cell that is only pen. (Expiry parsing of `dd-Mon-yy`, `MM/YY`, `MMM-YYYY`, glued and OCR-slipped forms such as `0ct`, is plain parsing and always on.)                                                                                                                                    | on          |
 | `data-columns` | 2f. A page with no header row, read on its own (page 2 photographed alone): the columns are worked out from the rows themselves, where qty x rate = amount on at least three rows and the boxes sit in the order line no, name, qty, batch, expiry, rate, amount, tax. The lines are read only between the first and last such row (and rows like them right next to them), so the total, the tax table and the footer are never lines. Only when no header, carried or saved columns apply. The supplier on such a page comes from the footer's "For <company> Ltd" line when no page shows one at the top. | on |
+| `printed-rows` | Rebuilds printed photo tables with broken headings, wrapped descriptions, labelled lot details and merged figures. On a bowed grid, it tries column order only when column counts and spacing agree and printed amounts confirm at least 85% of the rows. Regrouped rows stay amber. PDF parsing and manual column overrides keep their original layout logic. | off |
+| `lot-recheck` | Reuses the local OCR engine on up to ten ambiguous lot cells per page. A second read costs time only when a batch and expiry heading and candidate codes are present. Changes require agreement across crops or matching adjacent glyphs and stay amber. | off |
+
+For a local comparison, use `--variants "default=default;printed=+printed-rows;pilot=+printed-rows,+lot-recheck"`.
+The first two variants share one OCR pass. The pilot has its own cache entry because
+the extra pass can change tokens. Page timings include the crop pass. They exclude the
+Node table reconstruction. Keep the original photos available for review. Mixed lots
+need manual confirmation even if every printed date agrees.
 
 **Orientation (always on, not a flag).** A photo stored sideways (landscape pixels and no EXIF tag;
 gallery and WhatsApp images often are) or upside down still gives OCR tokens, but as tall thin boxes of
