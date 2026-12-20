@@ -2488,7 +2488,17 @@ export function reconstructInvoiceFromPages(
       !options.columnOverride &&
       !options.template &&
       candidate?.length &&
-      candidate.length >= parsed.lines.length &&
+      // A split row can leave a nameless batch/price fragment. Ignore it only
+      // when the new read has already recovered its batch and amount.
+      candidate.length >=
+        parsed.lines.filter(
+          (line) =>
+            line.description.trim() ||
+            !line.batchNo ||
+            !candidate.some(
+              (r) => r.batchNo === line.batchNo && r.lineTotalUgx === line.lineTotalUgx,
+            ),
+        ).length &&
       !parsed.lines.some((l) => l.freeQty || l.freeQtyIssue || l.packBaseQty > 1 || l.qtyIssue)
     ) {
       parsed.lines = candidate;

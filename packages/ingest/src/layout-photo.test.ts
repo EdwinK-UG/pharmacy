@@ -2204,3 +2204,27 @@ describe('a bent sheet: the row slope changes down the page', () => {
     expect(Math.abs(bands[bands.length - 1]?.slope ?? 1)).toBeLessThan(0.01);
   });
 });
+
+it('allows a recovered batch fragment but preserves a distinct extra line', () => {
+  const source = ROWS_A.slice(0, 1);
+  const first = source[0];
+  if (!first) throw Error('Missing test row');
+  const recovered = reconstructInvoiceFromPages(
+    [{ tokens: layoutAPage(source, true, false), width: 1240 }],
+    'T1_OCR',
+  ).lines;
+  const run = (batch: string) => {
+    const tokens = layoutAPage(
+      [
+        { ...first, desc: '', batch },
+        { ...first, n: 2, batch: '', qty: '' },
+      ],
+      true,
+      false,
+    );
+    return reconstructInvoiceFromPages([{ tokens, width: 1240, layoutRows: recovered }], 'T1_OCR')
+      .lines;
+  };
+  expect(run('OTHER')).toHaveLength(2);
+  expect(run('KL2305A')).toEqual(recovered);
+});
