@@ -1,5 +1,7 @@
+/* global importScripts, self, location, loadPyodide, postMessage */
 importScripts('pyodide.js');
 const sessions = new Map();
+const weights = new Map();
 let ort;
 self.infer = async (model, tensor, shape) => {
   const view = tensor.getBuffer('f32');
@@ -10,23 +12,28 @@ self.infer = async (model, tensor, shape) => {
     view.release();
   }
   if (!sessions.has(model)) {
-    const resp = await fetch('models/' + model + '.onnx');
-    if (!resp.ok) throw Error('model unavailable');
-    sessions.set(
-      model,
-      await ort.InferenceSession.create(await resp.arrayBuffer(), { executionProviders: ['wasm'] }),
-    );
+    const bytes = weights.get(model);
+    weights.delete(model);
+    sessions.set(model, await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] }));
   }
   const session = sessions.get(model);
   const output = await session.run({ [session.inputNames[0]]: input });
   const t = output[session.outputNames[0]];
   return { data: t.data, dims: t.dims };
 };
-onmessage = async ({ data }) => {
+self.onmessage = async ({ data }) => {
   try {
     ort = await import('/ort/ort.wasm.min.mjs');
     ort.env.wasm.numThreads = 1;
     ort.env.wasm.wasmPaths = location.origin + '/ort/';
+    // Warm all layouts during the first online scan for subsequent offline use.
+    await Promise.all(
+      ['det', 'en_PP-OCRv5_rec_mobile', 'ink', 'latin', 'temp', 'tiny'].map(async (model) => {
+        const response = await fetch('models/' + model + '.onnx');
+        if (!response.ok) throw Error('model unavailable');
+        weights.set(model, await response.arrayBuffer());
+      }),
+    );
     const py = await loadPyodide();
     await py.loadPackage('opencv-python');
     py.FS.mkdir('models');

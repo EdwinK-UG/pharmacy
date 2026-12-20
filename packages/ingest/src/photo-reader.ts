@@ -8,7 +8,7 @@ import {
   type ReconstructFlags,
   type ReconstructResult,
 } from './layout.js';
-import type { PositionedTextToken } from './types.js';
+import type { DraftInvoiceLine, PositionedTextToken } from './types.js';
 
 /**
  * The photo reader (PLAN §5.2 T1): preprocess -> PaddleOCR -> table reconstruction. ONE code path
@@ -284,6 +284,7 @@ export interface PagePreprocessInfo {
 }
 
 export interface PhotoPageResult {
+  layoutRows?: DraftInvoiceLine[] | undefined;
   tokens: PositionedTextToken[];
   width: number;
   /** `width` is the reach of the text (the page was not preprocessed), not the photo's size. */
@@ -519,7 +520,7 @@ export async function readInvoicePhotos(
 
 /** Re-runs only the table reconstruction (clerk changed the columns); no OCR. */
 export function rereadFromTokens(
-  pages: ReadonlyArray<Pick<PhotoPageResult, 'tokens' | 'width' | 'widthEstimated'>>,
+  pages: ReadonlyArray<Pick<PhotoPageResult, 'tokens' | 'width' | 'widthEstimated' | 'layoutRows'>>,
   options: Pick<PhotoReadOptions, 'flags' | 'template' | 'columnOverride'>,
 ): ReconstructResult {
   return reconstructInvoiceFromPages(
@@ -527,6 +528,7 @@ export function rereadFromTokens(
       tokens: p.tokens,
       width: p.width,
       widthEstimated: p.widthEstimated,
+      layoutRows: p.layoutRows,
     })),
     'T1_OCR',
     {

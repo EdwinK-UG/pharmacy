@@ -9,3 +9,6 @@ temp.onnx removes that network's final projection to expose the input to the CTC
 lot.npz holds the replacement projection fitted on first-dataset batch crops, variations and synthetic codes.
 ink.onnx is a synthetic ink-removal experiment. All network outputs are provisional.
 No patient records, invoice images or local product list are bundled in the kit.
+Pyodide 0.28.3 (MPL-2.0). Source https://github.com/pyodide/pyodide/tree/0.28.3
+Runtime files are pinned from https://cdn.jsdelivr.net/pyodide/v0.28.3/full/ at the file names in scripts/prepare-multilayout.mjs.
+The build removes CDN fallback and disables dynamic evaluation in the JS glue. NumPy and OpenCV notices are inside the distributed wheels. No externally hosted code is loaded by the reader.
