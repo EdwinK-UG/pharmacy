@@ -352,6 +352,10 @@ export function RetailPos({
     user: ReturnType<typeof getCurrentUser>;
     catalog: typeof productsById;
   } | null>(null);
+  const [voiceTake, setVoiceTake] = useState(0);
+  function resetVoiceTake() {
+    setVoiceTake((n) => n + 1);
+  }
   const [rescanRequired, setRescanRequired] = useState(false);
   const mounted = useRef(false);
   useEffect(() => {
@@ -2418,7 +2422,7 @@ export function RetailPos({
       voice.catalog !== catalogue.snapshot().productsById ||
       !catalogue.isCurrent(catalogVersion)
     )
-      return 'The till or catalogue changed. Close and try again.';
+      return 'The till or catalogue changed. Cancel this recording and try again.';
     const draft = { lines: cartRef.current, error: '' };
     for (const r of rows) {
       const product = voice.catalog.get(r.id);
@@ -2525,8 +2529,26 @@ export function RetailPos({
             </svg>
             Voice sale
           </Button>
-          {voice && (
-            <VoiceOrder products={voice.catalog} close={() => setVoice(null)} apply={applyVoice} />
+          {voice && !tenderOpen && !shiftModalOpen && !submittingSale && !approvalOpen && (
+            <VoiceOrder
+              key={voiceTake}
+              products={productsById}
+              beginTake={() =>
+                setVoice({ ...voice, catalog: productsById, generation: cartGeneration.current })
+              }
+              close={() => setVoice(null)}
+              apply={applyVoice}
+              reset={resetVoiceTake}
+              notice={statusBanner}
+              cart={cart.map((line) => ({
+                key: line.lineKey,
+                label: line.brandName,
+                qty: line.qty,
+                unit: line.unitName,
+              }))}
+              total={formatUgx(netCartTotalUgx)}
+              pay={openTender}
+            />
           )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">

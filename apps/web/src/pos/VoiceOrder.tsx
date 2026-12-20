@@ -10,9 +10,25 @@ type Row = PickLine & { name: string; unit: string; choices: Product[] };
 type Props = {
   products: ReadonlyMap<string, Product>;
   close: () => void;
+  reset: () => void;
+  beginTake: () => void;
+  pay: () => void;
+  notice: string | null;
+  total: string;
+  cart: { key: string; label: string; qty: number; unit: string }[];
   apply: (rows: PickLine[], pay: boolean) => string;
 };
-export function VoiceOrder({ products, close, apply }: Props) {
+export function VoiceOrder({
+  products,
+  close,
+  apply,
+  reset,
+  beginTake,
+  cart,
+  total,
+  pay,
+  notice,
+}: Props) {
   const [nativeMode, setNativeMode] = useState(false);
   const [phase, set] = useState('Idle'),
     [error, fail] = useState(''),
@@ -29,7 +45,14 @@ export function VoiceOrder({ products, close, apply }: Props) {
     set(rows.length || text ? 'Ready' : 'Idle');
   }
   async function record() {
-    if (document.hidden || starting.current || recorder.current?.state === 'recording') return;
+    if (
+      !alive.current ||
+      document.hidden ||
+      starting.current ||
+      recorder.current?.state === 'recording'
+    )
+      return;
+    beginTake();
     starting.current = true;
     fail('');
     set('Starting…');
@@ -152,7 +175,7 @@ export function VoiceOrder({ products, close, apply }: Props) {
   function submit(pay: boolean) {
     const message = apply(rows, pay);
     if (message) fail(message);
-    else close();
+    else reset();
   }
   const ready =
     rows.length > 0 &&
@@ -208,20 +231,29 @@ export function VoiceOrder({ products, close, apply }: Props) {
         if (e.key === 'Escape') {
           e.stopPropagation();
           if (edit >= 0) select(-1);
-          else close();
+          else if (!idle) reset();
         }
       }}
     >
       <div className="voice-workspace">
         <header className="voice-head">
           <Button size="sm" variant="ghost" onClick={close}>
-            ‹ Sell
+            Exit voice
           </Button>
           <strong>Voice sale</strong>
-          <span className="voice-local">
-            {idle ? 'Offline' : nativeMode ? 'Native · Offline' : 'Browser · Offline'}
-          </span>
+          {idle ? (
+            <span className="voice-local">Offline</span>
+          ) : (
+            <Button size="sm" variant="ghost" onClick={reset}>
+              Cancel
+            </Button>
+          )}
         </header>
+        {!idle && (
+          <span className="voice-local">
+            {nativeMode ? 'Native · Offline' : 'Browser · Offline'}
+          </span>
+        )}
         {phase === 'Install' ? (
           <label>
             Choose ggml-small.en-q5_0.bin once to enable offline voice orders.
@@ -426,6 +458,26 @@ export function VoiceOrder({ products, close, apply }: Props) {
               </Button>
             </div>
           </>
+        )}
+        {idle && notice && <p role="status">{notice}</p>}
+        {idle && cart.length > 0 && (
+          <div className="voice-basket">
+            <details>
+              <summary>
+                Cart ({cart.length}) · {total}
+              </summary>
+              <ul>
+                {cart.map((item) => (
+                  <li key={item.key}>
+                    {item.qty} × {item.unit} · {item.label}
+                  </li>
+                ))}
+              </ul>
+            </details>
+            <Button variant="primary" onClick={pay}>
+              Review payment
+            </Button>
+          </div>
         )}
         {!idle && !listening && error && <p role="alert">{error}</p>}
       </div>
