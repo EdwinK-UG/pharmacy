@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -97,6 +97,16 @@ writeFileSync(
 );
 
 const args = process.argv.slice(2);
+if (process.platform === 'win32' && args.includes('build')) {
+  execFileSync(
+    process.execPath,
+    [fileURLToPath(new URL('../../voice/install.mjs', import.meta.url))],
+    { stdio: 'inherit' },
+  );
+  const overlay = JSON.parse(readFileSync(overlayPath, 'utf8'));
+  overlay.bundle.resources = ['voice/*'];
+  writeFileSync(overlayPath, JSON.stringify(overlay));
+}
 try {
   const result = spawnSync('pnpm', ['exec', 'tauri', ...args, '--config', overlayPath], {
     stdio: 'inherit',
