@@ -1,0 +1,1 @@
+Voice sale is available on the Sell screen. Speak the order, then review the products, units and quantities before payment. Speech is processed on this computer and works offline.

@@ -1,3 +1,4 @@
+import './prepare-voice.mjs';
 import { createHash } from 'node:crypto';
 import {
   copyFileSync,

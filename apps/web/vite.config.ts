@@ -394,7 +394,7 @@ export default defineConfig({
           '**/assets/sqlite3-worker1-*.js',
           '**/assets/sqlite3-opfs-async-proxy-*.js',
         ],
-        maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         navigateFallback: 'index.html',
         // Only the app's own pages get the app shell. A file address (a script, a model, the
         // worker itself) is never answered with index.html: a missing file stays a plain 404, so

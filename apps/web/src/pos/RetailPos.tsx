@@ -1,3 +1,4 @@
+import { VoiceOrder, type PickLine } from './VoiceOrder.js';
 import { NO_SHIFT_PAYMENT_MESSAGE, SHIFT_DRAWER_NOTE } from './shift-drawer-note.js';
 import { setCartOpen } from '../sync/activity.js';
 import { getSyncService } from '../sync/service.js';
@@ -346,6 +347,11 @@ export function RetailPos({
   const catalogueActionPending = useRef(false);
   const cartChanging = useRef(false);
   const cartGeneration = useRef(0);
+  const [voice, setVoice] = useState<{
+    generation: number;
+    user: ReturnType<typeof getCurrentUser>;
+    catalog: typeof productsById;
+  } | null>(null);
   const [rescanRequired, setRescanRequired] = useState(false);
   const mounted = useRef(false);
   useEffect(() => {
@@ -542,8 +548,10 @@ export function RetailPos({
 
   // Include the approval dialog in the idle guard so SW updates never fire during PIN dialogs
   useEffect(() => {
-    onCartActiveChange(cart.length > 0 || tenderOpen || shiftModalOpen || approvalOpen);
-  }, [cart.length, tenderOpen, shiftModalOpen, approvalOpen, onCartActiveChange]);
+    onCartActiveChange(
+      cart.length > 0 || tenderOpen || shiftModalOpen || approvalOpen || voice !== null,
+    );
+  }, [cart.length, tenderOpen, shiftModalOpen, approvalOpen, voice, onCartActiveChange]);
 
   /**
    * What belongs to THIS screen and is cheap: parked carts, the open shift, the last sales, and the
@@ -797,6 +805,8 @@ export function RetailPos({
       overrideBatchId?: string,
       options?: {
         targetUnitLevel?: string;
+        /** Build the whole spoken order before changing the live cart. */
+        voiceDraft?: { lines: CartLine[]; error: string };
         /**
          * With no `targetUnitLevel`: which unit to add. Omitted, the owner's choice (ADR-032). A
          * scan passes `pack`, as before: the barcode is usually on the box.
@@ -838,7 +848,7 @@ export function RetailPos({
           splittable: true,
         };
 
-      const currentCart = cartRef.current;
+      const currentCart = options?.voiceDraft?.lines ?? cartRef.current;
       /** A scan or a search (not a change to a line already in the cart). */
       const fromScan = (options?.replaceKeys ?? []).length === 0;
       // Another scan or search of a product already in the cart, in the same unit: one more of that
@@ -863,6 +873,10 @@ export function RetailPos({
       const applyLines = (newLines: CartLine[]) => {
         if (cartChanging.current || generation !== cartGeneration.current) {
           setRescanRequired(true);
+          return;
+        }
+        if (options?.voiceDraft) {
+          options.voiceDraft.lines = replaceGroups(currentCart, replaceKeys, newLines);
           return;
         }
         updateCart((prev) => replaceGroups(prev, replaceKeys, newLines));
@@ -903,6 +917,13 @@ export function RetailPos({
           return;
         }
 
+        if (options?.voiceDraft) {
+          options.voiceDraft.error =
+            'Insufficient sellable stock for ' +
+            prod.brandName +
+            '. Adjust the quantity or use manual entry.';
+          return;
+        }
         // Check if all existing batches are hard-blocked (expired/recalled/quarantined/damaged)
         const hasAnyBatches = prod.batches.length > 0;
         const hasOnlyBlockedStock =
@@ -939,6 +960,10 @@ export function RetailPos({
           setSafetyAlert(`Out of stock: ${prod.brandName}`);
         }
       } catch (err) {
+        if (options?.voiceDraft) {
+          options.voiceDraft.error = 'Check stock and units for ' + prod.brandName;
+          return;
+        }
         setSafetyAlert(err instanceof Error ? err.message : String(err));
       }
     },
@@ -2383,6 +2408,37 @@ export function RetailPos({
     setTenderError(null);
     if (ensureShiftOpen()) sendTender({ type: 'open' });
   });
+  function applyVoice(rows: PickLine[], pay: boolean) {
+    if (
+      !voice ||
+      voice.user !== getCurrentUser() ||
+      voice.generation !== cartGeneration.current ||
+      !canChangeCart() ||
+      submittingSale ||
+      voice.catalog !== catalogue.snapshot().productsById ||
+      !catalogue.isCurrent(catalogVersion)
+    )
+      return 'The till or catalogue changed. Close and try again.';
+    const draft = { lines: cartRef.current, error: '' };
+    for (const r of rows) {
+      const product = voice.catalog.get(r.id);
+      if (
+        !product?.units.some((u) => u.level === r.level) ||
+        !Number.isSafeInteger(r.qty) ||
+        r.qty < 1 ||
+        r.qty > 999
+      )
+        return 'Check the product, quantity and unit.';
+      const before = draft.lines;
+      addProductToCart(r.id, r.qty, undefined, { targetUnitLevel: r.level, voiceDraft: draft });
+      if (draft.error || draft.lines === before)
+        return draft.error || 'Check this order before adding.';
+    }
+    updateCart(() => draft.lines);
+    setQuery('');
+    if (pay) openTender();
+    return '';
+  }
   const addCashNote = useStableCallback((note: Ugx) => {
     setTenderError(null);
     sendTender({ type: 'add', payment: { method: 'cash', amountUgx: note } });
@@ -2766,6 +2822,39 @@ export function RetailPos({
                 autoComplete="off"
               />
             </div>
+            <Button
+              aria-label="Voice sale"
+              title="Speak an order"
+              disabled={submittingSale || !productsById.size}
+              onClick={() =>
+                setVoice({
+                  generation: cartGeneration.current,
+                  user: getCurrentUser(),
+                  catalog: productsById,
+                })
+              }
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+              >
+                <rect x="9" y="2" width="6" height="13" rx="3" />
+                <path d="M5 10v2a7 7 0 0014 0v-2M12 19v4" />
+              </svg>
+              {!isPhone && 'Voice'}
+            </Button>
+            {voice && (
+              <VoiceOrder
+                products={voice.catalog}
+                close={() => setVoice(null)}
+                apply={applyVoice}
+              />
+            )}
             <SellScanControl
               isPhone={isPhone}
               onDetected={(text) => {

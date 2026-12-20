@@ -1,0 +1,271 @@
+import type { PosProductRecord as Product } from './RetailPos.js';
+const quantities =
+  'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split(
+    ' ',
+  );
+const units =
+  'strip|tablet|tab|capsule|cap|bottle|tube|vial|sachet|inhaler|box|pack|ampoule|piece|unit';
+const start = new RegExp(
+  '\\b(\\d+|a|an|' + quantities.join('|') + ')\\s+(' + units + ')(?:es|s)?\\b(?:\\s+of\\b)?',
+  'gi',
+);
+export function orders(text: string) {
+  const hits = [...text.matchAll(start)];
+  const lines: { name: string; qty: number; unit: string }[] = [];
+  function add(s: string, qty = 0, unit = '') {
+    const name = s
+      .replace(/^[\s,.;:]+|[\s,.;:]+$/g, '')
+      .replace(/\s+and$/i, '')
+      .trim();
+    if (qty || name) lines.push({ name, qty, unit });
+  }
+  add(text.slice(0, hits[0]?.index).replace(/^(and|,)\s*/i, ''));
+  hits.forEach((m, i) => {
+    const n = (m[1] ?? '').toLowerCase(),
+      u = (m[2] ?? '').toLowerCase();
+    add(
+      text.slice((m.index ?? 0) + m[0].length, hits[i + 1]?.index),
+      /^(a|an)$/.test(n) ? 1 : Math.max(Number(n) || 0, quantities.indexOf(n)),
+      u === 'tab' ? 'tablet' : u === 'cap' ? 'capsule' : u,
+    );
+  });
+  return lines;
+}
+export function unitFor(p: Product, unit: string) {
+  if (!unit) return '';
+  const matches = p.units.filter((u) =>
+    [u.level, u.name.split(/[\s(]/)[0] ?? ''].some((x) =>
+      [unit, unit + 's', unit + 'es'].includes(x.toLowerCase()),
+    ),
+  );
+  return matches.length === 1 ? (matches[0]?.level ?? '') : '';
+}
+const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+function sound(s: string) {
+  return s
+    .replace(/ph/g, 'f')
+    .replace(/[ckq]/g, 'k')
+    .replace(/z/g, 's')
+    .replace(/r(?=[^aeiou])/g, '')
+    .replace(/e$/, '')
+    .replace(/[aeiouy]+/g, 'a')
+    .replace(/(.)\1+/g, '$1');
+}
+function similarity(a: string, b: string) {
+  const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = d[0] ?? 0;
+    d[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const old = d[j] ?? 0;
+      d[j] = Math.min(old + 1, (d[j - 1] ?? 0) + 1, prev + Number(a[i - 1] !== b[j - 1]));
+      prev = old;
+    }
+  }
+  return 1 - (d[b.length] ?? 0) / Math.max(1, a.length, b.length);
+}
+
+export function ranked(products: ReadonlyMap<string, Product>, name: string, unit: string) {
+  const key = clean(name).slice(0, 45),
+    phone = sound(key);
+  const rows = [];
+  for (const p of products.values()) {
+    let score = 0;
+    for (const alias of [p.brandName, p.genericName, ...p.synonyms]) {
+      const a = clean(alias).slice(0, 45);
+      if (!a || !key) continue;
+      if (key === a) {
+        score = 1;
+        break;
+      }
+      const first = clean(alias.split(/[\s/-]/)[0] ?? '');
+      const candidate = first.length >= 3 && first.length >= key.length - 3 ? first : a;
+      score = Math.max(
+        score,
+        a.startsWith(key) ? 0.86 : 0,
+        0.52 * similarity(key, candidate) + 0.48 * similarity(phone, sound(candidate)),
+      );
+    }
+    if (score > 0)
+      rows.push({
+        p,
+        score: score + (unitFor(p, unit) ? 0.1 : 0) + (p.totalSellableBase > 0 ? 0.025 : 0),
+      });
+  }
+  return rows
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 16)
+    .map((x) => x.p);
+}
+export function label(p: Product) {
+  return [p.brandName, p.strengthValue + p.strengthUnit, p.dosageForm].filter(Boolean).join(' ');
+}
+
+type Entry = { key: string; phone: string; skel: string; items: Product[] };
+type Index = Entry[];
+const indexes = new WeakMap<ReadonlyMap<string, Product>, Index>();
+const letters = (x: string) => x.toLowerCase().replace(/[^a-z]/g, '');
+const phone = (w: string) =>
+  w
+    .replace(/r(?=[^aeiou]|$)/g, '')
+    .replace(/ph/g, 'f')
+    .replace(/ch|qu/g, 'k')
+    .replace(/x/g, 'ks')
+    .replace(/c(?=[iey])/g, 's')
+    .replace(/c/g, 'k')
+    .replace(/z/g, 's')
+    .replace(/y/g, 'i')
+    .replace(/th/g, 't')
+    .replace(/ai/g, 'e')
+    .replace(/ee/g, 'i')
+    .replace(/oo/g, 'u')
+    .replace(/e$/, '')
+    .replace(/(.)\1+/g, '$1');
+function entry(key: string): Entry {
+  const p = phone(key);
+  return { key, phone: p, skel: p.replace(/[aeiou]/g, ''), items: [] };
+}
+function dictionary(products: ReadonlyMap<string, Product>) {
+  const cached = indexes.get(products);
+  if (cached) return cached;
+  const map = new Map<string, Entry>();
+  for (const p of products.values()) {
+    for (const name of [p.brandName, p.genericName, ...p.synonyms]) {
+      const key = letters(
+        name
+          .toLowerCase()
+          .split(
+            /[\d(,+/%:;]|\b(?:inhalers?|sachets?|drops?|inj|injections?|vials?|syrups?|syrp|syp|syr|suspension|susp|creams?|ointments?|oint|gel|lotion|tabs?|tablets?|caps?|capsules?|eye|ear|nasal|oral|sugar|adult|junior|baby|india|uk|mg|mls?|extra|forte|plus|advance|xr|sr|dry|powder|solution|spray|pack|bottle|original)\b/,
+          )[0] ?? '',
+      );
+      if (
+        /^(?:vitamin|sodium|calcium|oral|water|cream|capsule|acid|oil|syrup|sterile)$/.test(key) ||
+        key.length < 4 ||
+        key.length > 35
+      )
+        continue;
+      const e = map.get(key) ?? entry(key);
+      if (!e.items.includes(p)) e.items.push(p);
+      map.set(key, e);
+    }
+  }
+  const result = [...map.values()];
+  indexes.set(products, result);
+  return result;
+}
+const groups = ['aeiouy', 'bp', 'vf', 'kgqc', 'sz', 'lr', 'td', 'mn'];
+const group = (c: string) => groups.find((g) => g.includes(c)) ?? c;
+const costs = Array.from({ length: 26 }, (_, i) => group(String.fromCharCode(97 + i)));
+// Synchronous edit distance, with a shared row for bounded inventory keys.
+const work = new Float32Array(100);
+function sim(a: string, b: string, weighted = false) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const d = work;
+  for (let j = 0; j <= b.length; j++) d[j] = j;
+  for (let i = 0; i < a.length; i++) {
+    let prev = i;
+    d[0] = i + 1;
+    for (let j = 0; j < b.length; j++) {
+      const old = d[j + 1] ?? 0;
+      const sub =
+        a[i] === b[j]
+          ? 0
+          : weighted && costs[a.charCodeAt(i) - 97] === costs[b.charCodeAt(j) - 97]
+            ? 0.25
+            : 1;
+      d[j + 1] = Math.min(old + 1, (d[j] ?? 0) + 1, prev + sub);
+      prev = old;
+    }
+  }
+  return 1 - (d[b.length] ?? 0) / Math.max(a.length, b.length);
+}
+function prefix(a: string, b: string) {
+  let i = 0;
+  while (i < 4 && i < a.length && a[i] === b[i]) i++;
+  return i / 4;
+}
+export function decodeLines(text: string) {
+  const normalized = text
+    .replace(/\bcups? of\b/gi, 'capsules of')
+    .replace(/\bvariants of\b/gi, 'vials of')
+    .replace(/\b(circuits?|sockets?|saccades|searchits) of\b/gi, 'sachets of')
+    .replace(/\b(via|vale|veil|virus|vio|vile|vayov|viles|viols?)\s+of\b/gi, 'vial of')
+    .replace(/\b(streets?|ships?) of\b/gi, 'strips of')
+    .replace(/\bbutters? of\b/gi, 'bottles of')
+    .replace(/\bfirst strips?\b/gi, 'four strips')
+    .replace(/\b(\d+)[.,]\s+/g, '$1 ');
+  return orders(normalized).map((r) => ({ ...r, inferred: normalized !== text }));
+}
+export function matchList(
+  products: ReadonlyMap<string, Product>,
+  text: string,
+  penalty = 0.2,
+  prior = 0.055,
+) {
+  const lex = dictionary(products);
+  return decodeLines(text).map((line) => {
+    const q = entry(letters(line.name).slice(0, 40));
+    const scores = [];
+    for (const e of lex) {
+      if (!q.key || e.key.length > q.key.length * 2 || q.key.length > e.key.length * 2) continue;
+      const edit = sim(q.key, e.key),
+        phonetic = sim(q.phone, e.phone),
+        skel = sim(q.skel, e.skel),
+        weighted = sim(q.key, e.key, true);
+      const raw =
+        q.key === e.key
+          ? 1
+          : 0.25 * edit +
+            0.3 * phonetic +
+            0.15 * skel +
+            0.25 * weighted +
+            0.05 * prefix(q.key, e.key);
+      const compatible = e.items.some((p) => unitFor(p, line.unit));
+      // Treat phonetic twins as a tie before unit and catalogue frequency adjustments.
+      const score =
+        (q.phone === e.phone ? 1 : raw) +
+        prior * Math.min(2, Math.log(e.items.length)) -
+        (compatible ? 0 : penalty);
+      scores.push({ raw, score, e, compatible });
+    }
+    scores.sort((a, b) => b.score - a.score);
+    const best = scores[0];
+    const choices = [
+      ...new Set(
+        scores
+          .slice(0, 12)
+          .flatMap((s) =>
+            s.e.items
+              .slice()
+              .sort((a, b) => Number(!!unitFor(b, line.unit)) - Number(!!unitFor(a, line.unit))),
+          ),
+      ),
+    ];
+    return {
+      ...line,
+      ambiguous: scores.some((s) => s.e !== best?.e && s.e.phone === best?.e.phone),
+      choices: choices.slice(0, 16),
+      confidence: best?.compatible && line.qty ? best.raw : 0,
+      gap: (best?.score ?? 0) - (scores[1]?.score ?? 0),
+    };
+  });
+}
+
+export function merge<T extends { qty: number; unit: string; confidence: number; gap: number }>(
+  a: T[],
+  b: T[],
+) {
+  const quality = (l: T) => l.confidence + Math.min(0.15, l.gap);
+  const total = (ls: T[]) => ls.reduce((s, l) => s + quality(l) - 0.45, 0);
+  if (a.length !== b.length || a.some((l, i) => l.qty !== b[i]?.qty || l.unit !== b[i]?.unit))
+    return total(b) > total(a) ? b : a;
+  return a.map((l, i) => {
+    const alt = b[i];
+    return alt && quality(alt) > quality(l) ? alt : l;
+  });
+}
+
+export function needsRetry(lines: ReturnType<typeof matchList>) {
+  return !lines.length || lines.some((l) => l.confidence < 0.45);
+}
