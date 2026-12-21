@@ -80,7 +80,17 @@ for (let i = 0; i < 12; i++) {
     .update(JSON.stringify([transcript, lines]))
     .digest('hex')
     .slice(0, 16);
-  rows.push({ i, ms, passes, digest });
+  // Separate differences in wording / confidence from changes to the top suggestion.
+  const suggestions = lines.map((line) => [
+    line.choices[0]?.id ?? null,
+    line.qty,
+    line.unit,
+    line.strength,
+    !!line.uncertain,
+    !!line.ambiguous,
+  ]);
+  const picks = createHash('sha256').update(JSON.stringify(suggestions)).digest('hex').slice(0, 16);
+  rows.push({ i, ms, passes, digest, picks });
   console.log(JSON.stringify(rows.at(-1)));
 }
 const mean = rows.reduce((a, r) => a + r.ms, 0) / rows.length;

@@ -1,4 +1,4 @@
-# Run only on a disposable Windows test machine. All files stay under the test directory.
+# Run only on a disposable Windows test machine. Installs a temporary copy of DawaTill.
 param([Parameter(Mandatory)][string]$Work)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -101,6 +101,16 @@ Assert-FileHash base.bin a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897af
 & ./build/tools/whisper-quantize.exe base.bin base-q5.bin q5_0
 node --input-type=module -e "import {pack} from './pack.mjs'; pack('base-q5.bin','app/voice',{compact:true,baseStudy:true})"
 Measure-Voice 'base-compact'
+# A/B only on this test machine. Keep WebView2 running. Never force working-set trims.
+$originalArgs = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+$lowMemory = '--enable-low-end-device-mode --js-flags=--optimize-for-size'
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $lowMemory
+Measure-Voice 'base-low-memory'
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "$lowMemory --disable-gpu"
+Measure-Voice 'base-software'
+node --input-type=module -e "import {pack} from './pack.mjs'; pack('q5.bin','app/voice',{compact:true})"
+Measure-Voice 'tiled-compact-software'
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $originalArgs
 # Compare a CPU-specific build only on a host with matching hardware.
 $cpu = [System.Runtime.Intrinsics.X86.X86Base]::CpuId(7,0)
 if ([System.Runtime.Intrinsics.X86.Avx512F]::IsSupported -and ($cpu.Item3 -band 2048) -and (($cpu.Item2 -band 0xd0030000) -eq 0xd0030000)) {
@@ -109,6 +119,9 @@ if ([System.Runtime.Intrinsics.X86.Avx512F]::IsSupported -and ($cpu.Item3 -band 
   cmake --install build --config Release --component Voice --prefix $resource
   node --input-type=module -e "import {pack} from './pack.mjs'; pack('q5.bin','app/voice',{compact:true})"
   Measure-Voice 'vnni-compact'
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "$lowMemory --disable-gpu"
+  Measure-Voice 'vnni-compact-software'
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $originalArgs
   node --input-type=module -e "import {pack} from './pack.mjs'; pack('q5.bin','app/voice')"
   Measure-Voice 'vnni'
 }
