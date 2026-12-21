@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-export function pack(path, dest) {
+export function pack(path, dest, { compact = false } = {}) {
   const source = readFileSync(path);
   const hash = (b) => createHash('sha256').update(b).digest('hex');
   if (hash(source) !== '785eb47dbbcdbaaeb7ccf4921477ca3b7efc509792ec50ee68e73b5a8af8dc70')
@@ -21,7 +21,7 @@ export function pack(path, dest) {
   }
   const meta = [Buffer.from(source.subarray(0, pos))],
     weights = [];
-  meta[0].writeInt32LE(2007, 44);
+  if (!compact) meta[0].writeInt32LE(2007, 44);
   while (pos < source.length) {
     const start = pos,
       n = int(),
@@ -35,7 +35,7 @@ export function pack(path, dest) {
     if (!Number.isInteger(size) || pos + size > source.length) throw Error('Unexpected tensor');
     let data = source.subarray(pos, pos + size);
     pos += size;
-    if (type === 6) {
+    if (!compact && type === 6) {
       const out = Buffer.alloc((count / 32) * 34);
       for (let i = 0, j = 0; i < size; i += 22, j += 34) {
         out[j] = data[i];
@@ -53,8 +53,20 @@ export function pack(path, dest) {
     weights.push(data, Buffer.alloc((64 - (data.length % 64)) % 64));
   }
   for (const [name, chunks, expected] of [
-    ['small.meta', meta, '1e2935c90a739f878383ccc0536cbe24ca63c4b8e0c6f778b5cd5ae1becd51f4'],
-    ['small.weights', weights, '5e1903603902a70e1c735de6b07fb21c705e39fd1d8e6a44e2cb97c4670eac0d'],
+    [
+      'small.meta',
+      meta,
+      compact
+        ? 'd5ed51ae4f6db86cbb3752016ea73a5557f0d456c8df9287d12e79da9143f97a'
+        : '1e2935c90a739f878383ccc0536cbe24ca63c4b8e0c6f778b5cd5ae1becd51f4',
+    ],
+    [
+      'small.weights',
+      weights,
+      compact
+        ? 'c6910d63f6cc12c9c7a4bf50ea8aa4c7869ea47b22d6a7e57b8e4c26c16d8225'
+        : '5e1903603902a70e1c735de6b07fb21c705e39fd1d8e6a44e2cb97c4670eac0d',
+    ],
   ]) {
     const buf = Buffer.concat(chunks);
     if (hash(buf) !== expected) throw Error('Voice tensor verification failed: ' + name);

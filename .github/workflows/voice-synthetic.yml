@@ -1,0 +1,26 @@
+name: Windows synthetic voice experiment
+on:
+  push:
+    branches: [perf/voice-cloud-experiment]
+    paths:
+      - 'apps/voice/**'
+      - '.github/workflows/voice-synthetic.yml'
+permissions:
+  contents: read
+jobs:
+  measure:
+    if: github.event.repository.private == false
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Compare stock and experimental offline helpers
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors
+          ./apps/voice/experiment/windows.ps1 -Work "$env:RUNNER_TEMP/voice-test"
