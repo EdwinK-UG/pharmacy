@@ -4,8 +4,21 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '../ui/components.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
 import { matchesStrength } from './voice-strength.js';
-import { matchList, merge, needsRetry, unitFor, label } from './voice-match.js';
-import { nativeReady, installed, install, warm, recognize } from './voice-engine.js';
+import {
+  matchList,
+  reconcileSale as merge,
+  saleRetry as needsRetry,
+} from './voice-recovery-match.js';
+import { unitFor, label } from './voice-match.js';
+import {
+  LegacyVoiceHelper,
+  nativeReady,
+  installed,
+  install,
+  warm,
+  recognize,
+  recoverNative,
+} from './voice-engine.js';
 export type PickLine = { id: string; qty: number; level: string };
 type Row = PickLine & {
   name: string;
@@ -98,22 +111,32 @@ export function VoiceOrder({
         void loading
           .then(async () => {
             const blob = new Blob(parts, { type: rec.mimeType });
-            const result = await recognize(blob, native);
-            if (!alive.current) return;
-            let lines = matchList(products, result);
-            let transcript = result;
-            const retry = native && needsRetry(lines);
-            if (retry) {
-              try {
-                const second = await recognize(blob, true, true);
-                if (!alive.current) return;
-                lines = merge(lines, matchList(products, second));
-                transcript += ' / ' + second;
-              } catch {
-                if (!alive.current) return;
-                fail('Second pass unavailable. Check the first reading.');
+            const readBasic = async () => {
+              const result = await recognize(blob, native);
+              if (!alive.current) throw Error('Cancelled');
+              let lines = matchList(products, result);
+              let transcript = result;
+              const retry = native && needsRetry(lines);
+              if (retry) {
+                try {
+                  const second = await recognize(blob, true, true);
+                  if (!alive.current) throw Error('Cancelled');
+                  lines = merge(lines, second === result ? lines : matchList(products, second));
+                  transcript += ' / ' + second;
+                } catch {
+                  if (!alive.current) throw Error('Cancelled');
+                  fail('Second pass unavailable. Check the first reading.');
+                }
               }
-            }
+              return { lines, result, transcript, retry };
+            };
+            const { lines, transcript, retry } = native
+              ? await recoverNative(blob, products, () => alive.current).catch((error: unknown) => {
+                  if (error instanceof LegacyVoiceHelper && alive.current) return readBasic();
+                  throw error;
+                })
+              : await readBasic();
+            if (!alive.current) return;
             heard(transcript);
             select(-1);
             search('');

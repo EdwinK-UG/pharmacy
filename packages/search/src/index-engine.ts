@@ -104,7 +104,11 @@ function boundedEditDistance(a: string, b: string, maxDist: number): number {
  * - Ranked by text relevance, branch sales frequency, and in-stock status (PLAN §4.2)
  */
 export class PharmacySearchIndex implements ProductSearchEngine {
-  private readonly products: IndexedProduct[];
+  private readonly products: Pick<IndexedProduct, 'id' | 'inStock' | 'salesFreq'>[];
+  forEachRanking(visit: (row: Pick<IndexedProduct, 'id' | 'inStock' | 'salesFreq'>) => void) {
+    this.products.forEach(visit);
+  }
+
   private readonly barcodeMap = new Map<string, number>();
   private readonly tokenPostings = new Map<string, Int32Array>();
   private readonly sortedVocab: string[] = [];
@@ -115,8 +119,12 @@ export class PharmacySearchIndex implements ProductSearchEngine {
   constructor(
     products: IndexedProduct[],
     synonyms: Record<string, string[]> = DEFAULT_PHARMACY_SYNONYMS,
+    compact = false,
   ) {
-    this.products = products;
+    // Workers retain only live ranking fields. Other callers keep reference semantics.
+    this.products = compact
+      ? products.map(({ id, inStock, salesFreq }) => ({ id, inStock, salesFreq }))
+      : products;
     this.synonyms = new Map(Object.entries(synonyms));
 
     const tempPostings = new Map<string, number[]>();

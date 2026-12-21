@@ -46,3 +46,29 @@ it('checks the native helper and keeps audio on the loopback endpoint', async ()
     vi.unstubAllGlobals();
   }
 });
+
+it('reuses native samples only for a retry of the same recording', async () => {
+  const decode = vi.fn(async () => ({ getChannelData: () => new Float32Array(16000).fill(0.1) }));
+  const post = vi.fn(async (_url: string, _init: RequestInit) =>
+    Response.json({ text: 'Panadol' }),
+  );
+  vi.stubGlobal(
+    'OfflineAudioContext',
+    class {
+      decodeAudioData = decode;
+    },
+  );
+  vi.stubGlobal('fetch', post);
+  try {
+    const clip = new Blob(['first']);
+    await recognize(clip, true);
+    await recognize(clip, true, true);
+    expect(decode).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[1]?.[1].body).toBe(post.mock.calls[0]?.[1].body);
+    await recognize(new Blob(['second']), true, true);
+    expect(decode).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[2]?.[1].body).not.toBe(post.mock.calls[0]?.[1].body);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

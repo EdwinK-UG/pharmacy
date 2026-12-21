@@ -36,13 +36,13 @@ int main(int argc,char**argv){
  s.set_header("Access-Control-Allow-Origin",o);
  s.set_header("Cache-Control","no-store");
  s.set_header("Access-Control-Allow-Private-Network","true");
- s.set_header("Access-Control-Allow-Headers","Content-Type");
+ s.set_header("Access-Control-Allow-Headers","Content-Type, X-Dawa-Hint");
  s.set_header("Access-Control-Allow-Methods","POST, GET, OPTIONS");
  if(r.method=="OPTIONS"){s.status=204;return Server::HandlerResponse::Handled;}
  return Server::HandlerResponse::Unhandled;
  });
  server.Get("/ready",[](const Request&,Response&s){s.set_content("dawa-native-1","text/plain");});
- server.Post(R"(/orders(?:/plain)?)",[&](const Request&r,Response&s){
+ server.Post(R"(/orders(?:/plain|/strength|/hint)?)",[&](const Request&r,Response&s){
  if(r.get_header_value("Content-Type")!="application/octet-stream"||r.body.size()%2||r.body.size()<6400){s.status=400;return;}
  std::unique_lock<std::mutex> lock(gate,std::try_to_lock);
  if(!lock){s.status=429;return;}
@@ -60,6 +60,16 @@ int main(int argc,char**argv){
  // Encoder windows use 50 frames per second. Retain context for quiet final syllables.
  p.audio_ctx=std::min(1500,std::max(300,int((x.size()+319)/320)+64));
  if(r.path=="/orders/plain")p.initial_prompt="";
+ std::string hint;
+ if(r.path=="/orders/strength"){
+  p.audio_ctx=std::min(1500,std::max(300,int((x.size()+319)/320)+128));
+  p.initial_prompt="Pharmacy orders. Tablets, capsules, strips, bottles and tubes. Strengths in mg, mcg, mg per 5 mL and percent. Write decimal numbers in digits.";
+ }
+ if(r.path=="/orders/hint"){
+  hint=r.get_header_value("X-Dawa-Hint");
+  if(hint.empty()||hint.size()>200||hint.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ .,-")!=std::string::npos){s.status=400;return;}
+  p.initial_prompt=hint.c_str();
+ }
  if(whisper_full(ctx,p,x.data(),int(x.size()))){s.status=500;return;}
  std::string result;
  for(int i=0;i<whisper_full_n_segments(ctx);++i)result+=whisper_full_get_segment_text(ctx,i);
