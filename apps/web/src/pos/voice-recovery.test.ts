@@ -34,3 +34,18 @@ for (const example of [
 it('does not silently substitute an unavailable strength', () => {
   expect(matchList(stock, 'metformin 850 mg, two tablets')[0]?.choices).toHaveLength(0);
 });
+
+it('preserves a single insertion or substitution across the bit-mask size limit', () => {
+  for (const length of [5, 15, 30, 31, 32, 33]) {
+    // Distinct consonants keep the spelling, phone and skeleton representations equal.
+    const key = 'bdfgkmnt'.repeat(5).slice(0, length);
+    const item = product(key, 'tablet');
+    const inventory = new Map([[key, item]]);
+    for (const edit of [key + 's', key.slice(0, -1) + 'w', key.slice(0, -1)]) {
+      const [row] = matchList(inventory, 'two tablets of ' + edit);
+      expect(row?.choices[0]).toBe(item);
+      const similarity = 1 - 1 / Math.max(key.length, edit.length);
+      expect(row?.confidence).toBeCloseTo(0.95 * similarity + 0.05, 12);
+    }
+  }
+});

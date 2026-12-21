@@ -258,6 +258,38 @@ function sim(a: string, b: string, weighted = false) {
   }
   return 1 - (d[b.length] ?? 0) / Math.max(a.length, b.length);
 }
+// Myers' bit-vector edit distance. Dictionary and query keys contain only a-z.
+// Reuse the query masks across families. Long keys and fractional substitution
+// costs still use the scalar implementation above.
+function similarityTo(query: string) {
+  const n = query.length;
+  if (!n || n > 31) return (word: string) => sim(query, word);
+  const masks = new Int32Array(26);
+  for (let i = 0; i < n; i++) {
+    const k = query.charCodeAt(i) - 97;
+    masks[k] = (masks[k] ?? 0) | (1 << i);
+  }
+  const high = 1 << (n - 1);
+  return (word: string) => {
+    let positive = ~0,
+      negative = 0,
+      distance = n;
+    for (let i = 0; i < word.length; i++) {
+      const eq = masks[word.charCodeAt(i) - 97] ?? 0;
+      const vertical = eq | negative;
+      const horizontal = (((eq & positive) + positive) ^ positive) | eq;
+      let plus = negative | ~(horizontal | positive);
+      let minus = positive & horizontal;
+      if (plus & high) distance++;
+      if (minus & high) distance--;
+      plus = (plus << 1) | 1;
+      minus <<= 1;
+      positive = minus | ~(vertical | plus);
+      negative = plus & vertical;
+    }
+    return 1 - distance / Math.max(n, word.length);
+  };
+}
 function prefix(a: string, b: string) {
   let i = 0;
   while (i < 4 && i < a.length && a[i] === b[i]) i++;
@@ -326,12 +358,15 @@ export function matchList(
     if (line.strength && line.unit)
       return { ...line, ...strengthRank(lex, line.name, line.strength, line.unit) };
     const q = entry(letters(line.name).slice(0, 40));
+    const spelling = similarityTo(q.key),
+      pronunciation = similarityTo(q.phone),
+      skeleton = similarityTo(q.skel);
     const scores = [];
     for (const e of lex) {
       if (!q.key || e.key.length > q.key.length * 2 || q.key.length > e.key.length * 2) continue;
-      const edit = sim(q.key, e.key),
-        phonetic = sim(q.phone, e.phone),
-        skel = sim(q.skel, e.skel),
+      const edit = spelling(e.key),
+        phonetic = pronunciation(e.phone),
+        skel = skeleton(e.skel),
         weighted = sim(q.key, e.key, true);
       const raw =
         q.key === e.key
