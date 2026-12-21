@@ -69,19 +69,34 @@ export function speechWindow(samples: Float32Array) {
 export function audioFrames(length: number) {
   return Math.min(1500, Math.max(160, Math.ceil(length / 320) + 64));
 }
-export async function recognize(blob: Blob, native = false, retry = false) {
+// A native second pass uses exactly the samples from the same immutable recording.
+const retrySamples = new WeakMap<Blob, Int16Array<ArrayBuffer>>();
+async function decodeRecording(blob: Blob) {
   const context = new OfflineAudioContext(1, 1, 16000);
   const pcm = await context.decodeAudioData(await blob.arrayBuffer());
   const data = speechWindow(pcm.getChannelData(0));
   if (data.length < 4800 || !data.some((v) => Math.abs(v) > 0.01))
     throw Error('No clear speech. Try again.');
+  return data;
+}
+export async function recognize(blob: Blob, native = false, retry = false) {
   if (native) {
+    let samples = retry ? retrySamples.get(blob) : undefined;
+    retrySamples.delete(blob);
+    if (!samples) {
+      const data = await decodeRecording(blob);
+      samples = new Int16Array(data.length);
+      for (let i = 0; i < data.length; i++) {
+        samples[i] = Math.max(-32768, Math.min(32767, Math.round((data[i] ?? 0) * 32768)));
+      }
+      if (!retry) retrySamples.set(blob, samples);
+    }
     const r = await fetch(nativeHost + (retry ? '/orders/plain' : '/orders'), {
       method: 'POST',
       credentials: 'omit',
       redirect: 'error',
       headers: { 'Content-Type': 'application/octet-stream' },
-      body: Int16Array.from(data, (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32768)))),
+      body: samples,
       signal: AbortSignal.timeout(90000),
     });
     if (!r.ok)
@@ -94,6 +109,7 @@ export async function recognize(blob: Blob, native = false, retry = false) {
     if (!result.text?.trim()) throw Error('No orders heard. Try again.');
     return result.text.trim();
   }
+  const data = await decodeRecording(blob);
   const model = await warm();
   const result = await model.transcribeData(data, {
     language: 'en',
@@ -106,4 +122,46 @@ export async function recognize(blob: Blob, native = false, retry = false) {
   }).promise;
   if (!result.result.trim()) throw Error('No orders heard. Try again.');
   return result.result.trim();
+}
+
+// Mixed-order native rechecks use only audio from this take.
+import { recoverOrder } from './voice-recovery.js';
+export class LegacyVoiceHelper extends Error {}
+export async function recoverNative(
+  blob: Blob,
+  products: Parameters<typeof recoverOrder>[0],
+  active: () => boolean,
+) {
+  const raw = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await blob.arrayBuffer());
+  const data = raw.getChannelData(0);
+  if (data.length < 4800 || !data.some((v) => Math.abs(v) > 0.01))
+    throw Error('No clear speech. Try again.');
+  const pcm = new Int16Array(data.length);
+  for (let i = 0; i < data.length; i++)
+    pcm[i] = Math.max(-32768, Math.min(32767, Math.round((data[i] ?? 0) * 32768)));
+  const texts: string[] = [];
+  const lines = await recoverOrder(products, pcm, async (part, mode, hint) => {
+    if (!active()) throw Error('Recording cancelled');
+    const view = speechWindow(Float32Array.from(part, (v) => v / 32768));
+    const samples = part.slice(view.byteOffset / 4, view.byteOffset / 4 + view.length);
+    if (samples.length < 3200) return '';
+    const path = ['', '/plain', '/strength', '/hint'][mode];
+    const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' };
+    if (mode === 3 && hint) headers['X-Dawa-Hint'] = hint;
+    const r = await fetch(nativeHost + '/orders' + path, {
+      method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
+      headers,
+      body: samples,
+      signal: AbortSignal.timeout(90000),
+    });
+    if (r.status === 404 && mode >= 2) throw new LegacyVoiceHelper();
+    if (!r.ok) throw Error('Voice recheck unavailable. Verify the order or retry.');
+    const text = String((await r.json()).text ?? '');
+    if (!texts.length && !text.trim()) throw Error('No orders heard. Try again.');
+    texts.push(text);
+    return text;
+  });
+  return { lines, result: texts[0] ?? '', transcript: texts.join(' / '), retry: texts.length > 1 };
 }

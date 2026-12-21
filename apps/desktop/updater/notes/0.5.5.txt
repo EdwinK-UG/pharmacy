@@ -1,0 +1,1 @@
+Voice Sale handles more ways of saying the product, strength and quantity with the offline helper. Review every item before adding it to the cart. Product search uses a more compact index.

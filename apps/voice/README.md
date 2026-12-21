@@ -1,6 +1,6 @@
 # DawaTill Voice
 
-The Windows build runs install.mjs to compile whisper.cpp and package the CPU helper, licence and verified English Small Q5 model with the desktop app. Launch desktop once per login to start the helper. The Chrome app on the same machine can then use it. A Chrome site alone cannot install a system executable. Grant local network and microphone permissions if prompted.
+The Windows build runs install.mjs to compile whisper.cpp and package the CPU helper, licence and verified English Small Q5 model with the desktop app. On Windows the build expands verified Q5 blocks losslessly to aligned 8-bit storage, checks both output hashes and runs a synthetic inference before packaging. The helper memory-maps these weights, reuses four CPU workers and selects the tiled kernel on ARM builds with dot-product support. Other CPUs use ggml’s native kernels. Launch desktop once per login to start the helper. The Chrome app on the same machine can then use it. A Chrome site alone cannot install a system executable. Grant local network and microphone permissions if prompted.
 
 For macOS development run `node apps/voice/install.mjs` from the repo with Node, CMake, Git and Xcode command line tools. The installer reuses the verified local model if present. Otherwise it downloads and verifies the full source model, then quantizes it. The per-user launch agent app.dawatill.voice runs at login. To stop it run `launchctl bootout gui/$(id -u)/app.dawatill.voice`. Remove the matching plist in ~/Library/LaunchAgents to disable subsequent login starts.
 

@@ -55,7 +55,6 @@ export function fingerprint(products: readonly IndexedProduct[]): string {
 }
 
 export class PosSearchState {
-  private products: IndexedProduct[] = [];
   private index = new PharmacySearchIndex([]);
   private restoredFp: string | null = null;
   private restoring: Promise<void> = Promise.resolve();
@@ -78,8 +77,7 @@ export class PosSearchState {
         if (!snap || snap.products.length === 0) return;
         // A snapshot whose own fingerprint does not match its documents is damaged: ignore it.
         if (fingerprint(snap.products) !== snap.fp) return;
-        this.products = snap.products;
-        this.index = new PharmacySearchIndex(this.products);
+        this.index = new PharmacySearchIndex(snap.products, undefined, true);
         this.restoredFp = snap.fp;
       } catch {
         this.restoredFp = null;
@@ -93,14 +91,15 @@ export class PosSearchState {
     await this.restoring;
     this.built = true;
     const fp = fingerprint(fresh);
-    if (this.restoredFp === fp && this.products.length === fresh.length) {
+    if (this.restoredFp === fp && this.index.size === fresh.length) {
       const stock = new Map(fresh.map((p) => [p.id, p.inStock]));
-      for (const p of this.products) p.inStock = stock.get(p.id) ?? false;
+      this.index.forEachRanking((p) => {
+        p.inStock = stock.get(p.id) ?? false;
+      });
       this.lastBuild = 'restored';
       return this.index.size;
     }
-    this.products = fresh;
-    this.index = new PharmacySearchIndex(this.products);
+    this.index = new PharmacySearchIndex(fresh, undefined, true);
     this.restoredFp = null;
     this.lastBuild = 'rebuilt';
     if (this.store) {
@@ -118,12 +117,12 @@ export class PosSearchState {
     updates: ReadonlyArray<{ id: string; inStock: boolean; salesFreq?: number }>,
   ): number {
     const map = new Map(updates.map((u) => [u.id, u]));
-    for (const p of this.products) {
+    this.index.forEachRanking((p) => {
       const next = map.get(p.id);
-      if (next === undefined) continue;
+      if (next === undefined) return;
       p.inStock = next.inStock;
       if (next.salesFreq !== undefined) p.salesFreq = next.salesFreq;
-    }
+    });
     return this.index.size;
   }
 
