@@ -161,6 +161,8 @@
   }
 }
 .ds-scrim[data-sheet]:has(> .voice-panel) {
+  backdrop-filter: none;
+  background: var(--surface);
   padding: 0;
   align-items: stretch;
 }
@@ -173,14 +175,9 @@
   border: 0;
   border-radius: 0;
   overflow-wrap: anywhere;
-  background:
-    radial-gradient(
-      ellipse at 50% 34%,
-      color-mix(in srgb, var(--accent) 8%, transparent),
-      transparent 62%
-    ),
-    var(--surface);
-  animation: ds-fade 0.18s ease-out;
+  background: var(--surface);
+  box-shadow: none;
+  animation: none;
   overscroll-behavior: contain;
 }
 .voice-workspace {

@@ -1,3 +1,4 @@
+import { pack } from './pack.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -23,7 +24,7 @@ const valid = (p) =>
   existsSync(p) && createHash('sha256').update(readFileSync(p)).digest('hex') === hash;
 const run = (cmd, args) => execFileSync(cmd, args, { stdio: 'inherit' });
 mkdirSync(dest, { recursive: true });
-const path = join(dest, model);
+const path = join(mac ? dest : build, model);
 const checkout = join(homedir(), 'dawatill-speech-test/whisper.cpp');
 const localSource =
   mac &&
@@ -85,7 +86,11 @@ if (!valid(path)) {
   if (!valid(path + '.part')) throw Error('Whisper Q5 model verification failed');
   renameSync(path + '.part', path);
 }
+if (!mac) pack(path, dest);
 run('cmake', ['--install', build, '--config', 'Release', '--prefix', dest, '--component', 'Voice']);
+if (process.platform === 'win32') {
+  execFileSync(join(dest, 'dawa-voice.exe'), ['--check-model'], { cwd: dest, stdio: 'inherit' });
+}
 if (mac) {
   const label = 'app.dawatill.voice';
   const agents = join(homedir(), 'Library/LaunchAgents');
