@@ -100,7 +100,9 @@ export async function recognize(blob: Blob, native = false, retry = false) {
     audioCtx: audioFrames(data.length),
     temperature: 0,
     bestOf: 1,
-    prompt: 'Pharmacy orders. Quantities, tablets, capsules, strips, bottles, tubes and vials.',
+    prompt: retry
+      ? ''
+      : 'Pharmacy orders. Quantities, tablets, capsules, strips, bottles, tubes and vials.',
   }).promise;
   if (!result.result.trim()) throw Error('No orders heard. Try again.');
   return result.result.trim();

@@ -1,0 +1,1 @@
+Voice Sale now understands optional medicine strengths. Say “ten tablets of metformin 500 mg” or leave out the strength and review the suggested variants. Check the product, strength and quantity before adding to the cart.

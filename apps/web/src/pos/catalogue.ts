@@ -266,6 +266,7 @@ export async function loadWholeCatalogue(
       barcodes: pBarcodes,
       batches: pBatches,
       totalSellableBase,
+      sales90Days: sales.get(p.id) ?? 0,
     });
     searchable.push({
       id: p.id,
@@ -572,7 +573,12 @@ export class PosCatalogueStore {
         const prod = next.get(id);
         if (!prod) continue;
         const b = batches.get(id) ?? [];
-        next.set(id, { ...prod, batches: b, totalSellableBase: sellableBase(b, today) });
+        next.set(id, {
+          ...prod,
+          batches: b,
+          totalSellableBase: sellableBase(b, today),
+          sales90Days: sales.get(id) ?? 0,
+        });
       }
       this.set({ ...this.current, productsById: next });
       await this.pushStock(next, ids, sales);
