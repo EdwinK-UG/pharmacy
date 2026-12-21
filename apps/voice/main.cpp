@@ -12,6 +12,20 @@
 using namespace httplib;
 int main(int argc,char**argv){
 #ifdef _WIN32
+ // Exercise the same mapped weights and CPU graph before packaging.
+ if(argc==2 && std::string(argv[1])=="--check-model"){
+   auto cp=whisper_context_default_params();
+   cp.use_gpu=false;cp.flash_attn=true;
+   auto test=whisper_init_from_file_with_params("small.meta",cp);
+   if(!test)return 2;
+   auto opt=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+   opt.n_threads=4;opt.audio_ctx=300;opt.language="en";
+   opt.no_timestamps=true;opt.temperature_inc=0;opt.greedy.best_of=1;
+   std::vector<float> silence(16000,0.0f);
+   int status=whisper_full(test,opt,silence.data(),int(silence.size()));
+   whisper_free(test);
+   return status==0?0:3;
+ }
  // Release the installed executable and model even if the updater terminates the shell.
  if(argc!=3)return 1;
  HANDLE parent=OpenProcess(SYNCHRONIZE,FALSE,static_cast<DWORD>(std::stoul(argv[2])));
