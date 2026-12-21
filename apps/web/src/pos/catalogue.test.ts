@@ -508,6 +508,8 @@ describe('best sellers first (review R3-S5)', () => {
       await recordSale(l, 'p-alpha', '2026-11-25T09:00:00.000Z', 'voided');
     }
     await store.ensureLoaded();
+    expect(store.snapshot().productsById.get('p-alpha')?.sales90Days).toBe(0);
+    expect(store.snapshot().productsById.get('p-beta')?.sales90Days).toBe(3);
     expect((await store.search('cetrizal', 5)).map((h) => h.productId).slice(0, 2)).toEqual([
       'p-beta',
       'p-alpha',
@@ -521,6 +523,7 @@ describe('best sellers first (review R3-S5)', () => {
     expect((await store.search('cetrizal', 5))[0]?.productId).toBe('p-beta');
     for (let i = 0; i < 4; i += 1) await recordSale(l, 'p-alpha', '2026-11-27T09:00:00.000Z');
     await store.refreshProducts(['p-alpha']);
+    expect(store.snapshot().productsById.get('p-alpha')?.sales90Days).toBe(4);
     expect(search.stockUpdates.at(-1)).toEqual([{ id: 'p-alpha', inStock: true, salesFreq: 4 }]);
     expect((await store.search('cetrizal', 5))[0]?.productId).toBe('p-alpha');
   });

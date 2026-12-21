@@ -1,3 +1,4 @@
+import { extractStrength, matchesStrength } from './voice-strength.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
 const quantities =
   'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split(
@@ -10,11 +11,15 @@ const start = new RegExp(
   'gi',
 );
 export function orders(text: string) {
-  const hits = [...text.matchAll(start)];
+  const hits = [...text.matchAll(start)].filter(
+    (m) =>
+      m[2]?.toLowerCase() !== 'unit' ||
+      !/^(?:\s*(?:per\b|\/)|\s+in\s+\d)/i.test(text.slice((m.index ?? 0) + m[0].length)),
+  );
   const lines: { name: string; qty: number; unit: string }[] = [];
   function add(s: string, qty = 0, unit = '') {
     const name = s
-      .replace(/^[\s,.;:]+|[\s,.;:]+$/g, '')
+      .replace(/^(?:[\s,;:]|\.(?!\d))+|[\s,.;:]+$/g, '')
       .replace(/\s+and$/i, '')
       .trim();
     if (qty || name) lines.push({ name, qty, unit });
@@ -134,6 +139,7 @@ function dictionary(products: ReadonlyMap<string, Product>) {
       const key = letters(
         name
           .toLowerCase()
+          .replace(/\b(tabs?|caps?|inj|syp|syr|susp)(?=\d)/g, '$1 ')
           .split(
             /[\d(,+/%:;]|\b(?:inhalers?|sachets?|drops?|inj|injections?|vials?|syrups?|syrp|syp|syr|suspension|susp|creams?|ointments?|oint|gel|lotion|tabs?|tablets?|caps?|capsules?|eye|ear|nasal|oral|sugar|adult|junior|baby|india|uk|mg|mls?|extra|forte|plus|advance|xr|sr|dry|powder|solution|spray|pack|bottle|original)\b/,
           )[0] ?? '',
@@ -204,7 +210,8 @@ export function matchList(
   prior = 0.055,
 ) {
   const lex = dictionary(products);
-  return decodeLines(text).map((line) => {
+  return decodeLines(text).map((rawLine) => {
+    const line = { ...rawLine, ...extractStrength(rawLine.name) };
     const q = entry(letters(line.name).slice(0, 40));
     const scores = [];
     for (const e of lex) {
@@ -231,31 +238,72 @@ export function matchList(
     }
     scores.sort((a, b) => b.score - a.score);
     const best = scores[0];
+    // Compare the name before considering the strength. An unavailable strength of an
+    // exact family cannot turn into another drug simply because it has the right number.
+    const exactFamily = line.strength && scores.find((s) => s.e.key === q.key);
+    const families = exactFamily
+      ? [exactFamily]
+      : scores
+          .slice(0, 12)
+          .filter((s) => !line.strength || (s.raw >= 0.5 && s.score >= (best?.score ?? 0) - 0.08));
+    const exactTrade = (p: Product) =>
+      Number(letters(p.brandName.split(/[\d(,+/%:;]/)[0] ?? '') === q.key);
     const choices = [
       ...new Set(
-        scores
-          .slice(0, 12)
-          .flatMap((s) =>
-            s.e.items
-              .slice()
-              .sort((a, b) => Number(!!unitFor(b, line.unit)) - Number(!!unitFor(a, line.unit))),
-          ),
+        families.flatMap((s) =>
+          s.e.items
+            .filter((p) => matchesStrength(p, line.strength))
+            .sort(
+              (a, b) =>
+                Number(!!unitFor(b, line.unit)) - Number(!!unitFor(a, line.unit)) ||
+                exactTrade(b) - exactTrade(a) ||
+                (b.sales90Days ?? 0) - (a.sales90Days ?? 0),
+            ),
+        ),
       ),
     ];
+    const variants = families[0]?.e.items.filter((p) => matchesStrength(p, line.strength)) ?? [];
     return {
       ...line,
-      ambiguous: scores.some((s) => s.e !== best?.e && s.e.phone === best?.e.phone),
+      ambiguous:
+        line.uncertain ||
+        variants.length > 1 ||
+        scores.some((s) => s.e !== best?.e && s.e.phone === best?.e.phone),
       choices: choices.slice(0, 16),
-      confidence: best?.compatible && line.qty ? best.raw : 0,
+      confidence:
+        best && choices[0] && unitFor(choices[0], line.unit) && line.qty && !line.uncertain
+          ? best.raw
+          : 0,
       gap: (best?.score ?? 0) - (scores[1]?.score ?? 0),
     };
   });
 }
 
-export function merge<T extends { qty: number; unit: string; confidence: number; gap: number }>(
-  a: T[],
-  b: T[],
-) {
+export function merge<
+  T extends {
+    qty: number;
+    unit: string;
+    confidence: number;
+    gap: number;
+    strength?: string;
+    uncertain?: boolean;
+  },
+>(a: T[], b: T[]) {
+  // Never discard a spoken measurement or turn a conflict into an automatic pick.
+  if (a.some((l) => l.strength || l.uncertain) || b.some((l) => l.strength || l.uncertain)) {
+    if (a.length !== b.length || a.some((l, i) => l.qty !== b[i]?.qty || l.unit !== b[i]?.unit)) {
+      const retained =
+        !a.length || (!a.some((l) => l.strength) && b.some((l) => l.strength)) ? b : a;
+      return retained.map((l) => ({ ...l, uncertain: true }));
+    }
+    return a.map((l, i) => {
+      const alt = b[i];
+      if (!alt) return l;
+      if (l.strength !== alt.strength || l.uncertain || alt.uncertain)
+        return { ...(l.strength || !alt.strength ? l : alt), uncertain: true };
+      return alt.confidence > l.confidence ? alt : l;
+    });
+  }
   const quality = (l: T) => l.confidence + Math.min(0.15, l.gap);
   const total = (ls: T[]) => ls.reduce((s, l) => s + quality(l) - 0.45, 0);
   if (a.length !== b.length || a.some((l, i) => l.qty !== b[i]?.qty || l.unit !== b[i]?.unit))

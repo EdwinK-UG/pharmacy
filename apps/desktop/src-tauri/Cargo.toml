@@ -1,6 +1,6 @@
 [package]
 name = "dawa-desktop"
-version = "0.5.3"
+version = "0.5.4"
 description = "Dawa offline-first pharmacy POS desktop shell"
 authors = ["Dawa"]
 edition = "2021"

@@ -1,0 +1,157 @@
+/** Offline transcription and catalogue labels. No dose calculations or inferred unit conversions. */
+type StrengthProduct = {
+  brandName: string;
+  genericName: string;
+  strengthValue: string;
+  strengthUnit: string;
+};
+const small =
+  'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(
+    ' ',
+  );
+const tens = 'twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
+const words = [...small, ...tens, 'hundred', 'thousand', 'point', 'and'].join('|');
+const spoken = new RegExp('\\b(?:' + words + ')(?:[ -]+(?:' + words + '))*\\b', 'gi');
+function numeric(phrase: string) {
+  // Do not swallow "and" between separate medicines or measurements.
+  const value = phrase.toLowerCase().split(/[ -]+/);
+  const prefix = value[0] === 'and' ? value.shift() + ' ' : '';
+  const suffix = value.at(-1) === 'and' ? ' ' + value.pop() : '';
+  if (!value.length) return phrase;
+  let n = 0,
+    thousands = 0,
+    prev = '',
+    decimal: string | undefined;
+  for (const word of value) {
+    const digit = small.indexOf(word),
+      ten = tens.indexOf(word);
+    if (decimal !== undefined) {
+      if (digit < 0 || digit > 9) return phrase;
+      decimal += String(digit);
+    } else if (word === 'point') decimal = '';
+    else if (word === 'and') {
+      if (!['hundred', 'thousand'].includes(prev)) return phrase;
+    } else if (word === 'hundred') {
+      if (n < 1 || n > 9) return phrase;
+      n *= 100;
+    } else if (word === 'thousand') {
+      if (!n || thousands) return phrase;
+      thousands = n * 1000;
+      n = 0;
+    } else {
+      if (
+        prev &&
+        !['hundred', 'thousand', 'and'].includes(prev) &&
+        !(tens.includes(prev) && digit > 0 && digit < 10)
+      )
+        return phrase;
+      n += digit >= 0 ? digit : (ten + 2) * 10;
+    }
+    prev = word;
+  }
+  if (decimal === '') return phrase;
+  return prefix + String(n + thousands) + (decimal ? '.' + decimal : '') + suffix;
+}
+
+const number = String.raw`(?:\d+(?:\.\d+)?|\.\d+)`;
+const measure = String.raw`(?:mcg|mg|g|kg|ml|l|iu|mmol|meq|units?)\b|%(?:\s*(?:w\/w|w\/v|v\/v))?`;
+const portion = new RegExp(
+  String.raw`(?<![\d.])(${number})\s*(${measure})\s*(?:\/\s*(${number})?\s*(ml|l|g|kg|dose|actuation|hour|hr)\b)?`,
+  'gi',
+);
+const sharedUnit = new RegExp(
+  String.raw`(\d+(?:\.\d+)?)\s*([/+])\s*(${number})\s*(mg|mcg|g|iu|%)`,
+  'gi',
+);
+function normalize(text: string) {
+  return text
+    .replace(/(\d),(?=\d{3}(?!\d))/g, '$1')
+    .replace(
+      /\b(?:zero|one|two|three|four|five|six|seven|eight|nine)\s+point\s+\d+\b/gi,
+      (s) => small.indexOf(s.split(/\s/)[0]?.toLowerCase() ?? '') + '.' + s.split(/\s/).at(-1),
+    )
+    .replace(spoken, numeric)
+    .replace(/(\d+)\s+point\s+(\d+)/gi, '$1.$2')
+    .replace(/(\d)\s*-\s*(?=(?:mg|ml|milligram|millilit|microgram|mcg|percent))/gi, '$1 ')
+    .replace(/(?<![a-z])(?:milligrams?|mgs?|m g)\b/gi, 'mg')
+    .replace(/(?<![a-z])(?:micrograms?|µg|μg|mcgs?|ug)\b/gi, 'mcg')
+    .replace(/(?<![a-z])(?:kilograms?|kgs?)\b/gi, 'kg')
+    .replace(/(?<![a-z])(?:grams?|gms?)\b/gi, 'g')
+    .replace(/(?<![a-z])(?:millilit(?:er|re)s?|mls?|m l|mils?)\b/gi, 'ml')
+    .replace(/(?<![a-z])lit(?:er|re)s?\b/gi, 'l')
+    .replace(/(?<![a-z])(?:international units?|i\.?\s*u\.?)\b/gi, 'iu')
+    .replace(/(?<![a-z])per\s*cent\b/gi, '%')
+    .replace(
+      /\b(weight|volume)\s*(?:by|for|over|\/)\s*(weight|volume)\b/gi,
+      (_, a: string, b: string) => a[0] + '/' + b[0],
+    )
+    .replace(/\b([wv])\s*(?:by|over|\/)\s*([wv])\b/gi, '$1/$2')
+    .replace(/\b(?:per|slash|over)\b/gi, '/')
+    .replace(/\bplus(?=\s*\d)/gi, '+')
+    .replace(sharedUnit, '$1$4 + $3$4');
+}
+function format(n: string, u: string) {
+  const canonical = u
+    .toLowerCase()
+    .replace(/^units$/, 'unit')
+    .replace(/^hr$/, 'hour')
+    .replace(/^%\s*(?=[wv])/, '% ');
+  return String(Number(n)) + (canonical.startsWith('%') ? '' : ' ') + canonical;
+}
+
+export function extractStrength(text: string): {
+  name: string;
+  strength: string;
+  uncertain: boolean;
+} {
+  const parts: string[] = [];
+  const normalized = normalize(text);
+  const rest = normalized.replace(
+    portion,
+    (_, n: string, u: string, d: string | undefined, du: string | undefined) => {
+      parts.push(format(n, u) + (du ? '/' + format(d || '1', du) : ''));
+      return ' ';
+    },
+  );
+  const uncertain =
+    /\d|%|\b(?:mg|mcg|ml|iu|mmol|meq|hundred|thousand|point)\b/i.test(rest) ||
+    parts.some((p) => /^0(?:\s|%)|\/0\s/.test(p));
+  // Leave an ordinary label untouched when no explicit measurement was heard.
+  const name = parts.length
+    ? rest
+        .replace(/(?:^|\s)(?:and|of|at|plus)(?=\s|$)/gi, ' ')
+        .replace(/[+,/]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    : text.trim();
+  return { name, strength: parts.join(' + '), uncertain };
+}
+
+const labels = new WeakMap<StrengthProduct, string[]>();
+export function matchesStrength(product: StrengthProduct, strength: string): boolean {
+  if (!strength) return true;
+  let available = labels.get(product);
+  if (!available) {
+    const structured = extractStrength(
+      (product.strengthValue ?? '') + ' ' + (product.strengthUnit ?? ''),
+    ).strength;
+    const brand = extractStrength(product.brandName).strength;
+    const generic = extractStrength(product.genericName ?? '').strength;
+    available = [
+      ...new Set([structured, brand, generic].filter(Boolean).flatMap((s) => s.split(' + '))),
+    ];
+    labels.set(product, available);
+  }
+  const requested = strength.split(' + ');
+  // An undifferentiated percent cannot establish an explicitly requested w/w or w/v basis.
+  // Treat pack volume as an independent constraint, never as a concentration denominator.
+  const isVolume = (v: string) => /^\d+(?:\.\d+)? (?:ml|l)$/.test(v);
+  const isFill = (v: string) =>
+    /^\d+(?:\.\d+)? g$/.test(v) && available.some((x) => x.includes('%'));
+  const wanted = requested.filter((v) => !isVolume(v) && !isFill(v));
+  const active = available.filter((v) => !isVolume(v) && !isFill(v));
+  return (
+    requested.every((v) => available.includes(v)) &&
+    (!wanted.length || (wanted.length === active.length && wanted.every((v, i) => v === active[i])))
+  );
+}
