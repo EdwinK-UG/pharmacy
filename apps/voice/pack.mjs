@@ -2,11 +2,14 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-export function pack(path, dest, { compact = false } = {}) {
+export function pack(path, dest, { compact = false, baseStudy = false } = {}) {
+  if (baseStudy && !compact) throw Error('Base study supports only compact blocks');
   const source = readFileSync(path);
   const hash = (b) => createHash('sha256').update(b).digest('hex');
-  if (hash(source) !== '785eb47dbbcdbaaeb7ccf4921477ca3b7efc509792ec50ee68e73b5a8af8dc70')
-    throw Error('Unexpected Q5 source');
+  const expectedSource = baseStudy
+    ? 'ab8c5e525f2f38ca53ab6d7410cd805880e3598a9e9e6814bf81ad5469ec95fe'
+    : '785eb47dbbcdbaaeb7ccf4921477ca3b7efc509792ec50ee68e73b5a8af8dc70';
+  if (hash(source) !== expectedSource) throw Error('Unexpected Q5 source');
   let pos = 48;
   function int() {
     const n = source.readInt32LE(pos);
@@ -56,16 +59,20 @@ export function pack(path, dest, { compact = false } = {}) {
     [
       'small.meta',
       meta,
-      compact
-        ? 'd5ed51ae4f6db86cbb3752016ea73a5557f0d456c8df9287d12e79da9143f97a'
-        : '1e2935c90a739f878383ccc0536cbe24ca63c4b8e0c6f778b5cd5ae1becd51f4',
+      baseStudy
+        ? '47fa5fec449e038dce5daa5ba8927ea864346027ddff60bed9c4fd37eb92ba5c'
+        : compact
+          ? 'd5ed51ae4f6db86cbb3752016ea73a5557f0d456c8df9287d12e79da9143f97a'
+          : '1e2935c90a739f878383ccc0536cbe24ca63c4b8e0c6f778b5cd5ae1becd51f4',
     ],
     [
       'small.weights',
       weights,
-      compact
-        ? 'c6910d63f6cc12c9c7a4bf50ea8aa4c7869ea47b22d6a7e57b8e4c26c16d8225'
-        : '5e1903603902a70e1c735de6b07fb21c705e39fd1d8e6a44e2cb97c4670eac0d',
+      baseStudy
+        ? '880bf636fd3dd89beebed8301276ebb7d1702f671472b7f48c3c95c98403bb0b'
+        : compact
+          ? 'c6910d63f6cc12c9c7a4bf50ea8aa4c7869ea47b22d6a7e57b8e4c26c16d8225'
+          : '5e1903603902a70e1c735de6b07fb21c705e39fd1d8e6a44e2cb97c4670eac0d',
     ],
   ]) {
     const buf = Buffer.concat(chunks);

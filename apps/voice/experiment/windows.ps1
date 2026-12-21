@@ -70,12 +70,22 @@ function Measure-Voice([string]$Label) {
 Measure-Voice 'release'
 git init --quiet src
 git -C src fetch --depth 1 https://github.com/ggml-org/whisper.cpp.git $revision
+git -C src config core.autocrlf false
 git -C src checkout --detach FETCH_HEAD
 Push-Location src
-cmake -P "$voice/apply-windows.cmake"
-git apply --ignore-space-change "$PSScriptRoot/last-token.patch"
+# Pin line endings for patch files and the dependency checkout.
+foreach ($patch in @("$voice/windows.patch", "$PSScriptRoot/last-token.patch", "$PSScriptRoot/workspace.patch")) {
+  $lf = [IO.File]::ReadAllText($patch).Replace("`r`n", "`n")
+  [IO.File]::WriteAllText("$Work/current.patch", $lf)
+  git apply --ignore-space-change "$Work/current.patch"
+}
 Pop-Location
-cmake -S $voice -B build "-DFETCHCONTENT_SOURCE_DIR_WHISPER_SRC=$Work/src" -DGGML_LLAMAFILE=ON
+# Use a disposable copy. Defer scratch allocation until the audio length is known.
+New-Item -ItemType Directory -Path helper | Out-Null
+Copy-Item "$voice/CMakeLists.txt" helper
+(Get-Content "$voice/main.cpp" -Raw).Replace('whisper_init_from_file_with_params(', 'whisper_init_from_file_with_params_no_state(') | Set-Content helper/main.cpp
+Write-Host "Processor $((Get-CimInstance Win32_Processor).Name)"
+cmake -S helper -B build "-DFETCHCONTENT_SOURCE_DIR_WHISPER_SRC=$Work/src" -DGGML_LLAMAFILE=ON
 cmake --build build --config Release --target dawa-voice whisper-quantize --parallel 3
 cmake --install build --config Release --component Voice --prefix $resource
 Measure-Voice 'tiled'
@@ -85,3 +95,20 @@ Assert-FileHash original.bin c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f73
 Copy-Item "$voice/pack.mjs" .
 node --input-type=module -e "import {pack} from './pack.mjs'; pack('q5.bin','app/voice',{compact:true})"
 Measure-Voice 'tiled-compact'
+# Speed and memory control. A different acoustic model needs independent accuracy validation.
+curl.exe --retry 3 -fsSL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin -o base.bin
+Assert-FileHash base.bin a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002
+& ./build/tools/whisper-quantize.exe base.bin base-q5.bin q5_0
+node --input-type=module -e "import {pack} from './pack.mjs'; pack('base-q5.bin','app/voice',{compact:true,baseStudy:true})"
+Measure-Voice 'base-compact'
+# Compare a CPU-specific build only on a host with matching hardware.
+$cpu = [System.Runtime.Intrinsics.X86.X86Base]::CpuId(7,0)
+if ([System.Runtime.Intrinsics.X86.Avx512F]::IsSupported -and ($cpu.Item3 -band 2048) -and (($cpu.Item2 -band 0xd0030000) -eq 0xd0030000)) {
+  cmake -S helper -B build -DGGML_AVX512=ON -DGGML_AVX512_VNNI=ON
+  cmake --build build --config Release --target dawa-voice --parallel 3
+  cmake --install build --config Release --component Voice --prefix $resource
+  node --input-type=module -e "import {pack} from './pack.mjs'; pack('q5.bin','app/voice',{compact:true})"
+  Measure-Voice 'vnni-compact'
+  node --input-type=module -e "import {pack} from './pack.mjs'; pack('q5.bin','app/voice')"
+  Measure-Voice 'vnni'
+}
