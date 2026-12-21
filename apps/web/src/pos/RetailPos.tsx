@@ -158,6 +158,8 @@ export interface PosProductRecord {
   barcodes: string[];
   batches: BatchCandidate[];
   totalSellableBase: number;
+  /** Distinct, non-void sales at this till in the last 90 days, for ranking variants. */
+  sales90Days?: number;
 }
 
 export interface CartLine {
@@ -2529,27 +2531,33 @@ export function RetailPos({
             </svg>
             Voice sale
           </Button>
-          {voice && !tenderOpen && !shiftModalOpen && !submittingSale && !approvalOpen && (
-            <VoiceOrder
-              key={voiceTake}
-              products={productsById}
-              beginTake={() =>
-                setVoice({ ...voice, catalog: productsById, generation: cartGeneration.current })
-              }
-              close={() => setVoice(null)}
-              apply={applyVoice}
-              reset={resetVoiceTake}
-              notice={statusBanner}
-              cart={cart.map((line) => ({
-                key: line.lineKey,
-                label: line.brandName,
-                qty: line.qty,
-                unit: line.unitName,
-              }))}
-              total={formatUgx(netCartTotalUgx)}
-              pay={openTender}
-            />
-          )}
+          {voice &&
+            voice.user &&
+            voice.user === getCurrentUser() &&
+            !tenderOpen &&
+            !shiftModalOpen &&
+            !submittingSale &&
+            !approvalOpen && (
+              <VoiceOrder
+                key={voiceTake}
+                products={productsById}
+                beginTake={() =>
+                  setVoice({ ...voice, catalog: productsById, generation: cartGeneration.current })
+                }
+                close={() => setVoice(null)}
+                apply={applyVoice}
+                reset={resetVoiceTake}
+                notice={statusBanner}
+                cart={cart.map((line) => ({
+                  key: line.lineKey,
+                  label: [line.brandName, line.strengthLabel].filter(Boolean).join(' '),
+                  qty: line.qty,
+                  unit: line.unitName,
+                }))}
+                total={formatUgx(netCartTotalUgx)}
+                pay={openTender}
+              />
+            )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {lastSaleJobs && (

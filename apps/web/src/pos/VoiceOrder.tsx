@@ -3,10 +3,17 @@ import './voice-order.css';
 import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '../ui/components.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
+import { matchesStrength } from './voice-strength.js';
 import { matchList, merge, needsRetry, unitFor, label } from './voice-match.js';
 import { nativeReady, installed, install, warm, recognize } from './voice-engine.js';
 export type PickLine = { id: string; qty: number; level: string };
-type Row = PickLine & { name: string; unit: string; choices: Product[] };
+type Row = PickLine & {
+  name: string;
+  unit: string;
+  choices: Product[];
+  strength?: string;
+  uncertain?: boolean;
+};
 type Props = {
   products: ReadonlyMap<string, Product>;
   close: () => void;
@@ -119,6 +126,8 @@ export function VoiceOrder({
                 );
                 const match =
                   !retry &&
+                  !line.strength &&
+                  !line.uncertain &&
                   !line.inferred &&
                   !line.ambiguous &&
                   line.gap >= 0.075 &&
@@ -193,7 +202,9 @@ export function VoiceOrder({
           .slice(0, 30)
       : picking?.choices.length
         ? picking.choices
-        : recent.current;
+        : picking?.strength || picking?.uncertain
+          ? []
+          : recent.current;
   const listening = phase === 'Listening';
   const idle = phase === 'Idle';
   function toggle() {
@@ -309,7 +320,7 @@ export function VoiceOrder({
             <p>
               {listening
                 ? 'Say all the items in one go.'
-                : '“Two strips of Panadol, ten tablets of metformin…”'}
+                : '“Two strips of Panadol, ten tablets of metformin 500 mg…”'}
             </p>
             <div className="voice-keys">
               <kbd>Space</kbd> or <kbd>F6</kbd> to {listening ? 'stop and review' : 'start'}
@@ -338,6 +349,15 @@ export function VoiceOrder({
               const p = products.get(r.id);
               return (
                 <div className="voice-item" key={i}>
+                  {(r.strength || r.uncertain) && (
+                    <small>
+                      {r.uncertain ? 'Verify the recording and strength' : 'Heard'} · {r.name}{' '}
+                      {r.strength}
+                      {p && r.strength && !matchesStrength(p, r.strength)
+                        ? ' · Manually changed'
+                        : ''}
+                    </small>
+                  )}
                   <div className="voice-line">
                     <input
                       className="w-16 rounded border p-2"
@@ -373,7 +393,13 @@ export function VoiceOrder({
                     >
                       <span>
                         {!p && (
-                          <small>{r.choices.length ? 'Confirm product' : 'Select product'}</small>
+                          <small>
+                            {r.choices.length
+                              ? 'Confirm product and strength'
+                              : r.strength
+                                ? 'No matching strength · search manually'
+                                : 'Select product'}
+                          </small>
                         )}
                         {p
                           ? label(p)
@@ -427,6 +453,11 @@ export function VoiceOrder({
                               select(-1);
                             }}
                           >
+                            {r.strength && !matchesStrength(o, r.strength) && (
+                              <strong className="block">
+                                Different or unknown strength · manual correction
+                              </strong>
+                            )}
                             {label(o)} · {o.genericName} · {o.totalSellableBase} in stock
                           </button>
                         ))}
