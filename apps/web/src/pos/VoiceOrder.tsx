@@ -6,6 +6,7 @@ import type { PosProductRecord as Product } from './RetailPos.js';
 import { matchesStrength } from './voice-strength.js';
 import { matchList, reviewByName } from './voice-recovery-match.js';
 import { unitFor, label } from './voice-match.js';
+import { heardText } from './voice-reread.js';
 import { nativeReady, installed, install, warm, recognize, recoverNative } from './voice-engine.js';
 export type PickLine = { id: string; qty: number; level: string };
 type Row = PickLine & {
@@ -14,6 +15,10 @@ type Row = PickLine & {
   choices: Product[];
   strength?: string;
   uncertain?: boolean;
+  /** Nothing in stock is close enough to suggest. Choices are only possible matches. */
+  unsure?: boolean;
+  /** The strength as first heard, when another one fits the recording better. */
+  heard?: string;
 };
 type Props = {
   products: ReadonlyMap<string, Product>;
@@ -352,8 +357,12 @@ export function VoiceOrder({
                 <div className="voice-item" key={i}>
                   {(r.strength || r.uncertain) && (
                     <small>
-                      {r.uncertain ? 'Verify the recording and strength' : 'Heard'} · {r.name}{' '}
-                      {r.strength}
+                      {r.uncertain ? 'Verify the recording and strength' : 'Heard'} ·{' '}
+                      {heardText(
+                        r.name,
+                        r.heard === 'unclear' ? '' : (r.heard ?? r.strength ?? ''),
+                      )}
+                      {r.heard ? ' · Check strength ' + r.strength : ''}
                       {p && r.strength && !matchesStrength(p, r.strength)
                         ? ' · Manually changed'
                         : ''}
@@ -395,18 +404,20 @@ export function VoiceOrder({
                       <span>
                         {!p && (
                           <small>
-                            {r.choices.length
-                              ? r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
-                                ? 'Check selling unit before choosing'
-                                : 'Confirm product and strength'
-                              : r.strength
-                                ? 'Check product, strength and unit'
-                                : 'Select product'}
+                            {r.unsure
+                              ? 'No close match · choose or search'
+                              : r.choices.length
+                                ? r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
+                                  ? 'Check selling unit before choosing'
+                                  : 'Confirm product and strength'
+                                : r.strength
+                                  ? 'Check product, strength and unit'
+                                  : 'Select product'}
                           </small>
                         )}
                         {p
                           ? label(p)
-                          : r.choices[0]
+                          : r.choices[0] && !r.unsure
                             ? label(r.choices[0])
                             : r.name || 'Search inventory'}
                       </span>

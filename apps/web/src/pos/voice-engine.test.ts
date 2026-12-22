@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { speechWindow, audioFrames } from './voice-engine.js';
 it('trims quiet edges and retains both orders and the pause between them', () => {
   const pcm = new Float32Array(160000);
@@ -102,4 +102,109 @@ it('preserves uncertain first readings without repeating the original request wh
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+import { rereadSwitch } from './voice-engine.js';
+import type { PosProductRecord } from './RetailPos.js';
+describe('rechecks on the helper', () => {
+  const stock = new Map<string, PosProductRecord>(
+    ['Sildenafil', 'Losartan'].map((name) => [
+      name,
+      {
+        id: name,
+        brandName: name,
+        genericId: null,
+        genericName: '',
+        synonyms: [],
+        strengthValue: '50',
+        strengthUnit: 'mg',
+        dosageForm: 'Tablet',
+        regClass: 'OTC',
+        units: [
+          { name: 'tablet', level: 'tablet', baseQty: 1, splittable: true, sellPriceUgx: 50 },
+        ],
+        barcodes: [],
+        batches: [],
+        totalSellableBase: 20,
+      },
+    ]),
+  );
+  const heard = 'sedan awful 50 mg, six tablets.';
+  type Call = { path: string; body: unknown };
+  // Answers like the helper. The best path names the first product the page asked about.
+  function helper(search: string | null, status = 200, saved?: string) {
+    const calls: Call[] = [];
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => (key === rereadSwitch ? (saved ?? null) : null),
+    });
+    vi.stubGlobal(
+      'OfflineAudioContext',
+      class {
+        decodeAudioData() {
+          return Promise.resolve({ getChannelData: () => new Float32Array(16000).fill(0.1) });
+        }
+      },
+    );
+    vi.stubGlobal('fetch', (url: string, init: RequestInit = {}) => {
+      const path = url.replace('http://127.0.0.1:18796', '');
+      const body: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
+      calls.push({ path, body });
+      if (path === '/ready')
+        return Promise.resolve(
+          new Response('dawa-native-1', { headers: search ? { 'X-Dawa-Search': search } : {} }),
+        );
+      if (path !== '/orders/search')
+        return Promise.resolve(Response.json({ text: heard, take: 7 }));
+      if (status !== 200) return Promise.resolve(new Response('', { status }));
+      const { programs } = body as { programs: { t: string[] }[][] };
+      return Promise.resolve(
+        Response.json({
+          paths: [
+            { a: -6, t: -6, p: programs.length - 1, k: [0, 0] },
+            { a: -5, t: -5, p: 0, k: programs[0]?.map(() => 0) },
+          ],
+        }),
+      );
+    });
+    return calls;
+  }
+  const paths = (calls: Call[]) => calls.map((c) => c.path);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('scores a doubtful order against the same recording without sending it again', async () => {
+    const calls = helper('1');
+    expect(await nativeReady()).toBe(true);
+    const result = await recoverNative(new Blob(), stock, () => true);
+    expect(paths(calls)).toEqual(['/ready', '/orders', '/orders/search']);
+    expect(calls[2]?.body).toMatchObject({ take: 7, before: '', end: true });
+    expect(result).toMatchObject({ recheckFailed: false, retry: false, transcript: heard });
+    expect(result.lines[0]).toMatchObject({ qty: 6, unit: 'tablet', ambiguous: true });
+    expect(result.lines[0]?.choices[0]?.id).toBe('Sildenafil');
+  });
+  it('keeps the previous path for a helper without rechecks', async () => {
+    const calls = helper(null);
+    expect(await nativeReady()).toBe(true);
+    await recoverNative(new Blob(), stock, () => true);
+    expect(paths(calls)).not.toContain('/orders/search');
+    expect(paths(calls)).toContain('/orders');
+  });
+  it('keeps the previous path when rechecks are switched off', async () => {
+    const calls = helper('1', 200, 'off');
+    expect(await nativeReady()).toBe(true);
+    await recoverNative(new Blob(), stock, () => true);
+    expect(paths(calls)).not.toContain('/orders/search');
+  });
+  it('keeps the first reading and asks for a check when the recording was replaced', async () => {
+    helper('1', 409);
+    await nativeReady();
+    const result = await recoverNative(new Blob(), stock, () => true);
+    expect(result).toMatchObject({ recheckFailed: true, retry: true });
+    expect(result.lines).toHaveLength(1);
+    expect(result.lines[0]).toMatchObject({ qty: 6, unit: 'tablet', strength: '50 mg' });
+  });
+  it('stops without a result once the take is cancelled', async () => {
+    helper('1');
+    await nativeReady();
+    await expect(recoverNative(new Blob(), stock, () => false)).rejects.toThrow('cancelled');
+  });
 });

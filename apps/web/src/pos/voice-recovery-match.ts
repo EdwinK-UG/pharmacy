@@ -205,20 +205,23 @@ function entry(key: string): Entry {
   const p = phone(key);
   return { key, phone: p, skel: p.replace(/[aeiou]/g, ''), items: [] };
 }
+const packaging =
+  /[\d(,+/%:;]|\b(?:inhalers?|sachets?|drops?|inj|injections?|vials?|syrups?|syrp|syp|syr|suspension|susp|creams?|ointments?|oint|gel|lotion|tabs?|tablets?|caps?|capsules?|eye|ear|nasal|oral|sugar|adult|junior|baby|india|uk|mg|mls?|extra|forte|plus|advance|xr|sr|dry|powder|solution|spray|pack|bottle|original)\b/;
+/** The spoken part of a stock label, without strength, form or pack wording. */
+export function familyLabel(name: string) {
+  const head = name
+    .toLowerCase()
+    .replace(/\b(tabs?|caps?|inj|syp|syr|susp)(?=\d)/g, '$1 ')
+    .split(packaging)[0];
+  return (head ?? '').replace(/[^a-z]+/g, ' ').trim();
+}
 function dictionary(products: ReadonlyMap<string, Product>) {
   const cached = indexes.get(products);
   if (cached) return cached;
   const map = new Map<string, Entry>();
   for (const p of products.values()) {
     for (const name of [p.brandName, p.genericName, ...p.synonyms]) {
-      const key = letters(
-        name
-          .toLowerCase()
-          .replace(/\b(tabs?|caps?|inj|syp|syr|susp)(?=\d)/g, '$1 ')
-          .split(
-            /[\d(,+/%:;]|\b(?:inhalers?|sachets?|drops?|inj|injections?|vials?|syrups?|syrp|syp|syr|suspension|susp|creams?|ointments?|oint|gel|lotion|tabs?|tablets?|caps?|capsules?|eye|ear|nasal|oral|sugar|adult|junior|baby|india|uk|mg|mls?|extra|forte|plus|advance|xr|sr|dry|powder|solution|spray|pack|bottle|original)\b/,
-          )[0] ?? '',
-      );
+      const key = letters(familyLabel(name));
       if (
         /^(?:vitamin|sodium|calcium|oral|water|cream|capsule|acid|oil|syrup|sterile)$/.test(key) ||
         key.length < 4 ||
@@ -314,6 +317,31 @@ export function decodeLines(text: string) {
     .replace(/\b(\d+)[.,]\s+/g, '$1 ');
   return orders(normalized).map((r) => ({ ...r, inferred: normalized !== text }));
 }
+/** Weighted spelling and pronunciation similarity between two letters-only names. */
+export function spelling(a: string, b: string) {
+  const q = entry(a),
+    e = entry(b);
+  return a === b
+    ? 1
+    : 0.25 * sim(q.key, e.key) +
+        0.3 * sim(q.phone, e.phone) +
+        0.15 * sim(q.skel, e.skel) +
+        0.25 * sim(q.key, e.key, true) +
+        0.05 * prefix(q.key, e.key);
+}
+/** A named selling unit, or an Each product whose form suits the spoken unit. */
+export const offered = (p: Product, unit: string) => !!unitFor(p, unit) || eachForm(p, unit);
+const alphabet =
+  'ay bee cee dee ee ef jee aitch eye jay kay el em en o pee cue ar es tee you vee doubleyou ex why zed'.split(
+    ' ',
+  );
+/** A short word in capitals was heard as separate letters, so write out how they sound. */
+export const spellOut = (name: string) =>
+  name
+    .trim()
+    .replace(/^[A-Z]{2,4}$/, (s) => [...s].map((c) => alphabet[c.charCodeAt(0) - 65]).join(''));
+/** Names with the same key are pronounced the same, such as Aciclovir and Acyclovir. */
+export const soundKey = (key: string) => phone(key);
 // Strength-aware Small + Medium study ranking. Apply catalogue constraints
 // before scoring. An exact family with an unavailable variant stays unresolved.
 function strengthRank(
@@ -323,13 +351,7 @@ function strengthRank(
   unit: string,
   reviewEach = false,
 ) {
-  const alphabet =
-    'ay bee cee dee ee ef jee aitch eye jay kay el em en o pee cue ar es tee you vee doubleyou ex why zed'.split(
-      ' ',
-    );
-  const expanded = name
-    .trim()
-    .replace(/^[A-Z]{2,4}$/, (s) => [...s].map((c) => alphabet[c.charCodeAt(0) - 65]).join(''));
+  const expanded = spellOut(name);
   const q = entry(letters(expanded.normalize('NFD').replace(/[\u0300-\u036f]/g, '')).slice(0, 40));
   const exact = lex.some((e) => e.key === q.key);
   // Resolve short omissions before checking stock. Missing strength metadata

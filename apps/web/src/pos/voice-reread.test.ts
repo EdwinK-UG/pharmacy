@@ -1,0 +1,453 @@
+import { describe, expect, it } from 'vitest';
+import type { PosProductRecord } from './RetailPos.js';
+import { heardText, readOrders, segment } from './voice-reread.js';
+import type { Reader, Search } from './voice-reread.js';
+
+const product = (
+  brandName: string,
+  strength = '',
+  dosageForm = 'Tablet',
+  unit = 'each',
+): PosProductRecord => ({
+  brandName: [brandName, strength].filter(Boolean).join(' '),
+  id: [brandName, strength].filter(Boolean).join(' '),
+  genericId: null,
+  genericName: '',
+  synonyms: [],
+  strengthValue: strength.split(' ')[0] ?? '',
+  strengthUnit: strength.split(' ').slice(1).join(' '),
+  dosageForm,
+  regClass: 'OTC',
+  units: [{ name: unit, level: unit, baseQty: 1, splittable: true, sellPriceUgx: 50 }],
+  barcodes: [],
+  batches: [],
+  totalSellableBase: 20,
+});
+const shop = (...items: PosProductRecord[]) => new Map(items.map((p) => [p.id, p]));
+
+// A stand-in for the recording. It knows what was said, and scores a text lower the
+// further it is from that. The first reading of it is given separately.
+function distance(a: string, b: string) {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++)
+      next[j] = Math.min(
+        (row[j] ?? 0) + 1,
+        (next[j - 1] ?? 0) + 1,
+        (row[j - 1] ?? 0) + Number(a[i - 1] !== b[j - 1]),
+      );
+    row = next;
+  }
+  return row[b.length] ?? 0;
+}
+const plain = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+function sound(said: string, each = 2.5): Search {
+  return ({ before, programs, pinned }) => {
+    // The wording asked for starts after the words already read.
+    const skip = plain(before).split(' ').filter(Boolean).length;
+    const rest = plain(said).split(' ').slice(skip).join(' ');
+    const paths = programs.flatMap((slots, p) => {
+      let all: { text: string; bias: number; k: number[] }[] = [{ text: '', bias: 0, k: [] }];
+      for (const slot of slots.slice(0, -1))
+        all = all.flatMap((a) =>
+          slot.t.map((t, i) => ({
+            text: a.text + t,
+            bias: a.bias + (slot.b?.[i] ?? 0),
+            k: [...a.k, i],
+          })),
+        );
+      return all.map(({ text, bias, k }) => {
+        const words = plain(text);
+        const a = -each * distance(words, rest.slice(0, Math.max(words.length, 1)));
+        return { a, t: a + bias, p, k: [...k, 0] };
+      });
+    });
+    const kept = paths.filter((x) => x.p >= programs.length - pinned);
+    const others = paths.filter((x) => x.p < programs.length - pinned);
+    return Promise.resolve([...kept, ...others.sort((x, y) => y.t - x.t).slice(0, 24)]);
+  };
+}
+const second = 16000;
+const take = (heard: string, search: Search): Reader => ({
+  read: () => Promise.resolve(heard),
+  end: () => Promise.reject(Error('A short recording is read once')),
+  search,
+});
+const read = async (products: Map<string, PosProductRecord>, heard: string, said: string) =>
+  (await readOrders(products, new Int16Array(second * 5), take(heard, sound(said)))).lines;
+
+describe('splitting a reading into orders', () => {
+  const parts = (text: string) => segment(text).map((o) => text.slice(o.from, o.to));
+  it('separates mixed word orders without relying on punctuation', () => {
+    expect(
+      parts('Two tablets of Metformin 500 mg 5 mg Amlodipine 3 strips Cefixime 400 mg one capsule'),
+    ).toEqual([
+      'Two tablets of Metformin 500 mg',
+      '5 mg Amlodipine 3 strips',
+      'Cefixime 400 mg one capsule',
+    ]);
+  });
+  it('keeps every repeat of the same medicine', () => {
+    expect(
+      parts('Panadol 500 mg, two tablets. Panadol 500 mg, two tablets.').map((p) => p.length),
+    ).toEqual([27, 27]);
+  });
+  it('keeps decimals and concentrations whole', () => {
+    expect(
+      parts('Digoxin 0.25 mg, nine tablets, 120 mg per 5 mL Paracetamol, six bottles'),
+    ).toEqual(['Digoxin 0.25 mg, nine tablets', '120 mg per 5 mL Paracetamol, six bottles']);
+  });
+  it('reads a count that ran into its unit as a missing count, not as a medicine', () => {
+    const found = segment('Bisacodyl 5 mg festrips, nine tablets of Warfarin 3 mg');
+    expect(found).toHaveLength(2);
+    expect(found[0]?.items.map((x) => [x.kind, x.qty, x.unit])).toEqual([
+      ['N', undefined, undefined],
+      ['M', undefined, undefined],
+      ['Q', 0, 'strip'],
+    ]);
+  });
+  it('reads a count written together with its unit', () => {
+    const found = segment('Bisacodyl 5 mg, TwoStrips, 9 tablets of Warfarin 3 mg');
+    expect(found).toHaveLength(2);
+    expect(found[0]?.items.at(-1)).toMatchObject({ kind: 'Q', qty: 2, unit: 'strip' });
+    expect(found[1]?.items[0]).toMatchObject({ kind: 'Q', qty: 9, unit: 'tablet' });
+  });
+  it('keeps an order whose strength was not understood', () => {
+    expect(
+      parts('Where our milligrams Warfarin, nine tablets. 5th mg Doxycycline, 7 capsules'),
+    ).toEqual(['Where our milligrams Warfarin, nine tablets', '5th mg Doxycycline, 7 capsules']);
+  });
+});
+
+describe('the words shown as heard', () => {
+  it('never lets figures in a misheard name run into the strength', () => {
+    expect(heardText('around the last 20', '3 mg')).toBe('around the last 20 · 3 mg');
+    expect(heardText('£7', '40 mg')).toBe('£7 · 40 mg');
+    expect(heardText('Metformin', '500 mg')).toBe('Metformin 500 mg');
+    expect(heardText('Coartem', '')).toBe('Coartem');
+  });
+});
+
+describe('rechecking orders against stock', () => {
+  it('finds the stocked medicine behind a misheard name', async () => {
+    const [line] = await read(
+      shop(
+        product('Sildenafil', '50 mg'),
+        product('Serenata', '50 mg'),
+        product('Losartan', '50 mg'),
+      ),
+      'sedan awful 50 mg, nine tablets.',
+      'Sildenafil 50 mg, nine tablets.',
+    );
+    expect(line).toMatchObject({ qty: 9, unit: 'tablet', strength: '50 mg', ambiguous: true });
+    expect(line?.choices[0]?.id).toBe('Sildenafil 50 mg');
+    expect(line?.unsure).toBeUndefined();
+  });
+  it('never offers another strength as if it had been asked for', async () => {
+    const [line] = await read(
+      shop(product('Captopril', '25 mg'), product('Losartan', '50 mg')),
+      'Captopril 50 mg, nine tablets.',
+      'Captopril 50 mg, nine tablets.',
+    );
+    expect(line).toMatchObject({ name: 'Captopril', strength: '50 mg', qty: 9, unsure: true });
+  });
+  it('finds a medicine whose name was left out of the first reading', async () => {
+    const stock = shop(product('Warfarin', '3 mg'), product('Glimepiride', '3 mg'));
+    const said = 'Warfarin 3 mg, nine tablets.';
+    for (const [written, spoken] of [
+      ['3 mg, 9 tablets.', said],
+      ['3 mg, 9 tablets.', '3 mg Warfarin, 9 tablets.'],
+    ] as const) {
+      const lines = await read(stock, written, spoken);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatchObject({ qty: 9, unit: 'tablet', strength: '3 mg' });
+      expect(lines[0]?.choices[0]?.id ?? '').toBe('Warfarin 3 mg');
+    }
+  });
+  it('finds a medicine whose name was written as signs or figures', async () => {
+    const stock = shop(product('Propranolol', '40 mg'), product('Furosemide', '40 mg'));
+    const [first] = await read(stock, '+3/4 40 mg, 7 tablets.', 'Propranolol 40 mg, 7 tablets.');
+    expect(first?.choices[0]?.id).toBe('Propranolol 40 mg');
+    const [second] = await read(stock, '40 mg, £7, 9 tablets.', '40 mg Furosemide, 9 tablets.');
+    expect(second?.choices[0]?.id).toBe('Furosemide 40 mg');
+  });
+  it('shows the strength it heard when no medicine fits a missing name', async () => {
+    const [line] = await read(
+      shop(product('Warfarin', '3 mg')),
+      '3 mg, 9 tablets.',
+      '3 mg, 9 tablets.',
+    );
+    expect(line).toMatchObject({ unsure: true, qty: 9, unit: 'tablet', strength: '3 mg' });
+  });
+  it('does not offer a look-alike in place of a medicine sold only in another strength', async () => {
+    const [line] = await read(
+      shop(product('Omeprazole', '10 mg'), product('Esomeprazole', '20 mg')),
+      'Omeprazole 20 mg, nine tablets.',
+      'Omeprazole 20 mg, nine tablets.',
+    );
+    expect(line).toMatchObject({ name: 'Omeprazole', strength: '20 mg', qty: 9, unsure: true });
+  });
+  it('keeps a heard strength that is in stock, even if another one would score higher', async () => {
+    const [line] = await read(
+      shop(product('Naproxen', '250 mg'), product('Naproxen', '500 mg')),
+      'nap rocks in 250 mg, nine tablets.',
+      'Naproxen 500 mg, nine tablets.',
+    );
+    expect(line?.strength).toBe('250 mg');
+    expect(line?.heard).toBeUndefined();
+  });
+  it('lists another medicine that fits almost as well right after the suggestion', async () => {
+    const [line] = await read(
+      shop(
+        product('Cloxacillin', '500 mg', 'Capsule', 'capsule'),
+        product('Flucloxacillin', '500 mg', 'Capsule', 'capsule'),
+        product('Omeprazole', '500 mg', 'Capsule', 'capsule'),
+      ),
+      'Seven capsules of blue ox a sell in 500 mg.',
+      'Seven capsules of bloxacillin 500 mg.',
+    );
+    expect(line?.ambiguous).toBe(true);
+    expect(line?.choices.map((p) => p.brandName).sort()).toEqual([
+      'Cloxacillin 500 mg',
+      'Flucloxacillin 500 mg',
+    ]);
+  });
+  it('does not replace a missing medicine with a look-alike', async () => {
+    const [line] = await read(
+      shop(product('Hydroxyzine', '25 mg'), product('Hydralazine', '50 mg')),
+      'Hydralazine 25 mg, nine tablets.',
+      'Hydralazine 25 mg, nine tablets.',
+    );
+    expect(line).toMatchObject({ strength: '25 mg', qty: 9, unsure: true });
+  });
+  it('corrects fourteen and forty only when stock agrees, and says so', async () => {
+    const stock = shop(product('Furosemide', '40 mg'), product('Furosemide', '20 mg'));
+    const [line] = await read(
+      stock,
+      '14 mg Furosemide, nine tablets.',
+      '40 mg Furosemide, nine tablets.',
+    );
+    expect(line).toMatchObject({ strength: '40 mg', heard: '14 mg', qty: 9, ambiguous: true });
+    expect(line?.choices[0]?.id).toBe('Furosemide 40 mg');
+  });
+  it('recovers a count that was not understood', async () => {
+    const [line] = await read(
+      shop(product('Bisacodyl', '5 mg'), product('Coversyl', '5 mg')),
+      'Bisacodyl 5 mg, festrips.',
+      'Bisacodyl 5 mg, six strips.',
+    );
+    expect(line).toMatchObject({ qty: 6, unit: 'strip', strength: '5 mg' });
+    expect(line?.choices[0]?.id).toBe('Bisacodyl 5 mg');
+  });
+  it('searches only the spoken word order when just the count is unclear', async () => {
+    const asked: number[] = [];
+    const search = sound('Bisacodyl 5 mg, six strips.');
+    await readOrders(
+      shop(product('Bisacodyl', '5 mg')),
+      new Int16Array(second * 5),
+      take('Bisacodyl 5 mg, sick strips.', (request) => {
+        asked.push(request.programs.length - request.pinned);
+        return search(request);
+      }),
+    );
+    expect(asked[0]).toBe(1);
+  });
+  it('writes candidates the way speech is written, without doubled spaces', async () => {
+    const texts: string[] = [];
+    const search = sound('Bisacodyl 5 mg, six strips.');
+    await readOrders(
+      shop(product('Bisacodyl', '5 mg')),
+      new Int16Array(second * 5),
+      take('Bicycle deal 5 mg, sick strips.', (request) => {
+        for (const slots of request.programs) for (const slot of slots) texts.push(...slot.t);
+        return search(request);
+      }),
+    );
+    expect(texts).toContain(' Bisacodyl 5 mg');
+    expect(texts.filter((t) => t.includes('  '))).toEqual([]);
+  });
+  it('treats two spellings of one spoken name as the same answer', async () => {
+    const [line] = await read(
+      shop(product('Cephalexin', '250 mg'), product('Cefalexin', '250 mg')),
+      '250 mg sefalegsin, nine tablets.',
+      '250 mg Cefalexin, nine tablets.',
+    );
+    expect(line?.unsure).toBeUndefined();
+    expect(line?.choices[0]?.id).toBe('Cefalexin 250 mg');
+  });
+  it('keeps an incomplete syrup strength and shows what was heard', async () => {
+    const [line] = await read(
+      shop(
+        product('Erythromycin', '125 mg/5 ml', 'Syrup'),
+        product('Erythromycin', '250 mg/5 ml', 'Syrup'),
+      ),
+      '125 mg erythro mason, six bottles.',
+      '125 mg erythromycin, six bottles.',
+    );
+    expect(line).toMatchObject({ strength: '125 mg/5 ml', heard: '125 mg', qty: 6 });
+  });
+  it('does not select a unit for stock that is only sold as Each', async () => {
+    const [line] = await read(
+      shop(product('Sildenafil', '50 mg')),
+      'sildenafeel 50 mg, two strips.',
+      'Sildenafil 50 mg, two strips.',
+    );
+    expect(line).toMatchObject({ qty: 2, unit: 'strip', ambiguous: true });
+    expect(line?.choices[0]?.units.map((u) => u.name)).toEqual(['each']);
+  });
+  it('does not recheck a name that is close to one medicine and far from the rest', async () => {
+    let searched = 0;
+    const result = await readOrders(
+      shop(product('Sildenafil', '50 mg'), product('Losartan', '50 mg')),
+      new Int16Array(second * 5),
+      take('sildena fill 50 mg, nine tablets.', () => {
+        searched++;
+        return Promise.reject(Error('not expected'));
+      }),
+    );
+    expect(searched).toBe(0);
+    expect(result.failed).toBe(false);
+    expect(result.lines[0]?.choices[0]?.id).toBe('Sildenafil 50 mg');
+  });
+  it('keeps every order and the first reading when a recheck fails', async () => {
+    const stock = shop(product('Sildenafil', '50 mg'), product('Losartan', '50 mg'));
+    const result = await readOrders(
+      stock,
+      new Int16Array(second * 5),
+      take('sedan awful 50 mg, nine tablets. lows are tan 50 mg, two tablets.', () =>
+        Promise.reject(Error('busy')),
+      ),
+    );
+    expect(result.failed).toBe(true);
+    expect(result.lines.map((l) => [l.qty, l.unit, l.strength])).toEqual([
+      [9, 'tablet', '50 mg'],
+      [2, 'tablet', '50 mg'],
+    ]);
+    expect(result.lines.every((l) => l.ambiguous)).toBe(true);
+  });
+  it('does not lose or repeat an order where a long recording is split', async () => {
+    // Four orders of ten seconds. The third runs across the end of the first part.
+    const said = ['Losartan', 'Metformin', 'Amlodipine', 'Losartan'].map(
+      (name) => `Two tablets of ${name} 50 mg.`,
+    );
+    const pcm = new Int16Array(second * 40);
+    for (let i = 0; i < pcm.length; i++)
+      if (i % (second * 10) < second * 9) pcm[i] = i % 2 ? 3000 : -3000;
+    const stock = shop(
+      ...['Losartan', 'Metformin', 'Amlodipine'].map((name) => product(name, '50 mg')),
+    );
+    let from = 0;
+    const starts: number[] = [];
+    const { lines } = await readOrders(stock, pcm, {
+      read: (part) => {
+        from = part.byteOffset / 2;
+        starts.push(from / second);
+        const first = Math.round(from / second / 10),
+          last = Math.ceil((from + part.length) / second / 10);
+        return Promise.resolve(said.slice(first, last).join(' '));
+      },
+      end: (words) =>
+        Promise.resolve((words.match(/50 mg\./g)?.length ?? 0) * 10 * second - 0.5 * second),
+      search: () => Promise.reject(Error('Exact names need no recheck')),
+    });
+    expect(starts).toHaveLength(2);
+    expect(lines.map((l) => l.choices[0]?.id)).toEqual([
+      'Losartan 50 mg',
+      'Metformin 50 mg',
+      'Amlodipine 50 mg',
+      'Losartan 50 mg',
+    ]);
+  });
+  it('goes back to an earlier order when there is no pause before the last one', async () => {
+    // Orders of eight seconds. The second and third are spoken without a pause between them.
+    const said = ['Losartan', 'Metformin', 'Amlodipine', 'Losartan'].map(
+      (name) => `Two tablets of ${name} 50 mg.`,
+    );
+    const pcm = new Int16Array(second * 32);
+    for (let i = 0; i < pcm.length; i++)
+      if (i % (second * 8) < second * 7.4 || Math.floor(i / second / 8) === 1)
+        pcm[i] = i % 2 ? 3000 : -3000;
+    const starts: number[] = [];
+    const { lines } = await readOrders(
+      shop(...['Losartan', 'Metformin', 'Amlodipine'].map((name) => product(name, '50 mg'))),
+      pcm,
+      {
+        read: (part) => {
+          const from = part.byteOffset / 2 / second;
+          starts.push(Math.round(from));
+          return Promise.resolve(
+            said
+              .slice(Math.round(from / 8), Math.ceil((from + part.length / second) / 8))
+              .join(' '),
+          );
+        },
+        end: (words) => Promise.resolve((words.match(/50 mg\./g)?.length ?? 0) * 8 * second),
+        search: () => Promise.reject(Error('Exact names need no recheck')),
+      },
+    );
+    expect(starts).toEqual([0, 8]);
+    expect(lines.map((l) => l.choices[0]?.id)).toEqual([
+      'Losartan 50 mg',
+      'Metformin 50 mg',
+      'Amlodipine 50 mg',
+      'Losartan 50 mg',
+    ]);
+  });
+  describe('where the parts of a long recording meet', () => {
+    // Orders of three seconds with a short pause after each. `late` shifts the place that the
+    // decoder gives for the end of the words, as when it mistakes one "nine tablets" for another.
+    const split = async (names: string[], late: (words: number) => number) => {
+      const said = names.map((name) => `${name} 50 mg, nine tablets.`);
+      const pcm = new Int16Array(second * 3 * names.length);
+      for (let i = 0; i < pcm.length; i++)
+        if (i % (second * 3) < second * 2.6) pcm[i] = i % 2 ? 3000 : -3000;
+      const starts: number[] = [];
+      const { lines } = await readOrders(
+        shop(...[...new Set(names)].map((name) => product(name, '50 mg'))),
+        pcm,
+        {
+          read: (part) => {
+            const from = part.byteOffset / 2 / second;
+            starts.push(Math.round(from / 3));
+            return Promise.resolve(
+              said
+                .slice(Math.round(from / 3), Math.ceil((from + part.length / second) / 3))
+                .join(' '),
+            );
+          },
+          end: (words) => {
+            const n = words.match(/tablets/g)?.length ?? 0;
+            return Promise.resolve((n * 3 - 0.2 + late(n)) * second);
+          },
+          search: () => Promise.reject(Error('Exact names need no recheck')),
+        },
+      );
+      return { starts, heard: lines.map((l) => l.choices[0]?.id.replace(' 50 mg', '')) };
+    };
+    const names = ['Losartan', 'Metformin', 'Amlodipine', 'Warfarin', 'Furosemide', 'Captopril'];
+    const list = [...names, ...names];
+
+    it('does not read orders twice when the decoder gives an impossible place', async () => {
+      // The first part ends after eight orders. The place asked for first is after seven.
+      const { starts, heard } = await split(list, (n) => (n === 7 ? -12 : 0));
+      expect(starts).toEqual([0, 6]);
+      expect(heard).toEqual(list);
+    });
+    it('leaves out an order it already has when the next part starts one order early', async () => {
+      const { starts, heard } = await split(list, () => -2.5);
+      expect(starts).toEqual([0, 6]);
+      expect(heard).toEqual(list);
+    });
+    it('keeps a medicine that was really asked for twice', async () => {
+      for (const at of [6, 7, 8, 9]) {
+        const twice = list.with(at, list[at - 1] ?? '');
+        expect((await split(twice, () => 0)).heard).toEqual(twice);
+      }
+    });
+  });
+});

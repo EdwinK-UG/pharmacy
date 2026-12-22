@@ -4,7 +4,19 @@ const modelPath = () => new URL('/voice-v1/ggml-small.en-q5_0.bin', location.hre
 let engine: Promise<Whisper.WhisperContext> | undefined;
 let runtime: typeof Whisper | undefined;
 const nativeHost = 'http://127.0.0.1:18796';
+// Set when the running helper can recheck orders. Older helpers keep the previous path.
+let searchable = false;
+/** Support can switch rechecks off on one computer without a new release. */
+export const rereadSwitch = 'dawa.voice.reread';
+const rereadAllowed = () => {
+  try {
+    return localStorage.getItem(rereadSwitch) !== 'off';
+  } catch {
+    return true;
+  }
+};
 export async function nativeReady() {
+  searchable = false;
   try {
     const r = await fetch(nativeHost + '/ready', {
       cache: 'no-store',
@@ -12,7 +24,9 @@ export async function nativeReady() {
       redirect: 'error',
       signal: AbortSignal.timeout(4000),
     });
-    return r.ok && (await r.text()) === 'dawa-native-1';
+    const ready = r.ok && (await r.text()) === 'dawa-native-1';
+    searchable = ready && r.headers.get('X-Dawa-Search') === '1';
+    return ready;
   } catch {
     return false;
   }
@@ -127,11 +141,73 @@ export async function recognize(blob: Blob, native = false, retry = false) {
 // Mixed-order native rechecks use only audio from this take.
 import { recoverOrder } from './voice-recovery.js';
 import { matchList } from './voice-recovery-match.js';
+import { readOrders } from './voice-reread.js';
+import type { Line, Path } from './voice-reread.js';
+type Recovered = {
+  lines: Line[];
+  recheckFailed: boolean;
+  result: string;
+  transcript: string;
+  retry: boolean;
+};
+// One reading per 30 seconds. Doubtful orders are then scored against stock in the
+// helper, which still holds the encoded audio of its last reading.
+async function rereadNative(
+  pcm: Int16Array<ArrayBuffer>,
+  products: Parameters<typeof recoverOrder>[0],
+  active: () => boolean,
+): Promise<Recovered> {
+  let take = 0,
+    offset = 0;
+  const post = async (path: string, body: Int16Array<ArrayBuffer> | string) => {
+    if (!active()) throw Error('Recording cancelled');
+    const r = await fetch(nativeHost + path, {
+      method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
+      headers: {
+        'Content-Type': typeof body === 'string' ? 'application/json' : 'application/octet-stream',
+      },
+      body,
+      signal: AbortSignal.timeout(90000),
+    });
+    if (!r.ok)
+      throw Error(
+        r.status === 429
+          ? 'Voice engine is busy. Try again.'
+          : 'Native engine unavailable. Restart DawaTill and retry.',
+      );
+    return (await r.json()) as { text?: string; take?: number; at?: number; paths?: Path[] };
+  };
+  const { lines, texts, failed } = await readOrders(products, pcm, {
+    read: async (part) => {
+      const view = speechWindow(Float32Array.from(part, (v) => v / 32768));
+      offset = view.byteOffset / 4;
+      const samples = part.subarray(offset, offset + view.length);
+      if (samples.length < 3200) return '';
+      const reply = await post('/orders', samples);
+      take = reply.take ?? 0;
+      return reply.text ?? '';
+    },
+    end: async (before) => {
+      const { at = 0 } = await post('/orders/time', JSON.stringify({ take, before }));
+      return offset + Math.round(at * 16000);
+    },
+    search: async (request) =>
+      (await post('/orders/search', JSON.stringify({ ...request, take }))).paths ?? [],
+  });
+  const transcript = texts
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .join(' ');
+  if (!transcript) throw Error('No orders heard. Try again.');
+  return { lines, recheckFailed: failed, result: transcript, transcript, retry: failed };
+}
 export async function recoverNative(
   blob: Blob,
   products: Parameters<typeof recoverOrder>[0],
   active: () => boolean,
-) {
+): Promise<Recovered> {
   const raw = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await blob.arrayBuffer());
   const data = raw.getChannelData(0);
   if (data.length < 4800 || !data.some((v) => Math.abs(v) > 0.01))
@@ -139,6 +215,7 @@ export async function recoverNative(
   const pcm = new Int16Array(data.length);
   for (let i = 0; i < data.length; i++)
     pcm[i] = Math.max(-32768, Math.min(32767, Math.round((data[i] ?? 0) * 32768)));
+  if (searchable && rereadAllowed()) return rereadNative(pcm, products, active);
   const texts: string[] = [];
   let recheckFailed = false;
   const lines = await recoverOrder(products, pcm, async (part, mode, hint) => {
