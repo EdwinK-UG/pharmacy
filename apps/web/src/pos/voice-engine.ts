@@ -176,7 +176,12 @@ export async function recoverNative(
     lines,
     recheckFailed,
     result: texts[0] ?? '',
-    transcript: texts.join(' / '),
+    transcript: texts
+      .filter(
+        (text, i) =>
+          texts.findIndex((t) => t.trim().toLowerCase() === text.trim().toLowerCase()) === i,
+      )
+      .join(' / '),
     retry: recheckFailed || texts.length > 1,
   };
 }

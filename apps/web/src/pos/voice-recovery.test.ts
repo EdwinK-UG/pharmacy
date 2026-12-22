@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest';
-import { matchList, reviewByName } from './voice-recovery-match.js';
+import { matchList, reviewByName, unitFor } from './voice-recovery-match.js';
 import type { PosProductRecord } from './RetailPos.js';
 const product = (brandName: string, name: string): PosProductRecord => ({
   brandName,
@@ -63,4 +63,49 @@ it('preserves a single insertion or substitution across the bit-mask size limit'
       expect(row?.confidence).toBeCloseTo(0.95 * similarity + 0.05, 12);
     }
   }
+});
+
+it('keeps a truncated name in its family even when the strength is missing', () => {
+  const other = { ...product('Matador', 'strip'), strengthValue: '500', strengthUnit: 'mg' };
+  const family = product('Panadol Advance', 'strip');
+  for (const text of [
+    '500 milligrams Panado, one strip.',
+    'Panad 500 mg, one strip',
+    'one strip of Panado 500 mg',
+  ]) {
+    const inventory = new Map([
+      [family.id, family],
+      [other.id, other],
+    ]);
+    const rows = matchList(inventory, text);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ qty: 1, unit: 'strip', strength: '500 mg', choices: [] });
+    const verified = { ...family, strengthValue: '500', strengthUnit: 'mg' };
+    expect(
+      matchList(
+        new Map([
+          [family.id, verified],
+          [other.id, other],
+        ]),
+        text,
+      )[0],
+    ).toMatchObject({ choices: [verified], ambiguous: true });
+  }
+});
+
+it('offers matching Each stock for review without guessing a conversion', () => {
+  const p = { ...product('Metformin HCL 500mg', 'Each'), dosageForm: 'tablet' };
+  const cat = new Map([[p.id, p]]);
+  const reviewEachProducts = (
+    inventory: typeof cat,
+    name: string,
+    strength: string,
+    unit: string,
+  ) => matchList(inventory, 'one ' + unit + ' of ' + name + ' ' + strength)[0]?.choices;
+  for (const unit of ['tablet', 'strip']) {
+    expect(reviewEachProducts(cat, 'Metformin', '500 mg', unit)).toEqual([p]);
+    expect(unitFor(p, unit)).toBe('');
+    expect(reviewEachProducts(cat, 'Metformin', '850 mg', unit)).toEqual([]);
+  }
+  expect(reviewEachProducts(cat, 'Metformin', '500 mg', 'bottle')).toEqual([]);
 });

@@ -396,7 +396,9 @@ export function VoiceOrder({
                         {!p && (
                           <small>
                             {r.choices.length
-                              ? 'Confirm product and strength'
+                              ? r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
+                                ? 'Check selling unit before choosing'
+                                : 'Confirm product and strength'
                               : r.strength
                                 ? 'Check product, strength and unit'
                                 : 'Select product'}
@@ -456,6 +458,11 @@ export function VoiceOrder({
                               select(-1);
                             }}
                           >
+                            {r.unit && !unitFor(o, r.unit) && (
+                              <strong className="block">
+                                No matching selling unit for {r.unit} · check quantity
+                              </strong>
+                            )}
                             {r.strength && !matchesStrength(o, r.strength) && (
                               <strong className="block">
                                 Different or unknown strength · manual correction
