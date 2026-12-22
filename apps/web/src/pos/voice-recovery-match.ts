@@ -319,9 +319,13 @@ function strengthRank(lex: Index, name: string, strength: string, unit: string) 
     .replace(/^[A-Z]{2,4}$/, (s) => [...s].map((c) => alphabet[c.charCodeAt(0) - 65]).join(''));
   const q = entry(letters(expanded.normalize('NFD').replace(/[\u0300-\u036f]/g, '')).slice(0, 40));
   const exact = lex.some((e) => e.key === q.key);
+  // Resolve short omissions before checking stock. Missing strength metadata
+  // must not promote a different family just because its dose is known.
+  const near = (key: string) => key.startsWith(q.key) && key.length <= q.key.length + 2;
+  const partial = !exact && q.key.length >= 5 && lex.some((e) => near(e.key));
   const ranked: { score: number; items: Product[] }[] = [];
   for (const e of lex) {
-    if (!q.key || (exact && e.key !== q.key)) continue;
+    if (!q.key || (exact && e.key !== q.key) || (partial && !near(e.key))) continue;
     const items = e.items.filter((p) => unitFor(p, unit) && matchesStrength(p, strength));
     if (!items.length) continue;
     const score = exact
@@ -341,7 +345,12 @@ function strengthRank(lex: Index, name: string, strength: string, unit: string) 
     gap = confidence - (ranked[1]?.score ?? 0);
   const choices =
     confidence >= 0.35 ? [...new Set(ranked.flatMap((e) => e.items))].slice(0, 5) : [];
-  return { choices, confidence, gap, ambiguous: gap < 0.075 || (ranked[0]?.items.length ?? 0) > 1 };
+  return {
+    choices,
+    confidence,
+    gap,
+    ambiguous: partial || gap < 0.075 || (ranked[0]?.items.length ?? 0) > 1,
+  };
 }
 
 export function matchList(

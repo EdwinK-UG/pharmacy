@@ -176,7 +176,7 @@ export async function recoverNative(
     lines,
     recheckFailed,
     result: texts[0] ?? '',
-    transcript: texts.join(' / '),
+    transcript: [...new Set(texts)].join(' / '),
     retry: recheckFailed || texts.length > 1,
   };
 }

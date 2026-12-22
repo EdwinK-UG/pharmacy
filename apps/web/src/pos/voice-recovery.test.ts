@@ -64,3 +64,31 @@ it('preserves a single insertion or substitution across the bit-mask size limit'
     }
   }
 });
+
+it('keeps a truncated name in its family even when the strength is missing', () => {
+  const other = { ...product('Matador', 'strip'), strengthValue: '500', strengthUnit: 'mg' };
+  const family = product('Panadol Advance', 'strip');
+  for (const text of [
+    '500 milligrams Panado, one strip.',
+    'Panad 500 mg, one strip',
+    'one strip of Panado 500 mg',
+  ]) {
+    const inventory = new Map([
+      [family.id, family],
+      [other.id, other],
+    ]);
+    const rows = matchList(inventory, text);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ qty: 1, unit: 'strip', strength: '500 mg', choices: [] });
+    const verified = { ...family, strengthValue: '500', strengthUnit: 'mg' };
+    expect(
+      matchList(
+        new Map([
+          [family.id, verified],
+          [other.id, other],
+        ]),
+        text,
+      )[0],
+    ).toMatchObject({ choices: [verified], ambiguous: true });
+  }
+});
