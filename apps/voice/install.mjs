@@ -113,5 +113,16 @@ if (mac) {
   } catch {
     // First installation has no previous job.
   }
-  run('launchctl', ['bootstrap', domain, plist]);
+  // The previous helper can take a few seconds to stop. Until then macOS refuses to start it again.
+  for (let left = 20; ; left--) {
+    try {
+      execFileSync('launchctl', ['bootstrap', domain, plist], {
+        stdio: left ? 'ignore' : 'inherit',
+      });
+      break;
+    } catch (error) {
+      if (!left) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    }
+  }
 }

@@ -76,7 +76,7 @@ int main(int argc,char**argv){
  whisper_context* ctx=nullptr;
  // Number of the recording that can be searched. A later recording replaces it.
  int take=0;bool kept=false;
- const std::set<std::string> origins={"https://app.dawatill.app","https://feature-voice-sale.pharmacy-64p.pages.dev","https://dev-phase-1.pharmacy-64p.pages.dev","https://staging.dawatill.app","http://tauri.localhost","https://tauri.localhost","http://127.0.0.1:4186","http://localhost:5173"};
+ const std::set<std::string> origins={"https://app.dawatill.app","https://feature-voice-sale.pharmacy-64p.pages.dev","https://dev-phase-1.pharmacy-64p.pages.dev","https://experiment-voice-stock-accur.pharmacy-64p.pages.dev","https://staging.dawatill.app","http://tauri.localhost","https://tauri.localhost","http://127.0.0.1:4186","http://localhost:5173"};
  server.set_payload_max_length(16000*2*91);
  server.set_pre_routing_handler([&](const Request&r,Response&s){
  auto o=r.get_header_value("Origin");
