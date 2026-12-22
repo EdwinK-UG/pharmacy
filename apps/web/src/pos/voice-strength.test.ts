@@ -49,3 +49,17 @@ it('does not invent a unit when speech is incomplete', () => {
   expect(extractStrength('Metformin 500').uncertain).toBe(true);
   expect(extractStrength('Metformin mg').uncertain).toBe(true);
 });
+
+it('compares single metric strengths without mixing pack size, concentration or combination', () => {
+  const item = (brandName: string) => ({
+    brandName,
+    genericName: '',
+    strengthValue: '',
+    strengthUnit: '',
+  });
+  expect(matchesStrength(item('Example 0.5g tablets 100s'), '500 mg')).toBe(true);
+  expect(matchesStrength(item('Example 0.025mg'), '25 mcg')).toBe(true);
+  expect(matchesStrength(item('Example 1mg/5ml'), '1000 mcg')).toBe(false);
+  expect(matchesStrength(item('Example 1% 5g'), '5000 mg')).toBe(false);
+  expect(matchesStrength(item('Example 1g + 125mg'), '1000 mg')).toBe(false);
+});

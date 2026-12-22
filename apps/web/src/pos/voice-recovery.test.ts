@@ -109,3 +109,25 @@ it('offers matching Each stock for review without guessing a conversion', () => 
   }
   expect(reviewEachProducts(cat, 'Metformin', '500 mg', 'bottle')).toEqual([]);
 });
+
+it('normalizes named sale levels without mapping Each or guessing between two levels', () => {
+  const tab = product('A', ' Tabs. (loose)');
+  expect(unitFor(tab, 'tablet')).toBe(tab.units[0]?.level);
+  expect(
+    unitFor({ ...tab, units: [...tab.units, ...product('B', 'tablet').units] }, 'tablet'),
+  ).toBe('');
+  expect(unitFor(product('A', 'Each'), 'strip')).toBe('');
+});
+it('preserves the last measured product when a following quantity is missing', () => {
+  const rows = matchList(stock, 'Metformin 500 mg, two tablets, Aspirin 75 mg');
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toMatchObject({ name: 'Metformin', qty: 2, unit: 'tablet' });
+  expect(rows[1]).toMatchObject({ name: 'Aspirin', qty: 0, unit: '' });
+});
+it('flags a quantity homophone for review after an explicit measurement', () => {
+  expect(matchList(stock, 'Metformin 500 mg to tablets')[0]).toMatchObject({
+    qty: 2,
+    unit: 'tablet',
+    inferred: true,
+  });
+});
