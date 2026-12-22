@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest';
-import { matchList, reviewByName } from './voice-recovery-match.js';
+import { matchList, reviewByName, unitFor } from './voice-recovery-match.js';
 import type { PosProductRecord } from './RetailPos.js';
 const product = (brandName: string, name: string): PosProductRecord => ({
   brandName,
@@ -91,4 +91,21 @@ it('keeps a truncated name in its family even when the strength is missing', () 
       )[0],
     ).toMatchObject({ choices: [verified], ambiguous: true });
   }
+});
+
+it('offers matching Each stock for review without guessing a conversion', () => {
+  const p = { ...product('Metformin HCL 500mg', 'Each'), dosageForm: 'tablet' };
+  const cat = new Map([[p.id, p]]);
+  const reviewEachProducts = (
+    inventory: typeof cat,
+    name: string,
+    strength: string,
+    unit: string,
+  ) => matchList(inventory, 'one ' + unit + ' of ' + name + ' ' + strength)[0]?.choices;
+  for (const unit of ['tablet', 'strip']) {
+    expect(reviewEachProducts(cat, 'Metformin', '500 mg', unit)).toEqual([p]);
+    expect(unitFor(p, unit)).toBe('');
+    expect(reviewEachProducts(cat, 'Metformin', '850 mg', unit)).toEqual([]);
+  }
+  expect(reviewEachProducts(cat, 'Metformin', '500 mg', 'bottle')).toEqual([]);
 });

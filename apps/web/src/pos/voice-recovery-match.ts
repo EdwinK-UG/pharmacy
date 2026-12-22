@@ -309,7 +309,13 @@ export function decodeLines(text: string) {
 }
 // Strength-aware Small + Medium study ranking. Apply catalogue constraints
 // before scoring. An exact family with an unavailable variant stays unresolved.
-function strengthRank(lex: Index, name: string, strength: string, unit: string) {
+function strengthRank(
+  lex: Index,
+  name: string,
+  strength: string,
+  unit: string,
+  reviewEach = false,
+) {
   const alphabet =
     'ay bee cee dee ee ef jee aitch eye jay kay el em en o pee cue ar es tee you vee doubleyou ex why zed'.split(
       ' ',
@@ -326,7 +332,9 @@ function strengthRank(lex: Index, name: string, strength: string, unit: string) 
   const ranked: { score: number; items: Product[] }[] = [];
   for (const e of lex) {
     if (!q.key || (exact && e.key !== q.key) || (partial && !near(e.key))) continue;
-    const items = e.items.filter((p) => unitFor(p, unit) && matchesStrength(p, strength));
+    const items = e.items.filter(
+      (p) => (reviewEach ? eachForm(p, unit) : unitFor(p, unit)) && matchesStrength(p, strength),
+    );
     if (!items.length) continue;
     const score = exact
       ? 1.1
@@ -364,8 +372,16 @@ export function matchList(
     const line = { ...rawLine, ...extractStrength(rawLine.name) };
     if (line.uncertain)
       return { ...line, choices: [] as Product[], confidence: 0, gap: 0, ambiguous: true };
-    if (line.strength && line.unit)
-      return { ...line, ...strengthRank(lex, line.name, line.strength, line.unit) };
+    if (line.strength && line.unit) {
+      const rank = strengthRank(lex, line.name, line.strength, line.unit);
+      if (!rank.choices.length && letters(line.name).length >= 4) {
+        const review = strengthRank(lex, line.name, line.strength, line.unit, true);
+        if (review.confidence >= 0.7 && review.choices.length) {
+          return { ...line, ...review, ambiguous: true };
+        }
+      }
+      return { ...line, ...rank };
+    }
     const q = entry(letters(line.name).slice(0, 40));
     const spelling = similarityTo(q.key),
       pronunciation = similarityTo(q.phone),
@@ -517,4 +533,15 @@ export function reviewByName(
     if (matches.length >= 8) break;
   }
   return matches;
+}
+
+// A generic imported "Each" does not establish any conversion. These products
+// can be shown for manual review but must never supply a selected unit.
+function eachForm(p: Product, unit: string) {
+  if (p.units.length !== 1 || p.units[0]?.name.trim().toLowerCase() !== 'each') return false;
+  const form = p.dosageForm.trim().toLowerCase().replace(/s$/, '');
+  if (unit === 'tablet' || unit === 'capsule' || unit === 'vial' || unit === 'ampoule')
+    return form === unit;
+  if (unit === 'strip') return form === 'tablet' || form === 'capsule';
+  return unit === 'bottle' && /^(syrup|suspension|oral solution|bottle)$/.test(form);
 }
