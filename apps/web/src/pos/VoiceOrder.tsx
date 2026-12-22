@@ -6,7 +6,7 @@ import type { PosProductRecord as Product } from './RetailPos.js';
 import { matchesStrength } from './voice-strength.js';
 import { matchList, reviewByName } from './voice-recovery-match.js';
 import { unitFor, label } from './voice-match.js';
-import { heardText } from './voice-reread.js';
+import { heardText, withUnlisted } from './voice-reread.js';
 import { nativeReady, installed, install, warm, recognize, recoverNative } from './voice-engine.js';
 export type PickLine = { id: string; qty: number; level: string };
 type Row = PickLine & {
@@ -19,6 +19,8 @@ type Row = PickLine & {
   unsure?: boolean;
   /** The strength as first heard, when another one fits the recording better. */
   heard?: string;
+  /** The name is in stock, but no strength is recorded for it. */
+  unlisted?: boolean;
 };
 type Props = {
   products: ReadonlyMap<string, Product>;
@@ -122,7 +124,8 @@ export function VoiceOrder({
             select(-1);
             search('');
             change(
-              lines.map((line) => {
+              lines.map((read) => {
+                const line = withUnlisted(products, read);
                 const choices = line.choices;
                 const first = choices[0];
                 const exact = choices.filter(
@@ -353,21 +356,24 @@ export function VoiceOrder({
             )}
             {rows.map((r, i) => {
               const p = products.get(r.id);
+              const shown = p ?? (r.unsure ? undefined : r.choices[0]);
+              const notes = [
+                (r.strength || r.uncertain) &&
+                  [
+                    r.uncertain ? 'Verify the recording and strength' : 'Heard',
+                    heardText(r.name, r.heard === 'unclear' ? '' : (r.heard ?? r.strength ?? '')),
+                  ].join(' · '),
+                r.heard && 'Check strength ' + (r.strength ?? ''),
+                p &&
+                  r.strength &&
+                  !matchesStrength(p, r.strength) &&
+                  (r.unlisted ? 'Strength not confirmed' : 'Manually changed'),
+                p && r.unit && !unitFor(p, r.unit) && `Asked for ${r.unit}, check the quantity`,
+                shown && shown.totalSellableBase <= 0 && 'Out of stock',
+              ].filter(Boolean);
               return (
                 <div className="voice-item" key={i}>
-                  {(r.strength || r.uncertain) && (
-                    <small>
-                      {r.uncertain ? 'Verify the recording and strength' : 'Heard'} ·{' '}
-                      {heardText(
-                        r.name,
-                        r.heard === 'unclear' ? '' : (r.heard ?? r.strength ?? ''),
-                      )}
-                      {r.heard ? ' · Check strength ' + r.strength : ''}
-                      {p && r.strength && !matchesStrength(p, r.strength)
-                        ? ' · Manually changed'
-                        : ''}
-                    </small>
-                  )}
+                  {notes.length > 0 && <small>{notes.join(' · ')}</small>}
                   <div className="voice-line">
                     <input
                       className="w-16 rounded border p-2"
@@ -406,13 +412,15 @@ export function VoiceOrder({
                           <small>
                             {r.unsure
                               ? 'No close match · choose or search'
-                              : r.choices.length
-                                ? r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
-                                  ? 'Check selling unit before choosing'
-                                  : 'Confirm product and strength'
-                                : r.strength
-                                  ? 'Check product, strength and unit'
-                                  : 'Select product'}
+                              : r.unlisted
+                                ? 'Strength not listed in stock · check the pack'
+                                : r.choices.length
+                                  ? r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
+                                    ? 'Check selling unit before choosing'
+                                    : 'Confirm product and strength'
+                                  : r.strength
+                                    ? 'Check product, strength and unit'
+                                    : 'Select product'}
                           </small>
                         )}
                         {p

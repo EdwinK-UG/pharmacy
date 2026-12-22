@@ -344,13 +344,7 @@ export const spellOut = (name: string) =>
 export const soundKey = (key: string) => phone(key);
 // Strength-aware Small + Medium study ranking. Apply catalogue constraints
 // before scoring. An exact family with an unavailable variant stays unresolved.
-function strengthRank(
-  lex: Index,
-  name: string,
-  strength: string,
-  unit: string,
-  reviewEach = false,
-) {
+function strengthRank(lex: Index, name: string, strength: string, unit: string) {
   const expanded = spellOut(name);
   const q = entry(letters(expanded.normalize('NFD').replace(/[\u0300-\u036f]/g, '')).slice(0, 40));
   const exact = lex.some((e) => e.key === q.key);
@@ -359,11 +353,12 @@ function strengthRank(
   const near = (key: string) => key.startsWith(q.key) && key.length <= q.key.length + 2;
   const partial = !exact && q.key.length >= 5 && lex.some((e) => near(e.key));
   const ranked: { score: number; items: Product[] }[] = [];
+  // Stock often mixes named units with a plain Each. Both are listed, and the name decides
+  // before the unit. Otherwise another brand would hide the product that was asked for.
+  const listed = letters(name).length >= 4 ? offered : unitFor;
   for (const e of lex) {
     if (!q.key || (exact && e.key !== q.key) || (partial && !near(e.key))) continue;
-    const items = e.items.filter(
-      (p) => (reviewEach ? eachForm(p, unit) : unitFor(p, unit)) && matchesStrength(p, strength),
-    );
+    const items = e.items.filter((p) => listed(p, unit) && matchesStrength(p, strength));
     if (!items.length) continue;
     const score = exact
       ? 1.1
@@ -375,7 +370,11 @@ function strengthRank(
           0.25 * sim(q.key, e.key, true) +
           0.05 * prefix(q.key, e.key);
     const trade = (p: Product) => Number(letters(p.brandName).startsWith(e.key));
-    ranked.push({ score, items: items.sort((a, b) => trade(b) - trade(a)) });
+    const named = (p: Product) => Number(!!unitFor(p, unit));
+    ranked.push({
+      score,
+      items: items.sort((a, b) => trade(b) - trade(a) || named(b) - named(a)),
+    });
   }
   ranked.sort((a, b) => b.score - a.score);
   const confidence = ranked[0]?.score ?? 0,
@@ -386,7 +385,11 @@ function strengthRank(
     choices,
     confidence,
     gap,
-    ambiguous: partial || gap < 0.075 || (ranked[0]?.items.length ?? 0) > 1,
+    ambiguous:
+      partial ||
+      gap < 0.075 ||
+      (ranked[0]?.items.length ?? 0) > 1 ||
+      choices.some((p) => !unitFor(p, unit)),
   };
 }
 
@@ -402,14 +405,7 @@ export function matchList(
     if (line.uncertain)
       return { ...line, choices: [] as Product[], confidence: 0, gap: 0, ambiguous: true };
     if (line.strength && line.unit) {
-      const rank = strengthRank(lex, line.name, line.strength, line.unit);
-      if (!rank.choices.length && letters(line.name).length >= 4) {
-        const review = strengthRank(lex, line.name, line.strength, line.unit, true);
-        if (review.choices.length) {
-          return { ...line, ...review, ambiguous: true };
-        }
-      }
-      return { ...line, ...rank };
+      return { ...line, ...strengthRank(lex, line.name, line.strength, line.unit) };
     }
     const q = entry(letters(line.name).slice(0, 40));
     const spelling = similarityTo(q.key),
@@ -567,7 +563,10 @@ export function reviewByName(
 // A generic imported "Each" does not establish any conversion. These products
 // can be shown for manual review but must never supply a selected unit.
 function eachForm(p: Product, unit: string) {
-  if (p.units.length !== 1 || p.units[0]?.name.trim().toLowerCase() !== 'each') return false;
+  const only = p.units.length === 1 ? p.units[0]?.name.trim().toLowerCase() : '';
+  // Sold loose only. How many are in the strip is for the dispenser to enter.
+  if (unit === 'strip' && (only === 'tablet' || only === 'capsule')) return true;
+  if (only !== 'each') return false;
   const form = p.dosageForm.trim().toLowerCase().replace(/s$/, '');
   if (form === 'injection' && (unit === 'vial' || unit === 'ampoule')) return true;
   if (unit === 'tablet' || unit === 'capsule' || unit === 'vial' || unit === 'ampoule')

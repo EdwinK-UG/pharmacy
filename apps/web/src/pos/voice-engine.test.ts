@@ -104,7 +104,7 @@ it('preserves uncertain first readings without repeating the original request wh
   }
 });
 
-import { rereadSwitch } from './voice-engine.js';
+import { rereadSwitch, withRoom } from './voice-engine.js';
 import type { PosProductRecord } from './RetailPos.js';
 describe('rechecks on the helper', () => {
   const stock = new Map<string, PosProductRecord>(
@@ -201,6 +201,18 @@ describe('rechecks on the helper', () => {
     expect(result).toMatchObject({ recheckFailed: true, retry: true });
     expect(result.lines).toHaveLength(1);
     expect(result.lines[0]).toMatchObject({ qty: 6, unit: 'tablet', strength: '50 mg' });
+  });
+  it('gives a short recording room so that one order is not written several times', async () => {
+    const calls = helper('1');
+    await nativeReady();
+    await recoverNative(new Blob(), stock, () => true);
+    const sent = calls[1]?.body as Int16Array;
+    expect(sent.length).toBe(139520);
+    expect(sent[15999]).not.toBe(0);
+    expect(sent.subarray(16000).every((v) => v === 0)).toBe(true);
+    const long = new Int16Array(16000 * 12);
+    expect(withRoom(long)).toBe(long);
+    expect(withRoom(long, true).length).toBe(16000 * 17);
   });
   it('stops without a result once the take is cancelled', async () => {
     helper('1');

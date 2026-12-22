@@ -83,6 +83,16 @@ export function speechWindow(samples: Float32Array) {
 export function audioFrames(length: number) {
   return Math.min(1500, Math.max(160, Math.ceil(length / 320) + 64));
 }
+// With under nine seconds to listen to, Whisper can write one order several times. Silence
+// at the end gives it that room without a new helper.
+const room = 8.72 * 16000;
+export function withRoom(samples: Int16Array<ArrayBuffer>, again = false) {
+  const length = Math.min(30 * 16000, Math.max(samples.length, room) + (again ? 80000 : 0));
+  if (samples.length >= length) return samples;
+  const out = new Int16Array(length);
+  out.set(samples);
+  return out;
+}
 // A native second pass uses exactly the samples from the same immutable recording.
 const retrySamples = new WeakMap<Blob, Int16Array<ArrayBuffer>>();
 async function decodeRecording(blob: Blob) {
@@ -103,6 +113,7 @@ export async function recognize(blob: Blob, native = false, retry = false) {
       for (let i = 0; i < data.length; i++) {
         samples[i] = Math.max(-32768, Math.min(32767, Math.round((data[i] ?? 0) * 32768)));
       }
+      samples = withRoom(samples);
       if (!retry) retrySamples.set(blob, samples);
     }
     const r = await fetch(nativeHost + (retry ? '/orders/plain' : '/orders'), {
@@ -125,23 +136,28 @@ export async function recognize(blob: Blob, native = false, retry = false) {
   }
   const data = await decodeRecording(blob);
   const model = await warm();
-  const result = await model.transcribeData(data, {
-    language: 'en',
-    audioCtx: audioFrames(data.length),
-    temperature: 0,
-    bestOf: 1,
-    prompt: retry
-      ? ''
-      : 'Pharmacy orders. Quantities, tablets, capsules, strips, bottles, tubes and vials.',
-  }).promise;
-  if (!result.result.trim()) throw Error('No orders heard. Try again.');
-  return result.result.trim();
+  const { text, doubtful } = await readTwice(async (again) => {
+    const frames = audioFrames(data.length);
+    const { result } = await model.transcribeData(data, {
+      language: 'en',
+      audioCtx: again ? Math.min(1500, Math.max(500, frames + 250)) : frames,
+      temperature: 0,
+      bestOf: 1,
+      prompt: retry
+        ? ''
+        : 'Pharmacy orders. Quantities, tablets, capsules, strips, bottles, tubes and vials.',
+    }).promise;
+    return result.trim();
+  }, data.length / 16000);
+  if (!text) throw Error('No orders heard. Try again.');
+  if (doubtful) throw Error('Could not hear this clearly. Try again.');
+  return text;
 }
 
 // Mixed-order native rechecks use only audio from this take.
 import { recoverOrder } from './voice-recovery.js';
 import { matchList } from './voice-recovery-match.js';
-import { readOrders } from './voice-reread.js';
+import { readOrders, readTwice } from './voice-reread.js';
 import type { Line, Path } from './voice-reread.js';
 type Recovered = {
   lines: Line[];
@@ -180,12 +196,12 @@ async function rereadNative(
     return (await r.json()) as { text?: string; take?: number; at?: number; paths?: Path[] };
   };
   const { lines, texts, failed } = await readOrders(products, pcm, {
-    read: async (part) => {
+    read: async (part, again) => {
       const view = speechWindow(Float32Array.from(part, (v) => v / 32768));
       offset = view.byteOffset / 4;
       const samples = part.subarray(offset, offset + view.length);
       if (samples.length < 3200) return '';
-      const reply = await post('/orders', samples);
+      const reply = await post('/orders', withRoom(samples, again));
       take = reply.take ?? 0;
       return reply.text ?? '';
     },
@@ -227,19 +243,25 @@ export async function recoverNative(
       const path = ['', '/plain', '/strength', '/hint'][mode];
       const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' };
       if (mode === 3 && hint) headers['X-Dawa-Hint'] = hint;
-      const r = await fetch(nativeHost + '/orders' + path, {
-        method: 'POST',
-        credentials: 'omit',
-        redirect: 'error',
-        headers,
-        body: samples,
-        signal: AbortSignal.timeout(90000),
-      });
-
-      if (!r.ok) throw Error('Voice recheck unavailable. Verify the order or retry.');
-      const text = String((await r.json()).text ?? '');
+      const listen = async (again: boolean) => {
+        const r = await fetch(nativeHost + '/orders' + path, {
+          method: 'POST',
+          credentials: 'omit',
+          redirect: 'error',
+          headers,
+          body: withRoom(samples, again),
+          signal: AbortSignal.timeout(90000),
+        });
+        if (!r.ok) throw Error('Voice recheck unavailable. Verify the order or retry.');
+        return String(((await r.json()) as { text?: string }).text ?? '');
+      };
+      // Rechecks of a single order never add rows, so only the full reading needs this.
+      const { text, doubtful } = texts.length
+        ? { text: await listen(false), doubtful: false }
+        : await readTwice(listen, samples.length / 16000);
       if (!texts.length && !text.trim()) throw Error('No orders heard. Try again.');
       texts.push(text);
+      if (doubtful) throw Error('Voice recheck unavailable. Verify the order or retry.');
       return text;
     } catch (error) {
       recheckFailed = texts.length > 0;

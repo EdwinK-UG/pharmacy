@@ -552,9 +552,49 @@ function sameOrder(a: string, b: string) {
     spelling(x.name, y.name) >= 0.5
   );
 }
+const written = (text: string) =>
+  segment(text).map((o) => {
+    const raw = text.slice(o.from, o.to);
+    return {
+      raw,
+      key: raw
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim(),
+    };
+  });
+/** How many orders are written exactly like the one before them. */
+export function repeats(text: string) {
+  const all = written(text);
+  return all.filter((order, i) => i > 0 && order.key === all[i - 1]?.key).length;
+}
+// Letters and figures a second. The fastest of 200 separate real orders had 17.
+const fastest = 25;
+/**
+ * Whisper can write one spoken order again and again, more so in a short or noisy recording.
+ * When that shows, listen once more with extra room. An order that was really said twice is in
+ * both readings and stays. A copy that only one reading has was never said. If nobody could
+ * have said it all in that time, each order is kept once and the user is asked to check.
+ */
+export async function readTwice(read: (again: boolean) => Promise<string>, seconds: number) {
+  const rushed = (text: string) => text.replace(/[^a-z0-9]/gi, '').length > fastest * seconds;
+  const first = await read(false),
+    extra = repeats(first);
+  if (!extra && !rushed(first)) return { text: first, doubtful: false };
+  const second = await read(true),
+    left = repeats(second);
+  const lost = segment(second).length - left < segment(first).length - extra;
+  if (!rushed(second) && (rushed(first) || (left <= extra && !lost)))
+    return { text: second, doubtful: false };
+  // The helper keeps only its last reading, so going back to the first means reading again.
+  if (!rushed(first)) return { text: await read(false), doubtful: false };
+  const all = written(first);
+  const once = all.filter((order, i) => all.findIndex((x) => x.key === order.key) === i);
+  return { text: once.map((order) => order.raw + '.').join(' '), doubtful: true };
+}
 export type Reader = {
   /** Transcribe samples and keep them available for `end` and `search`. */
-  read: (part: Int16Array<ArrayBuffer>) => Promise<string>;
+  read: (part: Int16Array<ArrayBuffer>, again?: boolean) => Promise<string>;
   /** Sample position in that part where the given opening words finish. */
   end: (words: string) => Promise<number>;
   search: Search;
@@ -682,7 +722,7 @@ export async function readOrders(
     awaited = '';
   for (;;) {
     const long = rest.length > settings.window * rate;
-    const gaps = long ? pauses(rest) : [];
+    const gaps = pauses(rest);
     let part = rest;
     if (long) {
       const limit = settings.window * rate;
@@ -691,7 +731,12 @@ export async function readOrders(
         .sort((a, b) => b.length - a.length)[0];
       part = rest.subarray(0, cut?.at ?? limit);
     }
-    const text = await reader.read(part);
+    const quiet = gaps.reduce((sum, p) => sum + (p.at < part.length ? p.length : 0), 0);
+    const { text, doubtful } = await readTwice(
+      (again) => reader.read(part, again),
+      Math.max(1, (part.length - quiet) / rate),
+    );
+    if (doubtful) failed = true;
     const orders = segment(text);
     const raw = orders.map((o) => text.slice(o.from, o.to));
     // If this part still starts too early, its first orders are ones already kept.
@@ -824,6 +869,49 @@ function settle(
     ambiguous: true,
     unsure: true,
   };
+}
+// Pack counts and pack volumes in a product name say nothing about its strength.
+const packing = /\bx\s?\d+\b|\b\d+\s?x\s?\d+\b|\b\d+\s?'?s\b|\b\d+(?:\.\d+)?\s?(?:ml|l)\b/gi;
+function listsNoStrength(p: Product, strength: string) {
+  const texts = [p.strengthValue + ' ' + p.strengthUnit, p.brandName, p.genericName].map((t) =>
+    t.replace(packing, ' '),
+  );
+  if (texts.some((t) => extractStrength(t).strength)) return false;
+  // "Metformin Denk 500" names a strength without its unit. It must be the one asked for.
+  const said: string[] = strength.match(/\d+(?:\.\d+)?/g) ?? [];
+  return (texts.join(' ').match(/\d+(?:\.\d+)?/g) ?? []).every((n) => said.includes(n));
+}
+/**
+ * Nothing in stock has the spoken name and strength, but the name may be there on a product
+ * whose record gives no strength. Put those forward to be checked against the pack. A product
+ * that lists another strength is never among them.
+ */
+export function withUnlisted(
+  products: ReadonlyMap<string, Product>,
+  line: Line,
+): Line & { unlisted?: boolean } {
+  if (!line.strength || !line.unit || line.uncertain || (line.choices.length && !line.unsure))
+    return line;
+  const name = letters(line.name),
+    single = /^[^a-z]*[a-z]+[^a-z]*$/i.test(line.name);
+  if (name.length < 5) return line;
+  const near = (key: string) =>
+    key === name ||
+    soundKey(key) === soundKey(name) ||
+    (key.startsWith(name) && key.length <= name.length + 2) ||
+    (key.length >= 5 && spelling(name, key) >= 0.85);
+  const found = stockFamilies(products)
+    .filter((f) => near(f.key) || (single && near(letters(f.label.split(' ')[0] ?? ''))))
+    .flatMap((f) => f.items)
+    .filter((p) => offered(p, line.unit) && listsNoStrength(p, line.strength));
+  if (!found.length) return line;
+  const first = [...new Set(found)].sort(
+    (a, b) =>
+      Number(b.totalSellableBase > 0) - Number(a.totalSellableBase > 0) ||
+      (b.sales90Days ?? 0) - (a.sales90Days ?? 0),
+  );
+  const choices = [...new Set([...first.slice(0, 8), ...line.choices])].slice(0, 12);
+  return { ...line, choices, unsure: false, ambiguous: true, unlisted: true };
 }
 /** The words shown as heard. A name that ends in figures is kept apart from the strength. */
 export const heardText = (name: string, strength: string) =>

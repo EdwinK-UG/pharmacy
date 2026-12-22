@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { PosProductRecord } from './RetailPos.js';
-import { heardText, readOrders, segment } from './voice-reread.js';
+import {
+  heardText,
+  readOrders,
+  readTwice,
+  repeats,
+  segment,
+  withUnlisted,
+} from './voice-reread.js';
 import type { Reader, Search } from './voice-reread.js';
 
 const product = (
@@ -300,6 +307,18 @@ describe('rechecking orders against stock', () => {
     expect(line).toMatchObject({ qty: 2, unit: 'strip', ambiguous: true });
     expect(line?.choices[0]?.units.map((u) => u.name)).toEqual(['each']);
   });
+  it('puts the medicine that was named before another brand of it, whatever its unit', async () => {
+    const own = product('Losartan', '50 mg'),
+      brand = { ...product('Zosarta', '50 mg', 'Tablet', 'tablet'), genericName: 'Losartan' };
+    const pcm = new Int16Array(16000 * 3).map((_, i) => (i % 2 ? 3000 : -3000));
+    const { lines } = await readOrders(shop(brand, own), pcm, {
+      read: () => Promise.resolve('Two tablets of Losartan 50 mg.'),
+      end: () => Promise.reject(Error('Not needed')),
+      search: () => Promise.reject(Error('Not needed')),
+    });
+    expect(lines[0]?.choices.map((p) => p.id)).toEqual(['Losartan 50 mg', 'Zosarta 50 mg']);
+    expect(lines[0]?.ambiguous).toBe(true);
+  });
   it('does not recheck a name that is close to one medicine and far from the rest', async () => {
     let searched = 0;
     const result = await readOrders(
@@ -449,5 +468,111 @@ describe('rechecking orders against stock', () => {
         expect((await split(twice, () => 0)).heard).toEqual(twice);
       }
     });
+  });
+});
+
+describe('an order that is written more than once', () => {
+  const once = 'One strip of Losartan 50 mg. ';
+  const reader = (...texts: string[]) => {
+    const asked: boolean[] = [];
+    return {
+      asked,
+      read: (again: boolean) => {
+        asked.push(again);
+        return Promise.resolve(texts[Math.min(asked.length, texts.length) - 1] ?? '');
+      },
+    };
+  };
+  it('listens again and drops copies that were never said', async () => {
+    const r = reader(once.repeat(2), once);
+    expect(await readTwice(r.read, 3)).toEqual({ text: once, doubtful: false });
+    expect(r.asked).toEqual([false, true]);
+  });
+  it('listens once when nothing repeats', async () => {
+    const r = reader(once + 'Two tablets of Warfarin 5 mg.');
+    expect((await readTwice(r.read, 5)).text).toContain('Warfarin');
+    expect(r.asked).toEqual([false]);
+  });
+  it('keeps an order that was really said twice', async () => {
+    const r = reader(once.repeat(2));
+    expect(repeats((await readTwice(r.read, 6)).text)).toBe(1);
+  });
+  it('goes back to the first reading when the second one loses another order', async () => {
+    const first = once.repeat(2) + 'Two tablets of Warfarin 5 mg.';
+    const r = reader(first, once, first);
+    expect((await readTwice(r.read, 8)).text).toBe(first);
+    expect(r.asked).toEqual([false, true, false]);
+  });
+  it('keeps each order once and asks for a check when nobody could speak that fast', async () => {
+    const r = reader((once + 'Two tablets of Warfarin 5 mg. ').repeat(20));
+    const { text, doubtful } = await readTwice(r.read, 4);
+    expect(doubtful).toBe(true);
+    expect(segment(text)).toHaveLength(2);
+  });
+  it('shows one row and asks the user to verify it', async () => {
+    const pcm = new Int16Array(16000 * 4).map((_, i) => (i % 2 ? 3000 : -3000));
+    const { lines, failed } = await readOrders(shop(product('Losartan', '50 mg')), pcm, {
+      read: () => Promise.resolve(once.repeat(25)),
+      end: () => Promise.reject(Error('Not needed')),
+      search: () => Promise.reject(Error('Not needed')),
+    });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ qty: 1, unit: 'strip', strength: '50 mg' });
+    expect(failed).toBe(true);
+  });
+});
+
+describe('a name whose strength is not in the stock record', () => {
+  const missed = (name: string, strength: string, unit = 'strip') => ({
+    name,
+    qty: 1,
+    unit,
+    strength,
+    uncertain: false,
+    inferred: false,
+    choices: [],
+    confidence: 0,
+    gap: 0,
+    ambiguous: true,
+    unsure: true,
+  });
+  const ids = (stock: ReturnType<typeof shop>, ...said: [string, string, string?]) =>
+    withUnlisted(stock, missed(...said)).choices.map((p) => p.id);
+  it('offers the product to be checked, also when its last letter was not heard', () => {
+    const stock = shop(product('Zentamol Advance Tabs 100s'), product('Warfarin', '5 mg'));
+    expect(withUnlisted(stock, missed('Zentamo', '500 mg'))).toMatchObject({
+      unsure: false,
+      unlisted: true,
+      ambiguous: true,
+      choices: [{ id: 'Zentamol Advance Tabs 100s' }],
+    });
+  });
+  it('never offers a product that lists another strength', () => {
+    const stock = shop(product('Losartan', '100 mg'), product('Losartan 25 30s'));
+    expect(ids(stock, 'Losartan', '50 mg')).toEqual([]);
+    expect(withUnlisted(stock, missed('Losartan', '50 mg')).unsure).toBe(true);
+    expect(ids(stock, 'Losartan', '25 mg')).toEqual(['Losartan 25 30s']);
+  });
+  it('never offers another medicine or another form', () => {
+    const stock = shop(product('Zentamol Syrup 100ml', '', 'Syrup'), product('Warfarin'));
+    expect(ids(stock, 'Zentamol', '500 mg')).toEqual([]);
+    expect(ids(stock, 'Zentamol', '120 mg', 'bottle')).toEqual(['Zentamol Syrup 100ml']);
+    expect(ids(stock, 'Zantac', '150 mg')).toEqual([]);
+  });
+  it('leaves a line that already has a suggestion as it is', () => {
+    const stock = shop(product('Losartan'));
+    const line = { ...missed('Losartan', '50 mg'), choices: [product('Other')], unsure: false };
+    expect(withUnlisted(stock, line)).toBe(line);
+  });
+  it('shows tablets that are only sold loose when a strip is asked for', async () => {
+    const stock = shop(product('Losartan', '50 mg', 'Tablet', 'tablet'));
+    const pcm = new Int16Array(16000 * 4).map((_, i) => (i % 2 ? 3000 : -3000));
+    const { lines } = await readOrders(stock, pcm, {
+      read: () => Promise.resolve('One strip of Losartan 50 mg.'),
+      end: () => Promise.reject(Error('Not needed')),
+      search: () => Promise.reject(Error('Not needed')),
+    });
+    expect(lines[0]).toMatchObject({ qty: 1, unit: 'strip', ambiguous: true });
+    expect(lines[0]?.choices.map((p) => p.id)).toEqual(['Losartan 50 mg']);
   });
 });
