@@ -127,6 +127,18 @@ export function extractStrength(text: string): {
   return { name, strength: parts.join(' + '), uncertain };
 }
 
+// Compare equivalent metric labels without rounding. Never convert a pack weight,
+// concentration, percentage, or international unit into a single dose.
+function massKey(s: string) {
+  const parts = /^(\d+)(?:\.(\d+))? (g|mg|mcg)$/.exec(s);
+  if (!parts) return s;
+  const decimals = parts[2] ?? '';
+  const power = (parts[3] === 'g' ? 6 : parts[3] === 'mg' ? 3 : 0) - decimals.length;
+  const digits = ((parts[1] ?? '') + decimals).replace(/^0+/, '');
+  if (!digits) return s;
+  const value = digits.replace(/0+$/, '');
+  return value + 'e' + String(power + digits.length - value.length);
+}
 const labels = new WeakMap<StrengthProduct, string[]>();
 export function matchesStrength(product: StrengthProduct, strength: string): boolean {
   if (!strength) return true;
@@ -143,6 +155,13 @@ export function matchesStrength(product: StrengthProduct, strength: string): boo
     labels.set(product, available);
   }
   const requested = strength.split(' + ');
+  if (requested.length === 1 && available.length && !available.some((v) => v.includes('%'))) {
+    const key = massKey(strength);
+    const gram = [strength, ...available].some((v) => v.endsWith(' g'));
+    const solid = /\b(?:tabs?|tablets?|caps?|capsules?)\b/i.test(product.brandName);
+    if ((!gram || solid) && key !== strength && available.every((v) => massKey(v) === key))
+      return true;
+  }
   // An undifferentiated percent cannot establish an explicitly requested w/w or w/v basis.
   // Treat pack volume as an independent constraint, never as a concentration denominator.
   const isVolume = (v: string) => /^\d+(?:\.\d+)? (?:ml|l)$/.test(v);

@@ -1,3 +1,5 @@
+import { unitFor } from './voice-units.js';
+export { unitFor };
 import { extractStrength, matchesStrength } from './voice-strength.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
 const quantities =
@@ -35,15 +37,6 @@ export function orders(text: string) {
     );
   });
   return lines;
-}
-export function unitFor(p: Product, unit: string) {
-  if (!unit) return '';
-  const matches = p.units.filter((u) =>
-    [u.level, u.name.split(/[\s(]/)[0] ?? ''].some((x) =>
-      [unit, unit + 's', unit + 'es'].includes(x.toLowerCase()),
-    ),
-  );
-  return matches.length === 1 ? (matches[0]?.level ?? '') : '';
 }
 const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 function sound(s: string) {

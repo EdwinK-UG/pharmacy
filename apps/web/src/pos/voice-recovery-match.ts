@@ -1,3 +1,5 @@
+import { unitFor } from './voice-units.js';
+export { unitFor };
 import { extractStrength, matchesStrength } from './voice-strength.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
 const quantities =
@@ -78,6 +80,14 @@ function mixedNames(text: string, hits: RegExpMatchArray[]) {
     }
     names.push(rest);
   }
+  // A last measured name with a missed count must not steal the preceding count.
+  if (
+    pending &&
+    product(pending) &&
+    extractStrength(pending).strength &&
+    extractStrength(names.at(-1) ?? '').strength
+  )
+    return [...names, pending];
   return pending ? names.slice(0, -1) : names;
 }
 
@@ -106,16 +116,9 @@ export function orders(text: string) {
       u === 'tab' ? 'tablet' : u === 'cap' ? 'capsule' : u,
     );
   });
+  const trailing = assigned?.[hits.length];
+  if (trailing) add(trailing);
   return lines;
-}
-export function unitFor(p: Product, unit: string) {
-  if (!unit) return '';
-  const matches = p.units.filter((u) =>
-    [u.level, u.name.split(/[\s(]/)[0] ?? ''].some((x) =>
-      [unit, unit + 's', unit + 'es'].includes(x.toLowerCase()),
-    ),
-  );
-  return matches.length === 1 ? (matches[0]?.level ?? '') : '';
 }
 const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 function sound(s: string) {
@@ -297,6 +300,10 @@ function prefix(a: string, b: string) {
 }
 export function decodeLines(text: string) {
   const normalized = text
+    .replace(
+      /(\d\s*(?:mg|mcg|ml|milligrams?|%))[, ]+too? (?=(?:tablets|capsules|strips|bottles|tubes)\b)/gi,
+      '$1 two ',
+    )
     .replace(/\bcups? of\b/gi, 'capsules of')
     .replace(/\bvariants of\b/gi, 'vials of')
     .replace(/\b(circuits?|sockets?|saccades|searchits) of\b/gi, 'sachets of')
@@ -376,7 +383,7 @@ export function matchList(
       const rank = strengthRank(lex, line.name, line.strength, line.unit);
       if (!rank.choices.length && letters(line.name).length >= 4) {
         const review = strengthRank(lex, line.name, line.strength, line.unit, true);
-        if (review.confidence >= 0.7 && review.choices.length) {
+        if (review.choices.length) {
           return { ...line, ...review, ambiguous: true };
         }
       }
@@ -540,8 +547,10 @@ export function reviewByName(
 function eachForm(p: Product, unit: string) {
   if (p.units.length !== 1 || p.units[0]?.name.trim().toLowerCase() !== 'each') return false;
   const form = p.dosageForm.trim().toLowerCase().replace(/s$/, '');
+  if (form === 'injection' && (unit === 'vial' || unit === 'ampoule')) return true;
   if (unit === 'tablet' || unit === 'capsule' || unit === 'vial' || unit === 'ampoule')
     return form === unit;
+  if (unit === 'tube') return /^(cream|gel|ointment)$/.test(form);
   if (unit === 'strip') return form === 'tablet' || form === 'capsule';
   return unit === 'bottle' && /^(syrup|suspension|oral solution|bottle)$/.test(form);
 }
