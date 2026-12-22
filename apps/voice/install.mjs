@@ -17,7 +17,7 @@ const mac = process.platform === 'darwin';
 const dest = mac
   ? join(homedir(), 'Library/Application Support/DawaTill Voice')
   : join(root, '../desktop/src-tauri/voice');
-const build = join(root, 'build');
+const build = join(root, 'build', 'optimized-small');
 const model = 'ggml-small.en-q5_0.bin';
 const hash = '785eb47dbbcdbaaeb7ccf4921477ca3b7efc509792ec50ee68e73b5a8af8dc70';
 const valid = (p) =>
@@ -37,7 +37,7 @@ run('cmake', [
   '-B',
   build,
   '-DCMAKE_BUILD_TYPE=Release',
-  ...(localSource ? ['-DFETCHCONTENT_SOURCE_DIR_WHISPER_SRC=' + checkout] : []),
+  ...(localSource ? ['-DWHISPER_REPO=' + checkout] : []),
 ]);
 run('cmake', [
   '--build',

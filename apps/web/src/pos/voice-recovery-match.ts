@@ -258,6 +258,38 @@ function sim(a: string, b: string, weighted = false) {
   }
   return 1 - (d[b.length] ?? 0) / Math.max(a.length, b.length);
 }
+// Myers' bit-vector edit distance. Dictionary and query keys contain only a-z.
+// Reuse the query masks across families. Long keys and fractional substitution
+// costs still use the scalar implementation above.
+function similarityTo(query: string) {
+  const n = query.length;
+  if (!n || n > 31) return (word: string) => sim(query, word);
+  const masks = new Int32Array(26);
+  for (let i = 0; i < n; i++) {
+    const k = query.charCodeAt(i) - 97;
+    masks[k] = (masks[k] ?? 0) | (1 << i);
+  }
+  const high = 1 << (n - 1);
+  return (word: string) => {
+    let positive = ~0,
+      negative = 0,
+      distance = n;
+    for (let i = 0; i < word.length; i++) {
+      const eq = masks[word.charCodeAt(i) - 97] ?? 0;
+      const vertical = eq | negative;
+      const horizontal = (((eq & positive) + positive) ^ positive) | eq;
+      let plus = negative | ~(horizontal | positive);
+      let minus = positive & horizontal;
+      if (plus & high) distance++;
+      if (minus & high) distance--;
+      plus = (plus << 1) | 1;
+      minus <<= 1;
+      positive = minus | ~(vertical | plus);
+      negative = plus & vertical;
+    }
+    return 1 - distance / Math.max(n, word.length);
+  };
+}
 function prefix(a: string, b: string) {
   let i = 0;
   while (i < 4 && i < a.length && a[i] === b[i]) i++;
@@ -277,7 +309,13 @@ export function decodeLines(text: string) {
 }
 // Strength-aware Small + Medium study ranking. Apply catalogue constraints
 // before scoring. An exact family with an unavailable variant stays unresolved.
-function strengthRank(lex: Index, name: string, strength: string, unit: string) {
+function strengthRank(
+  lex: Index,
+  name: string,
+  strength: string,
+  unit: string,
+  reviewEach = false,
+) {
   const alphabet =
     'ay bee cee dee ee ef jee aitch eye jay kay el em en o pee cue ar es tee you vee doubleyou ex why zed'.split(
       ' ',
@@ -287,10 +325,16 @@ function strengthRank(lex: Index, name: string, strength: string, unit: string) 
     .replace(/^[A-Z]{2,4}$/, (s) => [...s].map((c) => alphabet[c.charCodeAt(0) - 65]).join(''));
   const q = entry(letters(expanded.normalize('NFD').replace(/[\u0300-\u036f]/g, '')).slice(0, 40));
   const exact = lex.some((e) => e.key === q.key);
+  // Resolve short omissions before checking stock. Missing strength metadata
+  // must not promote a different family just because its dose is known.
+  const near = (key: string) => key.startsWith(q.key) && key.length <= q.key.length + 2;
+  const partial = !exact && q.key.length >= 5 && lex.some((e) => near(e.key));
   const ranked: { score: number; items: Product[] }[] = [];
   for (const e of lex) {
-    if (!q.key || (exact && e.key !== q.key)) continue;
-    const items = e.items.filter((p) => unitFor(p, unit) && matchesStrength(p, strength));
+    if (!q.key || (exact && e.key !== q.key) || (partial && !near(e.key))) continue;
+    const items = e.items.filter(
+      (p) => (reviewEach ? eachForm(p, unit) : unitFor(p, unit)) && matchesStrength(p, strength),
+    );
     if (!items.length) continue;
     const score = exact
       ? 1.1
@@ -309,7 +353,12 @@ function strengthRank(lex: Index, name: string, strength: string, unit: string) 
     gap = confidence - (ranked[1]?.score ?? 0);
   const choices =
     confidence >= 0.35 ? [...new Set(ranked.flatMap((e) => e.items))].slice(0, 5) : [];
-  return { choices, confidence, gap, ambiguous: gap < 0.075 || (ranked[0]?.items.length ?? 0) > 1 };
+  return {
+    choices,
+    confidence,
+    gap,
+    ambiguous: partial || gap < 0.075 || (ranked[0]?.items.length ?? 0) > 1,
+  };
 }
 
 export function matchList(
@@ -323,15 +372,26 @@ export function matchList(
     const line = { ...rawLine, ...extractStrength(rawLine.name) };
     if (line.uncertain)
       return { ...line, choices: [] as Product[], confidence: 0, gap: 0, ambiguous: true };
-    if (line.strength && line.unit)
-      return { ...line, ...strengthRank(lex, line.name, line.strength, line.unit) };
+    if (line.strength && line.unit) {
+      const rank = strengthRank(lex, line.name, line.strength, line.unit);
+      if (!rank.choices.length && letters(line.name).length >= 4) {
+        const review = strengthRank(lex, line.name, line.strength, line.unit, true);
+        if (review.confidence >= 0.7 && review.choices.length) {
+          return { ...line, ...review, ambiguous: true };
+        }
+      }
+      return { ...line, ...rank };
+    }
     const q = entry(letters(line.name).slice(0, 40));
+    const spelling = similarityTo(q.key),
+      pronunciation = similarityTo(q.phone),
+      skeleton = similarityTo(q.skel);
     const scores = [];
     for (const e of lex) {
       if (!q.key || e.key.length > q.key.length * 2 || q.key.length > e.key.length * 2) continue;
-      const edit = sim(q.key, e.key),
-        phonetic = sim(q.phone, e.phone),
-        skel = sim(q.skel, e.skel),
+      const edit = spelling(e.key),
+        phonetic = pronunciation(e.phone),
+        skel = skeleton(e.skel),
         weighted = sim(q.key, e.key, true);
       const raw =
         q.key === e.key
@@ -454,4 +514,34 @@ export function reconcileSale(first: SaleLine[], second?: SaleLine[]) {
   if (a && b && !a.qty && !a.unit && a.name === b.name && a.strength === b.strength && b.qty)
     return lines.slice(1);
   return lines;
+}
+
+// Manual review only. A partial name must never relax a spoken strength or unit.
+export function reviewByName(
+  products: ReadonlyMap<string, Product>,
+  name: string,
+  strength: string,
+  unit: string,
+) {
+  const prefix = name.trim().toLowerCase();
+  if (!strength || !unit || !/^[a-z]{5,}$/.test(prefix)) return [];
+  const matches: Product[] = [];
+  for (const product of products.values()) {
+    if (!product.brandName.toLowerCase().startsWith(prefix)) continue;
+    if (!unitFor(product, unit) || !matchesStrength(product, strength)) continue;
+    matches.push(product);
+    if (matches.length >= 8) break;
+  }
+  return matches;
+}
+
+// A generic imported "Each" does not establish any conversion. These products
+// can be shown for manual review but must never supply a selected unit.
+function eachForm(p: Product, unit: string) {
+  if (p.units.length !== 1 || p.units[0]?.name.trim().toLowerCase() !== 'each') return false;
+  const form = p.dosageForm.trim().toLowerCase().replace(/s$/, '');
+  if (unit === 'tablet' || unit === 'capsule' || unit === 'vial' || unit === 'ampoule')
+    return form === unit;
+  if (unit === 'strip') return form === 'tablet' || form === 'capsule';
+  return unit === 'bottle' && /^(syrup|suspension|oral solution|bottle)$/.test(form);
 }

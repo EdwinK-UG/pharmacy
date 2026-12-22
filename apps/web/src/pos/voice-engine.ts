@@ -126,7 +126,7 @@ export async function recognize(blob: Blob, native = false, retry = false) {
 
 // Mixed-order native rechecks use only audio from this take.
 import { recoverOrder } from './voice-recovery.js';
-export class LegacyVoiceHelper extends Error {}
+import { matchList } from './voice-recovery-match.js';
 export async function recoverNative(
   blob: Blob,
   products: Parameters<typeof recoverOrder>[0],
@@ -140,28 +140,48 @@ export async function recoverNative(
   for (let i = 0; i < data.length; i++)
     pcm[i] = Math.max(-32768, Math.min(32767, Math.round((data[i] ?? 0) * 32768)));
   const texts: string[] = [];
+  let recheckFailed = false;
   const lines = await recoverOrder(products, pcm, async (part, mode, hint) => {
-    if (!active()) throw Error('Recording cancelled');
-    const view = speechWindow(Float32Array.from(part, (v) => v / 32768));
-    const samples = part.slice(view.byteOffset / 4, view.byteOffset / 4 + view.length);
-    if (samples.length < 3200) return '';
-    const path = ['', '/plain', '/strength', '/hint'][mode];
-    const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' };
-    if (mode === 3 && hint) headers['X-Dawa-Hint'] = hint;
-    const r = await fetch(nativeHost + '/orders' + path, {
-      method: 'POST',
-      credentials: 'omit',
-      redirect: 'error',
-      headers,
-      body: samples,
-      signal: AbortSignal.timeout(90000),
-    });
-    if (r.status === 404 && mode >= 2) throw new LegacyVoiceHelper();
-    if (!r.ok) throw Error('Voice recheck unavailable. Verify the order or retry.');
-    const text = String((await r.json()).text ?? '');
-    if (!texts.length && !text.trim()) throw Error('No orders heard. Try again.');
-    texts.push(text);
-    return text;
+    try {
+      if (!active()) throw Error('Recording cancelled');
+      const view = speechWindow(Float32Array.from(part, (v) => v / 32768));
+      const samples = part.subarray(view.byteOffset / 4, view.byteOffset / 4 + view.length);
+      if (samples.length < 3200) return '';
+      const path = ['', '/plain', '/strength', '/hint'][mode];
+      const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' };
+      if (mode === 3 && hint) headers['X-Dawa-Hint'] = hint;
+      const r = await fetch(nativeHost + '/orders' + path, {
+        method: 'POST',
+        credentials: 'omit',
+        redirect: 'error',
+        headers,
+        body: samples,
+        signal: AbortSignal.timeout(90000),
+      });
+
+      if (!r.ok) throw Error('Voice recheck unavailable. Verify the order or retry.');
+      const text = String((await r.json()).text ?? '');
+      if (!texts.length && !text.trim()) throw Error('No orders heard. Try again.');
+      texts.push(text);
+      return text;
+    } catch (error) {
+      recheckFailed = texts.length > 0;
+      throw error;
+    }
+  }).catch((error: unknown) => {
+    if (!active() || !recheckFailed || !texts[0]) throw error;
+    return matchList(products, texts[0]);
   });
-  return { lines, result: texts[0] ?? '', transcript: texts.join(' / '), retry: texts.length > 1 };
+  return {
+    lines,
+    recheckFailed,
+    result: texts[0] ?? '',
+    transcript: texts
+      .filter(
+        (text, i) =>
+          texts.findIndex((t) => t.trim().toLowerCase() === text.trim().toLowerCase()) === i,
+      )
+      .join(' / '),
+    retry: recheckFailed || texts.length > 1,
+  };
 }
