@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest';
-import { matchList } from './voice-recovery-match.js';
+import { matchList, reviewByName } from './voice-recovery-match.js';
 import type { PosProductRecord } from './RetailPos.js';
 const product = (brandName: string, name: string): PosProductRecord => ({
   brandName,
@@ -33,4 +33,34 @@ for (const example of [
 }
 it('does not silently substitute an unavailable strength', () => {
   expect(matchList(stock, 'metformin 850 mg, two tablets')[0]?.choices).toHaveLength(0);
+});
+it('offers a matching brand prefix on manual review only when strength and unit agree', () => {
+  const p = { ...product('Panadol Advance', 'tablet'), strengthValue: '500', strengthUnit: 'mg' };
+  const inventory = new Map(
+    [
+      p,
+      { ...p, brandName: 'Panadol Extra', strengthValue: '500mg + 65mg', strengthUnit: '' },
+      { ...p, brandName: 'Panado Syrup', units: product('Syrup', 'bottle').units },
+      { ...p, brandName: 'Panadol Unknown', strengthValue: '' },
+    ].map((item) => [item.brandName, item]),
+  );
+  expect(reviewByName(inventory, 'Panado', '500 mg', 'tablet')).toEqual([p]);
+  expect(reviewByName(inventory, 'Panado', '850 mg', 'tablet')).toEqual([]);
+  expect(reviewByName(inventory, 'Panado', '500 mg', 'strip')).toEqual([]);
+  expect(reviewByName(inventory, 'Pan', '500 mg', 'tablet')).toEqual([]);
+});
+
+it('preserves a single insertion or substitution across the bit-mask size limit', () => {
+  for (const length of [5, 15, 30, 31, 32, 33]) {
+    // Distinct consonants keep the spelling, phone and skeleton representations equal.
+    const key = 'bdfgkmnt'.repeat(5).slice(0, length);
+    const item = product(key, 'tablet');
+    const inventory = new Map([[key, item]]);
+    for (const edit of [key + 's', key.slice(0, -1) + 'w', key.slice(0, -1)]) {
+      const [row] = matchList(inventory, 'two tablets of ' + edit);
+      expect(row?.choices[0]).toBe(item);
+      const similarity = 1 - 1 / Math.max(key.length, edit.length);
+      expect(row?.confidence).toBeCloseTo(0.95 * similarity + 0.05, 12);
+    }
+  }
 });

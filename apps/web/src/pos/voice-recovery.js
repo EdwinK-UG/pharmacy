@@ -94,9 +94,18 @@ export async function recoverOrder(products, pcm, decode) {
     }
     return decode(audio, mode, prompt);
   };
-  async function policy(text, full, part, t = 0.51, min = 0.62, long = 6, model = 'small', r = 0) {
+  async function policy(
+    text,
+    a,
+    full,
+    part,
+    t = 0.51,
+    min = 0.62,
+    long = 6,
+    model = 'small',
+    r = 0,
+  ) {
     const read = (s) => parse(s, 1, 2, r);
-    const a = read(text);
     const { n, todo } = jobs(text, a, t);
     const broken = a.findIndex((x) => x.strength?.includes('+') || !x.qty);
     if (!todo.length) return choose(a, null, 0, 0);
@@ -160,6 +169,7 @@ export async function recoverOrder(products, pcm, decode) {
     };
     const chosen = await policy(
       text,
+      a,
       async () => {
         const s = await request('full', null, brokenUnit ? 1 : 2);
         return brokenUnit ? s.replace(/\b(\d+)\s+tab\s+(tubes|bottles|vials)\b/gi, '$1 $2') : s;
