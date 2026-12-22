@@ -16,7 +16,7 @@ int main(int argc,char**argv){
  if(argc==2 && std::string(argv[1])=="--check-model"){
    auto cp=whisper_context_default_params();
    cp.use_gpu=false;cp.flash_attn=true;
-   auto test=whisper_init_from_file_with_params("small.meta",cp);
+   auto test=whisper_init_from_file_with_params_no_state("small.meta",cp);
    if(!test)return 2;
    auto opt=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
    opt.n_threads=4;opt.audio_ctx=300;opt.language="en";
@@ -62,7 +62,7 @@ int main(int argc,char**argv){
  if(!lock){s.status=429;return;}
  if(!ctx){
  auto cp=whisper_context_default_params();cp.use_gpu=false;cp.flash_attn=true;
- ctx=whisper_init_from_file_with_params(argv[1],cp);
+ ctx=whisper_init_from_file_with_params_no_state(argv[1],cp);
  if(!ctx){s.status=503;return;}
  }
  std::vector<float>x(r.body.size()/2);

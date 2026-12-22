@@ -4,21 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '../ui/components.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
 import { matchesStrength } from './voice-strength.js';
-import {
-  matchList,
-  reconcileSale as merge,
-  saleRetry as needsRetry,
-} from './voice-recovery-match.js';
+import { matchList, reviewByName } from './voice-recovery-match.js';
 import { unitFor, label } from './voice-match.js';
-import {
-  LegacyVoiceHelper,
-  nativeReady,
-  installed,
-  install,
-  warm,
-  recognize,
-  recoverNative,
-} from './voice-engine.js';
+import { nativeReady, installed, install, warm, recognize, recoverNative } from './voice-engine.js';
 export type PickLine = { id: string; qty: number; level: string };
 type Row = PickLine & {
   name: string;
@@ -111,32 +99,20 @@ export function VoiceOrder({
         void loading
           .then(async () => {
             const blob = new Blob(parts, { type: rec.mimeType });
-            const readBasic = async () => {
-              const result = await recognize(blob, native);
-              if (!alive.current) throw Error('Cancelled');
-              let lines = matchList(products, result);
-              let transcript = result;
-              const retry = native && needsRetry(lines);
-              if (retry) {
-                try {
-                  const second = await recognize(blob, true, true);
-                  if (!alive.current) throw Error('Cancelled');
-                  lines = merge(lines, second === result ? lines : matchList(products, second));
-                  transcript += ' / ' + second;
-                } catch {
-                  if (!alive.current) throw Error('Cancelled');
-                  fail('Second pass unavailable. Check the first reading.');
-                }
-              }
-              return { lines, result, transcript, retry };
+            const readBrowser = async () => {
+              const transcript = await recognize(blob, false);
+              return {
+                lines: matchList(products, transcript),
+                transcript,
+                retry: false,
+                recheckFailed: false,
+              };
             };
-            const { lines, transcript, retry } = native
-              ? await recoverNative(blob, products, () => alive.current).catch((error: unknown) => {
-                  if (error instanceof LegacyVoiceHelper && alive.current) return readBasic();
-                  throw error;
-                })
-              : await readBasic();
+            const { lines, transcript, retry, recheckFailed } = native
+              ? await recoverNative(blob, products, () => alive.current)
+              : await readBrowser();
             if (!alive.current) return;
+            if (recheckFailed) fail('Could not recheck. Verify the first reading.');
             heard(transcript);
             select(-1);
             search('');
@@ -225,9 +201,11 @@ export function VoiceOrder({
           .slice(0, 30)
       : picking?.choices.length
         ? picking.choices
-        : picking?.strength || picking?.uncertain
+        : picking?.uncertain
           ? []
-          : recent.current;
+          : picking?.strength
+            ? reviewByName(products, picking.name, picking.strength, picking.unit)
+            : recent.current;
   const listening = phase === 'Listening';
   const idle = phase === 'Idle';
   function toggle() {
@@ -420,7 +398,7 @@ export function VoiceOrder({
                             {r.choices.length
                               ? 'Confirm product and strength'
                               : r.strength
-                                ? 'No matching strength · search manually'
+                                ? 'Check product, strength and unit'
                                 : 'Select product'}
                           </small>
                         )}
@@ -458,7 +436,9 @@ export function VoiceOrder({
                           : r.choices.length
                             ? 'Possible matches for ' + r.name
                             : options.length
-                              ? 'Recently selected'
+                              ? r.strength
+                                ? 'Name matches · verify before choosing'
+                                : 'Recently selected'
                               : 'Type a name to search inventory'}
                       </small>
                       <div className="voice-options max-h-52 overflow-auto">

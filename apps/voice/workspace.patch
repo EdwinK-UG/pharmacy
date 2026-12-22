@@ -1,0 +1,49 @@
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -951,4 +951,6 @@
+     whisper_vocab vocab;
+
++    // Scratch capacity is independent of the actual encoder window.
++    int voice_capacity = 0;
+     whisper_state * state = nullptr;
+
+@@ -3468,4 +3470,6 @@
+     whisper_state * state = new whisper_state;
+
++    state->exp_n_audio_ctx = ctx->voice_capacity;
++    const int capacity = ctx->voice_capacity ? ctx->voice_capacity : ctx->model.hparams.n_audio_ctx;
+     state->backends = whisper_backend_init(ctx->params);
+     if (state->backends.empty()) {
+@@ -3500,5 +3504,5 @@
+                 ctx->model.hparams.n_text_state,
+                 ctx->model.hparams.n_text_layer,
+-                GGML_PAD(ctx->model.hparams.n_audio_ctx, 256))) {
++                GGML_PAD(capacity, 256))) {
+         WHISPER_LOG_ERROR("%s: whisper_kv_cache_init() failed for cross-attention cache\n", __func__);
+         whisper_free_state(state);
+@@ -3514,5 +3518,5 @@
+                 ctx->model.hparams.n_audio_state,
+                 1,
+-                GGML_PAD(ctx->model.hparams.n_audio_ctx, 256))) {
++                GGML_PAD(capacity, 256))) {
+         WHISPER_LOG_ERROR("%s: whisper_kv_cache_init() failed for self-attention cache\n", __func__);
+         whisper_free_state(state);
+@@ -7975,4 +7979,18 @@
+                            int   n_samples) {
+
++    // The local server serializes greedy, independent recordings. Allocate
++    // scratch lazily, growing at most once per 256 frames. Never truncate
++    // the requested context or the recording. Reuse weights across grows.
++    const int limit = ctx->model.hparams.n_audio_ctx;
++    const int need = params.audio_ctx > 0 ? params.audio_ctx : limit;
++    if (need > limit) return -5;
++    if (!ctx->state || (ctx->voice_capacity && need > ctx->voice_capacity)) {
++        whisper_free_state(ctx->state);
++        ctx->state = nullptr;
++        ctx->voice_capacity = std::min(limit, GGML_PAD(need, 256));
++        ctx->state = whisper_init_state(ctx);
++        if (!ctx->state) return -6;
++    }
++
+     std::vector<float> vad_samples;
+     if (params.vad) {
