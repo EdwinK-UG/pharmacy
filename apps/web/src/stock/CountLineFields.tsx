@@ -106,7 +106,7 @@ export function CountLineFields({
         </div>
         <div>
           <label htmlFor="oc-expiry" className="ds-field-label">
-            Expiry (MM/YYYY) {nonMedicine ? '' : '*'}
+            Expiry (MM/YYYY or DD/MM/YYYY) {nonMedicine ? '' : '*'}
           </label>
           <Input
             id="oc-expiry"

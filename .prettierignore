@@ -14,3 +14,4 @@ apps/web/src/reference/nda-dictionary.json
 packages/multilayout/models/
 apps/invoice-reader/public/ocr-models/
 apps/invoice-reader/public/ort/
+apps/web/public/label-speech/

@@ -248,6 +248,12 @@ function AppShell() {
 
   const [guidedSaleExperiment] = useState(guidedSaleExperimentOn);
   const [desk, setDesk] = useState<DeskMode>(() => {
+    // Demo links open normal desks after the standard licence, sign-in and role checks.
+    if (__DAWA_DEMO__) {
+      const requested = new URLSearchParams(location.search).get('desk');
+      if (requested === 'receive') return 'receiving';
+      if (requested === 'products') return 'products';
+    }
     if (brand.homeScreen === 'wholesale_desk' && wholesaleEnabled) {
       return 'wholesale_desk';
     }

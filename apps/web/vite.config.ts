@@ -348,6 +348,23 @@ export default defineConfig({
     linkManifestPlugin(),
     rewriteExternalOcrUrlsPlugin(),
     appModulePreloadPlugin(),
+    // The full demo till can exercise the same readers without granting camera
+    // or microphone access. No samples are shipped in real till builds.
+    buildEnv.demo && {
+      name: 'dawa-demo-labels',
+      generateBundle() {
+        for (const kind of ['receive', 'count']) {
+          for (const suffix of ['.png', '-batch.pcm', '-expiry.pcm']) {
+            const file = kind + suffix;
+            this.emitFile({
+              type: 'asset',
+              fileName: 'label-examples/' + file,
+              source: readFileSync(resolve(__dirname, 'label-fixtures', file)),
+            });
+          }
+        }
+      },
+    },
     {
       name: 'dawa-brand-html',
       transformIndexHtml(html) {
@@ -373,7 +390,10 @@ export default defineConfig({
       workbox: {
         clientsClaim: true,
         skipWaiting: false,
-        globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,webmanifest,wasm}'],
+        globPatterns: [
+          '**/*.{js,mjs,css,html,ico,png,svg,webmanifest,wasm}',
+          'label-examples/*.pcm',
+        ],
         // Keep initial POS app-shell precache lean; lazy OCR models & ORT WASM are served from
         // our own local origin on demand (and bundled locally in Tauri). Exclude OpenCV by its
         // dedicated filename since other packages emit dist-* chunks needed by the offline shell.
@@ -381,12 +401,14 @@ export default defineConfig({
           '**/assets/SpikeHarness*.js',
           '**/assets/*spike-harness*.js',
           '**/assets/ocr-runner*.js',
-          '**/assets/ocr-extractor*.js',
+          // The small invoice extractor is also imported through the preloaded app shell.
+          // Cache it up front so an offline phone reload never has to request it.
           '**/assets/ocr.worker*.js',
           '**/assets/ocr-opencv-*.js',
           '**/assets/worker-entry-*.js',
           '**/assets/ort*.js',
           '**/assets/ort*.wasm',
+          'label-speech/**',
           'ocr-models/**',
           'ort/**',
           // Never loaded: the app opens SQLite through oo1 on the SAH pool, not through Worker1, and
@@ -401,6 +423,7 @@ export default defineConfig({
         // it reads as missing (and the app's recovery can act) instead of as a broken page.
         navigateFallbackDenylist: [
           /^\/assets\//,
+          /^\/label-speech\//,
           /^\/ocr-models\//,
           /^\/ort\//,
           /^\/zxing\//,
@@ -410,10 +433,10 @@ export default defineConfig({
         runtimeCaching: [
           {
             urlPattern: ({ url }) =>
+              url.pathname.startsWith('/label-speech/') ||
               url.pathname.startsWith('/ocr-models/') ||
               url.pathname.startsWith('/ort/') ||
               url.pathname.includes('/assets/ort') ||
-              url.pathname.includes('ocr-extractor') ||
               url.pathname.includes('/assets/ocr.worker') ||
               url.pathname.includes('/assets/ocr-opencv-') ||
               url.pathname.includes('worker-entry-'),

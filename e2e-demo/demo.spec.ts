@@ -109,3 +109,93 @@ async function openShiftOnPos(page: Page): Promise<void> {
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(shiftButton).toContainText('Shift Open');
 }
+
+test('offline camera and speech on real receiving and count forms', async ({ page }) => {
+  test.setTimeout(360000);
+  await openDemo(page);
+  await page.getByTestId('demo-setup').waitFor({ state: 'hidden', timeout: 240000 });
+  const id = (s: string) => page.getByTestId(s);
+  const dialog = id('pack-label-dialog');
+  const click = (name: string) => dialog.getByRole('button', { name, exact: true }).click();
+  const idle = () =>
+    expect(dialog.getByRole('button', { name: 'Camera', exact: true })).toBeEnabled({
+      timeout: 95000,
+    });
+  await id('nav-receiving').click();
+  await id('grn-read-pack').click();
+  await id('receive-pack-search').fill('Aceclo Sera');
+  await id('receive-pack-unit').filter({ hasText: 'Box' }).first().click();
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  await click('Prepare offline tools');
+  await idle();
+  await expect(dialog.getByRole('status')).toContainText('Both readers loaded');
+  await page.context().setOffline(true);
+  await click('Read sample photo');
+  await idle();
+  await expect(dialog.getByLabel('Batch', { exact: true })).toHaveValue('P47');
+  await expect(dialog.getByLabel('Expiry', { exact: true })).toHaveValue('');
+  await click('Try sample speech · expiry');
+  await idle();
+  await expect(dialog.getByLabel('Expiry', { exact: true })).toHaveValue('10/2028');
+  await expect(dialog.getByRole('button', { name: 'Add delivery line' })).toBeDisabled();
+  await dialog.getByRole('checkbox').check();
+  await click('Add delivery line');
+  await expect(id('grn-line-expiry-0')).toHaveValue('2028-10-31');
+  await id('grn-invoice-no').fill('TEST-LABEL-01');
+  await id('grn-line-qty-0').fill('20');
+  await id('grn-line-verify-0').check();
+  await expect(id('grn-post-btn')).toBeDisabled();
+  await id('grn-line-cost-0').fill('4000');
+  await expect(id('grn-line-verify-0')).not.toBeChecked();
+  const approve = page.getByLabel('Update sell price');
+  await approve.check();
+  await id('grn-line-cost-0').fill('4001');
+  await expect(approve).not.toBeChecked();
+  await approve.check();
+  const unit = id('grn-line-unit-0');
+  const original = await unit.inputValue();
+  await unit.selectOption({ index: 0 });
+  if ((await unit.inputValue()) === original) await unit.selectOption({ index: 1 });
+  await expect(approve).toBeDisabled();
+  await expect(approve).not.toBeChecked();
+  await expect(id('grn-line-cost-0')).toHaveValue('');
+  await expect(id('grn-line-qty-0')).toHaveValue('');
+  await unit.selectOption(original);
+  await id('grn-line-qty-0').fill('20');
+  await id('grn-line-cost-0').fill('4000');
+  await id('grn-line-verify-0').check();
+  await id('grn-post-btn').click();
+  await expect(id('grn-status-banner')).toContainText('Posted GRN-', { timeout: 30000 });
+  await id('nav-products').click();
+  await id('products-search').fill('Aceclo Sera');
+  await id('catalogue-item')
+    .filter({ hasText: 'Aceclo Sera' })
+    .first()
+    .getByTestId('item-count-stock')
+    .click();
+  await expect(id('adjust-stock').getByLabel('Counted quantity for batch P47')).toHaveValue('2000');
+  await id('read-pack-label').first().click();
+  await click('Read sample photo');
+  await idle();
+  await expect(dialog.getByLabel('Expiry', { exact: true })).toHaveValue('12/2028');
+  await click('Try sample speech · batch');
+  await idle();
+  await expect(dialog.getByLabel('Batch', { exact: true })).toHaveValue('P48');
+  await dialog.getByRole('checkbox').check();
+  await click('Find batch');
+  await id('add-read-batch').click();
+  const found = id('adjust-stock').locator('fieldset');
+  await found.getByTestId('count-unit').selectOption({ index: 1 });
+  await found.getByLabel('Counted quantity').fill('3');
+  await found.getByTestId('count-loose').fill('10');
+  await expect(found.getByTestId('count-conversion')).toContainText('310');
+  await id('adjust-stock').getByLabel('Reason (required)').selectOption('found');
+  await found.getByLabel('Batch number').fill('P-47');
+  await expect(id('adjust-stock').getByRole('button', { name: 'Save adjustment' })).toBeDisabled();
+  await found.getByLabel('Batch number').fill('P48');
+  await expect(id('adjust-stock-total')).toContainText('+310');
+  await id('adjust-stock').getByRole('button', { name: 'Save adjustment' }).click();
+  await expect(id('adjust-stock')).not.toBeAttached();
+});

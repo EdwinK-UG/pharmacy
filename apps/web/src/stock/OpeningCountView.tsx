@@ -1,3 +1,4 @@
+import { LabelButton } from '../label-capture/LabelCapture.js';
 import {
   finishOpeningSection,
   generateUlid,
@@ -55,6 +56,8 @@ import { focusQtyUnlessInForm, openCountForm } from './count-form-open.js';
 import { PhoneCountLauncher } from './PhoneCountLauncher.js';
 import {
   doubleCountWarning,
+  confirmedCountFields,
+  editableExpiry,
   expiryLabel,
   mergeSuggestions,
   parseOptionalUgx,
@@ -603,7 +606,7 @@ export function OpeningCountView({
         productId: entry.productId,
         unitLevel: entry.unitLevel,
         qty: String(entry.unitQty),
-        expiry: hasExpiry(entry.expiryDate) ? expiryLabel(entry.expiryDate) : '',
+        expiry: hasExpiry(entry.expiryDate) ? editableExpiry(entry.expiryDate) : '',
         noExpiry: !hasExpiry(entry.expiryDate),
         batch: entry.batchAuto ? '' : entry.batchNo,
         cost:
@@ -954,6 +957,24 @@ export function OpeningCountView({
                     {warning}
                   </Banner>
                 )}
+                <LabelButton
+                  product={[
+                    product.brandName,
+                    product.strengthValue,
+                    product.strengthUnit,
+                    product.dosageForm,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  revision={form}
+                  existing={form}
+                  onApply={(pair) => {
+                    photo.clear();
+                    setForm((current) =>
+                      current === form ? { ...current, ...confirmedCountFields(pair) } : current,
+                    );
+                  }}
+                />
                 <CountLineFields
                   values={form}
                   onChange={(patch) => setForm((f) => (f ? { ...f, ...patch } : f))}

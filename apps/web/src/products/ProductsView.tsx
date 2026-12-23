@@ -472,13 +472,25 @@ export function ProductsView({
                     )}
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-3">
+                <div className="flex shrink-0 flex-wrap items-center gap-2 sm:gap-3">
                   <Pill tone={item.onHandBase > 0 ? 'brand' : 'low'} dot>
                     {item.onHandBase > 0 ? `${String(item.onHandBase)} on hand` : 'Out of stock'}
                   </Pill>
                   <span className="ds-num whitespace-nowrap font-bold text-fg-1">
                     {formatUgx(ugx(item.packPriceUgx))}
                   </span>
+                  {canAdjust && item.lifecycle === 'active' && (
+                    <Button
+                      variant="tonal"
+                      size="sm"
+                      data-testid="item-count-stock"
+                      title="Count this product by batch and expiry"
+                      onClick={() => setAdjusting(item.id)}
+                    >
+                      <Icon name="scan" size={16} />
+                      Count
+                    </Button>
+                  )}
                   <ItemMenu
                     item={item}
                     onMake={() => void giveOne(item)}

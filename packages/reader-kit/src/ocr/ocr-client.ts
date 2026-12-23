@@ -92,6 +92,8 @@ export function createOcrClient(start: () => OcrWorkerLike = startOcrWorker) {
     });
 
   return {
+    /** Only dispose privately owned clients, never the shared singleton. */
+    dispose: () => failAll('Read cancelled'),
     /** OCRs one invoice photo (orientation, cleaning and reading); the table is built on the page. */
     async readInvoicePage(
       file: Blob,

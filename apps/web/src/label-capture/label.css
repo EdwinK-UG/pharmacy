@@ -1,0 +1,241 @@
+.ds-modal.lc-dialog {
+  max-width: 48rem;
+  padding: 0;
+  color: var(--fg-1);
+  background: var(--glass-solid-3);
+}
+.lc {
+  font: 500 15px/1.45 var(--font-ui);
+  color: var(--fg-1);
+  text-align: left;
+  letter-spacing: normal;
+}
+.lc .lc-info {
+  margin: 0 0 16px;
+}
+.lc-example-info {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  border-radius: var(--r-md);
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  background: var(--selected);
+  color: var(--accent-ink);
+  font-size: 14px;
+}
+.lc-example-info span:last-child {
+  flex-basis: 100%;
+  font-size: 13px;
+}
+.lc,
+.lc * {
+  box-sizing: border-box;
+}
+.lc-dialog .lc {
+  padding: 0 22px 16px;
+}
+.lc-top,
+.lc-foot,
+.lc-name,
+.lc-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.lc-top {
+  font-size: 20px;
+  padding: 12px 22px;
+}
+.lc-product {
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.35;
+  margin-bottom: 2px;
+  overflow-wrap: anywhere;
+}
+.lc-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+  gap: 24px;
+}
+.lc-tools > * {
+  flex: 1;
+}
+.lc button {
+  font: 650 14px/1.25 var(--font-ui);
+  border: 1px solid #ccddd8;
+  border-radius: 10px;
+  color: var(--brand-primary-800);
+  background: #f4f9f7;
+  cursor: pointer;
+  min-height: 44px;
+  padding: 9px 10px;
+  white-space: normal;
+}
+.lc button:hover:not(:disabled) {
+  border-color: #087166;
+  box-shadow: 0 0 0 1px #087166;
+}
+.lc button.lc-primary {
+  background: var(--brand-primary-700);
+  color: white;
+  border-color: var(--brand-primary-700);
+}
+.lc button:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+.lc-wide,
+.lc-example {
+  width: 100%;
+}
+.lc-example {
+  margin-top: 8px;
+}
+.lc-view {
+  display: grid;
+  place-items: center;
+  min-height: 182px;
+  aspect-ratio: 1.5;
+  border: 1px solid #cde2dc;
+  border-radius: 15px;
+  overflow: hidden;
+  background: var(--selected);
+  color: var(--accent-ink);
+  margin-bottom: 12px;
+}
+.lc-view img,
+.lc-view video {
+  width: 100%;
+  height: 100%;
+  max-height: 280px;
+  object-fit: contain;
+  min-height: 0;
+}
+.lc-empty {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+}
+.lc-empty strong {
+  font-size: 18px;
+}
+.lc-empty svg {
+  margin-bottom: 7px;
+}
+.lc-field {
+  margin-bottom: 13px;
+}
+.lc input[type='text'] {
+  min-width: 0;
+  width: 100%;
+  flex: 1.3;
+  font:
+    600 16px/1.4 ui-monospace,
+    monospace;
+  color: var(--fg-1);
+  background: var(--field-bg);
+  border-radius: 10px;
+  border: 1px solid var(--field-border);
+  padding: 10px;
+}
+.lc-name {
+  margin: 0 0 5px;
+}
+.lc-name span {
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.lc small,
+.lc p {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-2);
+  display: block;
+  margin: 6px 0;
+}
+.lc .lc-bad {
+  color: #962a1a;
+}
+.lc-status {
+  padding: 11px 13px;
+  background: #fff2d6;
+  color: #633f12;
+  border-radius: 10px;
+  margin-bottom: 10px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.lc-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 14px;
+  padding-block: 6px 14px;
+}
+.lc-check input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--brand-primary-700);
+  flex-shrink: 0;
+  margin: 0;
+}
+.lc-foot {
+  border-top: 1px solid #dde6e1;
+  margin-top: 18px;
+  flex-wrap: wrap;
+}
+.lc button.lc-link,
+.lc summary {
+  min-height: 32px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  background: none;
+  padding: 6px 0;
+  color: var(--accent-ink);
+  border: none;
+}
+.lc :focus-visible {
+  outline: 3px solid #139c91;
+  outline-offset: 2px;
+}
+@media (max-width: 670px) {
+  .lc-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .lc-dialog .lc {
+    padding-inline: 15px;
+  }
+  .lc-view {
+    min-height: 114px;
+    aspect-ratio: auto;
+    height: 155px;
+  }
+  .lc-view video,
+  .lc-view img {
+    max-height: 153px;
+  }
+  .lc-empty svg {
+    width: 34px;
+    height: 34px;
+  }
+  .lc-top {
+    padding: 8px 15px;
+  }
+  .lc-top button {
+    min-height: 36px;
+  }
+  .lc-product {
+    font-size: 17px;
+    margin-bottom: 12px;
+  }
+}

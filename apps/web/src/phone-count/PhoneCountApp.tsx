@@ -1,3 +1,4 @@
+import { LabelButton } from '../label-capture/LabelCapture.js';
 import {
   buildCountFile,
   countFileName,
@@ -14,7 +15,12 @@ import { barcodeFromScan, packFieldsFromScan, type PackFields } from '../product
 import { loadNdaDictionary, searchNda } from '../reference/nda-client.js';
 import { useServiceWorker } from '../pwa.js';
 import { CountLineFields, type CountLineValues } from '../stock/CountLineFields.js';
-import { expiryLabel, readExpiry } from '../stock/opening-model.js';
+import {
+  confirmedCountFields,
+  editableExpiry,
+  expiryLabel,
+  readExpiry,
+} from '../stock/opening-model.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
 import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
@@ -260,7 +266,7 @@ export function PhoneCountApp() {
       values: {
         qty: String(line.unitQty),
         unitLevel: line.unitLevel,
-        expiry: line.expiry === '9999-12-31' ? '' : expiryLabel(line.expiry),
+        expiry: line.expiry === '9999-12-31' ? '' : editableExpiry(line.expiry),
         noExpiry: line.expiry === '9999-12-31',
         batch: line.batchNo,
         cost: line.costPerUnitUgx ? String(line.costPerUnitUgx) : '',
@@ -584,6 +590,23 @@ export function PhoneCountApp() {
                     Add this only if it is a different shelf, batch or expiry.
                   </Banner>
                 )}
+                <LabelButton
+                  product={
+                    [draft.title, draft.subtitle].filter(Boolean).join(' · ') || 'New count line'
+                  }
+                  revision={draft}
+                  existing={draft.values}
+                  onApply={(pair) =>
+                    setDraft((current) =>
+                      current === draft
+                        ? {
+                            ...current,
+                            values: { ...current.values, ...confirmedCountFields(pair) },
+                          }
+                        : current,
+                    )
+                  }
+                />
                 <CountLineFields
                   values={draft.values}
                   onChange={(patch) =>
