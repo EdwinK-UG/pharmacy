@@ -18,7 +18,12 @@ Whisper writes unfamiliar medicine names as everyday words. The recording usuall
 2. The page splits the text into orders. An order with a close and unrivalled name is left alone.
 3. For any other order `/orders/search` scores stock names in the spoken word order, next to the words first heard. Scores are full readings and directly comparable.
 4. If the result is not clear, a second look adds the closest names to the prompt and scores them again without the recording. That shows how much of a score is only the decoder's habit of writing common words.
-5. The page suggests a product only when it is more likely right than wrong. Otherwise it shows what was heard and lists possible matches. Weights were fitted on separate recordings of single orders, with each medicine in stock and with it removed.
+5. An order between others that is still unclear, but has a likely answer in stock, is cut out of the recording and read once more on its own. It is accepted if that finds the same medicine in the same strength.
+6. The page suggests a product only when it is more likely right than wrong. Otherwise it shows what was heard and lists possible matches. Weights were fitted on separate recordings of single orders, with each medicine in stock and with it removed.
+
+Names in the national medicines register compete too (`apps/web/src/pos/voice-register.json`, loaded with the first recording). When one that stock does not have fits the recording best, the row says so instead of showing a stocked medicine with a similar name. The file is written from the register by a test. After `pnpm nda:build` run `pnpm --filter @dawa/web exec vitest run voice-register -u`.
+
+The first 30 seconds of a longer recording are read while the rest is still being spoken, which leaves less to do after Stop. Nothing is shown before Stop, and if anything fails the whole recording is read afterwards as usual. `localStorage.setItem('dawa.voice.ahead', 'off')` switches this off on one computer.
 
 A strength that was heard is never replaced by another one. The only exception is a teen and ten pair such as 14 and 40 when the heard strength is not stocked. The page then shows both. A suggestion always needs confirmation, and a unit is never derived from Each.
 

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { extractStrength, matchesStrength } from './voice-strength.js';
 
 it.each([
@@ -62,4 +62,40 @@ it('compares single metric strengths without mixing pack size, concentration or 
   expect(matchesStrength(item('Example 1mg/5ml'), '1000 mcg')).toBe(false);
   expect(matchesStrength(item('Example 1% 5g'), '5000 mg')).toBe(false);
   expect(matchesStrength(item('Example 1g + 125mg'), '1000 mg')).toBe(false);
+});
+
+describe('a figure without a unit on a label of tablets', () => {
+  const label = (brandName: string, dosageForm = 'Tablet') => ({
+    brandName,
+    dosageForm,
+    genericName: '',
+    strengthValue: '',
+    strengthUnit: '',
+  });
+  it.each([
+    ['Azifam 500', '500 mg'],
+    ['Telvas 40 10x10', '40 mg'],
+    ['Lamitor - 100 30s', '100 mg'],
+    ['Aflodo 16 (PS) 30s', '16 mg'],
+    ['Asomex 2.5 50s', '2.5 mg'],
+  ])('is the strength of "%s"', (name, strength) => {
+    expect(matchesStrength(label(name), strength)).toBe(true);
+    expect(matchesStrength(label(name), '10 mg')).toBe(false);
+    expect(matchesStrength(label(name, 'Syrup'), strength)).toBe(false);
+  });
+  it.each([
+    ['Clarithromycin Tab 10', '10 mg'],
+    ['Manix Herbal Caps 20', '20 mg'],
+    ['Ginsomin Cap x 30', '30 mg'],
+    ['Wellman 50+ 30s', '50 mg'],
+    ['Panadol 100s', '100 mg'],
+    ['Panadol 10x10', '10 mg'],
+    ['Telmisartan H 80 30s', '80 mg'],
+    ['Diacol Plus 12.5/1000', '12.5 mg'],
+    ['Vitamin B12', '12 mg'],
+    ['Losartan 50mg 28 tabs', '28 mg'],
+    ['Flucloxacillin 250mgx 100', '100 mg'],
+  ])('is something else in "%s"', (name, strength) => {
+    expect(matchesStrength(label(name), strength)).toBe(false);
+  });
 });

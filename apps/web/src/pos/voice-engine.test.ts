@@ -13,7 +13,7 @@ it('trims quiet edges and retains both orders and the pause between them', () =>
 });
 
 import { vi } from 'vitest';
-import { nativeReady, recognize } from './voice-engine.js';
+import { nativeReady, readAhead, recognize } from './voice-engine.js';
 it('checks the native helper and keeps audio on the loopback endpoint', async () => {
   const fetcher = vi
     .fn()
@@ -222,5 +222,120 @@ describe('rechecks on the helper', () => {
     helper('1');
     await nativeReady();
     await expect(recoverNative(new Blob(), stock, () => false)).rejects.toThrow('cancelled');
+  });
+});
+
+describe('reading a long recording ahead', () => {
+  const second = 16000;
+  const names = ['Losartan', 'Metformin', 'Amlodipine', 'Furosemide'];
+  const products = new Map(
+    names.map((name) => [
+      name,
+      {
+        id: name,
+        brandName: name + ' 50mg',
+        genericId: null,
+        genericName: '',
+        synonyms: [],
+        strengthValue: '50',
+        strengthUnit: 'mg',
+        dosageForm: 'Tablet',
+        regClass: 'OTC' as const,
+        units: [
+          { name: 'Tablet', level: 'Tablet', baseQty: 1, splittable: true, sellPriceUgx: 50 },
+        ],
+        barcodes: [],
+        batches: [],
+        totalSellableBase: 20,
+      },
+    ]),
+  );
+  // Four orders of ten seconds. The blob's size stands for the seconds recorded.
+  const setUp = async (fail = false) => {
+    const calls: string[] = [];
+    let part = 0;
+    vi.stubGlobal('localStorage', { getItem: () => null });
+    vi.stubGlobal(
+      'OfflineAudioContext',
+      class {
+        decodeAudioData(data: ArrayBuffer) {
+          const pcm = new Float32Array(data.byteLength * second);
+          for (let i = 0; i < pcm.length; i++)
+            if (i % (second * 10) < second * 9) pcm[i] = i % 2 ? 0.1 : -0.1;
+          return Promise.resolve({ getChannelData: () => pcm });
+        }
+      },
+    );
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      const path = url.split('18796')[1] ?? '';
+      if (path === '/ready')
+        return Promise.resolve(
+          new Response('dawa-native-1', { headers: { 'X-Dawa-Search': '1' } }),
+        );
+      calls.push(path);
+      if (path === '/orders/time') {
+        const { before } = JSON.parse(String(init?.body)) as { before: string };
+        return Promise.resolve(
+          Response.json({ at: (before.match(/mg/g)?.length ?? 0) * 10 - 0.5 }),
+        );
+      }
+      if (fail && calls.length === 1) return Promise.resolve(new Response('', { status: 500 }));
+      const heard = part++ % 2 ? names.slice(2) : names.slice(0, 3);
+      return Promise.resolve(
+        Response.json({
+          take: part,
+          text: heard.map((n) => `Two tablets of ${n} 50 mg.`).join(' '),
+        }),
+      );
+    });
+    expect(await nativeReady()).toBe(true);
+    return calls;
+  };
+  const recorded = (seconds: number) => new Blob([new Uint8Array(seconds)]);
+  const settled = () => new Promise((done) => setTimeout(done, 50));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('leaves only the end to be read after Stop', async () => {
+    const calls = await setUp();
+    const ahead = readAhead(products, () => true);
+    ahead.heard(recorded(10), 10);
+    await settled();
+    expect(calls).toEqual([]);
+    ahead.heard(recorded(31), 31);
+    await settled();
+    expect(calls).toEqual(['/orders', '/orders/time']);
+    const { lines } = await ahead.finish(recorded(40));
+    expect(calls).toEqual(['/orders', '/orders/time', '/orders']);
+    expect(lines.map((l) => l.choices[0]?.id)).toEqual(names);
+  });
+  it('reads a short recording after Stop, as before', async () => {
+    const calls = await setUp();
+    const ahead = readAhead(products, () => true);
+    ahead.heard(recorded(20), 20);
+    const { lines } = await ahead.finish(recorded(20));
+    expect(calls).toEqual(['/orders']);
+    expect(lines).toHaveLength(3);
+  });
+  it('reads everything after Stop when reading ahead failed', async () => {
+    const calls = await setUp(true);
+    const ahead = readAhead(products, () => true);
+    ahead.heard(recorded(31), 31);
+    await settled();
+    expect(calls).toEqual(['/orders']);
+    const { lines } = await ahead.finish(recorded(40));
+    expect(calls.slice(1)).toEqual(['/orders', '/orders/time', '/orders']);
+    expect(lines.map((l) => l.choices[0]?.id)).toEqual(names);
+  });
+  it('sends nothing more once the take was cancelled', async () => {
+    const calls = await setUp();
+    let active = true;
+    const ahead = readAhead(products, () => active);
+    active = false;
+    ahead.heard(recorded(31), 31);
+    await settled();
+    expect(calls).toEqual([]);
+    await expect(ahead.finish(recorded(40))).rejects.toThrow('Recording cancelled');
   });
 });

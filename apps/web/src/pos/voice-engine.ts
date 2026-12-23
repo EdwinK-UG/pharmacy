@@ -157,8 +157,9 @@ export async function recognize(blob: Blob, native = false, retry = false) {
 // Mixed-order native rechecks use only audio from this take.
 import { recoverOrder } from './voice-recovery.js';
 import { matchList } from './voice-recovery-match.js';
-import { readOrders, readTwice, withoutLookalikes } from './voice-reread.js';
-import type { Line, Path } from './voice-reread.js';
+import { loadRegisteredNames } from './voice-names.js';
+import { readOrders, readTwice, settings, withoutLookalikes } from './voice-reread.js';
+import type { Feed, Line, Path } from './voice-reread.js';
 type Recovered = {
   lines: Line[];
   recheckFailed: boolean;
@@ -169,10 +170,11 @@ type Recovered = {
 // One reading per 30 seconds. Doubtful orders are then scored against stock in the
 // helper, which still holds the encoded audio of its last reading.
 async function rereadNative(
-  pcm: Int16Array<ArrayBuffer>,
+  pcm: Int16Array<ArrayBuffer> | Feed,
   products: Parameters<typeof recoverOrder>[0],
   active: () => boolean,
 ): Promise<Recovered> {
+  await loadRegisteredNames();
   let take = 0,
     offset = 0;
   const post = async (path: string, body: Int16Array<ArrayBuffer> | string) => {
@@ -219,11 +221,7 @@ async function rereadNative(
   if (!transcript || !lines.length) throw Error('No orders heard. Try again.');
   return { lines, recheckFailed: failed, result: transcript, transcript, retry: failed };
 }
-export async function recoverNative(
-  blob: Blob,
-  products: Parameters<typeof recoverOrder>[0],
-  active: () => boolean,
-): Promise<Recovered> {
+async function samplesOf(blob: Blob) {
   const raw = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await blob.arrayBuffer());
   const data = raw.getChannelData(0);
   if (data.length < 4800 || !data.some((v) => Math.abs(v) > 0.01))
@@ -231,6 +229,74 @@ export async function recoverNative(
   const pcm = new Int16Array(data.length);
   for (let i = 0; i < data.length; i++)
     pcm[i] = Math.max(-32768, Math.min(32767, Math.round((data[i] ?? 0) * 32768)));
+  return pcm;
+}
+const firstPart = settings.window * 16000;
+/** Support can switch reading ahead off on one computer without a new release. */
+export const aheadSwitch = 'dawa.voice.ahead';
+const aheadAllowed = () => {
+  try {
+    return localStorage.getItem(aheadSwitch) !== 'off';
+  } catch {
+    return true;
+  }
+};
+/**
+ * Reads the start of a long recording while the rest is still being spoken, so that less is left
+ * to do after Stop. Nothing is shown before then. Short recordings are read after Stop as before.
+ */
+export function readAhead(
+  products: Parameters<typeof recoverOrder>[0],
+  active: () => boolean,
+): { heard: (soFar: Blob, seconds: number) => void; finish: (blob: Blob) => Promise<Recovered> } {
+  const whole = (blob: Blob) => recoverNative(blob, products, active);
+  if (!searchable || !rereadAllowed() || !aheadAllowed())
+    return { heard: () => undefined, finish: whole };
+  type Heard = Awaited<ReturnType<Feed>>;
+  let waiting: { samples: number; give: (heard: Heard) => void } | undefined,
+    complete: Heard | undefined,
+    reading: Promise<Recovered | undefined> | undefined,
+    decoding = false;
+  const feed: Feed = (samples) =>
+    complete
+      ? Promise.resolve(complete)
+      : new Promise((give) => {
+          waiting = { samples, give };
+        });
+  return {
+    heard(soFar, seconds) {
+      // Without this many seconds there is nothing to split yet.
+      if (decoding || complete || seconds * 16000 < (waiting?.samples ?? firstPart)) return;
+      decoding = true;
+      // If anything fails here, the whole recording is read after Stop as usual.
+      reading ??= rereadNative(feed, products, active).catch(() => undefined);
+      void samplesOf(soFar)
+        .then((pcm) => {
+          if (complete || !waiting || pcm.length <= waiting.samples) return;
+          const { give } = waiting;
+          waiting = undefined;
+          give({ pcm, ended: false });
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          decoding = false;
+        });
+    },
+    async finish(blob) {
+      if (!reading) return whole(blob);
+      const pcm = await samplesOf(blob);
+      complete = { pcm, ended: true };
+      waiting?.give(complete);
+      return (await reading) ?? whole(blob);
+    },
+  };
+}
+export async function recoverNative(
+  blob: Blob,
+  products: Parameters<typeof recoverOrder>[0],
+  active: () => boolean,
+): Promise<Recovered> {
+  const pcm = await samplesOf(blob);
   if (searchable && rereadAllowed()) return rereadNative(pcm, products, active);
   const texts: string[] = [];
   let recheckFailed = false;

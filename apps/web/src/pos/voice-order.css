@@ -53,6 +53,11 @@
   color: var(--accent-ink);
   font-weight: 500;
 }
+.voice-cancelled {
+  grid-area: 1/1;
+  padding: 0.55rem 0.75rem;
+  color: var(--fg-2);
+}
 .voice-actions {
   display: flex;
   gap: 0.5rem;

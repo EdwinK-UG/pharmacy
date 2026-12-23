@@ -7,7 +7,7 @@ import { matchesStrength } from './voice-strength.js';
 import { matchList, missingType, reviewByName } from './voice-recovery-match.js';
 import { unitFor, label } from './voice-match.js';
 import { heardText, withoutLookalikes, withUnlisted } from './voice-reread.js';
-import { nativeReady, installed, install, warm, recognize, recoverNative } from './voice-engine.js';
+import { nativeReady, installed, install, warm, recognize, readAhead } from './voice-engine.js';
 export type PickLine = { id: string; qty: number; level: string };
 type Row = PickLine & {
   name: string;
@@ -25,10 +25,15 @@ type Row = PickLine & {
   listed?: { name: string; strengths: string[] };
   /** Another medicine was named, and stock has nothing by that name. */
   absent?: boolean;
+  known?: string;
   /** Two medicines with nearly the same name that both fit. The dispenser has to choose. */
   either?: string[];
   /** The quantity was not clear and was worked out from the recording. */
   guessed?: boolean;
+  /** Taken back while speaking, as in "cancel that". It stays in sight and is not sold. */
+  cancelled?: boolean;
+  /** A kind of product was asked for, such as "cough syrup". */
+  kind?: string;
 };
 type Props = {
   products: ReadonlyMap<string, Product>;
@@ -41,6 +46,21 @@ type Props = {
   cart: { key: string; label: string; qty: number; unit: string }[];
   apply: (rows: PickLine[], pay: boolean) => string;
 };
+/** What the dispenser still has to do on a row without a confirmed product. */
+function hint(r: Row) {
+  if (r.absent)
+    return `${r.known ? r.known + ' is not in this stock' : 'Not in this stock by that name'} · choose or search`;
+  if (r.either) return `${r.either.join(' or ')}? · choose`;
+  if (r.kind) return 'Several in stock · choose one';
+  if (r.listed)
+    return `No ${r.listed.name} ${r.strength ?? ''} listed, only ${r.listed.strengths.join(', ')} · choose or search`;
+  if (r.unsure) return 'No close match · choose or search';
+  if (r.unlisted) return 'Strength not listed in stock · check the pack';
+  if (!r.choices.length) return r.strength ? 'Check product, strength and unit' : 'Select product';
+  return r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
+    ? 'Check selling unit before choosing'
+    : 'Confirm product and strength';
+}
 export function VoiceOrder({
   products,
   close,
@@ -104,8 +124,19 @@ export function VoiceOrder({
       const rec = new MediaRecorder(stream);
       recorder.current = rec;
       const parts: Blob[] = [];
-      rec.ondataavailable = (e) => parts.push(e.data);
+      const began = performance.now();
+      // Only for this take. A new one replaces the recorder.
+      let stopped = false;
+      const ahead = native
+        ? readAhead(products, () => alive.current && (stopped || recorder.current === rec))
+        : undefined;
+      rec.ondataavailable = (e) => {
+        parts.push(e.data);
+        if (rec.state === 'recording')
+          ahead?.heard(new Blob(parts, { type: rec.mimeType }), (performance.now() - began) / 1000);
+      };
       rec.onstop = () => {
+        stopped = true;
         clearTimeout(limit);
         rec.stream.getTracks().forEach((t) => t.stop());
         recorder.current = null;
@@ -123,8 +154,8 @@ export function VoiceOrder({
                 recheckFailed: false,
               };
             };
-            const { lines, transcript, retry, recheckFailed } = native
-              ? await recoverNative(blob, products, () => alive.current)
+            const { lines, transcript, retry, recheckFailed } = ahead
+              ? await ahead.finish(blob)
               : await readBrowser();
             if (!alive.current) return;
             if (recheckFailed) fail('Could not recheck. Verify the first reading.');
@@ -164,7 +195,7 @@ export function VoiceOrder({
           })
           .catch(report);
       };
-      rec.start();
+      rec.start(1000);
       const limit = window.setTimeout(() => {
         if (rec.state === 'recording') rec.stop();
       }, 90000);
@@ -196,14 +227,15 @@ export function VoiceOrder({
   }, []);
   const patch = (i: number, v: Partial<Row>) =>
     change(rows.map((r, j) => (i === j ? { ...r, ...v } : r)));
+  const sold = rows.filter((r) => !r.cancelled);
   function submit(pay: boolean) {
-    const message = apply(rows, pay);
+    const message = apply(sold, pay);
     if (message) fail(message);
     else reset();
   }
   const ready =
-    rows.length > 0 &&
-    rows.every((r) => r.id && r.level && Number.isInteger(r.qty) && r.qty > 0 && r.qty <= 999);
+    sold.length > 0 &&
+    sold.every((r) => r.id && r.level && Number.isInteger(r.qty) && r.qty > 0 && r.qty <= 999);
   const picking = rows[edit];
   const terms = query.toLowerCase().trim().split(/\s+/);
   const options =
@@ -363,6 +395,24 @@ export function VoiceOrder({
               </details>
             )}
             {rows.map((r, i) => {
+              if (r.cancelled)
+                return (
+                  <div className="voice-item" key={i}>
+                    <small>Cancelled while speaking</small>
+                    <div className="voice-line">
+                      <s className="voice-cancelled">
+                        {heardText(r.name || 'Item ' + String(i + 1), r.strength ?? '')}
+                      </s>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => patch(i, { cancelled: false })}
+                      >
+                        Put back
+                      </Button>
+                    </div>
+                  </div>
+                );
               const p = products.get(r.id);
               const shown = p ?? (r.unsure ? undefined : r.choices[0]);
               const missing = shown && r.name ? missingType(shown, r.name) : '';
@@ -420,27 +470,7 @@ export function VoiceOrder({
                       }}
                     >
                       <span>
-                        {!p && (
-                          <small>
-                            {r.absent
-                              ? 'Not in this stock by that name · choose or search'
-                              : r.either
-                                ? `${r.either.join(' or ')}? · choose`
-                                : r.listed
-                                  ? `No ${r.listed.name} ${r.strength ?? ''} listed, only ${r.listed.strengths.join(', ')} · choose or search`
-                                  : r.unsure
-                                    ? 'No close match · choose or search'
-                                    : r.unlisted
-                                      ? 'Strength not listed in stock · check the pack'
-                                      : r.choices.length
-                                        ? r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
-                                          ? 'Check selling unit before choosing'
-                                          : 'Confirm product and strength'
-                                        : r.strength
-                                          ? 'Check product, strength and unit'
-                                          : 'Select product'}
-                          </small>
-                        )}
+                        {!p && <small>{hint(r)}</small>}
                         {p
                           ? label(p)
                           : r.choices[0] && !r.unsure

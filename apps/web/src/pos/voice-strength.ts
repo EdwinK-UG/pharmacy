@@ -4,6 +4,7 @@ type StrengthProduct = {
   genericName: string;
   strengthValue: string;
   strengthUnit: string;
+  dosageForm?: string;
 };
 const small =
   'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(
@@ -139,6 +140,19 @@ export function extractStrength(text: string): {
   return { name, strength: parts.join(' + '), uncertain };
 }
 
+/**
+ * A strength from a stock label. Labels often leave out units, as in "Losartan 50mg/12.5" and
+ * "Coartem 80/480": two medicines in one tablet. "30/70" on insulin is a share, not a dose.
+ */
+export function labelStrength(label: string) {
+  return extractStrength(
+    label.replace(
+      /(?<![\d./])(\d+(?:\.\d+)?)\s*(?:mg)?\s*\/\s*(\d+\.\d+|\d{2,})(?![\d.]*\s*(?:m[lcg]|k?g(?![a-z])|l(?![a-z])|iu|dose|yr|[%/]|'?s(?![a-z])|x\s*\d))/gi,
+      (all, a: string, b: string) => (Number(a) + Number(b) === 100 ? all : `${a} mg + ${b} mg `),
+    ),
+  ).strength;
+}
+
 // Compare equivalent metric labels without rounding. Never convert a pack weight,
 // concentration, percentage, or international unit into a single dose.
 function massKey(s: string) {
@@ -152,20 +166,39 @@ function massKey(s: string) {
   return value + 'e' + String(power + digits.length - value.length);
 }
 const labels = new WeakMap<StrengthProduct, string[]>();
-export function matchesStrength(product: StrengthProduct, strength: string): boolean {
-  if (!strength) return true;
+// "Azifam 500" and "Telvas 40 10x10". Not a pack ("Caps 20", "20s"), an age ("50+") or a tablet with
+// a second medicine ("Telmisartan H 80").
+const bare =
+  /[a-z)-]\s(?<!(?<![a-z])(?:tabs?|tablets?|caps?|capsules?|x|h|hs|hct|am|m|d|plus|no|size)[\s-]*)(\d+(?:\.\d+)?)(?![\w.,/*%+-]|\s*(?:'?s(?![a-z])|x\s*\d|[*&+%]|(?:tab|cap|pack|pck|pcs|piece|year|month|amp|vial)|(?:ml|g|gm|mg|mcg|iu|cm|mm|in|by)(?![a-z])))/i;
+/** The figure on a label of tablets that names no unit and no other strength. */
+function bareStrength(product: StrengthProduct) {
+  const solid =
+    /tablet|capsule/i.test(product.dosageForm ?? '') && !/\d\s*m?c?g/i.test(product.brandName);
+  const figure = solid && bare.exec(product.brandName)?.[1];
+  return figure ? figure + ' mg' : '';
+}
+/** Only a figure on the label fits, without a unit. A label that says "mg" goes before it. */
+export const loosely = (product: StrengthProduct, strength: string) =>
+  !!strength && !measured(product).length && bareStrength(product) === strength;
+function measured(product: StrengthProduct) {
   let available = labels.get(product);
   if (!available) {
     const structured = extractStrength(
       (product.strengthValue ?? '') + ' ' + (product.strengthUnit ?? ''),
     ).strength;
-    const brand = extractStrength(product.brandName).strength;
+    const brand = labelStrength(product.brandName);
     const generic = extractStrength(product.genericName ?? '').strength;
     available = [
       ...new Set([structured, brand, generic].filter(Boolean).flatMap((s) => s.split(' + '))),
     ];
     labels.set(product, available);
   }
+  return available;
+}
+export function matchesStrength(product: StrengthProduct, strength: string): boolean {
+  if (!strength) return true;
+  const available = measured(product);
+  if (!available.length) return bareStrength(product) === strength;
   const requested = strength.split(' + ');
   if (requested.length === 1 && available.length && !available.some((v) => v.includes('%'))) {
     const key = massKey(strength);

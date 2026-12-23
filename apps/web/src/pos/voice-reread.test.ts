@@ -10,6 +10,7 @@ import {
   withoutLookalikes,
   withUnlisted,
 } from './voice-reread.js';
+import { loadRegisteredNames, registeredNames } from './voice-names.js';
 import { matchList } from './voice-recovery-match.js';
 import type { Reader, Search } from './voice-reread.js';
 
@@ -509,6 +510,50 @@ describe('rechecking orders against stock', () => {
       'Losartan 50 mg',
     ]);
   });
+  it('reads the first part of a long recording before the rest has been spoken', async () => {
+    // The same four orders of ten seconds.
+    const said = ['Losartan', 'Metformin', 'Amlodipine', 'Losartan'].map(
+      (name) => `Two tablets of ${name} 50 mg.`,
+    );
+    const whole = new Int16Array(second * 40);
+    for (let i = 0; i < whole.length; i++)
+      if (i % (second * 10) < second * 9) whole[i] = i % 2 ? 3000 : -3000;
+    const steps: string[] = [];
+    let spoken = 31;
+    const reader = {
+      read: (part: Int16Array<ArrayBuffer>) => {
+        const from = part.byteOffset / 2;
+        steps.push(`read from ${String(from / second)}`);
+        const first = Math.round(from / second / 10),
+          last = Math.ceil((from + part.length) / second / 10);
+        return Promise.resolve(said.slice(first, last).join(' '));
+      },
+      end: (words: string) =>
+        Promise.resolve((words.match(/50 mg\./g)?.length ?? 0) * 10 * second - 0.5 * second),
+      search: () => Promise.reject(Error('Exact names need no recheck')),
+    };
+    const stock = shop(
+      ...['Losartan', 'Metformin', 'Amlodipine'].map((name) => product(name, '50 mg')),
+    );
+    const live = await readOrders(
+      stock,
+      (samples) => {
+        // The first request is met by a recording that is still going on.
+        if (samples > spoken * second) {
+          steps.push('stop');
+          spoken = 40;
+        }
+        return Promise.resolve({
+          pcm: whole.subarray(0, spoken * second),
+          ended: spoken === 40,
+        });
+      },
+      reader,
+    );
+    expect(steps).toEqual(['read from 0', 'stop', expect.stringMatching(/^read from (?!0$)/)]);
+    expect(live).toEqual(await readOrders(stock, whole, reader));
+    expect(live.lines).toHaveLength(4);
+  });
   it('goes back to an earlier order when there is no pause before the last one', async () => {
     // Orders of eight seconds. The second and third are spoken without a pause between them.
     const said = ['Losartan', 'Metformin', 'Amlodipine', 'Losartan'].map(
@@ -781,5 +826,127 @@ describe('a close name that both looks agree on', () => {
       expect(!!result.answer).toBe(result.odds >= -0.75);
     }
     expect([accepted, refused]).toEqual([2, 2]);
+  });
+});
+
+describe('two brands with nearly the same name', () => {
+  const stock = shop(
+    product('Vantolac', '10 mg'),
+    product('Vantolar', '10 mg'),
+    product('Vantolar', '20 mg'),
+    ...['Corvadin', 'Pelorin', 'Mirtavol', 'Dexolan'].map((name) => product(name, '10 mg')),
+  );
+  const heard = 'Three tablets of Vantolar 10 mg.';
+  const ask = async (said: string, each: number, text = heard) => {
+    const listen = take(text, sound(said, each));
+    return (await readOrders(stock, new Int16Array(second * 5), listen)).lines[0];
+  };
+  it('are both shown when the recording fits either', async () => {
+    const line = await ask(heard, 1);
+    expect(line).toMatchObject({ unsure: true, qty: 3, either: ['Vantolar', 'Vantolac'] });
+    expect(line?.choices.slice(0, 2).map((p) => p.id)).toEqual([
+      'Vantolar 10 mg',
+      'Vantolac 10 mg',
+    ]);
+  });
+  it('need no question when the recording or the strength tells them apart', async () => {
+    const clear = await ask(heard, 6);
+    expect(clear?.either).toBeUndefined();
+    expect(clear?.unsure).toBeFalsy();
+    expect(clear?.choices[0]?.id).toBe('Vantolar 10 mg');
+    const strength = heard.replace('10', '20');
+    const other = await ask(strength, 1, strength);
+    expect(other?.either).toBeUndefined();
+    expect(other?.choices[0]?.id).toBe('Vantolar 20 mg');
+  });
+  it('are told apart by the recording when the wrong one was written', async () => {
+    const line = await ask('Three tablets of Vantolac 10 mg.', 6);
+    expect(line?.either ?? [line?.choices[0]?.id]).toContain('Vantolac 10 mg');
+  });
+});
+
+describe('an order that is hard to hear between others', () => {
+  const names = ['Zentamol', 'Corvadin', 'Pelorin', 'Mirtavol', 'Dexolan', 'Fenoril', 'Sulprex'];
+  const stock = shop(...names.map((name) => product(name, '10 mg')));
+  const said = ['Two tablets of Corvadin 10 mg.', 'Two tablets of Zentamol 10 mg.'];
+  const whole = 'Two tablets of Corvadin 10 mg. Two tablets of Sender moll 10 mg.';
+  // Three seconds for each order. The second one is only clear when it is heard alone.
+  const listen = async (alone: string, each: number, truth = said[1] ?? '') => {
+    const pcm = new Int16Array(second * 6).map((_, i) => (i % 2 ? 3000 : -3000));
+    const parts: number[][] = [];
+    const { lines, failed } = await readOrders(stock, pcm, {
+      read: (part) => {
+        parts.push([part.byteOffset / 2 / second, part.length / second]);
+        return Promise.resolve(parts.length === 1 ? whole : alone);
+      },
+      end: (words) => Promise.resolve(words.length > 40 ? second * 6 : second * 3),
+      search: (request) =>
+        parts.length === 1 ? sound(whole, each)(request) : sound(truth)(request),
+    });
+    return { lines, failed, parts };
+  };
+  const unclear = 1.6;
+  it('is heard once more on its own', async () => {
+    const { lines, parts, failed } = await listen('Two tablets of Zentamol 10 mg.', unclear);
+    expect(failed).toBe(false);
+    expect(parts).toEqual([
+      [0, 6],
+      [2.75, 3.25],
+    ]);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]?.unsure).toBeFalsy();
+    expect(lines[1]).toMatchObject({ qty: 2, unit: 'tablet', strength: '10 mg' });
+    expect(lines[1]?.choices[0]?.id).toBe('Zentamol 10 mg');
+  });
+  it('stays open when that finds another medicine or several orders', async () => {
+    const other = 'Two tablets of Fenoril 10 mg.';
+    for (const alone of [other, whole, '']) {
+      const { lines, parts } = await listen(alone, unclear, other);
+      expect(parts).toHaveLength(2);
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toMatchObject({ unsure: true, qty: 2 });
+    }
+  });
+  it('is not heard again when nothing in stock is likely', async () => {
+    const { lines, parts } = await listen('Two tablets of Zentamol 10 mg.', 3);
+    expect(parts).toHaveLength(1);
+    expect(lines[1]?.unsure).toBe(true);
+  });
+});
+
+// Last in this file, because the names stay loaded.
+describe('medicines in the national register', () => {
+  it('knows every registered medicine, so that a similar name in stock is not offered', async () => {
+    await loadRegisteredNames();
+    expect(registeredNames().length).toBeGreaterThan(3000);
+    // Rofast is in the national register and not in this stock.
+    const stock = shop(product('Rovas', '10 mg'), product('Warfarin', '5 mg'));
+    const said = 'Ten tablets of Rofast 10 mg.';
+    for (const heard of [said, 'Ten tablets of Rofust 10 mg.']) {
+      const [line] = await read(stock, heard, said);
+      expect(line).toMatchObject({ qty: 10, unsure: true, absent: true, known: 'Rofast' });
+    }
+    const own = 'Ten tablets of Rovas 10 mg.';
+    const [line] = await read(stock, 'Ten tablets of Rovus 10 mg.', own);
+    expect(line?.absent).toBeUndefined();
+    expect(line?.choices[0]?.id).toBe('Rovas 10 mg');
+  });
+  it('does not take the end of a longer name for a stocked medicine', async () => {
+    await loadRegisteredNames();
+    // Presartan is registered. Only a name that ends in these letters is in stock.
+    const stock = shop(product('Zepresartan', '50 mg'), product('Losartan', '50 mg'));
+    const said = 'Ten tablets of Presartan 50 mg.';
+    const [line] = await read(stock, said, said);
+    expect(line).toMatchObject({ qty: 10, unsure: true, absent: true });
+  });
+  it('still offers a stocked medicine under a longer or shorter registered name', async () => {
+    await loadRegisteredNames();
+    const stock = shop(product('Rofast Plus', '10 mg'), product('Warfarin', '5 mg'));
+    for (const said of ['Ten tablets of Rofast 10 mg.', 'Ten tablets of Warfarin sodium 5 mg.']) {
+      const [line] = await read(stock, said, said);
+      expect(line?.absent).toBeUndefined();
+      expect(line?.choices[0]?.id).toMatch(/Rofast Plus|Warfarin/);
+      expect(line?.unsure).toBeFalsy();
+    }
   });
 });

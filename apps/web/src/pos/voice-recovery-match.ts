@@ -1,6 +1,6 @@
-import { formFit, unitFor, unitName } from './voice-units.js';
+import { formFit, formOf, unitFor, unitName } from './voice-units.js';
 export { unitFor };
-import { extractStrength, matchesStrength } from './voice-strength.js';
+import { extractStrength, loosely, matchesStrength } from './voice-strength.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
 const quantities =
   'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split(
@@ -240,7 +240,7 @@ export function typeFit(p: Product, heard: string) {
   const key = letters(heard);
   if (!base || !key) return 0;
   // "Hydrocortisone cream" names the form too.
-  const listed = (p.brandName + ' ' + p.dosageForm).toLowerCase();
+  const listed = [p.brandName, p.dosageForm, formOf(p)].join(' ').toLowerCase();
   const named = heard.toLowerCase().match(forms) ?? [];
   // An eye drop is no ear drop, so every such word has to be there.
   const form = named.filter((word) => listed.includes(word)).length / Math.max(1, named.length);
@@ -379,18 +379,36 @@ export function decodeLines(text: string) {
     .replace(/\b(\d+)[.,]\s+/g, '$1 ');
   return orders(normalized).map((r) => ({ ...r, inferred: normalized !== text }));
 }
-/** Weighted spelling and pronunciation similarity between two letters-only names. */
-export function spelling(a: string, b: string) {
-  const q = entry(a),
-    e = entry(b);
-  return a === b
-    ? 1
-    : 0.25 * sim(q.key, e.key) +
-        0.3 * sim(q.phone, e.phone) +
-        0.15 * sim(q.skel, e.skel) +
-        0.25 * sim(q.key, e.key, true) +
-        0.05 * prefix(q.key, e.key);
+// How stock names are pronounced does not change, and working it out takes most of the time.
+const entries = new Map<string, Entry>();
+function known(key: string) {
+  const old = entries.get(key);
+  if (old) return old;
+  if (entries.size > 30000) entries.clear();
+  const e = entry(key);
+  entries.set(key, e);
+  return e;
 }
+/** Compares one letters-only name with many others by spelling and pronunciation. */
+export function speller(name: string) {
+  const q = entry(name),
+    spelled = similarityTo(q.key),
+    pronounced = similarityTo(q.phone),
+    skeleton = similarityTo(q.skel);
+  return (other: string) => {
+    if (other === name) return 1;
+    const e = known(other);
+    return (
+      0.25 * spelled(e.key) +
+      0.3 * pronounced(e.phone) +
+      0.15 * skeleton(e.skel) +
+      0.25 * sim(q.key, e.key, true) +
+      0.05 * prefix(q.key, e.key)
+    );
+  };
+}
+/** Weighted spelling and pronunciation similarity between two letters-only names. */
+export const spelling = (a: string, b: string) => speller(a)(b);
 /**
  * A named selling unit, or a product sold as Each whose form suits the spoken unit. A record
  * without a form is only offered when the name is `near`, since it cannot confirm anything.
@@ -442,13 +460,18 @@ function strengthRank(lex: Index, name: string, strength: string, unit: string) 
     );
     if (!items.length) continue;
     const trade = (p: Product) => Number(letters(p.brandName).startsWith(e.key));
+    const loose = (p: Product) => Number(loosely(p, strength));
     const named = (p: Product) => (unitFor(p, unit) ? 2 : formFit(p, unit));
     const fit = new Map(items.map((p) => [p, trade(p) ? typeFit(p, expanded) : 0]));
     ranked.push({
-      score,
+      // "Losartan 50mg" goes before "Lorsatan 50", also when that is spelled a little closer.
+      score: score - (items.every(loose) ? 0.15 : 0),
       items: items.sort(
         (a, b) =>
-          trade(b) - trade(a) || (fit.get(b) ?? 0) - (fit.get(a) ?? 0) || named(b) - named(a),
+          loose(a) - loose(b) ||
+          trade(b) - trade(a) ||
+          (fit.get(b) ?? 0) - (fit.get(a) ?? 0) ||
+          named(b) - named(a),
       ),
     });
   }
@@ -530,6 +553,7 @@ export function matchList(
             .filter((p) => matchesStrength(p, line.strength))
             .map((p) => ({
               p,
+              loose: Number(loosely(p, line.strength)),
               trade: Number(letters(familyLabel(p.brandName)) === s.e.key),
               fit: letters(familyLabel(p.brandName)) === s.e.key ? typeFit(p, line.name) : 0,
               unit: Number(!!unitFor(p, line.unit)) || formFit(p, line.unit) / 2,
@@ -537,6 +561,7 @@ export function matchList(
             .sort(
               (a, b) =>
                 Number(b.unit > 0) - Number(a.unit > 0) ||
+                a.loose - b.loose ||
                 b.trade - a.trade ||
                 b.fit - a.fit ||
                 mixture(a.p) - mixture(b.p) ||

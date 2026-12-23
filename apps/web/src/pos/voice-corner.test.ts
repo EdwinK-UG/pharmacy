@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { PosProductRecord } from './RetailPos.js';
-import { offered, typeFit } from './voice-recovery-match.js';
+import { matchList, offered, typeFit } from './voice-recovery-match.js';
 import { ordersIn, readOrders, stockFamilies, withUnlisted } from './voice-reread.js';
-import { extractStrength } from './voice-strength.js';
+import { extractStrength, matchesStrength } from './voice-strength.js';
 import { formOf, unitName } from './voice-units.js';
 
 // Things people say at a counter that are not a plain "two tablets of X 500 mg".
@@ -112,11 +112,133 @@ describe('somebody who corrects themselves', () => {
       'Furosemide | 40 mg | 10 tablet',
     ]);
   });
-  it('asks for the quantity when a finished order is changed or taken back', () => {
-    for (const end of ['No, make it three.', 'Cancel that.'])
-      expect(split(`Two tablets of Furosemide 40 mg. ${end}`)).toEqual([
-        'Furosemide | 40 mg | 0 tablet',
-      ]);
+  it.each([
+    ['No, make it three.', '3? tablet'],
+    ['Sorry, make that three strips.', '3? strip'],
+    ['No, three tablets.', '3? tablet'],
+    ['No, three.', '3? tablet'],
+    // It is not said what is meant.
+    ['No.', '0 tablet'],
+  ])('changes the count of a finished order: "%s"', (end, count) => {
+    expect(split(`Two tablets of Furosemide 40 mg. ${end}`)).toEqual([
+      `Furosemide | 40 mg | ${count}`,
+    ]);
+    expect(
+      split(`Two tablets of Furosemide 40 mg. ${end} Four tablets of Losartan 50 mg.`),
+    ).toEqual([`Furosemide | 40 mg | ${count}`, 'Losartan | 50 mg | 4 tablet']);
+  });
+  it.each(['Cancel that.', 'Remove the last one.', 'No, cancel it.'])(
+    'marks only the last order as taken back: "%s"',
+    (end) => {
+      const text = `Four tablets of Losartan 50 mg. Two tablets of Furosemide 40 mg. ${end} Ten tablets of Metformin 500 mg.`;
+      expect(ordersIn(stock, text).map((o) => !!o.cancelled)).toEqual([false, true, false]);
+      expect(split(text)[1]).toBe('Furosemide | 40 mg | 2 tablet');
+    },
+  );
+});
+
+describe('one name or one count for several orders', () => {
+  it('gives the count to every order it was said for', () => {
+    const text = 'Furosemide 40 mg and Metformin 500 mg, ten tablets each.';
+    expect(split(text)).toEqual(['Furosemide | 40 mg | ', 'Metformin | 500 mg | 10 tablet']);
+    expect(ordersIn(stock, text)[0]?.each).toEqual({ qty: 10, unit: 'tablet' });
+    const names = ordersIn(stock, 'Panadol and Flagyl, two strips each.');
+    expect(names.map((o) => o.each?.qty ?? o.items.find((x) => x.kind === 'Q')?.qty)).toEqual([
+      2, 2,
+    ]);
+  });
+  it('does not give it to an order in another sentence or with a count of its own', () => {
+    const text =
+      'Losartan 50 mg. Two tablets of Furosemide 40 mg, Metformin 500 mg, ten tablets each.';
+    expect(ordersIn(stock, text).map((o) => o.each)).toEqual([undefined, undefined, undefined]);
+  });
+  it('uses the name again for a second strength', async () => {
+    const drugs = shop(
+      product('Amlodipine 5mg', 'Tablet'),
+      product('Amlodipine 10mg', 'Tablet'),
+      product('Amitriptyline 10mg', 'Tablet'),
+    );
+    const read = (text: string) =>
+      readOrders(drugs, new Int16Array(16000 * 6).fill(900), {
+        read: () => Promise.resolve(text),
+        end: () => Promise.resolve(0),
+        search: () => Promise.reject(Error('offline')),
+      });
+    const { lines } = await read('Amlodipine 5 mg and 10 mg, ten tablets each.');
+    expect(lines.map((l) => [l.qty, l.unit, l.strength, l.choices[0]?.id])).toEqual([
+      [10, 'tablet', '5 mg', 'Amlodipine 5mg'],
+      [10, 'tablet', '10 mg', 'Amlodipine 10mg'],
+    ]);
+    // Without "each" the count belongs to the last one only.
+    const { lines: some } = await read('Amlodipine 5 mg and 10 mg, ten tablets.');
+    expect(some.map((l) => l.qty)).toEqual([0, 10]);
+    const { lines: none } = await read('Amlodipine 5 mg and 40 mg, ten tablets each.');
+    expect(none[1]).toMatchObject({
+      unsure: true,
+      choices: [],
+      listed: { name: 'Amlodipine', strengths: ['5 mg', '10 mg'] },
+    });
+  });
+  it('keeps two strengths together when stock has that tablet', () => {
+    const drugs = shop(product('Losartan 50mg/12.5 28s', 'Tablet'), product('Losartan 50mg'));
+    const [order, ...more] = ordersIn(drugs, 'Losartan 50 mg and 12.5 mg, ten tablets.');
+    expect(more).toEqual([]);
+    expect(order?.items.map((x) => x.kind).join('')).toBe('NMQ');
+    const two = ordersIn(drugs, 'Losartan 50 mg and 12.5 mg, ten tablets each.');
+    expect(two.map((o) => !!o.sameName)).toEqual([false, true]);
+  });
+});
+
+describe('strengths that were said without a unit or in short', () => {
+  const drugs = shop(
+    product('Coartem 80/480 6s', 'Tablet'),
+    product('Coartem 24s', 'Tablet'),
+    product('Losartan 100/25mg H 28s', 'Tablet'),
+    product('Losartan 50mg', 'Tablet'),
+    product('Augmentin 625mg', 'Tablet'),
+    product('Augmentin 457mg/5ml', 'Syrup', 'Bottle'),
+    product('Azithromycin 250mg', 'Tablet'),
+    product('Vitamin B12', 'Tablet'),
+  );
+  const strength = (text: string) => {
+    const [order, ...more] = ordersIn(drugs, text);
+    expect(more).toEqual([]);
+    const [n, m] = ['N', 'M'].map((k) => order?.items.find((x) => x.kind === k));
+    return [
+      n && text.slice(n.from, n.to),
+      m && (m.strength ?? extractStrength(text.slice(m.from, m.to)).strength),
+      !!m?.doubt,
+    ];
+  };
+  it.each([
+    ['Coartem 80 480, six tablets.', ['Coartem', '80 mg + 480 mg', false]],
+    ['Coartem 80/480, six tablets.', ['Coartem', '80 mg + 480 mg', false]],
+    // "Eighty four-eighty" is written like this.
+    ['Autumn 8480, six tablets.', ['Autumn', '80 mg + 480 mg', true]],
+    ['Losartan H125, ten tablets.', ['Losartan H', '100 mg + 25 mg', true]],
+    ['Augmentin 6 25 mg, ten tablets.', ['Augmentin', '625 mg', true]],
+    ['Azithromycin to 50 mg, six tablets.', ['Azithromycin', '250 mg', true]],
+    ['One bottle of Augmentin 457 mg/5 mg.', ['Augmentin', '457 mg/5 ml', true]],
+  ])('reads "%s"', (text, expected) => {
+    expect(strength(text)).toEqual(expected);
+  });
+  it.each([
+    // The figure is part of the name, or stock has no such strength under a name like it.
+    ['Vitamin B12, ten tablets.', ['Vitamin B12', undefined, false]],
+    ['Augmentin 125, ten tablets.', ['Augmentin 125', undefined, false]],
+    ['Losartan to 50 mg, six tablets.', ['Losartan to', '50 mg', false]],
+    ['Augmentin 7 25 mg, ten tablets.', ['Augmentin 7', '25 mg', false]],
+  ])('leaves "%s" as it is', (text, expected) => {
+    expect(strength(text)).toEqual(expected);
+  });
+  it('knows two strengths on a label without units, and never takes one for the pair', () => {
+    const label = (name: string, asked: string) => matchesStrength(product(name), asked);
+    expect(label('Coartem 80/480 6s', '80 mg + 480 mg')).toBe(true);
+    expect(label('Losartan 50mg/12.5 Uk 28s', '50 mg + 12.5 mg')).toBe(true);
+    expect(label('Losartan 50mg/12.5 Uk 28s', '50 mg')).toBe(false);
+    expect(label('Augmentin 457mg/5ml', '457 mg/5 ml')).toBe(true);
+    expect(label('Co-Artesiane 180/120ml', '180 mg + 120 mg')).toBe(false);
+    expect(label('Mixtard 30/70', '30 mg + 70 mg')).toBe(false);
   });
 });
 
@@ -285,5 +407,68 @@ describe('labels that hold more than the name', () => {
     expect(typeFit(ear, 'Gentamicin ear drops')).toBeGreaterThan(
       typeFit(eye, 'Gentamicin ear drops'),
     );
+  });
+});
+
+describe('names that stock cannot answer with one product', () => {
+  const line = (name: string, unit: string) => ({
+    name,
+    unit,
+    qty: 2,
+    strength: '',
+    uncertain: false,
+    inferred: false,
+    choices: [],
+    confidence: 0,
+    gap: 0,
+    ambiguous: true,
+    unsure: true,
+  });
+  it('asks which one when a name of separate letters rhymes with another', () => {
+    const drugs = shop(product('HCG Strips', '', 'Strip'), product('HCT 25mg', 'Tablet'));
+    const asked = withUnlisted(drugs, line('HCT', 'strip'));
+    expect(asked).toMatchObject({ unsure: true, either: ['HCT', 'HCG'] });
+    expect(asked.choices).toHaveLength(2);
+    // Nobody buys tablets of a test strip, and a strength settles it too.
+    expect(withUnlisted(drugs, line('HCT', 'tablet')).either).toBeUndefined();
+    expect(withUnlisted(drugs, { ...line('HCT', 'strip'), strength: '25 mg' }).either).toBe(
+      undefined,
+    );
+  });
+  it('lists what there is when only a kind of product was asked for', () => {
+    const drugs = shop(
+      product('Benylin Dry Cough 100ml', 'Syrup'),
+      product('Cough Linctus 200ml', 'Syrup'),
+      product('Cough Lozenges', 'Lozenge'),
+      product('Panadol Syrup', 'Syrup'),
+    );
+    const asked = withUnlisted(drugs, line('cough syrup', 'bottle'));
+    expect(asked).toMatchObject({ unsure: true, kind: 'cough syrup' });
+    expect(asked.choices.map((p) => p.id)).toEqual([
+      'Benylin Dry Cough 100ml',
+      'Cough Linctus 200ml',
+    ]);
+    expect(withUnlisted(drugs, line('dry cough syrup', 'bottle')).kind).toBeUndefined();
+  });
+  it('puts a label with "mg" before one that only has the figure', async () => {
+    const drugs = shop(
+      product('Zentarol 50 28s', 'Tablet'),
+      product('Zentorol 50mg', 'Tablet'),
+      product('Zentorol 50', 'Tablet'),
+      product('Mirtavol 500', 'Tablet'),
+    );
+    const names = (text: string) => matchList(drugs, text)[0]?.choices.map((p) => p.id);
+    expect(names('Ten tablets of Zentorol 50 mg')).toEqual(['Zentorol 50mg', 'Zentorol 50']);
+    expect(names('Ten tablets of Zentaral 50 mg')?.[0]).toBe('Zentorol 50mg');
+    expect(names('Ten tablets of Mirtavol 500 mg')).toEqual(['Mirtavol 500']);
+  });
+  it('finds capsules that were asked for as tablets, after any real tablets', () => {
+    const capsule = product('Omeprazole 20mg', 'Capsule'),
+      tablet = product('Omeprazole 20mg EC', 'Tablet');
+    expect(offered(capsule, 'tablet', true)).toBe(true);
+    // Only when the name is close.
+    expect(offered(capsule, 'tablet')).toBe(false);
+    const [asked] = matchList(shop(capsule, tablet), 'Ten tablets of omeprazole 20 mg');
+    expect(asked?.choices.map((p) => p.id)).toEqual(['Omeprazole 20mg EC', 'Omeprazole 20mg']);
   });
 });

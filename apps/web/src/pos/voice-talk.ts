@@ -65,6 +65,26 @@ const whole = (list: string[]) =>
 const talking = whole(talk),
   fixing = whole(fix);
 export type Aside = { from: number; to: number; fix: boolean };
+const numeral = `(\\d{1,3}|${numbers.join('|')}|tree|too?|for)`;
+const newCount = new RegExp(`make\\s+(?:it|that|them)\\s+${numeral}(?:\\s+([a-z]+))?\\s*$`, 'i');
+const bareCount = new RegExp(`^[\\s,.;:]*${numeral}(?=\\s*(?:[,.;!?]|$))`, 'i');
+const taken = /(?:cancel|remove|delete|forget|scratch)\s+(?:that|it|this|the\s+last)/i;
+const count = (word = '') => {
+  const w = word.toLowerCase();
+  const n = Number(w) || numbers.indexOf(w) + 1;
+  return n || ({ tree: 3, to: 2, too: 2, for: 4 } as Record<string, number>)[w] || 0;
+};
+/**
+ * What a correction asks for: the order is taken back, or has another count. "No, make it three"
+ * names the count itself and "no, three" is followed by it.
+ */
+export function correction(said: string, after: string) {
+  if (taken.test(said)) return { cancelled: true };
+  const [, inside, unit = ''] = newCount.exec(said) ?? [];
+  if (inside) return { qty: count(inside), unit };
+  if (/make/i.test(said)) return {};
+  return { qty: count(bareCount.exec(after)?.[1]) };
+}
 /** The parts of a reading that are not orders, in the order spoken. */
 export function asides(text: string): Aside[] {
   const out: Aside[] = [];

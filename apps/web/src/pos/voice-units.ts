@@ -79,6 +79,7 @@ export function formOf(p: Product) {
   const name = p.brandName.toLowerCase();
   return formWords.find(([words]) => words.test(name))?.[1] ?? '';
 }
+const swallowed = /^(?:tablet|capsule)$/;
 const suits: Record<string, RegExp> = {
   tablet: /^tablet$/,
   capsule: /^capsule$/,
@@ -110,5 +111,7 @@ export function formFit(p: Product, unit: string): number {
   if (only !== 'each') return 0;
   const form = formOf(p);
   if (!form) return 0.5;
-  return suits[unit]?.test(form) ? 1 : 0;
+  if (suits[unit]?.test(form)) return 1;
+  // People ask for tablets of omeprazole, which only comes in capsules. Never ahead of real ones.
+  return swallowed.test(unit) && swallowed.test(form) ? 0.4 : 0;
 }

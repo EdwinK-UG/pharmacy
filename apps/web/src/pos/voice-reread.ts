@@ -1,17 +1,18 @@
 import type { PosProductRecord as Product } from './RetailPos.js';
-import { extractStrength, matchesStrength } from './voice-strength.js';
+import { extractStrength, labelStrength, loosely, matchesStrength } from './voice-strength.js';
 import {
   alike,
   matchList,
   offered,
+  speller,
   spelling,
   spellOut,
   soundKey,
   familyLabel,
   typeFit,
 } from './voice-recovery-match.js';
-import { medicineNames } from './voice-names.js';
-import { afterwards, asides, leading, numbers, type Aside } from './voice-talk.js';
+import { medicineNames, registeredNames } from './voice-names.js';
+import { afterwards, asides, correction, leading, numbers, type Aside } from './voice-talk.js';
 import { unitName } from './voice-units.js';
 
 /**
@@ -42,8 +43,16 @@ export type Line = ReturnType<typeof matchList>[number] & {
   guessed?: boolean;
   /** A different medicine was named, and stock has nothing by that name. */
   absent?: boolean;
+  /** The medicine that stock does not have, spelled as in the register. */
+  known?: string;
   /** Two medicines with nearly the same name that both fit. The dispenser has to choose. */
   either?: string[];
+  /** The speaker took this order back. It stays in sight and is not sold. */
+  cancelled?: boolean;
+  /** The medicine is in stock, but only in these strengths. */
+  listed?: { name: string; strengths: string[] };
+  /** What was asked for is a kind of product, such as "cough syrup". */
+  kind?: string;
 };
 
 // What stock is sold in, and every other word for it that is counted when it is heard.
@@ -62,7 +71,7 @@ const count = new RegExp(`(?<![a-z0-9.-])([a-z]+|\\d+)\\s+(${unitWords})(?:es|s)
 
 // "One salbutamol inhaler". Overlapping, so that every count in a run of words is tried.
 const named = new RegExp(
-  `(?<![a-z0-9.-])(?=(an?|${numbers.join('|')}|\\d{1,3})(?:\\s+|-|\\.\\s+)((?:[a-z][a-z-]*\\s+){0,2}[a-z][a-z-]{2,})\\s+(${unitWords})(?:es|s)?(?![a-z]|\\s+of(?![a-z])))`,
+  `(?<![a-z0-9.-])(?=(an?|${numbers.join('|')}|\\d{1,3})(?:\\s+|-|\\.\\s+)((?:[a-z][a-z-]*\\s+){0,2}[a-z][a-z-]{2,}|(?:[a-z]\\.?\\s+){1,3}[a-z])\\s+(${unitWords})(?:es|s)?(?![a-z]|\\s+of(?![a-z])))`,
   'gi',
 );
 // None of these can be part of a name that stands between a count and its unit.
@@ -74,7 +83,7 @@ const never = new RegExp(
 // A dose unit without a readable number, such as "5th mg", still marks a strength.
 // At the start of an order there is no name yet that the extra words could belong to.
 const blurred =
-  /(?<![a-z0-9.])(?:\d+(?:st|nd|rd|th)|for|to|too|(?<=(?:^|[.,;!?])\s*)[a-z]+(?:\s+[a-z]+)?)\s*(?:mg|milligrams?)(?![a-z])/gi;
+  /(?<![a-z0-9.])(?:\d+(?:st|nd|rd|th)|for|to|too|and|then|than|(?<=(?:^|[.,;!?])\s*)[a-z]+(?:\s+[a-z]+)?)\s*(?:mg|milligrams?)(?![a-z])/gi;
 // A short count can run into its unit, as in "festrips" for "five strips".
 const merged =
   /(?<![a-z0-9-])[a-z]{1,4}(strip|tablet|capsule|bottle|tube|vial|sachet|inhaler)s(?![a-z])/gi;
@@ -130,6 +139,8 @@ type Item = {
   unit?: string;
   /** The amount was heard but is not a whole number of units, so it is never worked out. */
   part?: boolean;
+  /** "One dose" or "a course", which stands for any number of units. */
+  course?: boolean;
   /** The amount was heard, but it is not certain that it is one. */
   loose?: boolean;
   /** A count that is written, though it can also be part of the name. */
@@ -140,6 +151,10 @@ type Item = {
   tail?: number;
   /** A name together with a small word after it, which may be how its ending was heard. */
   wide?: string;
+  /** What stock makes of figures that name no unit, such as "80 480" for 80 mg + 480 mg. */
+  strength?: string;
+  /** Those figures were written differently and have to be checked. */
+  doubt?: boolean;
 };
 function quantity(word: string) {
   const w = word.toLowerCase();
@@ -185,7 +200,7 @@ function items(text: string, talk: Aside[]): Item[] {
   for (const m of text.matchAll(several))
     counted(m, unitName(m[4] ?? ''), { qty: m[2] ? 100 * quantity(m[1] ?? 'a') : 2 });
   for (const m of text.matchAll(vague)) counted(m, unitName(m[1] ?? ''), { qty: 0, part: true });
-  for (const m of text.matchAll(course)) counted(m, '', { qty: 0, part: true });
+  for (const m of text.matchAll(course)) counted(m, '', { qty: 0, part: true, course: true });
   for (const m of text.matchAll(headless)) counted(m, unitName(m[1] ?? ''), { qty: 0, part: true });
   for (const m of text.matchAll(times)) counted(m, '', { qty: quantity(m[1] ?? ''), loose: true });
   for (const m of text.matchAll(dozens)) {
@@ -306,7 +321,13 @@ function items(text: string, talk: Aside[]): Item[] {
     );
     const last =
       out.at(-1)?.kind === 'M' && (!next || /[.;!?]\s/.test(text.slice(end - 1, next.from)));
-    if (alone && (fixes || last)) return;
+    // "No, three." changes the order before it.
+    const changes =
+      /[.;!?]\s*$/.test(part) &&
+      talk.some(
+        (t) => t.fix && t.to <= at + lead && !/[a-z0-9]/i.test(text.slice(t.to, at + lead)),
+      );
+    if (alone && (fixes || last || changes)) return;
     if (done && afterwards(said) && !(next?.kind === 'M' && next.from - end < 3)) return;
     if (/[a-z]/i.test(said) && !(at && form.test(said)))
       out.push({ kind: 'N', from: at + lead, to: end - tail, wide: part.slice(lead) });
@@ -376,7 +397,19 @@ const shapes: Record<string, number> = {
   Q: 3,
   M: 3,
 };
-export type Order = { from: number; to: number; items: Item[] };
+export type Order = {
+  from: number;
+  to: number;
+  items: Item[];
+  /** Taken back by the speaker, as in "cancel that". */
+  cancelled?: boolean;
+  /** A count that was said once for several orders, as in "ten tablets each". */
+  each?: { qty: number; unit: string };
+  /** Only a strength was said. The name is that of the order before it. */
+  sameName?: boolean;
+  /** Where a correction of this order ends that has been dealt with. */
+  until?: number;
+};
 /** Split a reading into orders with every piece assigned once and in the order spoken. */
 export function segment(text: string): Order[] {
   const talk = asides(text),
@@ -408,24 +441,57 @@ export function segment(text: string): Order[] {
       last = part.at(-1);
     if (first && last) out.unshift({ from: first.from, to: last.tail ?? last.to, items: part });
   }
-  return out.map((order, i) => {
-    const next = out[i + 1]?.from ?? text.length;
+  const orders = replaced(text, out, talk);
+  return orders.map((order, i) => {
+    const next = orders[i + 1]?.from ?? text.length;
     const whole = runTogether(text, withCount(text, order));
-    return withName(text, afterThought(text, whole, talk, next), out[i - 1]?.to ?? 0);
+    return withName(text, afterThought(text, whole, talk, next), orders[i - 1]?.to ?? 0);
   });
 }
-// "No, make it three" or "cancel that" after a complete order. What is meant is for the dispenser
-// to say, so the count is left empty instead of keeping one that was taken back.
+// "Furosemide 40 mg, two tablets. No, three tablets." Alone after a correction, a count replaces
+// the one before it.
+function replaced(text: string, orders: Order[], talk: Aside[]): Order[] {
+  const out: Order[] = [];
+  for (const order of orders) {
+    const before = out.at(-1),
+      [q] = order.items;
+    const old = before?.items.find((x) => x.kind === 'Q');
+    const fix = before && talk.find((t) => t.fix && t.from >= before.to && t.to <= order.from);
+    if (!before || !old || !fix || order.items.length > 1 || q?.kind !== 'Q' || !q.qty) {
+      out.push(order);
+      continue;
+    }
+    const count: Item = { ...old, qty: q.qty, unit: q.unit || (old.unit ?? ''), loose: true };
+    const items = before.items.map((x) => (x === old ? count : x));
+    // It ends after the correction, so that the correction is not applied again.
+    out[out.length - 1] = { ...before, items, until: order.to };
+  }
+  return out;
+}
+// "No, make it three" or "cancel that" after a complete order. A new count is taken over and shown to
+// be checked. If it is not clear what is meant, the count is left empty for the dispenser to enter.
 function afterThought(text: string, order: Order, talk: Aside[], next: number): Order {
   const fix = talk.find(
     (t) =>
       t.fix &&
-      t.from >= order.to &&
+      t.from >= (order.until ?? order.to) &&
       t.to <= next &&
-      !/[a-z0-9]/i.test(text.slice(order.to, t.from)),
+      !/[a-z0-9]/i.test(text.slice(order.until ?? order.to, t.from)),
   );
   if (!fix) return order;
-  const items = order.items.map((x) => (x.kind === 'Q' ? { ...x, qty: 0, part: true } : x));
+  // "No, sorry, make it three" is one correction in several pieces.
+  const last = talk.findLast(
+    (t) => t.fix && t.to <= next && !/[a-z0-9]/i.test(text.slice(fix.to, Math.max(fix.to, t.from))),
+  );
+  const end = Math.max(fix.to, last?.to ?? 0);
+  const { cancelled, qty, unit } = correction(text.slice(fix.from, end), text.slice(end, next));
+  if (cancelled) return { ...order, cancelled };
+  const changed = qty ? { qty, loose: true } : { qty: 0, part: true };
+  const items = order.items.map((x) =>
+    x.kind === 'Q'
+      ? { ...x, ...changed, ...(qty && unitName(unit ?? '') ? { unit: unitName(unit ?? '') } : {}) }
+      : x,
+  );
   return { ...order, items };
 }
 // "Metformin five hundred, ten tablets" can be written as "Metformin 510 tablets". Without a
@@ -469,15 +535,15 @@ const letters = (s: string) => s.toLowerCase().replace(/[^a-z]/g, '');
 type Family = { key: string; label: string; items: Product[] };
 const salts =
   /^(?!(?:ferrous|zinc|magnesium|calcium|potassium|sodium|aluminium) )([a-z ]{5,}?) (?:axetil|sodium|potassium|hydrochloride|hcl|maleate|besylate|besilate|trihydrate|monohydrate|dihydrate|succinate|tartrate|fumarate|mesylate|phosphate|sulphate|sulfate)$/;
+const typesAfter =
+  /^((?: (?:retard|forte|plus|extra|advance|cold|flu|night|junior|baby|adult)(?![a-z]))+)/;
 // "Lonart Forte" and "Ferrous + Folic acid" are also asked for by the whole name, and
 // "Cefuroxime Axetil" without its salt.
 function otherLabels(name: string) {
   const base = familyLabel(name);
   if (!base) return [];
   const text = name.toLowerCase().replace(/[^a-z+&]+/g, ' ');
-  const type = new RegExp(
-    `^${base}((?: (?:retard|forte|plus|extra|advance|cold|flu|night|junior|baby|adult)(?![a-z]))+)`,
-  ).exec(text)?.[1];
+  const type = text.startsWith(base) && typesAfter.exec(text.slice(base.length))?.[1];
   const both = /^([a-z ]+?) ?[+&] ?(.+)$/.exec(text);
   const second = both && familyLabel(both[2] ?? '');
   const plain = salts.exec(base)?.[1];
@@ -650,7 +716,7 @@ function listOfNames(products: ReadonlyMap<string, Product>, text: string, order
     : [order];
 }
 const formAfter =
-  /^(.*[a-z]{3}.*?)\s+((?:(?:eye|ear|nasal|oral)\s*)?(?:creams?|gel|ointment|lotion|syrup|suspension|drops?|injections?|inhaler|nebules?|tablets?|capsules?|spray|solution)|ear\s*drops?|eye\s*drops?)$/i;
+  /^(.*[a-z]{3}.*?)\s+((?:(?:eye|ear|nasal|oral)\s*)?(?:creams?|gel|ointment|lotion|syrup|suspension|drops?|injections?|interactions?|inhaler|nebules?|tablets?|capsules?|spray|solution)|ear\s*drops?|eye\s*drops?)$/i;
 /** "Diclofenac gel" is a name and a form. Only the name is compared with other names. */
 function withForm(products: ReadonlyMap<string, Product>, text: string, order: Order): Order {
   const items = order.items.map((n) => {
@@ -664,13 +730,193 @@ function withForm(products: ReadonlyMap<string, Product>, text: string, order: O
   });
   return { ...order, items };
 }
+const nameOf = (order?: Order) => order?.items.find((x) => x.kind === 'N' && x.from < x.to);
+const strengthOf = (order?: Order) => order?.items.find((x) => x.kind === 'M');
+const countOf = (order?: Order) => order?.items.find((x) => x.kind === 'Q');
+/**
+ * "Amlodipine 5 mg and 10 mg, ten tablets each" is two orders. The name and the count are said
+ * once and belong to both. "Losartan 50 mg and 12.5 mg" is one order if stock has that tablet.
+ */
+function shared(products: ReadonlyMap<string, Product>, text: string, all: Order[]): Order[] {
+  const out: Order[] = [];
+  const joined = (a: Order, b: Order) =>
+    /^[\s,]*(?:and|plus|&)[\s,]*$/i.test(text.slice(a.to, strengthOf(b)?.from));
+  for (const order of all) {
+    const before = out.at(-1),
+      m = strengthOf(order),
+      old = strengthOf(before);
+    const follows = before && m && old && nameOf(before) && !nameOf(order) && joined(before, order);
+    if (!follows || old.to !== before.to) {
+      out.push(order);
+      continue;
+    }
+    const both: Item = { ...old, to: m.to };
+    const strength = extractStrength(text.slice(both.from, both.to)).strength;
+    const q = countOf(order);
+    // "Ten tablets each" is said of two things, never of one tablet.
+    const one = !countOf(before) && !(q && isEach(text, q));
+    if (one && near(products, text, nameOf(before)).some((f) => stocks(f, strength))) {
+      const items = [
+        ...before.items.map((x) => (x === old ? both : x)),
+        ...order.items.filter((x) => x.kind === 'Q'),
+      ];
+      out[out.length - 1] = { ...before, to: order.to, items };
+    } else out.push({ ...order, items: order.items.filter((x) => x.kind !== 'N'), sameName: true });
+  }
+  return each(products, text, out);
+}
+function each(products: ReadonlyMap<string, Product>, text: string, all: Order[]): Order[] {
+  const out = all.flatMap((order) => {
+    const [n, q] = order.items;
+    if (n?.kind !== 'N' || q?.kind !== 'Q' || order.items.length > 2 || !isEach(text, q))
+      return [order];
+    const names = listOfNames(products, text, { from: n.from, to: n.to, items: [n] });
+    const last = names.pop();
+    return last && names.length
+      ? [...names, { ...last, to: order.to, items: [...last.items, q] }]
+      : [order];
+  });
+  for (const [i, order] of out.entries()) {
+    const q = countOf(order);
+    if (!q?.qty || !isEach(text, q)) continue;
+    const count = { qty: q.qty, unit: q.unit ?? '' };
+    // The count comes last, as in "5 mg and 10 mg, ten tablets each", or first.
+    const way = q === order.items[0] && order.items.length > 1 ? 1 : -1;
+    for (let j = i + way; ; j += way) {
+      const other = out[j];
+      const gap =
+        other &&
+        text.slice(...(way > 0 ? [out[j - 1]?.to, other.from] : [other.to, out[j + 1]?.from]));
+      if (!other || countOf(other) || /[.;!?]\s/.test(gap ?? '')) break;
+      const items = other.items.map((x) => (x.kind === 'N' ? { ...x, unit: count.unit } : x));
+      out[j] = { ...other, items, each: count };
+    }
+  }
+  return out;
+}
+const isEach = (text: string, q: Item) => /^[\s,]*(?:of\s+)?each(?![a-z])/i.test(text.slice(q.to));
+const stocks = (f: Family, strength: string) =>
+  !!strength && f.items.some((p) => matchesStrength(p, strength));
+/** The medicines in stock with a name like this one, the closest first. */
+function near(products: ReadonlyMap<string, Product>, text: string, n?: Item, least = 0.6) {
+  const key = n ? letters(text.slice(n.from, n.to)).slice(0, 40) : '';
+  if (key.length < 3) return [];
+  const like = speller(key);
+  return stockFamilies(products)
+    .map((f) => ({ f, s: like(f.key) }))
+    .filter((x) => x.s >= least)
+    .sort((a, b) => b.s - a.s)
+    .map((x) => x.f);
+}
+const twoParts = /^(\d+(?:\.\d+)?) mg \+ (\d+(?:\.\d+)?) mg$/;
+/** How "80/480" and "100/25" can be written down when no unit was said. */
+function figuresOf(strength: string) {
+  const [, a = '', b = ''] = twoParts.exec(strength) ?? [];
+  if (!a) return [];
+  const x = Number(a),
+    y = Number(b);
+  const out = [a + b];
+  // "Eighty four-eighty" is written 8480, and "a hundred twenty-five" 125.
+  if (x < 100 && x % 10 === 0 && y >= 100 && y < 1000)
+    out.push(String(x + Math.floor(y / 100)) + String(y % 100).padStart(2, '0'));
+  if (x % 100 === 0 && y < 100) out.push(String(x + y));
+  return out;
+}
+const combined = new WeakMap<ReadonlyMap<string, Product>, Map<string, Set<string>>>();
+/** The strengths of tablets with two medicines, by the figures they can be written as. */
+function pairsOf(products: ReadonlyMap<string, Product>) {
+  const cached = combined.get(products);
+  if (cached) return cached;
+  const out = new Map<string, Set<string>>();
+  for (const p of products.values())
+    for (const strength of new Set([
+      extractStrength(p.strengthValue + ' ' + p.strengthUnit).strength,
+      labelStrength(p.brandName),
+    ]))
+      for (const figures of figuresOf(strength))
+        out.set(figures, (out.get(figures) ?? new Set()).add(strength));
+  combined.set(products, out);
+  return out;
+}
+const small = 'one two three four five six seven eight nine'.split(' ');
+/**
+ * Strengths are often said without a unit or in short, and written in ways that no label uses:
+ * "Coartem 8480" is 80/480, "six 25 mg" is 625 mg, "457 mg/5 mg" is per 5 ml. Such a reading only
+ * counts if stock has a medicine like the one named in exactly that strength, and not in the one
+ * that is written. It is shown to be checked.
+ */
+function withStrength(products: ReadonlyMap<string, Product>, text: string, order: Order): Order {
+  const n = nameOf(order),
+    measures = order.items.filter((x) => x.kind === 'M'),
+    [m] = measures;
+  if (!n || n.tail || measures.length > 1) return order;
+  const said = text.slice(n.from, n.to);
+  const put = (
+    at: number,
+    strength: Item,
+    rest = order.items.filter((x) => x !== n && x !== m),
+  ) => {
+    const name: Item = { kind: 'N', from: n.from, to: n.from + said.slice(0, at).trimEnd().length };
+    const items = [...rest, name, strength].sort((a, b) => a.from - b.from);
+    return { ...order, items };
+  };
+  if (!m) {
+    const figures = /(?:\d+(?:\.\d+)?[\s,/-]*)+$/.exec(said);
+    const digits = figures?.[0].replace(/[^\d.]/g, '') ?? '';
+    if (!figures?.index || digits.length < 3) return order;
+    const all = [...(pairsOf(products).get(digits) ?? [])];
+    if (!all.length) return order;
+    const name = { ...n, to: n.from + figures.index };
+    const close = near(products, text, name, 0.45);
+    const own = all.filter((s) => close.some((f) => stocks(f, s)));
+    // Five figures can hardly be anything else, however badly the name was heard.
+    const [strength, second] = own.length ? own : digits.length > 3 ? all : [];
+    if (!strength || second) return order;
+    const plain = figures[0].match(/\d+(?:\.\d+)?/g) ?? [];
+    return put(figures.index, {
+      kind: 'M',
+      from: n.from + figures.index,
+      to: n.from + figures[0].trimEnd().length + figures.index,
+      strength,
+      doubt: plain.join(' + ') !== strength.replace(/ mg/g, ''),
+    });
+  }
+  const raw = text.slice(m.from, m.to),
+    heard = extractStrength(raw).strength;
+  if (!heard) return order;
+  const perMl = /\/\s*\d+\s*mg$/i.test(raw) && extractStrength(raw.replace(/mg$/i, 'ml')).strength;
+  const first = /(?:^|\s)([1-9]|to|too|for|[a-z]{3,5})$/i.exec(said),
+    word = (first?.[1] ?? '').toLowerCase();
+  const hundreds = Number(word) || { to: 2, too: 2, for: 4 }[word] || small.indexOf(word) + 1;
+  if (!perMl && !(hundreds && /^\d\d mg$/.test(heard))) return order;
+  const close = near(products, text, n);
+  if (close.some((f) => stocks(f, heard))) return order;
+  if (perMl && close.some((f) => stocks(f, perMl)))
+    return {
+      ...order,
+      items: order.items.map((x) => (x === m ? { ...m, strength: perMl, doubt: true } : x)),
+    };
+  // "Augmentin 6 25 mg" and "azithromycin to 50 mg".
+  if (first && hundreds && !perMl && !/\S/.test(text.slice(n.to, m.from))) {
+    const strength = String(hundreds) + heard;
+    const alone = near(products, text, { ...n, to: n.from + first.index });
+    if (alone.some((f) => stocks(f, strength)))
+      return put(first.index, {
+        ...m,
+        from: n.from + first.index + first[0].length - word.length,
+        strength,
+        doubt: true,
+      });
+  }
+  return order;
+}
 const startOf = (text: string, order: Order) =>
   (/^[a-z0-9]+\s+[a-z0-9]+/i.exec(text.slice(order.from, order.to))?.[0] ?? '').toLowerCase();
 /** Split a reading into orders, with what is known about the names in stock. */
 export function ordersIn(products: ReadonlyMap<string, Product>, text: string): Order[] {
   const { figures } = stockWords(products);
   const all: Order[] = [];
-  for (const order of segment(text)) {
+  for (const order of shared(products, text, segment(text))) {
     const [q, n, ...others] = order.items;
     const word = (x?: Item) => (x && /^[a-z0-9]+/i.exec(text.slice(x.from, x.to))?.[0]) ?? '';
     const before = all.at(-1);
@@ -691,22 +937,53 @@ export function ordersIn(products: ReadonlyMap<string, Product>, text: string): 
   return all.flatMap((order, i) => {
     const next = all[i + 1]?.from ?? text.length;
     const counted = bareCount(products, text, withoutCount(products, text, order), next);
-    return listOfNames(products, text, withForm(products, text, counted));
+    const measured = withStrength(products, text, withForm(products, text, counted));
+    return listOfNames(products, text, measured);
   });
 }
 
-const missing = new WeakMap<ReadonlyMap<string, Product>, Family[]>();
-/** Medicines with well known names that stock does not have, under any brand. */
-function notStocked(products: ReadonlyMap<string, Product>) {
-  const cached = missing.get(products);
-  if (cached) return cached;
-  const stock = stockFamilies(products),
-    sounds = new Set(stock.map((f) => soundKey(f.key)));
-  const out = [...medicineNames]
-    .filter((name) => !sounds.has(soundKey(name)) && !stock.some((f) => f.key.includes(name)))
-    .map((name): Family => ({ key: name, label: name, items: [] }));
-  missing.set(products, out);
-  return out;
+let names: Family[] = [];
+/** Well known generic names and everything that is registered in Uganda. */
+function allNames() {
+  const registered = registeredNames();
+  if (names.length < medicineNames.size + registered.length)
+    names = [...medicineNames, ...registered].map((label) => ({
+      key: letters(label),
+      label,
+      items: [],
+    }));
+  return names;
+}
+const stocked = new WeakMap<
+  ReadonlyMap<string, Product>,
+  { keys: Set<string>; sounds: Set<string>; text: string }
+>();
+/** Whether stock has this name, a longer one with it, or the same one without its last words. */
+function hasName(products: ReadonlyMap<string, Product>, key: string) {
+  let own = stocked.get(products);
+  if (!own) {
+    const keys = stockFamilies(products).map((f) => f.key);
+    // "Losartan" is in "Amlodipine Losartan", but not in a name that only ends in the same letters.
+    const from = stockFamilies(products).flatMap(({ label }) => {
+      const words = label.split(' ');
+      return words.map((_, i) => ' ' + letters(words.slice(i).join('')));
+    });
+    own = { keys: new Set(keys), sounds: new Set(keys.map(soundKey)), text: from.join('') };
+    stocked.set(products, own);
+  }
+  if (own.sounds.has(soundKey(key)) || own.text.includes(' ' + key)) return true;
+  for (let n = 5; n < key.length; n++) if (own.keys.has(key.slice(0, n))) return true;
+  return false;
+}
+/** Medicines with a name at least this close to one that was heard, which stock does not have. */
+function notStocked(
+  products: ReadonlyMap<string, Product>,
+  closeness: (key: string) => number,
+  least: number,
+) {
+  return allNames()
+    .map((family) => ({ family, spell: closeness(family.key) }))
+    .filter((x) => x.spell >= least && !hasName(products, x.family.key));
 }
 
 export const settings = {
@@ -723,9 +1000,18 @@ export const settings = {
     [0.65, 0.25],
   ] as const,
   habit: 0.3,
+  // The cost of a label that has the figure without a unit, as in "Lorsatan 50".
+  loose: 3,
+  // The least odds of an unclear order that is worth hearing once more on its own, and how many.
+  again: -3,
+  most: 3,
   alike: 20,
   // How close a name must be to a medicine that is not in stock to be compared with it.
   other: 0.7,
+  // How much worse than the best medicine in stock such a name may fit the sound to be asked again.
+  behind: 2,
+  // Two nearly identical names in stock are asked about when the sound favours neither by more.
+  twin: 2,
   window: 29,
 };
 const title = (s: string) => s.replace(/\b[a-z]/g, (c) => c.toUpperCase());
@@ -737,11 +1023,16 @@ function twin(strength: string) {
     n >= 13 && n <= 19 ? (n - 10) * 10 : n >= 30 && n <= 90 && n % 10 === 0 ? n / 10 + 10 : 0;
   return other ? strength.replace(/^\d+/, String(other)) : '';
 }
+// The "of" before a name that starts with a vowel or an r.
+const runIn = /^(?:over|offer|off|out of|or)\s+/i;
 // What the letters of a misheard name could stand for.
 function readings(name: string, wide = name) {
-  return [...new Set([letters(name), letters(wide), letters(spellOut(name))])]
-    .filter(Boolean)
-    .map((key) => key.slice(0, 40));
+  // A figure inside a misheard name was a sound, so compare it as a word.
+  const spoken = name.replace(/(?<![\d.])\d{1,2}(?![\d.])/g, (n) => said[Number(n) - 1] ?? n);
+  const list = [name, wide, spellOut(name), ...(spoken === name ? [] : [spoken])];
+  // "Tablets over ten all" is "tablets of atenolol".
+  if (runIn.test(name)) list.push(spoken.replace(runIn, ''), spoken.replace(runIn, 'r'));
+  return [...new Set(list.map(letters))].filter(Boolean).map((key) => key.slice(0, 40));
 }
 type Option = {
   family: Family;
@@ -749,6 +1040,8 @@ type Option = {
   spell: number;
   bias: number;
   changed: boolean;
+  /** The label has this figure without a unit. */
+  loose: boolean;
 };
 export type Result = Option & {
   acoustic: number;
@@ -792,26 +1085,38 @@ export async function readOrder(
   // "Ten tablets of X 20 mg" can be misread as "10 mg of X 20 mg".
   const lost = shape === 'MNM' && measures[0] ? parseInt(raw(measures[0]), 10) : 0;
   const keys = readings(raw(n), n.wide),
-    heard = m ? extractStrength(raw(m)).strength : '',
-    other = twin(heard);
+    heard = m ? (m.strength ?? extractStrength(raw(m)).strength) : '',
+    other = m?.strength ? '' : twin(heard);
   // Reuse the way this reading writes measurements, so format does not affect the score.
   const sample = (m && /\d\s*[a-z%]/i.test(raw(m)) ? raw(m) : text.match(measure)?.[0]) ?? '5 mg';
   const gap = /\d\s/.test(sample) ? ' ' : '',
     long = /milligram/i.test(sample);
-  const write = (s: string) =>
-    s
+  const write = (s: string) => {
+    // Two strengths, or figures without a unit, are written in too many ways to guess.
+    if (m && s === heard && (m.strength || s.includes(' + '))) return raw(m);
+    return s
       .replace(/(\d) (?=[a-z])/g, '$1' + gap)
       .replace(/\/1(?= ?ml)/, '/')
       .replace(/(?<=\d ?)mg/g, long ? 'milligrams' : 'mg');
+  };
   // Nobody said a count. It stays empty, because the recording cannot tell what was meant.
   const unsaid = !q && !lost;
   const unit = q?.unit ?? n.unit ?? '';
-  const units = unit ? [unit] : sellingUnits.split('|').slice(0, unsaid || q?.qty ? undefined : 6);
-  const likeness = (family: Family) => Math.max(0, ...keys.map((key) => spelling(key, family.key)));
-  const ranked = [...stockFamilies(products), ...notStocked(products)]
-    .filter((f) => (!only || only.has(f)) && !exclude?.(f))
-    .map((family) => ({ family, spell: likeness(family) }))
-    .filter((x) => x.family.items.length || x.spell >= settings.other)
+  // A dose or a course is something to swallow or to inject, not a plaster.
+  const taken = !!q?.course && !unit;
+  const units = unit
+    ? [unit]
+    : taken
+      ? ['tablet', 'capsule', 'sachet', 'bottle', 'injection']
+      : sellingUnits.split('|').slice(0, unsaid || q?.qty ? undefined : 6);
+  const compare = keys.map(speller);
+  const likeness = (key: string) => Math.max(0, ...compare.map((like) => like(key)));
+  const ranked = [
+    ...stockFamilies(products).map((family) => ({ family, spell: likeness(family.key) })),
+    // Figures without a unit were read with the help of stock, so only stock can answer them.
+    ...(m?.strength ? [] : notStocked(products, likeness, settings.other)),
+  ]
+    .filter(({ family }) => (!only || only.has(family)) && !exclude?.(family))
     .sort((a, b) => b.spell - a.spell);
   const top = ranked[0]?.spell ?? 0;
   const options: Option[] = [];
@@ -828,19 +1133,22 @@ export async function readOrder(
     for (const p of stocked ? [] : onOffer) {
       const s =
         extractStrength(p.strengthValue + ' ' + p.strengthUnit).strength ||
-        extractStrength(p.brandName).strength;
+        labelStrength(p.brandName);
       if ((near || (m && !heard)) && s) strengths.add(s.split(' + ')[0] ?? s);
       if (!heard && !m) strengths.add('');
     }
     for (const strength of strengths) {
       const changed = !!heard && strength !== heard;
+      const items = strength ? onOffer.filter((p) => matchesStrength(p, strength)) : [];
+      const loose = items.length > 0 && items.every((p) => loosely(p, strength));
       options.push({
         family,
         strength,
         spell,
         // "125 mg" for a syrup sold as 125 mg/5 ml is incomplete, not different.
         changed: changed && strength !== other && !strength.startsWith(heard + '/'),
-        bias: settings.spell * (spell - top) - (changed ? 1 : 0),
+        loose,
+        bias: settings.spell * (spell - top) - (changed ? 1 : 0) - (loose ? settings.loose : 0),
       });
     }
   }
@@ -848,10 +1156,16 @@ export async function readOrder(
   options.length = Math.min(options.length, settings.joint);
   if (!options.length) return;
   const picks: Option[] = [];
+  // "Tablets over ..." can be "tablets of ...". Then "of" belongs before every name.
+  const runs = !!q && q.to <= n.from && runIn.test(raw(n)) ? ['of '] : [];
   const slot = (form: (name: string, strength: string) => string): Slot => {
     const out: Slot = { t: [], b: [] };
     for (const o of options)
-      for (const label of new Set([title(o.family.label), o.family.label])) {
+      for (const label of new Set([
+        title(o.family.label),
+        o.family.label,
+        ...runs.map((w) => w + title(o.family.label)),
+      ])) {
         const text = form(label, write(o.strength));
         if (out.t.includes(text)) continue;
         out.t.push(text);
@@ -888,7 +1202,7 @@ export async function readOrder(
           .replace(/\s+/g, ' ')
       : '';
   const comma = /[a-z%],\s/i.test(text) ? ', ' : ' ';
-  const beforeStrength = between(n, m) || comma,
+  const beforeStrength = between(n, m) || (m?.strength ? ' ' : comma),
     beforeCount = between(m && m.from >= n.to ? m : n, q) || comma;
   const of = m && n.from > m.to && /\bof\s*$/i.test(text.slice(m.to, n.from)) ? ' of ' : ' ';
   // With every piece present the word order is known, even if the count is not.
@@ -971,7 +1285,12 @@ export async function readOrder(
       ...o,
       acoustic: p.a,
       habit,
-      total: p.a - settings.habit * habit + c.bias + settings.spell * (o.spell - 1),
+      total:
+        p.a -
+        settings.habit * habit +
+        c.bias +
+        settings.spell * (o.spell - 1) -
+        (o.loose ? settings.loose : 0),
       qty: c.qty,
       unit: c.unit,
     });
@@ -1231,14 +1550,20 @@ export async function recheck(
   if (!always && sure >= clear && fits(first)) return { first, answer: first, odds: sure };
   const n = order.items.find((x) => x.kind === 'N');
   const keys = n ? readings(text.slice(n.from, n.to), n.wide) : [];
+  const compare = keys.map(speller);
   const near = stockFamilies(products)
     .filter((f) => !exclude?.(f))
-    .map((f) => ({ f, s: Math.max(0, ...keys.map((k) => spelling(k, f.key))) }))
+    .map((f) => ({ f, s: Math.max(0, ...compare.map((like) => like(f.key))) }))
     .filter((x) => x.s > 0)
     .sort((a, b) => b.s - a.s)
     .slice(0, 5);
+  // The second look puts names forward itself, so it only gets those that the sound supports.
+  const best = first.options.find((o) => o.family.items.length)?.total ?? -Infinity;
   const only = new Set([
-    ...first.options.slice(0, 5).map((o) => o.family),
+    ...first.options
+      .slice(0, 5)
+      .filter((o) => o.family.items.length || o.total >= best - settings.behind)
+      .map((o) => o.family),
     ...near.map((x) => x.f),
   ]);
   const second = await readOrder(products, text, order, next, search, { only });
@@ -1259,10 +1584,18 @@ export async function recheck(
   };
 }
 
-/** Read, split and recheck a complete recording. Never adds or drops a spoken order. */
+/**
+ * A recording that may still be going on. Resolves with everything recorded so far once there are
+ * more than `samples`, or with the complete recording when it has ended.
+ */
+export type Feed = (samples: number) => Promise<{ pcm: Int16Array<ArrayBuffer>; ended: boolean }>;
+/**
+ * Read, split and recheck a recording. Never adds or drops a spoken order. The first 30 seconds of
+ * a long one can be read while the rest is still being spoken.
+ */
 export async function readOrders(
   products: ReadonlyMap<string, Product>,
-  pcm: Int16Array<ArrayBuffer>,
+  recording: Int16Array<ArrayBuffer> | Feed,
   reader: Reader,
   trace?: (r: unknown) => void,
 ) {
@@ -1279,16 +1612,21 @@ export async function readOrders(
       return undefined;
     }
   };
-  let rest = pcm;
+  const limit = settings.window * rate;
+  let start = 0;
   // Orders already kept from the part before, and the one that the next part starts with.
   let done: string[] = [],
     awaited = '';
   for (;;) {
-    const long = rest.length > settings.window * rate;
+    const { pcm, ended } =
+      typeof recording === 'function'
+        ? await recording(start + limit)
+        : { pcm: recording, ended: true };
+    const rest = start ? pcm.subarray(start) : pcm;
+    const long = rest.length > limit;
     const gaps = pauses(rest);
     let part = rest;
     if (long) {
-      const limit = settings.window * rate;
       const cut = gaps
         .filter((p) => p.at <= limit && p.at > limit - 6 * rate)
         .sort((a, b) => b.length - a.length)[0];
@@ -1300,7 +1638,7 @@ export async function readOrders(
       Math.max(1, (part.length - quiet) / rate),
     );
     if (reading.doubtful) failed = true;
-    const alone = rest === pcm && !long && segment(reading.text).length === 1;
+    const alone = !start && !long && segment(reading.text).length === 1;
     const { text, twice } = (alone
       ? await attempt(() => saidTwice(part, gaps, reading.text, reader.read))
       : undefined) ?? { text: reading.text, twice: false };
@@ -1320,6 +1658,8 @@ export async function readOrders(
     // The last order may be cut, so it is read again from its start. Without a pause there
     // the start is only a guess that could lose a word. Then go back to an earlier order.
     for (let k = orders.length - 1; long && k > 0 && k >= orders.length - 3; k--) {
+      // "And 10 mg" at the start of a part would have lost its name.
+      if (orders[k]?.sameName) continue;
       const words = text.slice(0, orders[k]?.from).replace(/\s+$/, '');
       const at = await attempt(() => reader.end(words));
       if (at === undefined) break;
@@ -1334,7 +1674,7 @@ export async function readOrders(
         .sort((a, b) => b.length - 2 * b.off - (a.length - 2 * a.off))[0];
       const from = pause?.at ?? at - 0.3 * rate;
       if (from <= 4 * rate || from >= part.length) continue;
-      const fits = rest.length - from <= settings.window * rate;
+      const fits = !ended || rest.length - from <= limit;
       if (kept === orders.length || (pause && fits)) {
         kept = k;
         resume = Math.round(from);
@@ -1342,8 +1682,15 @@ export async function readOrders(
       if (pause || !fits) break;
     }
     texts.push(text.slice(again ? orders[again]?.from : 0, orders[kept]?.from));
+    const open: Unclear[] = [];
     for (const [j, order] of orders.slice(0, kept).entries()) {
       if (again && j < again) continue;
+      const add = (line: Line) => lines.push(completed(order, line));
+      const before = lines.at(-1);
+      if (order.sameName && before) {
+        add(otherStrength(products, text, order, before));
+        continue;
+      }
       const q = order.items.find((x) => x.kind === 'Q');
       const [line] = matchList(
         products,
@@ -1354,17 +1701,36 @@ export async function readOrders(
       );
       // A count has to have been found as one. The figure in "Omega-3 capsules" is none.
       const plain = !!q && !q.part && !q.loose && (!q.qty || q.qty === line?.qty);
-      if (line && plain && certain(line) && !resembles(products, line)) {
+      if (
+        line &&
+        plain &&
+        certain(line) &&
+        !resembles(products, line) &&
+        !hasTwin(products, line)
+      ) {
         trace?.({ raw: raw[j], line });
         const unclear = q && !q.qty;
-        lines.push(lookAlike(products, unclear ? { ...line, guessed: true } : line));
+        add(lookAlike(products, unclear ? { ...line, guessed: true } : line));
         continue;
       }
       const result = await attempt(() =>
         recheck(products, text, order, orders[j + 1], reader.search),
       );
       trace?.({ raw: raw[j], line, ...result });
-      lines.push(lookAlike(products, settle(products, line, text, order, result)));
+      const settled = twins(
+        lookAlike(products, settle(products, line, text, order, result)),
+        result?.first,
+      );
+      const second = settled.unsure && !settled.either ? result?.second : undefined;
+      if (result && second && orders.length > 1 && inStock(second) && result.odds >= settings.again)
+        open.push({ at: lines.length, line, order, result, second });
+      add(settled);
+    }
+    open.sort((a, b) => b.result.odds - a.result.odds).splice(settings.most);
+    for (const { at, ...unclear } of await hearAgain(products, part, text, open, reader, attempt)) {
+      const { line, order, result, second } = unclear;
+      const settled = settle(products, line, text, order, { ...result, answer: second });
+      lines[at] = completed(order, lookAlike(products, settled));
     }
     const [only] = lines;
     if (twice && only) {
@@ -1374,9 +1740,114 @@ export async function readOrders(
     if (!long) break;
     done = raw.slice(again ?? 0, kept);
     awaited = raw[kept] ?? '';
-    rest = rest.subarray(resume);
+    start += resume;
   }
   return { lines, texts, failed };
+}
+type Unclear = {
+  at: number;
+  line: Line | undefined;
+  order: Order;
+  result: Awaited<ReturnType<typeof recheck>>;
+  second: Reread;
+};
+const inStock = ({ options: [best] }: Reread) =>
+  !!best && !best.changed && best.family.items.length > 0;
+/**
+ * Between other orders a name can be hard to hear. An order that is still unclear, but has a
+ * likely answer in stock, is cut out of the recording and heard once more on its own. Returns
+ * those for which that finds the same medicine, in the same strength.
+ */
+async function hearAgain(
+  products: ReadonlyMap<string, Product>,
+  part: Int16Array<ArrayBuffer>,
+  text: string,
+  open: Unclear[],
+  reader: Reader,
+  attempt: <T>(run: () => Promise<T>) => Promise<T | undefined>,
+) {
+  // All places are looked up first. The next reading replaces this one in the helper.
+  const cuts: { unclear: Unclear; from: number; to: number }[] = [];
+  for (const unclear of open) {
+    const { from, to } = unclear.order;
+    const place = await attempt(async () => ({
+      from: from ? await reader.end(text.slice(0, from).trimEnd()) : 0,
+      to: await reader.end(text.slice(0, to).trimEnd()),
+    }));
+    if (place)
+      cuts.push({
+        unclear,
+        from: Math.max(0, Math.round(place.from - 0.25 * rate)),
+        to: Math.min(part.length, Math.round(place.to + 0.4 * rate)),
+      });
+  }
+  const agreed: Unclear[] = [];
+  for (const { unclear, from, to } of cuts) {
+    if (to - from < 0.8 * rate) continue;
+    const look = await attempt(async () => {
+      const said = await reader.read(part.subarray(from, to));
+      const [order, ...more] = ordersIn(products, said);
+      if (!order || more.length) return undefined;
+      return recheck(products, said, order, undefined, reader.search, { always: true });
+    });
+    const found = look && look.odds >= likely ? (look.second ?? look.first) : undefined;
+    const [a] = unclear.second.options,
+      [b] = found?.options ?? [];
+    if (a && b && !b.changed && a.family === b.family && a.strength === b.strength)
+      agreed.push(unclear);
+  }
+  return agreed;
+}
+/** What was said about an order outside of it: that it is taken back, or a count for several. */
+function completed(order: Order, line: Line): Line {
+  const { each, cancelled } = order;
+  const out = cancelled ? { ...line, cancelled } : line;
+  if (!each || out.qty) return out;
+  const unit = out.unit || each.unit;
+  return { ...out, qty: each.qty, unit };
+}
+/** The same medicine as in the order before it, in the strength that was said after it. */
+function otherStrength(
+  products: ReadonlyMap<string, Product>,
+  text: string,
+  order: Order,
+  before: Line,
+): Line {
+  const m = strengthOf(order),
+    q = countOf(order),
+    unit = q?.unit ?? order.each?.unit ?? '';
+  const strength = m ? extractStrength(text.slice(m.from, m.to)).strength : '';
+  const [first] = before.unsure ? [] : before.choices;
+  const name = letters(before.name);
+  const family = stockFamilies(products)
+    .filter((f) => first && f.items.includes(first))
+    .sort((a, b) => spelling(name, b.key) - spelling(name, a.key))[0];
+  const items = (family?.items ?? []).filter(
+    (p) => matchesStrength(p, strength) && (!unit || offered(p, unit, true)),
+  );
+  const [ranked] = matchList(
+    products,
+    `1 ${unit || 'tablet'} of ${family?.label ?? ''} ${strength}`,
+  );
+  const choices = [
+    ...new Set([...(ranked?.choices ?? []).filter((p) => items.includes(p)), ...items]),
+  ].slice(0, 16);
+  return {
+    name: before.name,
+    qty: q?.qty ?? 0,
+    unit,
+    strength,
+    uncertain: false,
+    inferred: false,
+    choices,
+    confidence: before.confidence,
+    gap: before.gap,
+    ambiguous: true,
+    ...(choices.length ? {} : { unsure: true }),
+    ...(!choices.length && family
+      ? { listed: { name: title(family.label), strengths: strengthsOf(family.items) } }
+      : {}),
+  };
 }
 // The words of an order without what was said in between, such as "uh" or "sorry".
 const wording = (text: string, order: Order) =>
@@ -1386,10 +1857,8 @@ const wording = (text: string, order: Order) =>
 // The name is at least as close to a medicine that stock does not have, as with prednisone and
 // prednisolone. The recording then has to decide between them.
 const resembles = (products: ReadonlyMap<string, Product>, line: Line) => {
-  const name = letters(line.name);
-  return notStocked(products).some(
-    (f) => spelling(name, f.key) >= Math.max(settings.other, line.confidence - 0.05),
-  );
+  const least = Math.max(settings.other, line.confidence - 0.05);
+  return notStocked(products, speller(letters(line.name)), least).length > 0;
 };
 /**
  * For a reader that cannot recheck the sound. The name that was written is that of a medicine
@@ -1398,11 +1867,48 @@ const resembles = (products: ReadonlyMap<string, Product>, line: Line) => {
 export function withoutLookalikes<T extends { name: string; choices: Product[] }>(
   products: ReadonlyMap<string, Product>,
   lines: T[],
-): (T & { unsure?: boolean; absent?: boolean })[] {
-  const other = new Set(notStocked(products).map((f) => f.key));
+): (T & { unsure?: boolean; absent?: boolean; known?: string })[] {
+  const known = new Set(allNames().map((f) => f.key));
+  const other = (key: string) => known.has(key) && !hasName(products, key);
   return lines.map((line) =>
-    other.has(letters(line.name)) ? { ...line, unsure: true, absent: true, ambiguous: true } : line,
+    other(letters(line.name))
+      ? { ...line, unsure: true, absent: true, known: title(line.name), ambiguous: true }
+      : line,
   );
+}
+// Letters whose names rhyme, as in HCT and HCG.
+const rhymes = ['bcdegptvz', 'ajk', 'mn', 'fsx', 'iy', 'quw'];
+/**
+ * A name of two to four separate letters is easily heard as another one. If stock has both, and
+ * nothing that was said tells them apart, the dispenser has to choose.
+ */
+function rhyming(products: ReadonlyMap<string, Product>, line: Line): Line {
+  const name = line.name.replace(/[\s.]/g, '');
+  if (!/^[A-Z]{2,4}$/.test(name) || line.unsure) return line;
+  const like = (a: string) =>
+    a.length === name.length &&
+    a !== name &&
+    [...a].every((c, i) => {
+      const x = c.toLowerCase(),
+        y = name.charAt(i).toLowerCase();
+      return x === y || rhymes.some((g) => g.includes(x) && g.includes(y));
+    });
+  const others = new Map<string, Product[]>();
+  for (const p of products.values()) {
+    const first = /^[a-z]+/i.exec(p.brandName)?.[0].toUpperCase() ?? '';
+    if (!like(first) || !matchesStrength(p, line.strength)) continue;
+    if (line.unit && !offered(p, line.unit, true)) continue;
+    others.set(first, [...(others.get(first) ?? []), p]);
+  }
+  if (!others.size) return line;
+  const rest = [...others.values()].flatMap((list) => list.slice(0, 3));
+  return {
+    ...line,
+    choices: [...new Set([...line.choices.slice(0, 3), ...rest, ...line.choices])].slice(0, 16),
+    ambiguous: true,
+    unsure: true,
+    either: [name, ...others.keys()].slice(0, 3),
+  };
 }
 const onset = (key: string) => /^[^aeiou]*/.exec(soundKey(key))?.[0];
 /**
@@ -1436,6 +1942,51 @@ function lookAlike(products: ReadonlyMap<string, Product>, line: Line): Line {
   }
   return line;
 }
+/** Two brands, or two medicines, whose names are nearly the same, such as Amlodac and Amlodar. */
+const nearlySame = (a: string, b: string) =>
+  a.length >= 5 &&
+  soundKey(a) !== soundKey(b) &&
+  medicineNames.has(a) === medicineNames.has(b) &&
+  spelling(a, b) >= 0.8;
+/** The name was written as one of them, and stock has the other in that strength as well. */
+const hasTwin = (products: ReadonlyMap<string, Product>, line: Line) => {
+  const name = letters(line.name),
+    families = stockFamilies(products),
+    [best] = line.choices;
+  return (
+    !!best &&
+    families.some((f) => f.key === name) &&
+    families.some(
+      (f) =>
+        nearlySame(name, f.key) &&
+        !f.items.includes(best) &&
+        f.items.some((p) => matchesStrength(p, line.strength) && offered(p, line.unit, true)),
+    )
+  );
+};
+/** When the recording fits both about as well, the dispenser has to choose. */
+function twins(line: Line, look: Reread | undefined): Line {
+  const [best] = line.choices;
+  if (!best || line.unsure || !look) return line;
+  const heard = look.options.filter((o) => !o.changed);
+  const own = heard.find((o) => o.family.items.includes(best));
+  if (!own) return line;
+  for (const o of heard) {
+    if (o.strength !== own.strength || own.acoustic - o.acoustic >= settings.twin) continue;
+    if (o.family.items.includes(best) || !nearlySame(own.family.key, o.family.key)) continue;
+    const others = o.family.items.filter((p) => matchesStrength(p, line.strength));
+    if (!others.length) continue;
+    const mine = line.choices.filter((p) => own.family.items.includes(p)).slice(0, 3);
+    return {
+      ...line,
+      choices: [...new Set([...mine, ...others.slice(0, 3), ...line.choices])].slice(0, 16),
+      ambiguous: true,
+      unsure: true,
+      either: [own.family.label, o.family.label].map(title),
+    };
+  }
+  return line;
+}
 // A complete order whose name is close to one medicine and clearly apart from the next.
 const certain = (line: Line) =>
   line.choices.length > 0 &&
@@ -1459,7 +2010,10 @@ function settle(
 ): Line {
   const q = order.items.find((x) => x.kind === 'Q'),
     n = order.items.find((x) => x.kind === 'N');
-  const said = n ? text.slice(n.from, n.form ? n.tail : n.to) : '';
+  const said = (n ? text.slice(n.from, n.form ? n.tail : n.to) : '').replace(
+    /(?<=\sin)teraction/i,
+    'jection',
+  );
   if (!result && line)
     return {
       ...line,
@@ -1470,7 +2024,8 @@ function settle(
   const { first, second, answer } = result ?? {};
   const m = order.items.findLast((x) => x.kind === 'M');
   const spoken =
-    first?.spokenStrength ?? (m ? extractStrength(text.slice(m.from, m.to)).strength : '');
+    first?.spokenStrength ??
+    (m ? (m.strength ?? extractStrength(text.slice(m.from, m.to)).strength) : '');
   const rated = (o: Result) => {
     const all = o.unit
       ? [
@@ -1492,6 +2047,7 @@ function settle(
       p,
       fit: fit(p),
       same: sameFigures(p, o.strength ? '' : said),
+      loose: Number(loosely(p, o.strength)),
       // A cream is no answer to a request for pessaries, as long as there are any.
       unit: !o.unit || offered(p, o.unit) ? 2 : Number(offered(p, o.unit, true)),
     }));
@@ -1500,7 +2056,13 @@ function settle(
     ...new Set(
       list
         .flatMap(rated)
-        .sort((a, b) => Number(b.same) - Number(a.same) || b.unit - a.unit || b.fit - a.fit)
+        .sort(
+          (a, b) =>
+            Number(b.same) - Number(a.same) ||
+            b.unit - a.unit ||
+            a.loose - b.loose ||
+            b.fit - a.fit,
+        )
         .map((x) => x.p),
     ),
   ];
@@ -1510,7 +2072,7 @@ function settle(
   const absent = !!found && !found.family.items.length;
   // Without a count and a strength it may be talk. Then only a name that is really alike counts,
   // and figures in the name, as in "Vitamin B12", have to be those of a product.
-  const talk = !!found && !q?.unit && !m && found.spell < settings.other;
+  const talk = !!found && !q?.unit && !n?.form && !m && found.spell < settings.other;
   const other =
     !!found &&
     !found.strength &&
@@ -1550,8 +2112,8 @@ function settle(
       uncertain: false,
       strength: best.strength,
       ...(best.qty && (q?.loose || best.qty !== q?.qty) ? { guessed: true } : {}),
-      ...(spoken !== best.strength && order.items.some((x) => x.kind === 'M')
-        ? { heard: spoken || 'unclear' }
+      ...(m && (spoken !== best.strength || m.doubt)
+        ? { heard: m.doubt ? text.slice(m.from, m.to) : spoken || 'unclear' }
         : {}),
       choices,
       confidence: 1 / (1 + Math.exp(-(result?.odds ?? 0))),
@@ -1565,6 +2127,14 @@ function settle(
     .sort((a, b) => b.total - a.total)
     .slice(0, 4)
     .flatMap((o) => stock(o).slice(0, 3));
+  // The recording clearly fits a medicine that stock only has in other strengths. Say which.
+  const elsewhere = (second ?? first)?.options[0];
+  const only =
+    elsewhere?.changed &&
+    (result?.odds ?? 0) >= likely &&
+    first?.options[0]?.family === elsewhere.family
+      ? { name: title(elsewhere.family.label), strengths: strengthsOf(elsewhere.family.items) }
+      : undefined;
   return {
     name: said || (line?.name ?? ''),
     qty: q?.qty ?? 0,
@@ -1578,7 +2148,8 @@ function settle(
     gap: 0,
     ambiguous: true,
     unsure: true,
-    ...(absent ? { absent } : {}),
+    ...(absent ? { absent, known: title(found.family.label) } : {}),
+    ...(only ? { listed: only } : {}),
   };
 }
 // Pack counts and pack volumes in a product name say nothing about its strength.
@@ -1593,8 +2164,11 @@ function listsNoStrength(p: Product, strength: string) {
   return (texts.join(' ').match(/\d+(?:\.\d+)?/g) ?? []).every((n) => said.includes(n));
 }
 const listedStrength = (p: Product) =>
-  extractStrength(p.strengthValue + ' ' + p.strengthUnit).strength ||
-  extractStrength(p.brandName).strength;
+  extractStrength(p.strengthValue + ' ' + p.strengthUnit).strength || labelStrength(p.brandName);
+const strengthsOf = (items: Product[]) =>
+  [...new Set(items.map(listedStrength).filter(Boolean))]
+    .sort((a, b) => size(a) - size(b))
+    .slice(0, 5);
 const size = (s: string) => parseFloat(s) * (/ mcg/.test(s) ? 1 : / mg/.test(s) ? 1e3 : 1e6);
 // "ORS" and "Eno" are too short to compare by sound, so they have to be written exactly.
 function shortName(products: ReadonlyMap<string, Product>, line: Line) {
@@ -1609,6 +2183,30 @@ function shortName(products: ReadonlyMap<string, Product>, line: Line) {
     )
     .slice(0, 8);
 }
+const kinds = /^(?:cough|cold|flu|worm|teething|gripe|pain|heartburn|allergy|ulcer|malaria)$/;
+const packed = new RegExp(
+  `^(?:${unitWords}|syrup|mixture|medicine|remedy|linctus|water|cream|gel|drop|for|of|and|dry|wet)(?:es|s)?$`,
+);
+/** "Cough syrup" is a kind of product and no name. Show what stock has, without choosing one. */
+function kindOf(products: ReadonlyMap<string, Product>, line: Line): Line | undefined {
+  const words = line.name.toLowerCase().match(/[a-z]+/g) ?? [],
+    named = words.filter((w) => !packed.test(w));
+  if (!named.length || !named.every((w) => kinds.test(w)) || line.strength) return;
+  const has = (p: Product, w: string) =>
+    new RegExp(`(?<![a-z])${w}(?![a-z])`, 'i').test(p.brandName);
+  const dry = words.filter((w) => w === 'dry' || w === 'wet');
+  const items = [...products.values()].filter(
+    (p) =>
+      [...named, ...dry].every((w) => has(p, w)) && (!line.unit || offered(p, line.unit, true)),
+  );
+  if (items.length < 2) return;
+  items.sort(
+    (a, b) =>
+      Number(b.totalSellableBase > 0) - Number(a.totalSellableBase > 0) ||
+      (b.sales90Days ?? 0) - (a.sales90Days ?? 0),
+  );
+  return { ...line, choices: items.slice(0, 16), ambiguous: true, unsure: true, kind: line.name };
+}
 /**
  * Nothing in stock has the spoken name and strength, but the name may be there on a product
  * whose record gives no strength. Put those forward to be checked against the pack. A product
@@ -1622,7 +2220,10 @@ export function withUnlisted(
   if (line.uncertain || line.absent || line.either || (line.choices.length && !line.unsure))
     return line;
   const short = shortName(products, line);
-  if (short.length) return { ...line, choices: short, unsure: false, ambiguous: true };
+  if (short.length)
+    return rhyming(products, { ...line, choices: short, unsure: false, ambiguous: true });
+  const kind = kindOf(products, line);
+  if (kind) return kind;
   if (!line.strength) return line;
   const name = letters(line.name),
     single = /^[^a-z]*[a-z]+[^a-z]*$/i.test(line.name);
