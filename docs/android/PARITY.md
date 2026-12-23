@@ -1048,19 +1048,19 @@ Each heading gives the source, Android status and verification phase. The list i
 - L2876 Button · `Cancel · unknown-batch-cancel`
 - L2897 Pill · `{parked-cart-${pc.id}}`
 - L2926 Input · `{ isAndroidShell() ? 'Search' : isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'…`
-- L2983 Button · `No match? Add product`
-- L3008 h3 · `Active Cart ( )`
-- L3009 Button · `Park · park-cart-btn`
-- L3083 Modal · `Shift & Z-Report`
-- L3090 h3 · `Shift &amp; Z-Report`
-- L3091 Button · `Close`
-- L3112 input · `{openingFloatStr}`
-- L3120 Button · `Open Shift`
-- L3157 input · `{countedCashStr}`
-- L3165 Button · `Close Shift`
-- L3180 h4 · `Recent Sales`
-- L3194 Button · `Refund · sale-refund-btn`
-- L3205 Button · `Void · sale-void-btn`
+- L2984 Button · `No match? Add product`
+- L3009 h3 · `Active Cart ( )`
+- L3010 Button · `Park · park-cart-btn`
+- L3084 Modal · `Shift & Z-Report`
+- L3091 h3 · `Shift &amp; Z-Report`
+- L3092 Button · `Close`
+- L3113 input · `{openingFloatStr}`
+- L3121 Button · `Open Shift`
+- L3158 input · `{countedCashStr}`
+- L3166 Button · `Close Shift`
+- L3181 h4 · `Recent Sales`
+- L3195 Button · `Refund · sale-refund-btn`
+- L3206 Button · `Void · sale-void-btn`
 
 #### [pos/SearchResultsList.tsx](../../apps/web/src/pos/SearchResultsList.tsx) · works · phase 3
 
@@ -1617,11 +1617,11 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [ui/CameraScanner.tsx](../../apps/web/src/ui/CameraScanner.tsx) · partly · phase 3
 
-- L196 Modal · `{title} · camera-scanner`
-- L199 h3 · `dynamic`
-- L200 Button · `Close camera`
-- L232 input · `camera-file`
-- L275 Button · `{label} · {testId}`
+- L197 Modal · `{title} · camera-scanner`
+- L200 h3 · `dynamic`
+- L201 Button · `Close camera`
+- L233 input · `camera-file`
+- L276 Button · `{label} · {testId}`
 
 #### [ui/Icon.tsx](../../apps/web/src/ui/Icon.tsx) · works · phase 1
 

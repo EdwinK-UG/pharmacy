@@ -2952,6 +2952,7 @@ export function RetailPos({
             <SellScanControl
               isPhone={isPhone}
               onDetected={(text) => {
+                if (isAndroidShell() && !getCurrentUser()) return;
                 setSafetyAlert(null);
                 handleBarcodeOrGs1Scan(text, !isPhone);
                 // The field keeps the focus after a scan, so the next scan or key goes straight

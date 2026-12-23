@@ -1,6 +1,5 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { isAndroidShell } from '../android-shell.js';
-import { getCurrentUser } from '../auth/session.js';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { isAndroidShell } from './is-android-shell.js';
 import { AuthContext } from '../auth/context.js';
 import { Banner, Button, Modal } from './components.js';
 import { Icon } from './Icon.js';
@@ -28,7 +27,14 @@ export function CameraScanner({
   const [problem, setProblem] = useState<string | null>(null);
   const [starting, setStarting] = useState(true);
   const done = useRef(false);
-  const [session] = useState(getCurrentUser);
+  // Count-only and first-run cameras have no signed-in session. Keep this component
+  // independent of the till and discard results if its original operator changes.
+  const auth = useContext(AuthContext);
+  const [session] = useState(auth?.user);
+  const validSession = useRef(true);
+  useLayoutEffect(() => {
+    if (auth?.user !== session) validSession.current = false;
+  }, [auth?.user, session]);
   const photo = useRef<HTMLInputElement>(null);
   const readingPhoto = useRef(false);
   const [picking, setPicking] = useState(false);
@@ -62,26 +68,21 @@ export function CameraScanner({
     onCloseRef.current = onClose;
   });
   // A locked till must not keep scanning into the cart behind the PIN screen.
-  const auth = useContext(AuthContext);
   const locked = auth !== null && auth.user === null;
   useEffect(() => {
     if (locked) onCloseRef.current();
   }, [locked]);
 
-  const finish = useCallback(
-    (text: string) => {
-      if (
-        done.current ||
-        (isAndroidShell() &&
-          (session !== getCurrentUser() || document.hidden || !videoPanel.current))
-      )
-        return;
-      done.current = true;
-      onDetectedRef.current(text);
-      onCloseRef.current();
-    },
-    [session],
-  );
+  const finish = useCallback((text: string) => {
+    if (
+      done.current ||
+      (isAndroidShell() && (!validSession.current || document.hidden || !videoPanel.current))
+    )
+      return;
+    done.current = true;
+    onDetectedRef.current(text);
+    onCloseRef.current();
+  }, []);
 
   const cameraPaused = isAndroidShell() && (paused || locked || picking || !!problem);
   useEffect(() => {
