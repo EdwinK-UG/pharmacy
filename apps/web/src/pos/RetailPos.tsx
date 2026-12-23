@@ -31,6 +31,7 @@ import {
   type DefaultSaleUnit,
 } from '@dawa/core';
 import {
+  formatReceiptHtml,
   labelDocumentsFromReceipt,
   LABEL_SIZES,
   type BackgroundPrintQueue,
@@ -72,6 +73,8 @@ import {
 import type { QuickAddPrefill } from '../components/QuickAddProductModal.js';
 import { NotInYourProducts } from './NotInYourProducts.js';
 import { DirectPrintSetup } from '../print/DirectPrintSetup.js';
+import { PhonePrinterSetup } from '../print/PhonePrinterSetup.js';
+import { showPrintOnScreen } from '../print/on-screen.js';
 import { PrinterModelSetup } from '../print/PrinterModelSetup.js';
 import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill } from '../ui/components.js';
 import { PhoneScanLinkDialog } from '../phone-link/PhoneLinkButton.js';
@@ -130,7 +133,7 @@ import {
 import { applyLineDiscount } from './line-discount.js';
 import { CartLineRow, type CartLineActions } from './CartLineRow.js';
 import { CartTotalsBar } from './CartTotalsBar.js';
-import { PrintStatusBar } from './PrintStatusBar.js';
+import { PrintStatusBar, type PrintStatusBarJobs } from './PrintStatusBar.js';
 import { SearchResultsList } from './SearchResultsList.js';
 import { TenderDialog } from './TenderDialog.js';
 import { useStableCallback } from './use-stable-callback.js';
@@ -458,11 +461,7 @@ export function RetailPos({
   }, []);
 
   // Print jobs of the last sale (receipt and, with a label printer, its labels), kept live.
-  const [lastSaleJobs, setLastSaleJobs] = useState<{
-    saleId: string;
-    receipt: PrintJobStatus;
-    labels: PrintJobStatus | null;
-  } | null>(null);
+  const [lastSaleJobs, setLastSaleJobs] = useState<PrintStatusBarJobs | null>(null);
 
   // Tender modal state: open or not, and its payment lines (`tenderReducer`: Esc drops them)
   const [tender, sendTender] = useReducer(tenderReducer, NO_TENDER);
@@ -1446,13 +1445,18 @@ export function RetailPos({
             changeUgx: summary.changeDueUgx as number,
           });
           const queue = getPrintQueue();
-          const receipt = queue.enqueue(receiptDoc, receiptOptionsFor(settings, showPoweredBy()));
+          const receiptOptions = receiptOptionsFor(settings, showPoweredBy());
+          const receipt = queue.enqueue(receiptDoc, receiptOptions);
           const labelDocs = labelDocumentsFromReceipt(receiptDoc);
           const labels =
             settings.labelSize !== 'off' && labelDocs.length > 0
               ? queue.enqueueLabels(labelDocs, settings.labelSize, receiptNumber)
               : null;
-          setLastSaleJobs({ saleId, receipt, labels });
+          const show = () =>
+            void showPrintOnScreen(formatReceiptHtml(receiptDoc, receiptOptions), 'receipt').catch(
+              () => undefined,
+            );
+          setLastSaleJobs({ saleId, receipt, labels, ...(isAndroidShell() ? { show } : {}) });
         } catch (err) {
           printNote = ` · Printing could not start: ${err instanceof Error ? err.message : String(err)}`;
         }
@@ -2769,13 +2773,23 @@ export function RetailPos({
               savePrintSettings(next);
             }}
           />
-          <DirectPrintSetup
-            settings={printSettings}
-            onChange={(next) => {
-              setPrintSettings(next);
-              savePrintSettings(next);
-            }}
-          />
+          {isAndroidShell() ? (
+            <PhonePrinterSetup
+              settings={printSettings}
+              onChange={(next) => {
+                setPrintSettings(next);
+                savePrintSettings(next);
+              }}
+            />
+          ) : (
+            <DirectPrintSetup
+              settings={printSettings}
+              onChange={(next) => {
+                setPrintSettings(next);
+                savePrintSettings(next);
+              }}
+            />
+          )}
           <p className="max-w-md text-fg-3">
             Pharmacy name, address and TIN (if any) come from the licence. Instructions come from
             the dose shorthand on each line (e.g. 1x3x5). Setting is kept on this device only.

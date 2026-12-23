@@ -30,6 +30,9 @@ import { formatCell } from './format.js';
 import { DATE_SETTLE_MS, usableReportParams, visibleRows } from './report-inputs.js';
 import type { ExportIdentity, ReportKind, ReportTable } from './model.js';
 import { describeSaved } from '../files/save-file.js';
+import { isAndroidShell } from '../android-shell.js';
+import { PhonePaperButtons } from '../print/PhonePaperButtons.js';
+import type { ExportedFile } from './export/index.js';
 import {
   defaultParams,
   defaultRange,
@@ -260,6 +263,8 @@ export function ReportsView() {
   const [trendStyle, setTrendStyle] = useState<TrendStyle>('line');
   const [exporting, setExporting] = useState<'xlsx' | 'pdf' | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** Phone app: the PDF just saved, to print or share. */
+  const [phonePdf, setPhonePdf] = useState<ExportedFile | null>(null);
   const [pinNotice, setPinNotice] = useState<{
     query: typeof query;
     message: string;
@@ -344,6 +349,7 @@ export function ReportsView() {
       if (!table && !chart) return;
       setExporting(format);
       setNotice(null);
+      setPhonePdf(null);
       setExportError(null);
       try {
         const identity: ExportIdentity = {
@@ -359,6 +365,7 @@ export function ReportsView() {
         const file = await exportReport(run.doc, format, identity, run.rangeSlug);
         const saved = await saveExportedFile(file);
         setNotice(`Saved ${describeSaved(saved)}`);
+        if (isAndroidShell() && format === 'pdf') setPhonePdf(file);
       } catch (e) {
         setExportError({ query, text: `Export failed: ${errorMessage(e)}` });
       } finally {
@@ -670,6 +677,15 @@ export function ReportsView() {
               className="rounded-lg bg-teal-50 px-3 py-2 text-sm text-teal-900"
             >
               {notice}
+              {phonePdf && (
+                <div className="mt-2">
+                  <PhonePaperButtons
+                    name={phonePdf.fileName.replace(/\.pdf$/, '')}
+                    paper={() => ({ pdf: phonePdf.bytes })}
+                    testId="rpt-pdf"
+                  />
+                </div>
+              )}
             </div>
           )}
 

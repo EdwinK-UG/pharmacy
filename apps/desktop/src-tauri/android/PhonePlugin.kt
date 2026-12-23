@@ -1,26 +1,42 @@
 package ug.dawa.pharmacy.pos
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.print.PagePdf
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
 import androidx.core.content.FileProvider
 import java.util.UUID
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import android.util.Base64
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
+import app.tauri.PermissionState
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
@@ -28,6 +44,7 @@ import app.tauri.plugin.Plugin
 import java.io.File
 import java.security.KeyStore
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -44,6 +61,24 @@ class ShareArgs {
 }
 
 @InvokeArg
+class PageArgs {
+    lateinit var name: String
+    var secret = false
+}
+
+@InvokeArg
+class FileArgs {
+    lateinit var name: String
+    lateinit var data: String
+}
+
+@InvokeArg
+class PrintArgs {
+    lateinit var address: String
+    lateinit var data: String
+}
+
+@InvokeArg
 class StoreArgs {
     lateinit var name: String
     lateinit var action: String
@@ -55,9 +90,15 @@ private const val BLOCKED = 83
 private const val TESTED = 91
 
 // Only the Rust shell has access to this plugin. The page has no plugin permissions for it.
-@TauriPlugin
+@TauriPlugin(permissions = [
+    Permission(strings = [Manifest.permission.BLUETOOTH_CONNECT], alias = "bluetooth")
+])
 class PhonePlugin(private val host: Activity) : Plugin(host) {
     private val worker = Executors.newSingleThreadExecutor()
+    // A printer can take minutes over a job. Nothing else may wait for it.
+    private val printing = Executors.newCachedThreadPool()
+    private val bluetooth = BluetoothPrinters(host.applicationContext)
+    private lateinit var page: WebView
     private val alias = "dawa.phone.v1"
 
     private val receipts = File(host.cacheDir, "receipts")
@@ -113,6 +154,7 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
     }
 
     override fun load(webView: WebView) {
+        page = webView
         worker.execute { purgeReceipts() }
         host.runOnUiThread {
             checkWebView(webView)
@@ -273,25 +315,202 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
                 val ticket = invoke.parseArgs(ShareArgs::class.java).ticket
                 val file = checkNotNull(pending?.takeIf { it.first == ticket }?.second)
                 pending = null
-                val uri = FileProvider.getUriForFile(host, host.packageName + ".fileprovider", file)
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "application/pdf"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    clipData = ClipData.newUri(host.contentResolver, "Receipt", uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                host.runOnUiThread {
-                    try {
-                        check(host.hasWindowFocus() && !host.isFinishing && !host.isDestroyed)
-                        host.startActivity(Intent.createChooser(intent, "Share receipt"))
-                        invoke.resolve(JSObject())
-                    } catch (_: Exception) {
-                        file.delete()
-                        invoke.reject("Could not open sharing")
-                    }
-                }
+                openChooser(invoke, file, "Receipt", "Share receipt")
             } catch (_: Exception) {
                 invoke.reject("Could not share receipt")
+            }
+        }
+    }
+
+    private fun openChooser(invoke: Invoke, file: File, label: String, title: String) {
+        val uri = FileProvider.getUriForFile(host, host.packageName + ".fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newUri(host.contentResolver, label, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        host.runOnUiThread {
+            try {
+                check(inFront())
+                host.startActivity(Intent.createChooser(intent, title))
+                invoke.resolve(JSObject())
+            } catch (_: Exception) {
+                file.delete()
+                invoke.reject("Could not open sharing")
+            }
+        }
+    }
+
+    private fun inFront() = host.hasWindowFocus() && !host.isFinishing && !host.isDestroyed
+
+    /**
+     * An A4 document as it was when the person asked for it. It is held in memory only, so what is
+     * printed cannot change if the till locks behind the print screen, and printing leaves no file.
+     */
+    private class Sheet(val name: String, val pdf: ByteArray, val mayShare: Boolean) {
+        val ticket: String = UUID.randomUUID().toString()
+    }
+
+    // Only the latest document waits here, and its ticket works once.
+    private val sheet = AtomicReference<Sheet?>()
+
+    private fun take(invoke: Invoke): Sheet {
+        val ticket = invoke.parseArgs(ShareArgs::class.java).ticket
+        return checkNotNull(sheet.getAndSet(null)?.takeIf { it.ticket == ticket })
+    }
+
+    private fun hold(invoke: Invoke, next: Sheet) {
+        sheet.set(next)
+        invoke.resolve(JSObject().apply { put("ticket", next.ticket) })
+    }
+
+    // 8 mm, which every A4 printer can reach and the scan book is laid out for.
+    private val a4 = PrintAttributes.Builder()
+        .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+        .setResolution(PrintAttributes.Resolution("pdf", "pdf", 300, 300))
+        .setMinMargins(PrintAttributes.Margins(315, 315, 315, 315))
+        .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+        .build()
+
+    /** The page puts one document in its print styles, then asks for this. */
+    @Command
+    fun preparePage(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(PageArgs::class.java)
+            sheet.set(null)
+            val (input, output) = ParcelFileDescriptor.createPipe()
+            val written = AtomicReference(false)
+            printing.execute {
+                try {
+                    val pdf = ParcelFileDescriptor.AutoCloseInputStream(input).use { it.readBytes() }
+                    check(written.get() && pdf.size > 5)
+                    hold(invoke, Sheet(args.name, pdf, !args.secret))
+                } catch (_: Exception) {
+                    invoke.reject("Could not prepare the document")
+                }
+            }
+            host.runOnUiThread {
+                try {
+                    PagePdf(page.createPrintDocumentAdapter(args.name), a4).write(output) { ok ->
+                        written.set(ok)
+                        output.close()
+                    }
+                } catch (_: Exception) {
+                    output.close()
+                }
+            }
+        } catch (_: Exception) {
+            invoke.reject("Could not prepare the document")
+        }
+    }
+
+    /** A PDF the page made itself (a report). Checked and bounded in src/phone.rs. */
+    @Command
+    fun prepareFile(invoke: Invoke) {
+        worker.execute {
+            try {
+                val args = invoke.parseArgs(FileArgs::class.java)
+                hold(invoke, Sheet(args.name, Base64.decode(args.data, Base64.DEFAULT), true))
+            } catch (_: Exception) {
+                invoke.reject("Could not prepare the document")
+            }
+        }
+    }
+
+    @Command
+    fun shareSheet(invoke: Invoke) {
+        worker.execute {
+            var output: File? = null
+            try {
+                val next = take(invoke)
+                check(next.mayShare)
+                purgeReceipts()
+                check(receipts.isDirectory || receipts.mkdirs())
+                output = File.createTempFile(next.name + "-", ".pdf", receipts)
+                output.writeBytes(next.pdf)
+                openChooser(invoke, output, next.name, "Share " + next.name)
+            } catch (_: Exception) {
+                output?.delete()
+                invoke.reject("Could not share the document")
+            }
+        }
+    }
+
+    /** Android's own print screen: Wi-Fi printers, a printer maker's app, or Save as PDF. */
+    @Command
+    fun printSheet(invoke: Invoke) {
+        host.runOnUiThread {
+            try {
+                val next = take(invoke)
+                check(inFront())
+                val manager = host.getSystemService(Context.PRINT_SERVICE) as PrintManager
+                manager.print(next.name, SheetAdapter(next), a4)
+                invoke.resolve(JSObject())
+            } catch (_: Exception) {
+                invoke.reject("Could not open printing")
+            }
+        }
+    }
+
+    private inner class SheetAdapter(sheet: Sheet) : PrintDocumentAdapter() {
+        private val name = sheet.name
+        @Volatile private var pdf: ByteArray? = sheet.pdf
+
+        override fun onLayout(old: PrintAttributes?, new: PrintAttributes, cancel: CancellationSignal,
+            callback: LayoutResultCallback, extras: Bundle?) {
+            if (cancel.isCanceled) callback.onLayoutCancelled()
+            else callback.onLayoutFinished(PrintDocumentInfo.Builder("$name.pdf")
+                .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(), false)
+        }
+
+        override fun onWrite(pages: Array<out PageRange>, output: ParcelFileDescriptor,
+            cancel: CancellationSignal, callback: WriteResultCallback) {
+            printing.execute {
+                try {
+                    val bytes = checkNotNull(pdf)
+                    ParcelFileDescriptor.AutoCloseOutputStream(output).use { it.write(bytes) }
+                    callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                } catch (_: Exception) {
+                    if (cancel.isCanceled) callback.onWriteCancelled()
+                    else callback.onWriteFailed("Could not print this document")
+                }
+            }
+        }
+
+        override fun onFinish() {
+            pdf = null
+        }
+    }
+
+    /** Print setup only: the one place that asks for Android's Bluetooth permission. */
+    @Command
+    fun bluetoothPrinters(invoke: Invoke) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            getPermissionState("bluetooth") != PermissionState.GRANTED)
+            requestPermissionForAlias("bluetooth", invoke, "bluetoothAnswered")
+        else bluetoothAnswered(invoke)
+    }
+
+    @PermissionCallback
+    fun bluetoothAnswered(invoke: Invoke) {
+        printing.execute {
+            try {
+                invoke.resolve(bluetooth.paired())
+            } catch (_: Exception) {
+                invoke.reject("Could not list the paired printers")
+            }
+        }
+    }
+
+    @Command
+    fun printBluetooth(invoke: Invoke) {
+        printing.execute {
+            try {
+                val args = invoke.parseArgs(PrintArgs::class.java)
+                invoke.resolve(bluetooth.send(args.address, Base64.decode(args.data, Base64.DEFAULT)))
+            } catch (_: Exception) {
+                invoke.reject("Could not print")
             }
         }
     }

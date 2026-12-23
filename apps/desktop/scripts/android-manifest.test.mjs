@@ -30,6 +30,15 @@ test('adds the camera permission, an optional camera and no cloud backup', () =>
   );
 });
 
+test('Bluetooth printers on old and new Android, with no scanning and no location', () => {
+  const out = patchManifest(GENERATED);
+  // Up to Android 11 the permission comes with the install; from Android 12 the user is asked.
+  assert.match(out, /android\.permission\.BLUETOOTH" android:maxSdkVersion="30"/);
+  assert.match(out, /android\.permission\.BLUETOOTH_CONNECT"/);
+  assert.match(out, /android\.hardware\.bluetooth" android:required="false"/);
+  assert.doesNotMatch(out, /BLUETOOTH_SCAN|BLUETOOTH_ADVERTISE|LOCATION/);
+});
+
 test('running it twice changes nothing the second time', () => {
   const once = patchManifest(GENERATED);
   assert.equal(patchManifest(once), once);

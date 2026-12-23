@@ -5,6 +5,8 @@ export interface PrintStatusBarJobs {
   saleId: string;
   receipt: PrintJobStatus;
   labels: PrintJobStatus | null;
+  /** Phone app: shows the receipt on screen, to share it as a PDF after a printer took it. */
+  show?: () => void;
 }
 
 /**

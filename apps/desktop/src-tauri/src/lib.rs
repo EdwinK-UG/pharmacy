@@ -5,6 +5,8 @@ mod licence;
 mod machine;
 #[cfg(any(target_os = "android", test))]
 mod phone;
+#[cfg(any(target_os = "android", test))]
+mod phone_print;
 mod print_commands;
 mod printing;
 mod savefile;
@@ -232,6 +234,12 @@ pub fn run() {
             db::db_close,
             phone::native::prepare_receipt_pdf,
             phone::native::share_receipt_pdf,
+            phone::native::prepare_page_pdf,
+            phone::native::prepare_file_pdf,
+            phone::native::print_pdf,
+            phone::native::share_pdf,
+            phone::native::phone_bluetooth_printers,
+            phone::native::phone_print,
             phone::native::smtp_status,
             phone::native::smtp_save_config,
             phone::native::smtp_clear_config,

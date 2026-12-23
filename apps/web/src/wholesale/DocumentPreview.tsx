@@ -1,9 +1,10 @@
 import { formatExpiryMmYyyy, formatUgx, ugx } from '@dawa/core';
 import { makeWatermark } from '@dawa/licensing';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { getAppLedger } from '../db/client.js';
 import { getLicenceStatus } from '../licence/store.js';
 import { usePrintIsolation } from '../print-isolation.js';
+import { PhonePaperButtons } from '../print/PhonePaperButtons.js';
 import { testStamp } from '../test-build.js';
 import { useTenantIdentity } from '../tenant.js';
 import { documentDateText, dueDateText, onAccountUgx } from './document-text.js';
@@ -53,6 +54,7 @@ export function DocumentPreview({
   closeLabel?: string;
 }) {
   const tenant = useTenantIdentity();
+  const sheet = useRef<HTMLDivElement>(null);
   usePrintIsolation();
   // "TEST — NOT FOR SALE" at the top and bottom of the printed document in a test build (ADR-016).
   const stamp = testStamp();
@@ -157,6 +159,7 @@ export function DocumentPreview({
   const due = dueDateText(data.dueDate);
   return (
     <div
+      ref={sheet}
       data-testid="ws-document"
       className="print-target rounded-xl border border-slate-300 bg-white p-6"
     >
@@ -167,7 +170,7 @@ export function DocumentPreview({
           <meta name="dawa-watermark" content={watermark.tag} />
         </>
       )}
-      <div className="mb-4 flex items-center justify-between print:hidden">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 print:hidden">
         <div className="flex rounded-lg bg-slate-100 p-1 text-sm">
           <button
             type="button"
@@ -186,9 +189,17 @@ export function DocumentPreview({
             Delivery note
           </button>
         </div>
-        <div className="flex gap-2">
-          {/* Android phone app: the WebView has no print dialog, so no Print button. */}
-          {!isAndroidShell() && (
+        <div className="flex flex-wrap gap-2">
+          {/* Android phone app: Android's own print and sharing screens instead of the dialog. */}
+          {isAndroidShell() ? (
+            <PhonePaperButtons
+              name={
+                isDelivery ? `Delivery note ${data.deliveryNoteNo ?? ''}` : `Invoice ${data.number}`
+              }
+              paper={() => (sheet.current ? { element: sheet.current } : null)}
+              testId="ws-doc"
+            />
+          ) : (
             <button
               type="button"
               data-testid="ws-doc-print"

@@ -2,12 +2,14 @@ import { getCurrentUser, subscribeCurrentUser } from '../auth/session.js';
 import { getTauriInvoke } from '../db/client.js';
 import { isAndroidShell } from '../android-shell.js';
 import type { HtmlPrintKind } from '@dawa/print';
+import { sendPaper } from './phone-documents.js';
 
 /**
- * The Android phone app has no printing yet (no Windows print spooler, and Android's WebView
- * ignores the browser print call). So a receipt, label or scan book is shown on screen instead:
- * the same HTML the print dialog would get, in a full-screen sheet with a Close button. The sale
- * itself is already saved before this opens, so closing it loses nothing.
+ * The Android phone app without a printer, or when the printer did not take the job: a receipt,
+ * label or scan book is shown on screen instead, the same HTML the print dialog would get, in a
+ * full-screen sheet with a Close button. The sale itself is already saved before this opens, so
+ * closing it loses nothing. A receipt can be shared as a PDF; a receipt or scan book can also go to
+ * Android's own print screen (phone-documents.ts).
  */
 
 const TITLES: Record<HtmlPrintKind, string> = {
@@ -19,21 +21,30 @@ const TITLES: Record<HtmlPrintKind, string> = {
 
 // A sale may enqueue both a receipt and labels. Let the cashier close each in turn.
 // The queue's transport timeout must never depend on how long someone reads a receipt.
-const previews: Array<{ html: string; kind: HtmlPrintKind }> = [];
+interface Preview {
+  html: string;
+  kind: HtmlPrintKind;
+  /** Why the printer did not print it. */
+  problem?: string | undefined;
+}
+const previews: Preview[] = [];
 
 /** Only the current unlocked session may see its previews. */
-export function showPrintOnScreen(html: string, kind: HtmlPrintKind): Promise<void> {
+export function showPrintOnScreen(
+  html: string,
+  kind: HtmlPrintKind,
+  problem?: string,
+): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
   const session = getCurrentUser();
   if (!session) return Promise.reject(new Error('Sign in to view this document.'));
-  previews.push({ html, kind });
-  if (previews.length === 1) openPreview(html, kind, session);
+  previews.push({ html, kind, problem });
+  if (previews.length === 1) openPreview({ html, kind, problem }, session);
   return Promise.resolve();
 }
 
 function openPreview(
-  html: string,
-  kind: HtmlPrintKind,
+  { html, kind, problem }: Preview,
   session: NonNullable<ReturnType<typeof getCurrentUser>>,
 ): void {
   const scrim = document.createElement('div');
@@ -80,11 +91,16 @@ function openPreview(
   title.textContent = TITLES[kind];
   const note = document.createElement('div');
   const canShare = kind === 'receipt' && isAndroidShell();
-  note.textContent = canShare
+  // An A4 printer can take these two. Labels and stickers need a label printer (Print setup).
+  const onA4 = isAndroidShell() && (kind === 'receipt' || kind === 'scanbook');
+  const usual = canShare
     ? 'Check the recipient before sharing.'
-    : 'Printing is not available in the phone app yet.';
-  note.setAttribute('role', 'status');
-  Object.assign(note.style, { fontSize: '12px', color: '#475569' });
+    : onA4
+      ? 'Print it, or share it as a PDF.'
+      : 'Not printed. Choose a label printer under Print setup on the Sell screen.';
+  note.textContent = problem ?? usual;
+  note.setAttribute('role', problem ? 'alert' : 'status');
+  Object.assign(note.style, { fontSize: '12px', color: problem ? '#b91c1c' : '#475569' });
   heading.append(title, note);
 
   const close = document.createElement('button');
@@ -102,36 +118,64 @@ function openPreview(
   });
   bar.style.flexWrap = 'wrap';
   bar.append(heading);
-  if (canShare) {
+  const actions: HTMLButtonElement[] = [];
+  const addAction = (
+    text: string,
+    testId: string,
+    look: Partial<CSSStyleDeclaration>,
+    work: () => Promise<void>,
+    failed: string,
+  ): void => {
     heading.style.flexBasis = '100%';
-    const share = document.createElement('button');
-    share.type = 'button';
-    share.textContent = 'Share as PDF';
-    share.setAttribute('data-testid', 'share-receipt');
-    Object.assign(share.style, {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = text;
+    button.setAttribute('data-testid', testId);
+    Object.assign(button.style, {
       minHeight: '44px',
       flex: '1',
       borderRadius: '8px',
-      background: '#075e54',
-      color: 'white',
       fontWeight: '600',
+      ...look,
     });
-    share.addEventListener('click', () => {
-      if (share.disabled || !current()) return;
-      share.disabled = true;
+    button.addEventListener('click', () => {
+      if (button.disabled || !current()) return;
+      for (const b of actions) b.disabled = true;
       note.textContent = 'Preparing PDF…';
-      void sharePdf()
+      void work()
         .then(() => {
-          note.textContent = 'Check the recipient before sharing.';
+          note.textContent = problem ?? usual;
         })
         .catch(() => {
-          note.textContent = 'Could not share the PDF. Your sale is saved. Try again.';
+          note.textContent = failed;
         })
         .finally(() => {
-          share.disabled = false;
+          for (const b of actions) b.disabled = false;
         });
     });
-    bar.append(share);
+    actions.push(button);
+    bar.append(button);
+  };
+  const strong = { background: '#075e54', color: 'white' };
+  if (canShare || onA4) {
+    addAction(
+      'Share as PDF',
+      canShare ? 'share-receipt' : 'share-document',
+      strong,
+      canShare ? sharePdf : () => sendPaper('share', TITLES[kind], { html }, { still: current }),
+      canShare
+        ? 'Could not share the PDF. Your sale is saved. Try again.'
+        : 'Could not share the PDF. Try again.',
+    );
+  }
+  if (onA4) {
+    addAction(
+      'Print on A4',
+      'print-on-a4',
+      { background: '#f8fafc', border: '1px solid #cbd5e1' },
+      () => sendPaper('print', TITLES[kind], { html }, { still: current }),
+      'Could not open printing. Try again.',
+    );
   }
   bar.append(close);
 
@@ -193,7 +237,7 @@ function openPreview(
     previousFocus?.focus();
     previews.shift();
     const next = previews[0];
-    if (next) openPreview(next.html, next.kind, session);
+    if (next) openPreview(next, session);
   };
   const unsubscribe = subscribeCurrentUser(() => {
     if (getCurrentUser() !== session) dismiss();

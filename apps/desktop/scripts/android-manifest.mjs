@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
  *
  * - may use the camera (barcode and invoice photos in the page; Android asks the user once), and
  *   still installs on a phone without one;
+ * - may talk to Bluetooth printers the person paired in the phone's settings. Android 12 and later
+ *   ask the user (BLUETOOTH_CONNECT, asked in Print setup only); before that the older permission
+ *   comes with the install. There is no scanning, so no location permission;
  * - keeps the app's data out of Android's automatic cloud backup: the ledger and this device's
  *   keys live in the app's own storage, and a pharmacy's records must not go to a Google account
  *   by themselves.
@@ -19,6 +22,9 @@ import { fileURLToPath } from 'node:url';
 const ADDITIONS = [
   '<uses-permission android:name="android.permission.CAMERA" />',
   '<uses-feature android:name="android.hardware.camera" android:required="false" />',
+  '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
+  '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
+  '<uses-feature android:name="android.hardware.bluetooth" android:required="false" />',
 ];
 
 /** Returns the manifest text with the additions; throws when the shape is not the one expected. */
@@ -69,6 +75,8 @@ if (isMain) {
   const main = dirname(path);
   for (const [file, folder] of [
     ['PhonePlugin.kt', 'java/ug/dawa/pharmacy/pos'],
+    ['BluetoothPrinters.kt', 'java/ug/dawa/pharmacy/pos'],
+    ['PagePdf.kt', 'java/android/print'],
     ['data_extraction_rules.xml', 'res/xml'],
   ]) {
     mkdirSync(resolve(main, folder), { recursive: true });

@@ -113,9 +113,42 @@ fn receipt_blocks(blocks: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// A document name for the print screen and the shared file: plain letters and digits only, so it
+/// can never be a path.
+fn sheet_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || " .-_".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(60)
+        .collect();
+    let clean = clean.trim_matches([' ', '.', '-', '_']);
+    if clean.len() < 3 {
+        "Document".into()
+    } else {
+        clean.into()
+    }
+}
+
+const MAX_PDF: usize = 16 * 1024 * 1024;
+
+fn check_pdf(bytes: &[u8]) -> Result<(), String> {
+    if !bytes.starts_with(b"%PDF-") || bytes.len() > MAX_PDF {
+        return Err("Could not prepare the document".into());
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "android")]
 pub mod native {
     use super::*;
+    use crate::phone_print::{self, Busy, Report, Target};
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use tauri::{
         plugin::{Builder, PluginHandle, TauriPlugin},
         Manager, State, Wry,
@@ -123,12 +156,18 @@ pub mod native {
 
     pub struct Phone(PluginHandle<Wry>);
 
+    #[derive(Deserialize)]
+    struct Ticket {
+        ticket: String,
+    }
+
     pub fn init() -> TauriPlugin<Wry> {
         Builder::new("dawa-phone")
             .setup(|app, api| {
                 app.manage(Phone(
                     api.register_android_plugin("ug.dawa.pharmacy.pos", "PhonePlugin")?,
                 ));
+                app.manage(Busy::default());
                 Ok(())
             })
             .build()
@@ -140,10 +179,6 @@ pub mod native {
         blocks: Vec<String>,
     ) -> Result<String, String> {
         receipt_blocks(&blocks)?;
-        #[derive(Deserialize)]
-        struct Ticket {
-            ticket: String,
-        }
         store
             .0
             .run_mobile_plugin::<Ticket>("prepareReceipt", serde_json::json!({ "blocks": blocks }))
@@ -161,6 +196,102 @@ pub mod native {
             )
             .map(|_| ())
             .map_err(|_| "Could not share receipt".into())
+    }
+
+    /// The document on the page (its print styles are on), as an A4 PDF held in memory. A `secret`
+    /// one can be printed but never shared.
+    #[tauri::command(async)]
+    pub fn prepare_page_pdf(
+        store: State<'_, Phone>,
+        name: String,
+        secret: bool,
+    ) -> Result<String, String> {
+        let args = serde_json::json!({ "name": sheet_name(&name), "secret": secret });
+        store
+            .0
+            .run_mobile_plugin::<Ticket>("preparePage", args)
+            .map(|result| result.ticket)
+            .map_err(|_| "Could not prepare the document".into())
+    }
+
+    /// The same for a PDF the page made itself (a report).
+    #[tauri::command(async)]
+    pub fn prepare_file_pdf(
+        store: State<'_, Phone>,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<String, String> {
+        check_pdf(&bytes)?;
+        let args = serde_json::json!({ "name": sheet_name(&name), "data": STANDARD.encode(bytes) });
+        store
+            .0
+            .run_mobile_plugin::<Ticket>("prepareFile", args)
+            .map(|result| result.ticket)
+            .map_err(|_| "Could not prepare the document".into())
+    }
+
+    #[tauri::command(async)]
+    pub fn print_pdf(store: State<'_, Phone>, ticket: String) -> Result<(), String> {
+        store
+            .0
+            .run_mobile_plugin::<serde_json::Value>(
+                "printSheet",
+                serde_json::json!({ "ticket": ticket }),
+            )
+            .map(|_| ())
+            .map_err(|_| "Could not open printing".into())
+    }
+
+    #[tauri::command(async)]
+    pub fn share_pdf(store: State<'_, Phone>, ticket: String) -> Result<(), String> {
+        store
+            .0
+            .run_mobile_plugin::<serde_json::Value>(
+                "shareSheet",
+                serde_json::json!({ "ticket": ticket }),
+            )
+            .map(|_| ())
+            .map_err(|_| "Could not share the document".into())
+    }
+
+    /// The paired Bluetooth devices, or the reason there is no list. Asks for the permission.
+    #[tauri::command(async)]
+    pub fn phone_bluetooth_printers(store: State<'_, Phone>) -> Result<serde_json::Value, String> {
+        store
+            .0
+            .run_mobile_plugin("bluetoothPrinters", serde_json::json!({}))
+            .map_err(|_| "Could not list the paired printers".into())
+    }
+
+    /// One print job. An error means the job was refused here and nothing was sent.
+    #[tauri::command]
+    pub async fn phone_print(
+        app: tauri::AppHandle,
+        printer: Target,
+        bytes: Vec<u8>,
+    ) -> Result<Report, String> {
+        phone_print::check(&printer, &bytes)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let busy = app.state::<Busy>();
+            let Some(_turn) = busy.take(&printer) else {
+                return Report::not_sent("busy");
+            };
+            let report = match &printer {
+                Target::Network { address } => phone_print::send_network(address, &bytes),
+                Target::Bluetooth { address } => app
+                    .state::<Phone>()
+                    .0
+                    .run_mobile_plugin::<Report>(
+                        "printBluetooth",
+                        serde_json::json!({ "address": address, "data": STANDARD.encode(&bytes) }),
+                    )
+                    // No answer from the phone: some of it may have been sent.
+                    .unwrap_or_else(|_| Report::uncertain("lost")),
+            };
+            report
+        })
+        .await
+        .or_else(|_| Ok(Report::uncertain("lost")))
     }
 
     impl Vault for Phone {
@@ -255,6 +386,26 @@ mod tests {
         assert!(receipt_blocks(&["x\n".repeat(6001)]).is_err());
         assert!(receipt_blocks(&["x\r".repeat(6001)]).is_err());
         assert!(receipt_blocks(&vec!["x".into(); 513]).is_err());
+    }
+
+    #[test]
+    fn a_document_name_is_never_a_path() {
+        assert_eq!(sheet_name("Invoice INV-0001"), "Invoice INV-0001");
+        assert_eq!(sheet_name("../../etc/passwd"), "etc-passwd");
+        assert_eq!(sheet_name("Delivery note\0 é/7"), "Delivery note- --7");
+        assert_eq!(sheet_name(""), "Document");
+        assert_eq!(sheet_name("//"), "Document");
+        assert_eq!(sheet_name(&"x".repeat(200)).len(), 60);
+    }
+
+    #[test]
+    fn only_a_pdf_of_a_sensible_size_is_taken() {
+        assert!(check_pdf(b"%PDF-1.7 ...").is_ok());
+        assert!(check_pdf(b"<html>").is_err());
+        assert!(check_pdf(b"").is_err());
+        let mut big = b"%PDF-".to_vec();
+        big.resize(MAX_PDF + 1, 0);
+        assert!(check_pdf(&big).is_err());
     }
 
     #[derive(Default)]

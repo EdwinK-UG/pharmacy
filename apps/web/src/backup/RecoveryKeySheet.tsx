@@ -1,6 +1,7 @@
 import { renderSVG } from 'uqr';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { usePrintIsolation } from '../print-isolation.js';
+import { PhonePaperButtons } from '../print/PhonePaperButtons.js';
 import { LOSS_WARNING } from './wording.js';
 import { isAndroidShell } from '../android-shell.js';
 
@@ -23,6 +24,7 @@ export function RecoveryKeySheet({
   onConfirmed: () => void;
 }) {
   const [saved, setSaved] = useState(false);
+  const sheet = useRef<HTMLDivElement>(null);
   usePrintIsolation();
   const svg = renderSVG(qrText, { ecc: 'M', border: 2 });
   return (
@@ -35,6 +37,7 @@ export function RecoveryKeySheet({
         {LOSS_WARNING}
       </div>
       <div
+        ref={sheet}
         className="recovery-sheet print-target rounded-xl border-2 border-slate-800 bg-white p-4"
         data-testid="recovery-sheet"
       >
@@ -66,8 +69,16 @@ export function RecoveryKeySheet({
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        {/* Android phone app: the WebView has no print dialog, so no Print button. */}
-        {!isAndroidShell() && (
+        {/* Android phone app: Android's own print screen. The key is never offered for sharing. */}
+        {isAndroidShell() ? (
+          <PhonePaperButtons
+            name="Recovery key"
+            paper={() => (sheet.current ? { element: sheet.current } : null)}
+            secret
+            testId="recovery"
+            printLabel="Print this sheet"
+          />
+        ) : (
           <button
             type="button"
             data-testid="recovery-print"
