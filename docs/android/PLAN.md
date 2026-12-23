@@ -1,0 +1,66 @@
+# DawaTill on Android
+
+## Phase 0 in review
+
+The starting point is the Android TEST shell in #307 at `94a94d9` with
+`dev/phase-1` at `0f28506`. See [the decision](../adr/041-android-app.md) and
+[the inventory](PARITY.md). [The brief](BRIEF.md) and [working agreements](RULES.md)
+record the original project background. Recheck the current code and CI before each phase.
+
+The phone artifact covers 64-bit and 32-bit ARM. A separate emulator job exercises a fresh
+x86_64 install. Passing that test covers one synthetic checkout. Camera, storage, offline
+restart, sync, performance and physical printing still need their own checks.
+
+## Roadmap
+
+0. **Inventory and base.** Start your branch from PR #307's branch and merge today's
+   `dev/phase-1` into it (one conflict expected, in `apps/web/src/pos/RetailPos.tsx`; keep both
+   sides' behaviour). Commit the brief as `docs/android/BRIEF.md`, and the sections "How you work",
+   "Hard rules" and "Stop and ask Edwin" of this prompt, word for word, as `docs/android/RULES.md`,
+   so later tasks follow the same rules. Build `docs/android/PARITY.md`
+   from the code, not from the brief: every screen, menu item, button, setting, role rule and
+   experiment flag in the Windows and Chrome app, each with its file path, its Android status
+   (works, partly, missing, hidden) and the phase that will cover it. Check the content security
+   policy blocker described in the brief (§2) and fix it for TEST builds only. Write
+   `docs/adr/0NN-android-app.md` (next free number) for the approach. Add the Android emulator
+   workflow (install, open, sign in with test data, make a sale). Ends with an APK.
+1. **Secure storage and the Android shell.** Android Keystore backend for the shell's secret store
+   (the same names as `secrets.rs`) and for the mail password; no plain-storage fallback outside TEST
+   builds; data extraction rules; per-platform Tauri capabilities; native confirmation before
+   erasing; back button, rotation, and a cart that survives the app being killed.
+2. **Join one pharmacy and sync.** **Scan join code** on the first screen and on **Devices &
+   sync**, through the existing join path (ADR-025 §6). Activation, Get my licence, first sync
+   progress, setting a PIN on the phone, sync status, conflicts, device removal and key change,
+   joining a PC's local-network hub. Test against the staging Worker and the local Worker the
+   existing sync tests use, including a join in the emulator. Measure the first sync and a replay on
+   a low-memory phone profile.
+3. **Selling on the phone.** Camera scanning in the app, Bluetooth barcode scanners, the whole Sell
+   screen, tender, shifts, approvals, void and refund, receipts on screen with share as PDF, reprint
+   that never opens the cash drawer.
+4. **Printing.** Bluetooth and network (port 9100) receipt and label printers through
+   `packages/print` (ESC/POS, TSPL 300 dpi), printer presets, **Test receipt** and **Test label**,
+   barcode stickers, and PDF plus Android's print and share screens for A4 documents and the
+   recovery-key sheet. Bring back every Print button #307 hid.
+5. **Receiving, products and stock.** Invoice photos from the camera and files, offline reading and
+   cloud reading (including Max where the server allows it), PDF and spreadsheet supplier files
+   (parsed in a worker), pack photos, Quick Add, product edit, barcodes, stock adjust, stock review,
+   opening count, phone count, write-offs, expiry banner and review. Measure offline reading time
+   and memory on a phone profile.
+6. **Patients, wholesale, reports, dashboard, alerts, users and audit.** Files saved to
+   `Downloads/DawaTill` or shared; patient contact links; prescription photo reading stays off;
+   wholesale documents as PDF; mail alerts with the password in the Keystore.
+7. **Backups, move-in, start over and licence.** Drive backup (keep the current sign-in working),
+   file backups and restore, recovery key, move in from another system, setup template, start over,
+   activation request and licence install, data export.
+8. **Voice Sale.** Shared matching code only, the engine as the brief §9 says, behind an Android
+   switch that is off by default, microphone asked for only on use, timings from the emulator as a
+   lower bound, and steps for Edwin to time it on his phone.
+9. **Distribution and updates.** An ADR with the options for distribution, per-brand apps and
+   Android in-app updates, then stop for Edwin's decision. After his decision, build it with a
+   release workflow that runs only when Edwin starts it, using signing keys from a GitHub
+   Environment he sets up. You don't run it.
+10. **Hardening and speed.** Search under 50 ms at p95 and a scan adding a line under 100 ms on the
+    20k-product test catalogue on a phone profile, cold start, memory, battery, APK size (OCR models
+    downloaded on first use with a checksum, if Edwin agrees), oldest supported Android and WebView
+    versions, 32-bit and 64-bit ARM, accessibility, and a full parity check against
+    `docs/android/PARITY.md`.
