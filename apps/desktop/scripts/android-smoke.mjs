@@ -13,6 +13,7 @@ export async function testSale(page, inShell, phone) {
   await expect(byId('test-build-banner')).toHaveAttribute('data-env', 'staging', {
     timeout: 60_000,
   });
+  if (inShell) await byId('phone-alone').click();
   await byId('eula-agree').check({ timeout: 180_000 });
   await byId('eula-name').fill(name);
   await byId('eula-accept').click();

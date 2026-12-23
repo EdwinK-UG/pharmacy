@@ -20,7 +20,7 @@ import {
   setAwaitingJoin,
 } from './sync/fresh-start.js';
 import { isAndroidShell } from './android-shell.js';
-import { loadDeviceSecrets, flushDeviceSecrets } from './sync/device-secrets.js';
+import { getSecret, loadDeviceSecrets, flushDeviceSecrets } from './sync/device-secrets.js';
 import {
   acceptJoinLink,
   joinLinkIncomplete,
@@ -201,6 +201,18 @@ if (blocked) {
         // has no such way in, so it goes to the usual first run.
         else if (!isTauriRuntime()) setAwaitingJoin(true);
       }
+    }
+    // A standalone first ledger seeds its own catalogue and cannot be joined later.
+    // Existing phones (including phase 1 installs) resume their original ledger.
+    if (
+      isAndroidShell() &&
+      !pendingJoin() &&
+      (awaitingJoin() ||
+        (!getSecret('dawa.device.key.v1') && !localStorage.getItem('dawa.deviceId')))
+    ) {
+      const { PhoneWelcome } = await import('./sync/PhoneJoin.js');
+      createRoot(rootEl).render(<PhoneWelcome />);
+      return;
     }
     // Wiped, and waiting for the pharmacy's code: nothing opens until it is scanned (a device that
     // started on its own could not join), unless the person chooses to use it on its own.

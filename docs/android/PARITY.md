@@ -22,9 +22,9 @@ Paths are relative to `apps/web/src` unless prefixed with a repository directory
 | Alert bell, status chips, appearance | works | 6, 10 | `App.tsx`, `ui/AppearanceMenu.tsx`. Theme and effects are local. Check large text and rotation. |
 | Device credentials, secure mail password, data extraction rules | works | 1 | `apps/desktop/src-tauri/android/PhonePlugin.kt`, `src/phone.rs`, `sync/device-secrets.ts`. Keystore-backed files include temporary join and reset data. Test backup exclusions and mail on a physical device. |
 | Native SQLite, saved cart, restart, back button, erase confirmation | partly | 1 | `pos/RetailPos.tsx`, `android-shell.ts`, `apps/desktop/src-tauri/src/wipe.rs`. Android saves each cart change and resizes for the keyboard. Exercise rotation, process restart and native confirmation on a phone. |
-| Add a phone or another computer, pairing, activation, conflicts, removal, key changes | partly | 2 | `sync/DevicesView.tsx`, `sync/SyncProvider.tsx`. Existing link consumer in `main.tsx`. Test staging relay and foreground reconnect. |
-| Scan join code from first screen or Devices & sync | missing | 2 | `main.tsx`, `sync/JoinLinkScreens.tsx`. Add the camera entry into existing pairing after protected storage. |
-| Host a local-network hub | hidden | 2 | `sync/lan/desktop-hub.ts`. PC hosts. Joining a PC needs a phone test in `sync/lan/LocalNetworkCard.tsx`. |
+| Add a phone or another computer, pairing, activation, conflicts, removal, key changes | partly | 2 | `sync/DevicesView.tsx`, `sync/SyncProvider.tsx`. The TEST phone joins through the existing relay. Exercise real-device rekey and conflict handling separately. |
+| Scan join code from first screen or Devices & sync | works | 2 | `main.tsx`, `sync/PhoneJoin.tsx`, `sync/phone-join.ts`. QR image or paste, confirmation, protected join, first download and phone PIN. Live camera needs physical testing. |
+| Host a local-network hub | hidden | 2 | `sync/lan/desktop-hub.ts`. PC hosts. After pairing, scan or paste its signed link in `sync/lan/LocalNetworkCard.tsx`. Physical Wi-Fi still needs a phone check. |
 | Search, strip selection, quantities, discounts, parked carts, tender, shift, approval, refund and void | works | 3 | `pos/RetailPos.tsx`, `pos/TenderDialog.tsx`, `auth/ApprovalPrompt.tsx`. Verify cash, mobile money, change, FEFO and no-stock approval. |
 | Scan a barcode photo, camera and keyboard scanners | partly | 3 | `pos/SellScanControl.tsx`, `pos/hid-scanner.ts`, `pos/zxing-scanner.ts`. Phone controls also check mobile user agent. Test permission denial, Bluetooth and pack quantities. |
 | Receipt, labels, stickers, scan book, reprint | partly | 4 | `print/queue.ts`, `print/on-screen.ts`, `pos/reprint.ts`. Preview only. Check lock, ordering and reprint audit. |
@@ -653,29 +653,29 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [licence/ActivationScreen.tsx](../../apps/web/src/licence/ActivationScreen.tsx) · partly · phase 7
 
-- L25 h1 · `brand-wordmark`
-- L71 h3 · `1. Send us your activation request`
-- L78 button · `Send activation request · send-activation-request`
-- L88 button · `copy-activation-code`
-- L105 textarea · `Activation request code · activation-request-code`
-- L116 h3 · `2. Paste the licence you receive`
-- L119 textarea · `Licence file text, or the DAWA-LIC-… code · licence-input`
-- L136 button · `licence-install`
-- L154 button · `Export all my data · export-data`
-- L202 input · `eula-agree`
-- L212 input · `eula-name`
-- L224 button · `Accept and continue · eula-accept`
-- L304 h2 · `Add this device to`
-- L312 button · `join-get-licence`
-- L321 button · `Not joining? Use this device on its own · cancel-join-activation`
-- L397 h2 · `This computer is not activated yet`
-- L417 button · `Open the free Invoice Reader · free-reader-open`
-- L430 h2 · `Licence agreement`
-- L435 ExportDataButton · `dynamic`
-- L441 button · `Already use this software? Restore from a backup · restore-from-backup-open`
-- L471 h2 · `Licence needed`
-- L496 ExportDataButton · `dynamic`
-- L499 button · `Switch user · recovery-switch-user`
+- L28 h1 · `brand-wordmark`
+- L74 h3 · `1. Send us your activation request`
+- L81 button · `Send activation request · send-activation-request`
+- L91 button · `copy-activation-code`
+- L108 textarea · `Activation request code · activation-request-code`
+- L119 h3 · `2. Paste the licence you receive`
+- L122 textarea · `Licence file text, or the DAWA-LIC-… code · licence-input`
+- L139 button · `licence-install`
+- L157 button · `Export all my data · export-data`
+- L205 input · `eula-agree`
+- L215 input · `eula-name`
+- L227 button · `Accept and continue · eula-accept`
+- L321 h2 · `Add this device to`
+- L339 button · `join-get-licence`
+- L348 button · `cancel-join-activation`
+- L440 h2 · `This computer is not activated yet`
+- L460 button · `Open the free Invoice Reader · free-reader-open`
+- L473 h2 · `Licence agreement`
+- L478 ExportDataButton · `dynamic`
+- L485 button · `Already use this software? Restore from a backup · restore-from-backup-open`
+- L516 h2 · `Licence needed`
+- L541 ExportDataButton · `dynamic`
+- L544 button · `Switch user · recovery-switch-user`
 
 #### [licence/FreeInvoiceReader.tsx](../../apps/web/src/licence/FreeInvoiceReader.tsx) · hidden · phase 7
 
@@ -1475,21 +1475,21 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [sync/DevicesView.tsx](../../apps/web/src/sync/DevicesView.tsx) · partly · phase 2
 
-- L258 h2 · `Devices &amp; sync`
-- L266 h3 · `This device`
-- L279 Button · `Sync now · sync-now`
-- L299 Button · `Retire this device · retire-device`
-- L309 Button · `Change the sync key · change-sync-key`
-- L340 Button · `Done, the key was changed · sync-contested-dismiss`
-- L356 h3 · `Needs attention`
-- L371 h3 · `Devices on this licence ( of seats)`
-- L375 Button · `Add a phone or another computer · add-device`
-- L410 Button · `Cancel`
-- L430 Button · `Remove this device · {remove-device-${r.deviceId}}`
-- L674 Modal · `Add a phone or another computer · add-device-panel`
-- L708 Button · `Show a new code`
-- L759 textarea · `Link to add a device · add-device-link`
-- L776 Button · `Close · add-device-close`
+- L259 h2 · `Devices &amp; sync`
+- L273 h3 · `This device`
+- L286 Button · `Sync now · sync-now`
+- L306 Button · `Retire this device · retire-device`
+- L316 Button · `Change the sync key · change-sync-key`
+- L347 Button · `Done, the key was changed · sync-contested-dismiss`
+- L363 h3 · `Needs attention`
+- L378 h3 · `Devices on this licence ( of seats)`
+- L382 Button · `Add a phone or another computer · add-device`
+- L417 Button · `Cancel`
+- L437 Button · `Remove this device · {remove-device-${r.deviceId}}`
+- L681 Modal · `Add a phone or another computer · add-device-panel`
+- L715 Button · `Show a new code`
+- L766 textarea · `Link to add a device · add-device-link`
+- L783 Button · `Close · add-device-close`
 
 #### [sync/FreshStartScreens.tsx](../../apps/web/src/sync/FreshStartScreens.tsx) · works · phase 2
 
@@ -1516,6 +1516,22 @@ Each heading gives the source, Android status and verification phase. The list i
 #### [sync/KeyRestoredBanner.tsx](../../apps/web/src/sync/KeyRestoredBanner.tsx) · works · phase 2
 
 - L30 Button · `Seen · key-restored-seen`
+
+#### [sync/PhoneJoin.tsx](../../apps/web/src/sync/PhoneJoin.tsx) · works · phase 2
+
+- L37 h1 · `Connect to your pharmacy`
+- L124 h3 · `This phone has its own practice data`
+- L132 Input · `Type RESET · phone-reset-word`
+- L139 Button · `Erase this test phone`
+- L146 Button · `Keep my data`
+- L159 h2 · `Join ?`
+- L165 Button · `Join pharmacy · phone-confirm-join`
+- L172 Button · `Cancel`
+- L195 Button · `Scan join code · phone-scan`
+- L208 Button · `phone-paste`
+- L227 Input · `Join link · phone-link`
+- L236 Button · `Check link · phone-check`
+- L246 Button · `Use this phone on its own · phone-alone`
 
 #### [sync/RemovalRequestBanner.tsx](../../apps/web/src/sync/RemovalRequestBanner.tsx) · works · phase 2
 
@@ -1566,21 +1582,23 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [sync/SyncProvider.tsx](../../apps/web/src/sync/SyncProvider.tsx) · works · phase 2
 
-- L309 h1 · `Getting &rsquo;s data`
-- L336 Button · `Try again now`
+- L310 h1 · `Getting &rsquo;s data`
+- L337 Button · `Try again now`
 
 #### [sync/lan/LocalNetworkCard.tsx](../../apps/web/src/sync/lan/LocalNetworkCard.tsx) · partly · phase 2
 
-- L26 h3 · `Local network`
-- L55 Button · `Try again · lan-firewall-retry`
-- L76 Button · `Start the local network afresh · lan-start-afresh`
-- L105 textarea · `Link to the local network · lan-link`
-- L114 Button · `Copy · lan-copy-link`
-- L130 Button · `lan-hub-switch`
-- L145 select · `lan-tills-per-address`
-- L158 option · `{n}`
-- L177 Button · `Stop using this PC · lan-forget-hub`
-- L190 Button · `Scan the code on the PC · lan-scan`
+- L28 h3 · `Local network`
+- L57 Button · `Try again · lan-firewall-retry`
+- L78 Button · `Start the local network afresh · lan-start-afresh`
+- L107 textarea · `Link to the local network · lan-link`
+- L116 Button · `Copy · lan-copy-link`
+- L132 Button · `lan-hub-switch`
+- L147 select · `lan-tills-per-address`
+- L160 option · `{n}`
+- L179 Button · `Stop using this PC · lan-forget-hub`
+- L192 Button · `Scan the code on the PC · lan-scan`
+- L210 input · `Local network link`
+- L218 Button · `Connect to PC`
 
 #### [ui/AppearanceMenu.tsx](../../apps/web/src/ui/AppearanceMenu.tsx) · works · phase 1
 

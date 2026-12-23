@@ -11,6 +11,8 @@
  * Nothing here decides what is applied: the engine and the core's verified ingest do. A failed round
  * (no internet, the relay down) only marks the status "offline" and is retried; selling never waits.
  */
+import { isAndroidShell } from '../android-shell.js';
+import { perfMark } from '../perf-marks.js';
 import {
   checkpointJournalSize,
   checkpointPosition,
@@ -810,9 +812,11 @@ export class SyncService {
     publish({ replaying: true, replayProgress: null });
     let ran = false;
     try {
+      if (isAndroidShell()) perfMark('phone-replay-start');
       ran = await this.deps.bus.replayIfDue((done, total) =>
         publish({ replayProgress: { done, total } }),
       );
+      if (ran && isAndroidShell()) perfMark('phone-replay-end');
       if (ran) notifyRemoteChanges();
       return ran;
     } finally {

@@ -327,6 +327,13 @@ export function removeSecret(name: SecretName): void {
       await invoke('secrets_delete', { name });
       ownNow(name);
     } catch (err) {
+      if (isAndroidShell()) {
+        if (!state.values.has(name)) {
+          phoneWriteFailed = true;
+          window.dispatchEvent(new Event('dawa-store-failed'));
+        }
+        return;
+      }
       console.warn('[dawa] credential store: could not remove', name, err);
       if (!state.values.has(name)) storage()?.setItem(name, REMOVED_MARK);
     }

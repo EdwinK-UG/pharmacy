@@ -256,7 +256,8 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       if (cancelled) return;
       if (user) {
         setPendingJoin(null);
-        setJoining(null);
+        if (isAndroidShell()) await flushDeviceSecrets();
+        if (!cancelled) setJoining(null);
       } else {
         setNothingYet(true);
       }

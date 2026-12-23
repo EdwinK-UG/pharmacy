@@ -23,6 +23,15 @@ test('only the staging APK adds the staging Worker to connect-src', () => {
   });
 });
 
+test('the isolated emulator uses only its loopback relay override', () => {
+  const env = { DAWA_ENV: 'staging', VITE_CLOUD_READER_URL: 'http://127.0.0.1:8788' };
+  assert.match(
+    androidTestConfig(env).app.security.csp,
+    /http:\/\/127\.0\.0\.1:8788 ws:\/\/127\.0\.0\.1:8788/,
+  );
+  assert.doesNotMatch(androidTestConfig({ DAWA_ENV: 'staging' }).app.security.csp, /:8788/);
+});
+
 test('a missing or non-staging environment cannot generate an APK override', () => {
   for (const env of [
     {},

@@ -22,6 +22,7 @@ import { phoneLinkBase, PRODUCTION_APP_ORIGIN, STAGING_APP_ORIGIN } from '../pho
 import { isTauriRuntime } from '../pwa.js';
 import { getActiveTenantIdentity } from '../tenant.js';
 import { Banner, Button, Modal } from '../ui/components.js';
+import { PhoneJoin } from './PhoneJoin.js';
 import { LocalNetworkCard } from './lan/LocalNetworkCard.js';
 import { isHistoryProgress } from './history-status.js';
 import { licenceIncludesSync } from './relay.js';
@@ -261,6 +262,12 @@ export function DevicesView() {
           users once it is online again.
         </p>
       </header>
+      {isAndroidShell() && licence && auth.user?.role === 'owner' && (
+        <details className="ds-card space-y-2 p-4" data-testid="phone-join-settings">
+          <summary className="font-semibold">Scan join code</summary>
+          <PhoneJoin current={licence} />
+        </details>
+      )}
 
       <section className="ds-card space-y-2 p-4">
         <h3 className="text-sm font-semibold text-fg-1">This device</h3>

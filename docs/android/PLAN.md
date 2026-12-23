@@ -1,5 +1,22 @@
 # DawaTill on Android
 
+## Phase 2 in review
+
+The phone can join before the first catalogue or test licence is created. On a fresh phone,
+choose **Scan join code** or **Paste join link**. On the desktop, open **Devices & sync** and
+**Add a phone or another computer**. Keep the desktop online and its code open until it lists
+the phone. Confirm the pharmacy on the phone, tap **Get my licence**, accept the agreement and
+wait for the users. Choose your name and use your password to set a separate PIN.
+
+A phone already set up on its own must not upload an unrelated ledger. On a standalone TEST
+phone, the owner can scan under **Devices & sync**, save anything needed first, then explicitly
+confirm a phone-only reset and rescan. Never erase a shared device to join. For an existing
+pharmacy on the same Wi-Fi, use the second code under **Local network** after pairing.
+
+The TEST app is for practice data with a TEST desktop on the staging relay. The live Worker
+remains off. The x86 emulator uses a separate local relay. No schema, operation or protocol
+changes. Next is phase 3, selling on the phone.
+
 ## Phase 1 in review
 
 The secure storage and shell branch builds on #317. It adds Android Keystore storage,

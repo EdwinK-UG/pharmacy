@@ -15,10 +15,11 @@ export function androidTestConfig(env) {
   const directives = base.app.security.csp.split(';');
   const connect = directives.filter((rule) => rule.trimStart().startsWith('connect-src '));
   if (connect.length !== 1) throw new Error('Expected one connect-src in the shell policy');
-  const origin = new URL(CLOUD_READER_STAGING_URL).origin;
+  const local = env.VITE_CLOUD_READER_URL === 'http://127.0.0.1:8788';
+  const origin = local ? env.VITE_CLOUD_READER_URL : new URL(CLOUD_READER_STAGING_URL).origin;
   const csp = directives
     .map((rule) =>
-      rule === connect[0] ? `${rule} ${origin} ${origin.replace('https:', 'wss:')}` : rule,
+      rule === connect[0] ? `${rule} ${origin} ${origin.replace(/^http/, 'ws')}` : rule,
     )
     .join(';');
   return { app: { security: { csp } } };

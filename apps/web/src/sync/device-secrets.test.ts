@@ -13,6 +13,8 @@ import {
   setSecret,
   savePhoneReset,
 } from './device-secrets.js';
+import { keepPhoneJoin, readPhoneCode } from './phone-join.js';
+import { joinUrl, pendingJoin, setPendingJoin } from './sync-key.js';
 import type { NativeInvoke } from './fresh-start.js';
 
 const DEVICE = 'dawa.device.key.v1';
@@ -351,6 +353,50 @@ describe('Android secure storage', () => {
     expect(phone.kept.size).toBe(1);
     await savePhoneReset(null);
     expect(phone.kept.size).toBe(0);
+  });
+
+  const code = joinUrl('https://staging.dawatill.app', {
+    licenceId: 'test',
+    fromDevice: 'desktop',
+    pharmacy: 'Practice',
+    key: 'A'.repeat(43),
+    pairing: 'B'.repeat(24),
+  });
+  it('only accepts complete matching-environment pharmacy codes', () => {
+    expect(readPhoneCode(code, true).fromDevice).toBe('desktop');
+    for (const value of [
+      code.replace('staging.', 'app.'),
+      code.replace('staging.', 'staging.example.'),
+      code.split('#')[0] ?? '',
+      code.replace('?join', '?lan'),
+      code.split('&p=')[0] ?? '',
+      'invalid',
+    ]) {
+      expect(() => readPhoneCode(value, true)).toThrow();
+    }
+    expect(() => readPhoneCode(code, false)).toThrow();
+    expect(readPhoneCode(code.replace('staging.', 'app.'), false).licenceId).toBe('test');
+  });
+  it('persists the scanned join only in secure storage and never replaces an active join', async () => {
+    const phone = shell();
+    await loadDeviceSecrets(phone.invoke);
+    const request = readPhoneCode(code, true);
+    await keepPhoneJoin(request);
+    expect(ls.m.has('dawa.sync.joining.v1')).toBe(false);
+    await loadDeviceSecrets(phone.invoke);
+    expect(pendingJoin()).toEqual(request);
+    await expect(keepPhoneJoin({ ...request, key: 'C'.repeat(43) })).rejects.toThrow();
+    phone.fail.delete = true;
+    setPendingJoin(null);
+    await expect(flushDeviceSecrets()).rejects.toThrow('Android');
+    expect(ls.m.has('dawa.sync.joining.v1')).toBe(false);
+  });
+  it('keeps the user on setup if the join cannot be stored', async () => {
+    const phone = shell({ write: true });
+    await loadDeviceSecrets(phone.invoke);
+    await expect(keepPhoneJoin(readPhoneCode(code, true))).rejects.toThrow('Android');
+    expect(pendingJoin()).toBeNull();
+    expect(ls.m.has('dawa.sync.joining.v1')).toBe(false);
   });
 
   it('reports failed writes without a plaintext fallback', async () => {

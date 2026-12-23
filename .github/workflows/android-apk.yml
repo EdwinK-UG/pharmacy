@@ -123,6 +123,9 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: '0'
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          if [ "${{ matrix.targets }}" = "x86_64" ]; then
+            export VITE_CLOUD_READER_URL=http://127.0.0.1:8788
+          fi
           config="$(node apps/desktop/scripts/android-test-config.mjs)"
           pnpm --filter @dawa/desktop exec tauri android build --debug --config "$config" --apk true --aab false --target ${{ matrix.targets }}
 
@@ -158,7 +161,16 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Install, sign in and make a cash sale
+      - name: Prepare the local relay and desktop for pairing
+        if: matrix.targets == 'x86_64'
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm --filter @dawa/web exec vite preview --host 127.0.0.1 --port 4175 --strictPort > "$RUNNER_TEMP/desktop.log" 2>&1 &
+          WRANGLER_SEND_METRICS=false pnpm --filter @dawa/cloud-reader exec wrangler dev --env staging --local --ip 127.0.0.1 --port 8788 --persist-to "$RUNNER_TEMP/android-worker" --var SYNC_TICKET_SECRET:$(printf 'e2e0%.0s' {1..16}) --var LICENCE_PUBLIC_KEYS:$(printf '0e2e%.0s' {1..16}) > "$RUNNER_TEMP/relay.log" 2>&1 &
+          curl -fsS --retry 30 --retry-connrefused --retry-delay 2 http://127.0.0.1:4175/ -o /dev/null
+          curl -sS --retry 30 --retry-connrefused --retry-delay 2 http://127.0.0.1:8788/v1/sync/heads -o /dev/null
+
+      - name: Install, sign in, sell and sync both ways
         if: matrix.targets == 'x86_64'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
@@ -168,19 +180,25 @@ jobs:
           arch: x86_64
           target: google_apis
           profile: pixel_5
-          ram-size: 3072M
+          ram-size: 2048M
           disable-animations: true
           enable-hw-keyboard: true
           script: |
+            adb reverse tcp:8788 tcp:8788
             adb install "$APK"
             adb shell monkey -p "$(apkanalyzer manifest application-id "$APK")" -c android.intent.category.LAUNCHER 1
             node apps/desktop/scripts/android-smoke.mjs "$(apkanalyzer manifest application-id "$APK")"
+            adb shell pm clear "$(apkanalyzer manifest application-id "$APK")"
+            adb shell monkey -p "$(apkanalyzer manifest application-id "$APK")" -c android.intent.category.LAUNCHER 1
+            node apps/desktop/scripts/android-join.mjs "$(apkanalyzer manifest application-id "$APK")"
 
       - name: Save the test receipt screenshot
         if: matrix.targets == 'x86_64'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Android-sale-screen
-          path: android-receipt.png
+          path: |
+            android-receipt.png
+            android-sync.png
           if-no-files-found: error
           retention-days: 7
