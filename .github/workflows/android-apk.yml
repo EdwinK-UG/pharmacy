@@ -13,7 +13,8 @@ on:
     paths:
       - 'apps/desktop/src-tauri/**'
       - 'apps/desktop/lan-hub/**'
-      - 'apps/desktop/scripts/android-manifest.mjs'
+      - 'apps/desktop/scripts/android-*.mjs'
+      - 'scripts/build-env.mjs'
       - 'apps/web/**'
       - 'packages/**'
       - 'pnpm-lock.yaml'
@@ -30,47 +31,58 @@ concurrency:
 
 jobs:
   apk:
-    name: Build the Android test APK
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Build the Android test APK
+            targets: aarch64 armv7
+            rust: aarch64-linux-android,armv7-linux-androideabi
+          - name: Sell on the Android emulator
+            targets: x86_64
+            rust: x86_64-linux-android
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
       # TEST build: the built-in test licence, test stamps, never the real vendor keys.
       DAWA_ENV: staging
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: 17
 
       - name: Setup Rust (pinned in rust-toolchain.toml) with the Android targets
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.0
           # 64-bit phones, and 32-bit ones (many low-cost "Android Go" phones run 32-bit).
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          targets: ${{ matrix.rust }}
 
       - name: Cache Rust build
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           workspaces: apps/desktop/src-tauri
-          key: android
+          key: android-${{ matrix.rust }}
 
       # The same debug key for every run of a branch, so a newer test APK installs over the older
       # one on the phone (Android refuses an update signed with another key). Made by Gradle on the
       # first run; a debug key only, never a release key.
       - name: Keep the debug signing key between runs
-        uses: actions/cache@v4
+        if: matrix.targets != 'x86_64'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.android/debug.keystore
           key: android-debug-keystore-v1
@@ -79,7 +91,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Cache OCR models
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: apps/web/public/ocr-models
           key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
@@ -103,7 +115,7 @@ jobs:
           node apps/desktop/scripts/android-manifest.mjs
           pnpm --filter @dawa/desktop exec tauri icon src-tauri/icons/icon.png
 
-      - name: Build the APK (debug-signed, 64-bit and 32-bit ARM)
+      - name: Build the debug APK
         env:
           # A debug build, so it is signed with the debug key above and can be inspected; the Rust
           # side is still optimised so the ledger is quick on a phone.
@@ -111,7 +123,8 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: '0'
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          pnpm --filter @dawa/desktop exec tauri android build --debug --apk true --aab false --target aarch64 armv7
+          config="$(node apps/desktop/scripts/android-test-config.mjs)"
+          pnpm --filter @dawa/desktop exec tauri android build --debug --config "$config" --apk true --aab false --target ${{ matrix.targets }}
 
       - name: Name the APK
         id: apk
@@ -128,7 +141,8 @@ jobs:
           echo "file=$out" >> "$GITHUB_OUTPUT"
 
       - name: Upload the APK
-        uses: actions/upload-artifact@v4
+        if: matrix.targets != 'x86_64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: DawaTill-android-test-apk
           path: ${{ steps.apk.outputs.file }}
@@ -136,3 +150,37 @@ jobs:
           compression-level: 0
           retention-days: 30
           if-no-files-found: error
+
+      - name: Allow the runner to use KVM
+        if: matrix.targets == 'x86_64'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install, sign in and make a cash sale
+        if: matrix.targets == 'x86_64'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          APK: ${{ steps.apk.outputs.file }}
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          ram-size: 3072M
+          disable-animations: true
+          enable-hw-keyboard: true
+          script: |
+            adb install "$APK"
+            adb shell monkey -p "$(apkanalyzer manifest application-id "$APK")" -c android.intent.category.LAUNCHER 1
+            node apps/desktop/scripts/android-smoke.mjs "$(apkanalyzer manifest application-id "$APK")"
+
+      - name: Save the test receipt screenshot
+        if: matrix.targets == 'x86_64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Android-sale-screen
+          path: android-receipt.png
+          if-no-files-found: error
+          retention-days: 7
