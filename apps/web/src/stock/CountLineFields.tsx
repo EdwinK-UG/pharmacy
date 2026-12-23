@@ -10,6 +10,8 @@ import { Input } from '../ui/components.js';
 
 export interface CountLineValues {
   qty: string;
+  /** A spoken or previously saved quantity already belongs to one unit. Draft only. */
+  quantityBoundToUnit?: boolean;
   unitLevel: string;
   expiry: string;
   /** A non-medicine with no expiry date on it (a cannula, gloves). Medicines always need one. */
@@ -86,6 +88,7 @@ export function CountLineFields({
           const changed = values.unitLevel !== line.unit.level;
           const patch = {
             qty: String(line.count),
+            quantityBoundToUnit: true,
             unitLevel: line.unit.level,
             ...(changed ? { cost: '' } : {}),
           };
@@ -106,7 +109,7 @@ export function CountLineFields({
             data-testid="oc-qty"
             inputMode="numeric"
             value={values.qty}
-            onChange={(e) => onChange({ qty: e.target.value })}
+            onChange={(e) => onChange({ qty: e.target.value, quantityBoundToUnit: false })}
           />
         </div>
         <div>
@@ -117,7 +120,14 @@ export function CountLineFields({
             id="oc-unit"
             data-testid="oc-unit"
             value={values.unitLevel}
-            onChange={(e) => onChange({ unitLevel: e.target.value })}
+            onChange={(e) => {
+              if (e.target.value === values.unitLevel) return;
+              onChange({
+                unitLevel: e.target.value,
+                cost: '',
+                ...(values.quantityBoundToUnit ? { qty: '', quantityBoundToUnit: false } : {}),
+              });
+            }}
             className="ds-input"
           >
             {units.map((u) => (

@@ -266,4 +266,14 @@ test('offline quantity on Phone Count saves the catalogue total and survives a r
   await expect(id('pc-line').first()).toContainText('310 Tablet');
   await id('pc-edit').first().click();
   await expect(id('speak-quantity')).toHaveText('Speak quantity');
+  // Never reinterpret a saved or freshly dictated tablet total as that many boxes.
+  await id('oc-cost').fill('40');
+  await id('oc-unit').selectOption('box');
+  await expect(id('oc-qty')).toHaveValue('');
+  await expect(id('oc-cost')).toHaveValue('');
+  await id('sample-quantity').click();
+  await expect(id('oc-qty')).toHaveValue('310', { timeout: 65000 });
+  await id('oc-unit').selectOption('strip');
+  await expect(id('oc-qty')).toHaveValue('');
+  await expect(id('pc-line')).toHaveCount(2);
 });

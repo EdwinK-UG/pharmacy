@@ -281,6 +281,7 @@ export function PhoneCountApp() {
       units,
       values: {
         qty: String(line.unitQty),
+        quantityBoundToUnit: true,
         unitLevel: line.unitLevel,
         expiry: line.expiry === '9999-12-31' ? '' : editableExpiry(line.expiry),
         noExpiry: line.expiry === '9999-12-31',

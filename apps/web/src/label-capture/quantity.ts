@@ -77,7 +77,7 @@ export function quantityUnit(name: string) {
   const key = name
     .toLowerCase()
     .trim()
-    .replace(/\s*\(\d+\)$/, '')
+    .replace(/\s*\(\s*\d+(?:\s*[x×]\s*\d+)*\s*\)$/, '')
     .trim();
   if (key === 'boxes') return 'box';
   if (key === 'pack / box') return 'box';

@@ -26,6 +26,13 @@ describe('spoken physical quantities', () => {
     });
     expect(count('ten tablets plus three boxes')?.total).toBe(310);
   });
+  it('matches dimension labels but takes the conversion only from catalogue data', () => {
+    for (const name of ['Box (10x10)', 'Box (10 × 10)']) {
+      const phrase = 'three boxes and ten loose tablets';
+      expect(parseQuantity(phrase, [{ ...box, name }, tab])?.total).toBe(310);
+      expect(parseQuantity(phrase, [{ name, level: 'box' }, tab])).toBeNull();
+    }
+  });
   it('keeps a single pack, handles whole numbers and distinguishes zero', () => {
     expect(count('twenty boxes')?.line).toEqual({ unit: box, count: 20 });
     expect(count('one hundred and fifteen tablets')?.total).toBe(115);
