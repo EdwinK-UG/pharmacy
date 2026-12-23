@@ -1,0 +1,353 @@
+// Printing from the installed app in a CI emulator, against a pretend network printer on this
+// computer (the emulator reaches it at 10.0.2.2). It keeps the exact bytes of every job, so a job
+// that is sent twice, or a drawer pulse on a reprint, shows. Called by android-smoke.mjs.
+import { expect } from '@playwright/test';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { pathToFileURL } from 'node:url';
+
+const PRINTER = '10.0.2.2';
+const DRAWER = Buffer.from([0x1b, 0x70]); // ESC p, whichever pin
+
+class Printer {
+  /** Every finished connection, oldest first. */
+  jobs = [];
+  /** Break the connection after the first bytes, as a printer that loses power does. */
+  breaks = false;
+  #server = null;
+  #open = new Set();
+
+  async on() {
+    this.#server = createServer((socket) => {
+      this.#open.add(socket);
+      const parts = [];
+      socket.on('data', (part) => {
+        parts.push(part);
+        if (this.breaks) socket.resetAndDestroy();
+      });
+      socket.on('error', () => undefined);
+      socket.on('close', () => {
+        this.#open.delete(socket);
+        this.jobs.push(Buffer.concat(parts));
+      });
+    });
+    await new Promise((resolve, reject) => {
+      this.#server.once('error', reject);
+      this.#server.listen(9100, '127.0.0.1', resolve);
+    });
+  }
+
+  async off() {
+    for (const socket of this.#open) socket.destroy();
+    await new Promise((resolve) => this.#server.close(resolve));
+  }
+
+  /** The next jobs, once they are all in. Fails when more came than were asked for. */
+  async take(count) {
+    await expect.poll(() => this.jobs.length, { timeout: 30000 }).toBeGreaterThanOrEqual(count);
+    expect(this.jobs).toHaveLength(count);
+    return this.jobs.splice(0).map((bytes) => ({
+      bytes,
+      text: bytes.toString('latin1'),
+      drawer: bytes.includes(DRAWER),
+    }));
+  }
+}
+
+/** Taps a button of Android's own windows by the start of its text. */
+async function tapNative(device, text) {
+  let at = null;
+  await expect
+    .poll(
+      async () => {
+        await device.shell('uiautomator dump /sdcard/dawa.xml');
+        const xml = (await device.shell('cat /sdcard/dawa.xml')).toString();
+        const node = (xml.match(/<node [^>]*>/g) ?? []).find((n) =>
+          text.test(/ text="([^"]*)"/.exec(n)?.[1] ?? ''),
+        );
+        at = node ? /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node) : null;
+        return at !== null;
+      },
+      { timeout: 30000 },
+    )
+    .toBe(true);
+  const [, left, top, right, bottom] = at.map(Number);
+  await device.shell(`input tap ${String((left + right) / 2)} ${String((top + bottom) / 2)}`);
+}
+
+/** The text of each page of a PDF. */
+async function pdfPages(bytes) {
+  const web = createRequire(new URL('../../web/package.json', import.meta.url));
+  const { getDocument } = await import(
+    pathToFileURL(web.resolve('pdfjs-dist/legacy/build/pdf.mjs')).href
+  );
+  const pdf = await getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
+  const pages = [];
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const { items } = await (await pdf.getPage(n)).getTextContent();
+    pages.push(items.map((item) => item.str).join(' '));
+  }
+  return pages;
+}
+
+const inFront = async (device) => (await device.shell('dumpsys activity activities')).toString();
+
+/**
+ * `phone` is missing for the short check on older phones: one network receipt with its reprint, and
+ * what the app says about Bluetooth there.
+ */
+export async function testPrinting(page, { product, phone, device, pkg }) {
+  const byId = (id) => page.getByTestId(id);
+  const printer = new Printer();
+  // Asked for anew each time: the app is restarted half way, and gets a new page.
+  const setup = () => byId('print-setup-panel');
+  const result = () => byId('print-test-result');
+  const preview = () => byId('on-screen-print');
+
+  async function openSetup() {
+    await byId('nav-retail-pos').click();
+    await byId('pos-search-input').waitFor();
+    if (await setup().isVisible()) return;
+    await byId('pos-more-btn').click();
+    await byId('print-setup-btn').click();
+    await setup().waitFor();
+  }
+  async function closeSetup() {
+    await byId('pos-more-btn').click();
+    await byId('print-setup-btn').click();
+    await expect(setup()).toHaveCount(0);
+  }
+  async function stock() {
+    await byId('nav-products').click();
+    const item = byId('catalogue-item').filter({ hasText: product });
+    await expect(item).toContainText('on hand');
+    const count = Number(/(\d+) on hand/.exec(await item.innerText())?.[1]);
+    await byId('nav-retail-pos').click();
+    return count;
+  }
+  /** One strip for exact cash. The sale must complete whatever the printer does. */
+  let last = '';
+  async function sell(dose) {
+    const search = byId('pos-search-input');
+    await search.fill(product);
+    await byId('pos-search-results').locator('li').filter({ hasText: product }).first().click();
+    await expect(byId('pos-cart-lines')).toContainText(product);
+    if (dose) await page.getByPlaceholder('Dose e.g. 1x3x5').fill(dose);
+    await byId('exact-cash-btn').click();
+    const banner = byId('pos-status-banner');
+    const done = async () =>
+      (await banner.count()) > 0
+        ? (/Sale (RCP-\S+) completed/.exec(await banner.innerText())?.[1] ?? last)
+        : last;
+    await expect.poll(done, { timeout: 60000 }).not.toBe(last);
+    last = await done();
+    await expect(byId('cart-total')).toHaveText('UGX 0');
+    await expect(byId('print-status')).toContainText(last);
+    return last;
+  }
+  const receiptText = (job, number) => {
+    expect(job.text).toContain(number);
+    expect(job.text).toContain('Cedar Test Tablets');
+    expect(job.text).toContain('NOT FOR SALE');
+  };
+
+  await printer.on();
+  try {
+    await openSetup();
+    await byId('print-receipt-model').selectOption('epson-tm-t20');
+    await expect(byId('print-cash-drawer')).toHaveValue('pin2');
+    await expect(byId('print-test-receipt')).toBeDisabled();
+    await byId('print-receipt-printer').selectOption('network');
+    await byId('print-receipt-printer-address').fill('8.8.8.8');
+    await expect(byId('print-test-receipt')).toBeDisabled();
+    await byId('print-receipt-printer-address').fill(PRINTER);
+    await byId('print-test-receipt').click();
+    await expect(result()).toContainText('Sent a test receipt');
+    const [test] = await printer.take(1);
+    expect(test.text).toContain('Test print');
+    expect(test.drawer).toBe(false);
+    await page.screenshot({ path: 'android-print-setup.png' });
+    await closeSetup();
+
+    const before = await stock();
+    const first = await sell();
+    await expect(byId('print-status')).toContainText('sent to the printer');
+    await expect(preview()).toHaveCount(0);
+    const [receipt] = await printer.take(1);
+    receiptText(receipt, first);
+    expect(receipt.drawer).toBe(true);
+
+    await byId('print-reprint').click();
+    const [again] = await printer.take(1);
+    receiptText(again, first);
+    expect(again.drawer).toBe(false);
+    // The same receipt, apart from the pulse.
+    expect(again.bytes.length).toBe(receipt.bytes.length - 5);
+    console.log('Network printer: test, sale receipt with one drawer pulse, reprint without');
+
+    // A printer that is off: the sale stands, the receipt shows on screen with the reason, and
+    // nothing is sent later by itself.
+    await printer.off();
+    const second = await sell();
+    await expect(preview()).toContainText('Nothing was printed. The printer did not answer.', {
+      timeout: 30000,
+    });
+    await expect(preview().frameLocator('iframe').locator('pre.receipt')).toContainText(second);
+    await page.screenshot({ path: 'android-print-off.png' });
+    await byId('on-screen-print-close').click();
+    await expect(byId('print-status')).toContainText('not finished');
+    await printer.on();
+    await page.waitForTimeout(4000);
+    expect(printer.jobs).toHaveLength(0);
+    await byId('print-reprint').click();
+    const [late] = await printer.take(1);
+    receiptText(late, second);
+    expect(late.drawer).toBe(false);
+    await expect(byId('print-status')).toContainText('sent to the printer');
+    expect(before - (await stock())).toBe(20); // two sales of one strip of 10
+    console.log('Printer off: sale kept, reason shown, nothing resent, reprint works');
+
+    await openSetup();
+    await byId('print-find-bluetooth').click();
+    if (!phone) {
+      // Before Android 12 there is no question to answer. Most emulators have no Bluetooth.
+      await expect(result()).toContainText(
+        /no Bluetooth|Bluetooth is off|paired|choose your printer/i,
+      );
+      console.log('Bluetooth on this Android: ' + (await result().innerText()));
+      await byId('print-receipt-printer').selectOption('');
+      await closeSetup();
+      return page;
+    }
+
+    // Android 12 and later ask. Refused: said plainly. Allowed: the paired printers.
+    await tapNative(device, /^Don.t allow$/i);
+    await expect(result()).toContainText('Allow “Nearby devices”');
+    await page.screenshot({ path: 'android-print-permission.png' });
+    await device.shell(`pm grant ${pkg} android.permission.BLUETOOTH_CONNECT`);
+    await byId('print-find-bluetooth').click();
+    await expect(result()).toContainText(
+      /no Bluetooth|Bluetooth is off|paired|choose your printer/i,
+    );
+    console.log('Bluetooth allowed: ' + (await result().innerText()));
+
+    // Labels: both resolutions, and a sale with a dose prints its receipt and its label.
+    await byId('print-label-size').selectOption('50x30');
+    await byId('print-label-printer').selectOption('network');
+    await byId('print-label-printer-address').fill(PRINTER);
+    const testLabels = [];
+    for (const dpi of ['203', '300']) {
+      await byId('print-label-dpi').selectOption(dpi);
+      await byId('print-test-label').click();
+      await expect(result()).toContainText('Sent a test label');
+      const [label] = await printer.take(1);
+      expect(label.text).toContain('SIZE 50 mm,30 mm');
+      expect(label.text).toContain('PRINT 1');
+      testLabels.push(label.text);
+    }
+    expect(testLabels[0]).not.toBe(testLabels[1]);
+
+    // The settings outlive the app.
+    page = await phone.restart();
+    await openSetup();
+    await expect(byId('print-receipt-printer-address')).toHaveValue(PRINTER);
+    await expect(byId('print-label-printer-address')).toHaveValue(PRINTER);
+    await expect(byId('print-label-dpi')).toHaveValue('300');
+    await closeSetup();
+
+    const dosed = await sell('1x3x5');
+    const jobs = await printer.take(2);
+    const label = jobs.find((j) => j.text.includes('SIZE 50 mm'));
+    const paper = jobs.find((j) => j !== label);
+    receiptText(paper, dosed);
+    expect(label.text).toContain('Cedar Test Tablets');
+    expect(label.text).toMatch(/3 times a day/);
+    await expect(byId('print-status-labels')).toContainText('sent to the printer');
+    console.log('Labels at 203 and 300 dpi, and a dose label with its receipt');
+
+    // A connection that breaks part way: the app cannot know, so it says so and sends nothing more.
+    printer.breaks = true;
+    await sell();
+    await expect(preview()).toContainText('some of it may be printed', { timeout: 30000 });
+    await byId('on-screen-print-close').click();
+    printer.breaks = false;
+    await page.waitForTimeout(4000);
+    await printer.take(1);
+
+    // Every reprint is written down once: two here, one in the sale check before.
+    if (!(await byId('nav-audit').isVisible())) await byId('nav-more').click();
+    await byId('nav-audit').click();
+    await expect(byId('audit-row').filter({ hasText: /Printed receipt .+ again/ })).toHaveCount(3);
+
+    // In-store barcodes: a sheet of stickers for the label printer, and the scan book on A4.
+    await byId('nav-products').click();
+    for (let n = 1; n <= 37; n++) {
+      await byId('quick-add-product-btn').click();
+      await byId('qa-brand').fill('Shelf Test ' + String(n).padStart(2, '0'));
+      await byId('qa-generic').selectOption('gen-paracetamol');
+      await byId('qa-strength').fill('500');
+      await byId('qa-price').fill('100');
+      await byId('qa-submit').click();
+      await expect(byId('qa-submit')).toHaveCount(0);
+    }
+    await byId('products-more').click();
+    await byId('menu-assign-all').click();
+    await byId('assign-all-go').click();
+    await byId('print-new-stickers').click({ timeout: 90000 });
+    const [stickers] = await printer.take(1);
+    expect(stickers.text.match(/^BARCODE /gm)).toHaveLength(37);
+    expect(stickers.text.match(/^PRINT 1/gm)).toHaveLength(37);
+    await expect(byId('sticker-job')).toContainText('sent to the printer');
+
+    await byId('print-new-scanbook').click();
+    await expect(preview()).toHaveAccessibleName('Scan book');
+    await byId('print-on-a4').click();
+    await expect.poll(() => inFront(device), { timeout: 60000 }).toMatch(/PrintActivity/);
+    // It stays through a turn of the phone.
+    await phone.rotate(1);
+    await phone.rotate(0);
+    await device.shell('sleep 4');
+    expect(await inFront(device)).toMatch(/PrintActivity/);
+    await phone.picture('android-print-a4.png');
+    await phone.back();
+    await expect
+      .poll(async () => /topResumedActivity=.*PrintActivity/.test(await inFront(device)), {
+        timeout: 30000,
+      })
+      .toBe(false);
+    const files = async () =>
+      (await device.shell(`run-as ${pkg} ls cache/receipts`))
+        .toString()
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith('Scan'));
+    expect(await files()).toEqual([]); // printing leaves no file
+
+    await byId('share-document').click();
+    await expect.poll(() => inFront(device), { timeout: 60000 }).toMatch(/Chooser|IntentResolver/i);
+    const [shared, ...others] = await files();
+    expect(others).toEqual([]);
+    const pages = await pdfPages(
+      await device.shell(`run-as ${pkg} cat 'cache/receipts/${shared}'`),
+    );
+    expect(pages).toHaveLength(2);
+    expect(pages[0]).toContain('page 1 of 2');
+    expect(pages[1]).toContain('page 2 of 2');
+    // The document only: nothing of the app's own screen behind it.
+    expect(pages.join(' ')).not.toMatch(/Print setup|Products known|Receive/);
+    await phone.back();
+    await byId('on-screen-print-close').click();
+    console.log('37 stickers in one job, and a 2-page scan book printed, cancelled and shared');
+
+    // Back to no printer: the screen again.
+    await openSetup();
+    for (const id of ['print-receipt-printer', 'print-label-printer'])
+      await byId(id).selectOption('');
+    await byId('print-label-size').selectOption('off');
+    await closeSetup();
+    expect(printer.jobs).toHaveLength(0);
+    return page;
+  } finally {
+    await printer.off().catch(() => undefined);
+  }
+}

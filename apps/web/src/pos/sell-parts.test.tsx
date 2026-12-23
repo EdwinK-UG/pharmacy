@@ -203,19 +203,23 @@ describe('PrintStatusBar', () => {
     expect(html).not.toContain('print-error');
   });
 
-  it('describes on-screen receipts and labels as previews in the Android shell', () => {
+  it('in the Android shell, says what was only shown and what went to a printer', () => {
     vi.stubGlobal('navigator', { userAgent: 'Android' });
     vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
     try {
       const html = renderToStaticMarkup(
         <PrintStatusBar
-          jobs={{ saleId: 'sale-1', receipt: job({}), labels: job({ kind: 'labels' }) }}
+          jobs={{
+            saleId: 'sale-1',
+            receipt: job({ onScreen: true }),
+            labels: job({ kind: 'labels' }),
+          }}
           queue={queue}
           onReprint={() => Promise.resolve()}
         />,
       );
       expect(text(html)).toContain('Receipt R-0001: preview only');
-      expect(text(html)).toContain('Labels: preview only');
+      expect(text(html)).toContain('Labels: sent to the printer');
     } finally {
       vi.unstubAllGlobals();
     }

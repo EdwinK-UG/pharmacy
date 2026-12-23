@@ -4,6 +4,7 @@ import { _android as android, expect } from '@playwright/test';
 import { randomBytes, randomInt } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
+import { testPrinting } from './android-print.mjs';
 
 const barcode = '4006381333931';
 async function scanPhoto(page) {
@@ -58,12 +59,30 @@ async function scanKeys(page) {
   }, barcode);
 }
 
+async function openShift(page) {
+  await page.getByTestId('shift-zreport-btn').click();
+  const shift = page.getByRole('dialog', { name: 'Shift & Z-Report' });
+  await shift.getByRole('button', { name: 'Open Shift', exact: true }).click();
+  await expect(shift.getByRole('button', { name: 'Close Shift', exact: true })).toBeVisible({
+    timeout: 60_000,
+  });
+  await shift.getByRole('button', { name: 'Close', exact: true }).click();
+}
+
 export async function testSale(page, inShell, phone) {
   page.setDefaultTimeout(60_000);
   const byId = (id) => page.getByTestId(id);
   const name = 'Olivia Owner';
   const password = randomBytes(16).toString('hex');
   const pin = String(randomInt(100000, 1000000));
+  const signIn = async (next = page) => {
+    page = next;
+    page.setDefaultTimeout(60_000);
+    await byId('login-user-' + name).click();
+    await byId('login-pin').fill(pin);
+    await byId('login-submit').click();
+    await expect(byId('lock-screen')).toHaveCount(0, { timeout: 60_000 });
+  };
   await expect(byId('test-build-banner')).toHaveAttribute('data-env', 'staging', {
     timeout: 60_000,
   });
@@ -78,10 +97,7 @@ export async function testSale(page, inShell, phone) {
   await byId('fr-pin2').fill(pin);
   await byId('fr-submit').click();
   await byId('session-lock').click();
-  await byId('login-user-' + name).click();
-  await byId('login-pin').fill(pin);
-  await byId('login-submit').click();
-  await expect(byId('lock-screen')).toHaveCount(0, { timeout: 60_000 });
+  await signIn();
   await byId('nav-products').click();
   // The existing adjust-stock fixture keeps the emulator check independent of a full register import.
   await byId('quick-add-product-btn').click();
@@ -120,13 +136,7 @@ export async function testSale(page, inShell, phone) {
     await expect(menu).toBeHidden();
   }
   if (inShell) await expect(page.getByRole('button', { name: 'Voice sale' })).toHaveCount(0);
-  await byId('shift-zreport-btn').click();
-  const shift = page.getByRole('dialog', { name: 'Shift & Z-Report' });
-  await shift.getByRole('button', { name: 'Open Shift', exact: true }).click();
-  await expect(shift.getByRole('button', { name: 'Close Shift', exact: true })).toBeVisible({
-    timeout: 60_000,
-  });
-  await shift.getByRole('button', { name: 'Close', exact: true }).click();
+  await openShift(page);
   await search.fill(product);
   await byId('pos-search-results').locator('li').filter({ hasText: product }).first().click();
   await expect(byId('pos-cart-lines')).toContainText(product);
@@ -148,11 +158,7 @@ export async function testSale(page, inShell, phone) {
         }),
       )
       .toBe(true);
-    page = await phone.restart();
-    page.setDefaultTimeout(60_000);
-    await byId('login-user-' + name).click();
-    await byId('login-pin').fill(pin);
-    await byId('login-submit').click();
+    await signIn(await phone.restart());
     await expect(byId('pos-cart-lines')).toContainText(product, { timeout: 60_000 });
     await expect(byId('pos-search-input')).not.toBeFocused();
   }
@@ -253,14 +259,16 @@ export async function testSale(page, inShell, phone) {
       )
       .toBe(true);
   }
+  return { page, product, signIn };
 }
 
-/** The short check for older phones: first start, sign in, stock, one sale, receipt, one scan. */
+/** The short check for older phones: start, sign in, stock, sale, receipt, printer, one scan. */
 export async function quickSale(page) {
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   console.log(await page.evaluate(() => globalThis.navigator.userAgent));
-  await testSale(page, true, null);
+  const { product } = await testSale(page, true, null);
+  await testPrinting(page, { product });
   await scanPhoto(page);
   await expect(page.getByTestId('pos-cart-lines')).toContainText('Cedar Test Tablets');
   expect(errors).toEqual([]);
@@ -278,8 +286,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!/^[a-zA-Z0-9_.]+$/.test(pkg)) throw new Error('Invalid application ID');
     const quick = process.argv[3] === 'quick';
     if (quick) await quickSale(await view.page());
-    else
-      await testSale(await view.page(), true, {
+    else {
+      const phone = {
         allowCamera: () => device.shell('pm grant ' + pkg + ' android.permission.CAMERA'),
         checkShare: async () => {
           // No recipient is selected. Check the native file and the Android chooser, then cancel.
@@ -298,6 +306,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           console.log('Verified native PDF and Android sharing chooser');
         },
         back: () => device.shell('input keyevent KEYCODE_BACK'),
+        picture: (path) => device.screenshot({ path }),
         rotate: (angle) => device.shell('wm user-rotation lock ' + String(angle)),
         restart: async () => {
           await device.shell('am force-stop ' + pkg);
@@ -306,7 +315,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           const next = await device.webView({ pkg }, { timeout: 90_000 });
           return next.page();
         },
-      });
+      };
+      const { page, product, signIn } = await testSale(await view.page(), true, phone);
+      const restart = async () => {
+        const next = await phone.restart();
+        await signIn(next);
+        return next;
+      };
+      await page.getByTestId('nav-retail-pos').click();
+      await openShift(page);
+      await testPrinting(page, { product, device, pkg, phone: { ...phone, restart } });
+    }
   } finally {
     await Promise.all(devices.map((device) => device.close()));
   }

@@ -26,6 +26,7 @@ class ElementStub extends EventTarget {
     },
   };
   style = {};
+  textContent = '';
   attributes = new Map<string, string>();
   setAttribute(name: string, value: string) {
     this.attributes.set(name, value);
@@ -138,4 +139,28 @@ it('allows retry when PDF creation fails', async () => {
   await vi.waitFor(() =>
     expect(invoke).toHaveBeenCalledWith('share_receipt_pdf', { ticket: 'ticket' }),
   );
+});
+
+it.each([
+  ['receipt', 'share-receipt'],
+  ['scanbook', 'share-document'],
+] as const)('offers a %s to an A4 printer and as a PDF', async (kind, shareId) => {
+  android(vi.fn());
+  await showPrintOnScreen('rendered', kind);
+  expect(find('data-testid', 'print-on-a4')).toHaveProperty('textContent', 'Print on A4');
+  expect(find('data-testid', shareId)).toHaveProperty('textContent', 'Share as PDF');
+});
+
+it('sends labels and stickers to Print setup, not to an A4 printer', async () => {
+  android(vi.fn());
+  await showPrintOnScreen('rendered', 'sticker');
+  expect(find('data-testid', 'print-on-a4')).toBeUndefined();
+  expect(find('data-testid', 'share-document')).toBeUndefined();
+  expect(find('role', 'status')?.textContent).toContain('Choose a label printer');
+});
+
+it('says why the printer did not print it', async () => {
+  android(vi.fn());
+  await showPrintOnScreen('rendered', 'label', 'Nothing was printed. Bluetooth is off.');
+  expect(find('role', 'alert')?.textContent).toBe('Nothing was printed. Bluetooth is off.');
 });
