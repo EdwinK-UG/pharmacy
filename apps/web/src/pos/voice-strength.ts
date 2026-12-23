@@ -124,7 +124,8 @@ function normalize(text: string) {
         /(\d+)\s+and\s+(?:a\s+)?(half|quarter|three\s+quarters)(?=\s*(?:mg|mcg|g|ml)\b)/gi,
         (_, n, part) => n + (/^h/i.test(part) ? '.5' : /^q/i.test(part) ? '.25' : '.75'),
       )
-      .replace(/\bplus(?=\s*\d)/gi, '+')
+      // Between two strengths. In "Maalox Plus 350 ml" it belongs to the name.
+      .replace(/(?<=\d\s*(?:mg|mcg|g|ml|iu|%)?\s+)plus(?=\s*\d)/gi, '+')
       .replace(sharedUnit, '$1$4 + $3$4')
   );
 }
@@ -157,7 +158,9 @@ export function extractStrength(text: string): {
   // Leave an ordinary label untouched when no explicit measurement was heard.
   const name = parts.length
     ? rest
-        .replace(/(?:^|\s)(?:and|of|at|plus)(?=\s|$)/gi, ' ')
+        // Only next to a strength, which left a gap here.
+        .replace(/(?:^|\s{2}|[^a-z\s])\s*plus(?=\s|$)/gi, ' ')
+        .replace(/(?:^|\s)(?:and|of|at)(?=\s|$)/gi, ' ')
         .replace(/[+,/]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim()

@@ -225,7 +225,7 @@ const types =
   );
 const forms =
   /cream|gel|ointment|lotion|syrup|suspension|drop|injection|inhaler|suppositor|pessar|nebule|\beye|\bear(?=s?\b|drop)|nasal/g;
-const typed = (name: string) =>
+export const typed = (name: string) =>
   name
     .toLowerCase()
     .split(/[^a-z]+/)
@@ -534,6 +534,14 @@ export function matchList(
       scores.push({ raw, score, e, compatible });
     }
     scores.sort((a, b) => b.score - a.score);
+    // "Asomex D" as it is listed goes before Asomex, whatever unit it is kept in.
+    const named = scores.findIndex((s) => s.e.key === q.key);
+    if (
+      named > 0 &&
+      scores[0]?.e.phone !== q.phone &&
+      scores[named]?.e.items.some((p) => unitFor(p, line.unit) || formFit(p, line.unit) > 0)
+    )
+      scores.unshift(...scores.splice(named, 1));
     const best = scores[0];
     // Compare the name before considering the strength. An unavailable strength of an
     // exact family cannot turn into another drug simply because it has the right number.
