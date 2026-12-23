@@ -75,7 +75,7 @@ jobs:
         uses: swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           workspaces: apps/desktop/src-tauri
-          key: android-${{ matrix.rust }}
+          key: android-${{ matrix.targets }}
 
       # The same debug key for every run of a branch, so a newer test APK installs over the older
       # one on the phone (Android refuses an update signed with another key). Made by Gradle on the
