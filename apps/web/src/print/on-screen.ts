@@ -1,3 +1,4 @@
+import { getCurrentUser, subscribeCurrentUser } from '../auth/session.js';
 import type { HtmlPrintKind } from '@dawa/print';
 
 /**
@@ -14,11 +15,25 @@ const TITLES: Record<HtmlPrintKind, string> = {
   scanbook: 'Scan book',
 };
 
-/** Shows one document over the app. Resolves at once, like the print dialog path. */
+// A sale may enqueue both a receipt and labels. Let the cashier close each in turn.
+// The queue's transport timeout must never depend on how long someone reads a receipt.
+const previews: Array<{ html: string; kind: HtmlPrintKind }> = [];
+
+/** Only the current unlocked session may see its previews. */
 export function showPrintOnScreen(html: string, kind: HtmlPrintKind): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
-  document.querySelector('[data-testid="on-screen-print"]')?.remove();
+  const session = getCurrentUser();
+  if (!session) return Promise.reject(new Error('Sign in to view this document.'));
+  previews.push({ html, kind });
+  if (previews.length === 1) openPreview(html, kind, session);
+  return Promise.resolve();
+}
 
+function openPreview(
+  html: string,
+  kind: HtmlPrintKind,
+  session: NonNullable<ReturnType<typeof getCurrentUser>>,
+): void {
   const scrim = document.createElement('div');
   scrim.setAttribute('data-testid', 'on-screen-print');
   scrim.setAttribute('role', 'dialog');
@@ -99,10 +114,22 @@ export function showPrintOnScreen(html: string, kind: HtmlPrintKind): Promise<vo
   const previousFocus =
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const dismiss = (): void => {
-    scrim.remove();
+    unsubscribe();
+    close.removeEventListener('click', dismiss);
     document.removeEventListener('keydown', onKey, true);
+    scrim.remove();
+    if (getCurrentUser() !== session) {
+      previews.length = 0;
+      return;
+    }
     previousFocus?.focus();
+    previews.shift();
+    const next = previews[0];
+    if (next) openPreview(next.html, next.kind, session);
   };
+  const unsubscribe = subscribeCurrentUser(() => {
+    if (getCurrentUser() !== session) dismiss();
+  });
   const onKey = (e: KeyboardEvent): void => {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -112,5 +139,4 @@ export function showPrintOnScreen(html: string, kind: HtmlPrintKind): Promise<vo
   close.addEventListener('click', dismiss);
   document.addEventListener('keydown', onKey, true);
   close.focus();
-  return Promise.resolve();
 }
