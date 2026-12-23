@@ -8,6 +8,7 @@ import {
 
 test('allowed namespace, documentation and runtime hosts pass', () => {
   const ok = [
+    'new Request("https://lan-hub.dawatill.invalid/v1/sync/count-file")',
     'xmlns="http://www.w3.org/2000/svg"',
     'see https://github.com/Hopding/pdf-lib for details',
     'fetch("https://www.googleapis.com/drive/v3/files")',

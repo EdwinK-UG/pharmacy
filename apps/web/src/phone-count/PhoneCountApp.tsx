@@ -1,3 +1,4 @@
+import { exchange, readTicket, type Ticket } from '@dawa/sync/count-link';
 import { LabelButton } from '../label-capture/LabelCapture.js';
 import {
   buildCountFile,
@@ -22,7 +23,7 @@ import {
   readExpiry,
 } from '../stock/opening-model.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
-import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
+import { Banner, Button, GlassPanel, Input, Pill, Modal } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { buildLine, signatures, unsentLines, type DraftItem } from './line-model.js';
 import { buildPackIndex, packProductLabel, searchPack } from './pack-search.js';
@@ -74,6 +75,9 @@ export function PhoneCountApp() {
   const [state, setState] = useState<PhoneState | null>(null);
   const [counting, setCounting] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [ticket, showTicket] = useState<Ticket | null>(null);
+  const transfer = useRef<AbortController | null>(null);
+  useEffect(() => () => transfer.current?.abort(), []);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -86,7 +90,7 @@ export function PhoneCountApp() {
   const today = toKampalaIsoDate(Date.now());
 
   // The page works offline once it has been opened once online: keep its service worker running.
-  useServiceWorker(draft === null);
+  useServiceWorker(draft === null && !ticket);
 
   useEffect(() => {
     let alive = true;
@@ -317,10 +321,80 @@ export function PhoneCountApp() {
       unsent.length > 0
         ? `${String(unsent.length)} line${unsent.length === 1 ? ' has' : 's have'} not been sent (new, or changed since you sent). Start a new section anyway? They will be removed from this phone.`
         : 'Start a new section? The lines already sent are removed from this phone.';
+    if (
+      state.wifiReviewPending &&
+      !window.confirm(
+        'Has the owner confirmed that these lines were imported on the PC? Wi-Fi only delivered a copy for review. Cancel to keep this section.',
+      )
+    )
+      return;
     if (!window.confirm(msg)) return;
     update({ ...emptyState(generateUlid()), pack: state.pack, counter: state.counter });
     setCounting(false);
     setDraft(null);
+  }
+
+  function scanned(raw: string) {
+    const t = readTicket(raw, counting ? 'count' : 'pack');
+    if (!t) {
+      window.alert('Scan the one-time transfer code on the Windows computer for this step.');
+      return;
+    }
+    setError(null);
+    showTicket(t);
+  }
+
+  async function transferFile() {
+    if (!ticket || !state || busy || transfer.current) return;
+    const controller = new AbortController();
+    transfer.current = controller;
+    setBusy(true);
+    setError(null);
+    try {
+      const data = ticket.direction === 'count' ? JSON.stringify(await makeFile(state)) : null;
+      const reply = await exchange(ticket, data, controller.signal);
+      if (controller.signal.aborted || stateRef.current !== state) return;
+      if (ticket.direction === 'pack') {
+        const parsed = await parseCountPack(reply);
+        if (controller.signal.aborted || stateRef.current !== state) return;
+        if (!parsed.ok) throw new Error(parsed.error);
+        update({ ...state, pack: parsed.value });
+        setNotice(
+          'Count pack loaded over Wi-Fi · ' + String(parsed.value.products.length) + ' products.',
+        );
+      } else {
+        update({
+          ...state,
+          wifiReviewPending: true,
+          lastSentAt: new Date().toISOString(),
+          sent: signatures(state.lines),
+        });
+        setNotice('On the PC for review. Keep this section until the owner confirms import.');
+      }
+    } catch {
+      if (!controller.signal.aborted)
+        setError(
+          'Transfer unconfirmed. Keep this section. Check the PC, join the same Wi-Fi and scan a fresh code, or use a file.',
+        );
+    } finally {
+      transfer.current = null;
+      setBusy(false);
+      showTicket(null);
+      window.scrollTo(0, 0);
+    }
+  }
+
+  function makeFile(state: PhoneState) {
+    return buildCountFile({
+      fileId: state.fileId,
+      packId: state.pack?.packId ?? null,
+      packCreatedAt: state.pack?.createdAt ?? null,
+      counter: state.counter,
+      section: state.section,
+      startedAt: state.startedAt ?? new Date().toISOString(),
+      exportedAt: new Date().toISOString(),
+      lines: state.lines,
+    });
   }
 
   async function sendCount() {
@@ -328,16 +402,7 @@ export function PhoneCountApp() {
     setBusy(true);
     setError(null);
     try {
-      const file = await buildCountFile({
-        fileId: state.fileId,
-        packId: state.pack?.packId ?? null,
-        packCreatedAt: state.pack?.createdAt ?? null,
-        counter: state.counter,
-        section: state.section,
-        startedAt: state.startedAt ?? new Date().toISOString(),
-        exportedAt: new Date().toISOString(),
-        lines: state.lines,
-      });
+      const file = await makeFile(state);
       const name = countFileName(file);
       const outcome = await shareOrDownload(
         jsonFile(JSON.stringify(file), name),
@@ -386,6 +451,44 @@ export function PhoneCountApp() {
         </p>
       </header>
 
+      {ticket && (
+        <Modal label="Transfer on local Wi-Fi" size="sm">
+          <h2 className="font-bold">
+            {ticket.direction === 'count'
+              ? 'Send ' + String(state.lines.length) + ' lines for review?'
+              : 'Get the count pack?'}
+          </h2>
+          <p className="my-3">
+            Only continue if you scanned the Windows till in front of you.{' '}
+            {ticket.direction === 'count'
+              ? 'The file includes your name, section, counts and any costs you entered.'
+              : 'This replaces any earlier product list.'}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="primary"
+              data-testid="pc-wifi-confirm"
+              disabled={busy}
+              onClick={() => void transferFile()}
+            >
+              {busy
+                ? 'Transferring…'
+                : ticket.direction === 'count'
+                  ? 'Send to this PC'
+                  : 'Get pack'}
+            </Button>
+            <Button
+              onClick={() => {
+                transfer.current?.abort();
+                showTicket(null);
+                if (busy) setError('Transfer stopped. Check the computer before retrying.');
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </Modal>
+      )}
       {saveFailed && (
         <Banner tone="expired" role="alert" data-testid="pc-save-failed">
           This phone could not save your count. Send what you have now, and free some space.
@@ -413,6 +516,13 @@ export function PhoneCountApp() {
                 ? `Loaded: ${String(state.pack.products.length)} products (made ${state.pack.createdAt.slice(0, 10)}).`
                 : 'Not loaded. Without it every item is recorded as a new item.'}
             </p>
+            <div className="mb-2">
+              <CameraScanButton
+                testId="pc-wifi-pack"
+                onDetected={scanned}
+                label="Get pack over Wi-Fi"
+              />
+            </div>
             <label className="ds-btn cursor-pointer" data-variant="secondary" data-size="md">
               <Icon name="plus" size={16} />
               {state.pack ? 'Load a different count pack' : 'Open the count pack file'}
@@ -694,14 +804,28 @@ export function PhoneCountApp() {
               <Icon name="check" size={16} />
               Send count
             </Button>
+            {!busy && state.lines.length > 0 && (
+              <div>
+                <CameraScanButton
+                  testId="pc-wifi-count"
+                  onDetected={scanned}
+                  label="Send over Wi-Fi"
+                />
+              </div>
+            )}
             <p className="text-xs text-fg-3">
-              Makes one file with your lines and opens the share sheet (WhatsApp, Bluetooth, Drive)
-              or saves it to Downloads. Your count stays on this phone until you start a new
-              section.
+              For Wi-Fi, scan the one-time code under Import a phone count on the Windows PC. Send
+              count opens the share sheet (WhatsApp, Bluetooth, Drive) or saves it to Downloads.
+              Your count stays on this phone until you start a new section.
               {state.lastSentAt && ` Last sent ${new Date(state.lastSentAt).toLocaleString()}.`}
               {state.lines.length > 0 &&
                 ` ${String(unsentLines(state.lines, state.sent).length)} line(s) not sent yet.`}
             </p>
+            {state.wifiReviewPending && (
+              <p role="status" className="text-sm font-bold">
+                Wi-Fi copy sent for review. Keep this section until the owner confirms import.
+              </p>
+            )}
             <Button variant="ghost" data-testid="pc-new-section" onClick={newSection}>
               Start a new section
             </Button>
