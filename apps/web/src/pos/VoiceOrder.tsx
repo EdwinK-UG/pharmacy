@@ -25,6 +25,8 @@ type Row = PickLine & {
   listed?: { name: string; strengths: string[] };
   /** Another medicine was named, and stock has nothing by that name. */
   absent?: boolean;
+  /** Two medicines with nearly the same name that both fit. The dispenser has to choose. */
+  either?: string[];
   /** The quantity was not clear and was worked out from the recording. */
   guessed?: boolean;
 };
@@ -422,19 +424,21 @@ export function VoiceOrder({
                           <small>
                             {r.absent
                               ? 'Not in this stock by that name · choose or search'
-                              : r.listed
-                                ? `No ${r.listed.name} ${r.strength ?? ''} listed, only ${r.listed.strengths.join(', ')} · choose or search`
-                                : r.unsure
-                                  ? 'No close match · choose or search'
-                                  : r.unlisted
-                                    ? 'Strength not listed in stock · check the pack'
-                                    : r.choices.length
-                                      ? r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
-                                        ? 'Check selling unit before choosing'
-                                        : 'Confirm product and strength'
-                                      : r.strength
-                                        ? 'Check product, strength and unit'
-                                        : 'Select product'}
+                              : r.either
+                                ? `${r.either.join(' or ')}? · choose`
+                                : r.listed
+                                  ? `No ${r.listed.name} ${r.strength ?? ''} listed, only ${r.listed.strengths.join(', ')} · choose or search`
+                                  : r.unsure
+                                    ? 'No close match · choose or search'
+                                    : r.unlisted
+                                      ? 'Strength not listed in stock · check the pack'
+                                      : r.choices.length
+                                        ? r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
+                                          ? 'Check selling unit before choosing'
+                                          : 'Confirm product and strength'
+                                        : r.strength
+                                          ? 'Check product, strength and unit'
+                                          : 'Select product'}
                           </small>
                         )}
                         {p

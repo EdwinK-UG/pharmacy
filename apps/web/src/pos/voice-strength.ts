@@ -64,31 +64,43 @@ const sharedUnit = new RegExp(
   'gi',
 );
 function normalize(text: string) {
-  return text
-    .replace(/(\d),(?=\d{3}(?!\d))/g, '$1')
-    .replace(
-      /\b(?:zero|one|two|three|four|five|six|seven|eight|nine)\s+point\s+\d+\b/gi,
-      (s) => small.indexOf(s.split(/\s/)[0]?.toLowerCase() ?? '') + '.' + s.split(/\s/).at(-1),
-    )
-    .replace(spoken, numeric)
-    .replace(/(\d+)\s+point\s+(\d+)/gi, '$1.$2')
-    .replace(/(\d)\s*-\s*(?=(?:mg|ml|milligram|millilit|microgram|mcg|percent))/gi, '$1 ')
-    .replace(/(?<![a-z])(?:milligrams?|mgs?|m g)\b/gi, 'mg')
-    .replace(/(?<![a-z])(?:micrograms?|µg|μg|mcgs?|ug)\b/gi, 'mcg')
-    .replace(/(?<![a-z])(?:kilograms?|kgs?)\b/gi, 'kg')
-    .replace(/(?<![a-z])(?:grams?|gms?)\b/gi, 'g')
-    .replace(/(?<![a-z])(?:millilit(?:er|re)s?|mls?|m l|mils?)\b/gi, 'ml')
-    .replace(/(?<![a-z])lit(?:er|re)s?\b/gi, 'l')
-    .replace(/(?<![a-z])(?:international units?|i\.?\s*u\.?)\b/gi, 'iu')
-    .replace(/(?<![a-z])per\s*cent\b/gi, '%')
-    .replace(
-      /\b(weight|volume)\s*(?:by|for|over|\/)\s*(weight|volume)\b/gi,
-      (_, a: string, b: string) => a[0] + '/' + b[0],
-    )
-    .replace(/\b([wv])\s*(?:by|over|\/)\s*([wv])\b/gi, '$1/$2')
-    .replace(/\b(?:per|slash|over)\b/gi, '/')
-    .replace(/\bplus(?=\s*\d)/gi, '+')
-    .replace(sharedUnit, '$1$4 + $3$4');
+  return (
+    text
+      .replace(/(\d),(?=\d{3}(?!\d))/g, '$1')
+      .replace(
+        /\b(?:zero|one|two|three|four|five|six|seven|eight|nine)\s+point\s+\d+\b/gi,
+        (s) => small.indexOf(s.split(/\s/)[0]?.toLowerCase() ?? '') + '.' + s.split(/\s/).at(-1),
+      )
+      .replace(spoken, numeric)
+      .replace(/(\d+)\s+point\s+(\d+)/gi, '$1.$2')
+      .replace(/(\d)\s*-\s*(?=(?:mg|ml|milligram|millilit|microgram|mcg|percent))/gi, '$1 ')
+      .replace(/(?<![a-z])(?:milligrams?|mgs?|m g)\b/gi, 'mg')
+      .replace(/(?<![a-z])(?:micrograms?|µg|μg|mcgs?|ug)\b/gi, 'mcg')
+      .replace(/(?<![a-z])(?:kilograms?|kgs?)\b/gi, 'kg')
+      .replace(/(?<![a-z])(?:grams?|gms?)\b/gi, 'g')
+      .replace(/(?<![a-z])(?:millilit(?:er|re)s?|mls?|m l|mils?)\b/gi, 'ml')
+      .replace(/(?<![a-z])lit(?:er|re)s?\b/gi, 'l')
+      .replace(/(?<![a-z])(?:international units?|i\.?\s*u\.?)\b/gi, 'iu')
+      .replace(/(?<![a-z])per\s*cent\b/gi, '%')
+      .replace(
+        /\b(weight|volume)\s*(?:by|for|over|\/)\s*(weight|volume)\b/gi,
+        (_, a: string, b: string) => a[0] + '/' + b[0],
+      )
+      .replace(/\b([wv])\s*(?:by|over|\/)\s*([wv])\b/gi, '$1/$2')
+      // "457 mg per 5 mg" is a misheard "5 ml". A label such as "40mg/5mg" is two medicines.
+      .replace(/(mg\s+per\s+\d+(?:\.\d+)?\s*)mg\b/gi, '$1ml')
+      .replace(/\b(?:per|slash|over)\b/gi, '/')
+      // "Four hundred" and "two hundred" are often written as "for 100" and "to 100".
+      .replace(/(?<![a-z])(for|to)\s+100(?=\s*(?:mg|mcg)\b)/gi, (_, w: string) =>
+        /^f/i.test(w) ? '400' : '200',
+      )
+      .replace(
+        /(\d+)\s+and\s+(?:a\s+)?(half|quarter|three\s+quarters)(?=\s*(?:mg|mcg|g|ml)\b)/gi,
+        (_, n, part) => n + (/^h/i.test(part) ? '.5' : /^q/i.test(part) ? '.25' : '.75'),
+      )
+      .replace(/\bplus(?=\s*\d)/gi, '+')
+      .replace(sharedUnit, '$1$4 + $3$4')
+  );
 }
 function format(n: string, u: string) {
   const canonical = u

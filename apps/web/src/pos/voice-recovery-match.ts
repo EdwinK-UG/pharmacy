@@ -1,4 +1,4 @@
-import { unitFor } from './voice-units.js';
+import { formFit, unitFor, unitName } from './voice-units.js';
 export { unitFor };
 import { extractStrength, matchesStrength } from './voice-strength.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
@@ -7,7 +7,8 @@ const quantities =
     ' ',
   );
 const units =
-  'strip|tablet|tab|capsule|cap|bottle|tube|vial|sachet|inhaler|box|pack|ampoule|piece|unit';
+  'strip|tablet|tab|capsule|cap|bottle|tube|vial|sachet|inhaler|box|pack|ampoule|piece|unit' +
+  '|packet|blister|pill|ampul|ampel|injection|suppositor(?:y|ie)|pessar(?:y|ie)';
 const start = new RegExp(
   '\\b(\\d+|a|an|' + quantities.join('|') + ')\\s+(' + units + ')(?:es|s)?\\b(?:\\s+of\\b)?',
   'gi',
@@ -113,7 +114,7 @@ export function orders(text: string) {
     add(
       assigned?.[i] ?? text.slice((m.index ?? 0) + m[0].length, hits[i + 1]?.index),
       /^(a|an)$/.test(n) ? 1 : Math.max(Number(n) || 0, quantities.indexOf(n)),
-      u === 'tab' ? 'tablet' : u === 'cap' ? 'capsule' : u,
+      unitName(u),
     );
   });
   const trailing = assigned?.[hits.length];
@@ -211,6 +212,8 @@ const packaging =
 export function familyLabel(name: string) {
   const head = name
     .toLowerCase()
+    // "5ML SYRINGES" starts with the size.
+    .replace(/^\s*\d+(?:\.\d+)?\s*(?:mls?|cc|mg)\s+(?=[a-z]{4})/, '')
     .replace(/\b(tabs?|caps?|inj|syp|syr|susp)(?=\d)/g, '$1 ')
     .split(packaging)[0];
   return (head ?? '').replace(/[^a-z]+/g, ' ').trim();
@@ -221,7 +224,7 @@ const types =
     '|',
   );
 const forms =
-  /cream|gel|ointment|lotion|syrup|suspension|drops|injection|inhaler|suppositor|pessar/g;
+  /cream|gel|ointment|lotion|syrup|suspension|drop|injection|inhaler|suppositor|pessar|nebule|\beye|\bear(?=s?\b|drop)|nasal/g;
 const typed = (name: string) =>
   name
     .toLowerCase()
@@ -238,17 +241,24 @@ export function typeFit(p: Product, heard: string) {
   if (!base || !key) return 0;
   // "Hydrocortisone cream" names the form too.
   const listed = (p.brandName + ' ' + p.dosageForm).toLowerCase();
-  const form = Number(
-    (heard.toLowerCase().match(forms) ?? []).some((word) => listed.includes(word)),
-  );
+  const named = heard.toLowerCase().match(forms) ?? [];
+  // An eye drop is no ear drop, so every such word has to be there.
+  const form = named.filter((word) => listed.includes(word)).length / Math.max(1, named.length);
   if (!own.length) return form + sim(key, base);
   const spelled = own.map((t) => (t.length === 2 ? spellOut(t.toUpperCase()) : t)).join('');
   return form + Math.max(sim(key, base + own.join('')), sim(key, base + spelled));
 }
-/** The type that was heard, when this product does not have it. */
+/** The type that was heard, when this product does not have it. A type stands after the name. */
 export function missingType(p: Product, heard: string) {
   const listed = [p.brandName, p.genericName, ...p.synonyms].join(' ').toLowerCase();
-  const missing = typed(heard).find((t) => t.length < 6 && !listed.split(/[^a-z]+/).includes(t));
+  const words = heard.toLowerCase().match(/[a-z]+/g) ?? [];
+  const other = new RegExp(`^(?:${units})(?:es|s)?$`);
+  let end = words.length;
+  while (end > 1 && (types.includes(words[end - 1] ?? '') || other.test(words[end - 1] ?? '')))
+    end--;
+  const missing = words
+    .slice(end)
+    .find((t) => types.includes(t) && t.length < 6 && !listed.split(/[^a-z]+/).includes(t));
   return missing ? (missing.length === 2 ? missing.toUpperCase() : missing) : '';
 }
 function dictionary(products: ReadonlyMap<string, Product>) {
@@ -381,8 +391,12 @@ export function spelling(a: string, b: string) {
         0.25 * sim(q.key, e.key, true) +
         0.05 * prefix(q.key, e.key);
 }
-/** A named selling unit, or an Each product whose form suits the spoken unit. */
-export const offered = (p: Product, unit: string) => !!unitFor(p, unit) || eachForm(p, unit);
+/**
+ * A named selling unit, or a product sold as Each whose form suits the spoken unit. A record
+ * without a form is only offered when the name is `near`, since it cannot confirm anything.
+ */
+export const offered = (p: Product, unit: string, near = false) =>
+  !!unitFor(p, unit) || formFit(p, unit) > (near ? 0 : 0.5);
 const alphabet =
   'ay bee cee dee ee ef jee aitch eye jay kay el em en o pee cue ar es tee you vee doubleyou ex why zed'.split(
     ' ',
@@ -394,6 +408,8 @@ export const spellOut = (name: string) =>
     .replace(/^[A-Z]{2,4}$/, (s) => [...s].map((c) => alphabet[c.charCodeAt(0) - 65]).join(''));
 /** Names with the same key are pronounced the same, such as Aciclovir and Acyclovir. */
 export const soundKey = (key: string) => phone(key);
+/** How alike a name must be before stock without a form is offered for a spoken unit. */
+export const alike = 0.75;
 // Strength-aware Small + Medium study ranking. Apply catalogue constraints
 // before scoring. An exact family with an unavailable variant stays unresolved.
 function strengthRank(lex: Index, name: string, strength: string, unit: string) {
@@ -407,11 +423,9 @@ function strengthRank(lex: Index, name: string, strength: string, unit: string) 
   const ranked: { score: number; items: Product[] }[] = [];
   // Stock often mixes named units with a plain Each. Both are listed, and the name decides
   // before the unit. Otherwise another brand would hide the product that was asked for.
-  const listed = letters(name).length >= 4 ? offered : unitFor;
+  const listed = letters(name).length >= 4;
   for (const e of lex) {
     if (!q.key || (exact && e.key !== q.key) || (partial && !near(e.key))) continue;
-    const items = e.items.filter((p) => listed(p, unit) && matchesStrength(p, strength));
-    if (!items.length) continue;
     const score = exact
       ? 1.1
       : q.phone === e.phone
@@ -421,8 +435,14 @@ function strengthRank(lex: Index, name: string, strength: string, unit: string) 
           0.15 * sim(q.skel, e.skel) +
           0.25 * sim(q.key, e.key, true) +
           0.05 * prefix(q.key, e.key);
+    const items = e.items.filter(
+      (p) =>
+        (listed ? offered(p, unit, score >= alike) : unitFor(p, unit)) &&
+        matchesStrength(p, strength),
+    );
+    if (!items.length) continue;
     const trade = (p: Product) => Number(letters(p.brandName).startsWith(e.key));
-    const named = (p: Product) => Number(!!unitFor(p, unit));
+    const named = (p: Product) => (unitFor(p, unit) ? 2 : formFit(p, unit));
     const fit = new Map(items.map((p) => [p, trade(p) ? typeFit(p, expanded) : 0]));
     ranked.push({
       score,
@@ -512,7 +532,7 @@ export function matchList(
               p,
               trade: Number(letters(familyLabel(p.brandName)) === s.e.key),
               fit: letters(familyLabel(p.brandName)) === s.e.key ? typeFit(p, line.name) : 0,
-              unit: Number(!!unitFor(p, line.unit)) || Number(eachForm(p, line.unit)) / 2,
+              unit: Number(!!unitFor(p, line.unit)) || formFit(p, line.unit) / 2,
             }))
             .sort(
               (a, b) =>
@@ -625,20 +645,4 @@ export function reviewByName(
     if (matches.length >= 8) break;
   }
   return matches;
-}
-
-// A generic imported "Each" does not establish any conversion. These products
-// can be shown for manual review but must never supply a selected unit.
-function eachForm(p: Product, unit: string) {
-  const only = p.units.length === 1 ? p.units[0]?.name.trim().toLowerCase() : '';
-  // Sold loose only. How many are in the strip is for the dispenser to enter.
-  if (unit === 'strip' && (only === 'tablet' || only === 'capsule')) return true;
-  if (only !== 'each') return false;
-  const form = p.dosageForm.trim().toLowerCase().replace(/s$/, '');
-  if (form === 'injection' && (unit === 'vial' || unit === 'ampoule')) return true;
-  if (unit === 'tablet' || unit === 'capsule' || unit === 'vial' || unit === 'ampoule')
-    return form === unit;
-  if (unit === 'tube') return /^(cream|gel|ointment)$/.test(form);
-  if (unit === 'strip') return form === 'tablet' || form === 'capsule';
-  return unit === 'bottle' && /^(syrup|suspension|oral solution|bottle)$/.test(form);
 }

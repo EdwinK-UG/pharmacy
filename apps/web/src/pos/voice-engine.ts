@@ -216,7 +216,7 @@ async function rereadNative(
     .map((t) => t.trim())
     .filter(Boolean)
     .join(' ');
-  if (!transcript) throw Error('No orders heard. Try again.');
+  if (!transcript || !lines.length) throw Error('No orders heard. Try again.');
   return { lines, recheckFailed: failed, result: transcript, transcript, retry: failed };
 }
 export async function recoverNative(

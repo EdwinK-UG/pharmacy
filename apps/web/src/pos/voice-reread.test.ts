@@ -4,6 +4,7 @@ import {
   heardText,
   readOrders,
   readTwice,
+  recheck,
   repeats,
   segment,
   withoutLookalikes,
@@ -673,8 +674,12 @@ describe('an order that is said twice and written once', () => {
       counts: [2, 2],
     });
   });
-  it('stays with one when the sides differ or are not complete', async () => {
-    expect((await listen(order, 'Three strips of Losartan 50 mg.')).counts).toEqual([2]);
+  it('keeps both when each side is a complete order of its own', async () => {
+    expect((await listen(order, 'Three strips of Losartan 50 mg.')).counts).toEqual([2, 3]);
+  });
+  it('stays with one when a side is not complete', async () => {
+    expect((await listen(order, 'Three strips.')).counts).toEqual([2]);
+    expect((await listen(order, 'Losartan 50 mg.')).counts).toEqual([2]);
     expect((await listen('Two strips of', 'Losartan 50 mg.')).counts).toEqual([2]);
   });
   it('does not listen again when the recording is as long as its words', async () => {
@@ -751,5 +756,30 @@ describe('a name whose strength is not in the stock record', () => {
     });
     expect(lines[0]).toMatchObject({ qty: 1, unit: 'strip', ambiguous: true });
     expect(lines[0]?.choices.map((p) => p.id)).toEqual(['Losartan 50 mg']);
+  });
+});
+
+describe('a close name that both looks agree on', () => {
+  const names = ['Zentamol', 'Corvadin', 'Pelorin', 'Mirtavol', 'Dexolan', 'Fenoril', 'Sulprex'];
+  const stock = shop(...names.map((name) => product(name, '10 mg')));
+  const text = 'Two tablets of Sentamole 10 mg.';
+  // The higher the cost of a difference, the less the recording supports the stock name.
+  const look = async (each: number) => {
+    const [order] = segment(text);
+    if (!order) throw Error('No order');
+    return recheck(stock, text, order, undefined, sound(text, each));
+  };
+  it('is accepted a little below even odds, and not much below them', async () => {
+    let accepted = 0,
+      refused = 0;
+    for (const each of [6.7, 6.9, 7.5, 8]) {
+      const result = await look(each);
+      expect(result.second?.options[0]?.family.key).toBe('zentamol');
+      expect(result.odds).toBeLessThan(0);
+      if (result.answer) accepted++;
+      else refused++;
+      expect(!!result.answer).toBe(result.odds >= -0.75);
+    }
+    expect([accepted, refused]).toEqual([2, 2]);
   });
 });

@@ -132,7 +132,7 @@ describe('rechecks on the helper', () => {
   const heard = 'sedan awful 50 mg, six tablets.';
   type Call = { path: string; body: unknown };
   // Answers like the helper. The best path names the first product the page asked about.
-  function helper(search: string | null, status = 200, saved?: string) {
+  function helper(search: string | null, status = 200, saved?: string, text = heard) {
     const calls: Call[] = [];
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => (key === rereadSwitch ? (saved ?? null) : null),
@@ -153,8 +153,7 @@ describe('rechecks on the helper', () => {
         return Promise.resolve(
           new Response('dawa-native-1', { headers: search ? { 'X-Dawa-Search': search } : {} }),
         );
-      if (path !== '/orders/search')
-        return Promise.resolve(Response.json({ text: heard, take: 7 }));
+      if (path !== '/orders/search') return Promise.resolve(Response.json({ text, take: 7 }));
       if (status !== 200) return Promise.resolve(new Response('', { status }));
       const { programs } = body as { programs: { t: string[] }[][] };
       return Promise.resolve(
@@ -213,6 +212,11 @@ describe('rechecks on the helper', () => {
     const long = new Int16Array(16000 * 12);
     expect(withRoom(long)).toBe(long);
     expect(withRoom(long, true).length).toBe(16000 * 17);
+  });
+  it('says so when there was talk but no order', async () => {
+    helper('1', 200, undefined, 'Good morning, how are you today?');
+    await nativeReady();
+    await expect(recoverNative(new Blob(), stock, () => true)).rejects.toThrow('No orders heard');
   });
   it('stops without a result once the take is cancelled', async () => {
     helper('1');
