@@ -1023,7 +1023,7 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [pos/PrintStatusBar.tsx](../../apps/web/src/pos/PrintStatusBar.tsx) · partly · phase 4
 
-- L51 Button · `Reprint · print-reprint`
+- L54 Button · `Reprint · print-reprint`
 
 #### [pos/RetailPos.tsx](../../apps/web/src/pos/RetailPos.tsx) · partly · phase 3
 

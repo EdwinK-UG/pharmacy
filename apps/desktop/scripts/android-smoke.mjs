@@ -69,6 +69,11 @@ export async function testSale(page, inShell) {
     await expect(receipt.frameLocator('iframe').locator('body')).toContainText(
       'TEST — NOT FOR SALE',
     );
+    await expect(receipt.frameLocator('iframe').locator('pre.receipt')).toHaveCSS(
+      'white-space',
+      'pre',
+    );
+    await expect(byId('print-status')).toContainText('preview only');
     await page.screenshot({ path: 'android-receipt.png' });
     await byId('on-screen-print-close').click();
   }

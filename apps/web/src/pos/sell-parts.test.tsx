@@ -3,7 +3,7 @@ import type { BackgroundPrintQueue, PrintJobStatus } from '@dawa/print';
 import type { SearchHit } from '@dawa/search';
 import { createRef } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CartLineRow, type CartLineActions } from './CartLineRow.js';
 import { CartTotalsBar } from './CartTotalsBar.js';
 import { PrintStatusBar } from './PrintStatusBar.js';
@@ -201,6 +201,24 @@ describe('PrintStatusBar', () => {
     expect(text(html)).toContain('Receipt R-0001: printed');
     expect(text(html)).toContain('Labels: queued');
     expect(html).not.toContain('print-error');
+  });
+
+  it('describes on-screen receipts and labels as previews in the Android shell', () => {
+    vi.stubGlobal('navigator', { userAgent: 'Android' });
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    try {
+      const html = renderToStaticMarkup(
+        <PrintStatusBar
+          jobs={{ saleId: 'sale-1', receipt: job({}), labels: job({ kind: 'labels' }) }}
+          queue={queue}
+          onReprint={() => Promise.resolve()}
+        />,
+      );
+      expect(text(html)).toContain('Receipt R-0001: preview only');
+      expect(text(html)).toContain('Labels: preview only');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('a failed job shows its error next to Reprint', () => {

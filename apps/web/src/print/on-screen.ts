@@ -109,6 +109,20 @@ function openPreview(
     doc.open();
     doc.write(html);
     doc.close();
+    // The 72 mm paper template wraps 42 columns in WebView. Keep each amount on its
+    // own row with its label. Let very narrow screens scroll instead of clipping digits.
+    if (kind === 'receipt') {
+      Object.assign(doc.body.style, {
+        width: 'max-content',
+        padding: '12px 0',
+        fontSize: 'clamp(11px, 3.7vw, 15px)',
+        lineHeight: '1.35',
+      });
+      for (const block of doc.querySelectorAll('pre')) {
+        block.style.whiteSpace = 'pre';
+        block.style.fontSize = 'inherit';
+      }
+    }
   }
 
   const previousFocus =

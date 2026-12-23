@@ -1,5 +1,6 @@
 import type { BackgroundPrintQueue } from '@dawa/print';
 import { memo, useEffect, useState } from 'react';
+import { isAndroidShell } from '../android-shell.js';
 import { Button } from '../ui/components.js';
 import { reprintLastSale, type PrintStatusBarJobs } from './reprint.js';
 
@@ -30,17 +31,19 @@ export const PrintStatusBar = memo(function PrintStatusBar({
   const [busy, setBusy] = useState(false);
   const [reprintError, setReprintError] = useState<string | null>(null);
   useEffect(() => queue.subscribe(() => setTick((n) => n + 1)), [queue]);
+  const statusLabel = (status: string) =>
+    isAndroidShell() && status === 'printed' ? 'preview only' : status;
   const printError = [jobs.receipt, jobs.labels].some((j) => j?.status === 'failed')
     ? ([jobs.receipt, jobs.labels].map((j) => j?.error).find((e) => e) ?? 'Printer problem')
     : null;
   return (
     <span className="flex flex-wrap items-center gap-2 text-xs">
       <span data-testid="print-status" className="font-semibold text-accent-ink">
-        Receipt {jobs.receipt.receiptNumber}: {jobs.receipt.status}
+        Receipt {jobs.receipt.receiptNumber}: {statusLabel(jobs.receipt.status)}
       </span>
       {jobs.labels && (
         <span data-testid="print-status-labels" className="font-semibold text-accent-ink">
-          Labels: {jobs.labels.status}
+          Labels: {statusLabel(jobs.labels.status)}
         </span>
       )}
       {(reprintError ?? printError) && (
