@@ -1,6 +1,18 @@
+import { SpeakLine } from '../label-capture/SpeakLine.js';
+import type { StockReading } from '../label-capture/stock-speech.js';
+import { packProductsFromCatalogue } from '../stock/phone-count-pack.js';
+import { getPosCatalogue } from '../pos/catalogue-app.js';
 import { formatUgx, isValidEan13, SEED_GENERICS, ugx, type StockReview } from '@dawa/core';
 import type { PrintJobStatus } from '@dawa/print';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { createPrintQueue, printScanBook } from '../print/queue.js';
 import { loadPrintSettings } from '../print/print-settings.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
@@ -44,6 +56,7 @@ function todayDdMmYyyy(): string {
  */
 export function ProductsView({
   catalogVersion,
+  storeVersion = catalogVersion,
   stockVersion = 0,
   onAdd,
   onCountOpeningStock,
@@ -56,6 +69,7 @@ export function ProductsView({
   footer,
 }: {
   catalogVersion: number;
+  storeVersion?: number;
   stockVersion?: number;
   onAdd: () => void;
   /** Opens the opening stock count. Omitted for users who may not count stock. */
@@ -97,6 +111,18 @@ export function ProductsView({
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [showDiscontinued, setShowDiscontinued] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
+  const store = getPosCatalogue();
+  const { productsById } = useSyncExternalStore(store.subscribe, store.snapshot);
+  useEffect(() => {
+    if (!canAdjust) return;
+    store.applyRemoteEdit();
+    void store.ensureCurrent(storeVersion).catch(() => undefined);
+  }, [store, canAdjust, storeVersion, catalogVersion]);
+  const spokenProducts = useMemo(
+    () => (canAdjust ? packProductsFromCatalogue(productsById.values()) : []),
+    [productsById, canAdjust],
+  );
+  const [spoken, setSpoken] = useState<StockReading | null>(null);
   const [adjusting, setAdjusting] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState<StockReview | null>(null);
   const [justMade, setJustMade] = useState<string[]>([]);
@@ -275,6 +301,18 @@ export function ProductsView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {canAdjust && (
+            <SpeakLine
+              products={spokenProducts}
+              revision={String(catalogVersion) + '-' + String(stockVersion)}
+              disabled={!!(adjusting || reviewing || editing)}
+              action="Check stock"
+              onUse={(reading) => {
+                setSpoken(reading);
+                setAdjusting(reading.product.id);
+              }}
+            />
+          )}
           {onCountOpeningStock && (
             <Button data-testid="count-opening-stock-btn" onClick={onCountOpeningStock}>
               <Icon name="box" size={16} />
@@ -537,8 +575,10 @@ export function ProductsView({
         <AdjustStockModal
           key={reviewing?.batchId ?? adjusting}
           productId={reviewing?.productId ?? adjusting ?? ''}
+          {...(spoken && !reviewing && adjusting === spoken.product.id ? { spoken } : {})}
           {...(reviewing ? { review: reviewing } : {})}
           onClose={() => {
+            setSpoken(null);
             setAdjusting(null);
             setReviewing(null);
           }}

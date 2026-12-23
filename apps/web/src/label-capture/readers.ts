@@ -121,18 +121,26 @@ export async function prepareLocal(signal: AbortSignal) {
   const model = await loadModel(signal);
   model.terminate();
 }
+export async function prepareSpeech(signal: AbortSignal) {
+  const model = await loadModel(signal);
+  model.terminate();
+}
+
 export async function transcribe(
-  field: Field | 'quantity',
+  field: Field | 'quantity' | readonly string[],
   pcm: Float32Array,
   signal: AbortSignal,
 ) {
-  if (pcm.length < 3200 || pcm.length > 16000 * 12) throw new Error('Try a short phrase again.');
+  if (pcm.length < 3200 || pcm.length > 16000 * (typeof field === 'string' ? 12 : 25))
+    throw new Error('Try a short phrase again.');
   const model = await loadModel(signal);
   try {
     signal.throwIfAborted();
     const recognizer = new model.KaldiRecognizer(
       16000,
-      JSON.stringify(field === 'quantity' ? quantityGrammar : grammar(field)),
+      JSON.stringify(
+        typeof field !== 'string' ? field : field === 'quantity' ? quantityGrammar : grammar(field),
+      ),
     );
     try {
       return await bounded(
@@ -143,7 +151,7 @@ export async function transcribe(
           recognizer.retrieveFinalResult();
         }),
         signal,
-        15000,
+        typeof field === 'string' ? 15000 : 45000,
       );
     } finally {
       recognizer.remove();
@@ -152,7 +160,11 @@ export async function transcribe(
     model.terminate();
   }
 }
-export async function record(signal: AbortSignal, started: (stop: () => void) => void) {
+export async function record(
+  signal: AbortSignal,
+  started: (stop: () => void) => void,
+  fullLine = false,
+) {
   if (!navigator.mediaDevices?.getUserMedia)
     throw new Error('Microphone unavailable. Use a secure browser or type the value.');
   const ctx = new AudioContext({ sampleRate: 16000 });
@@ -179,7 +191,8 @@ export async function record(signal: AbortSignal, started: (stop: () => void) =>
     const source = ctx.createMediaStreamSource(stream);
     node = ctx.createScriptProcessor(1024, 1, 1);
     node.onaudioprocess = (e) => {
-      if (!finished && chunks.length < 185) chunks.push(e.inputBuffer.getChannelData(0).slice());
+      if (!finished && chunks.length < (fullLine ? 390 : 185))
+        chunks.push(e.inputBuffer.getChannelData(0).slice());
     };
     source.connect(node);
     node.connect(ctx.destination);
@@ -187,7 +200,7 @@ export async function record(signal: AbortSignal, started: (stop: () => void) =>
       new Promise<void>((resolve, reject) => {
         timer = window.setTimeout(
           () => reject(new Error('Time limit reached. Repeat and tap Stop.')),
-          10500,
+          fullLine ? 24000 : 10500,
         );
         stream
           .getAudioTracks()[0]
@@ -195,7 +208,7 @@ export async function record(signal: AbortSignal, started: (stop: () => void) =>
         started(resolve);
       }),
       signal,
-      12000,
+      fullLine ? 26000 : 12000,
     );
     const samples = new Float32Array(chunks.length * 1024);
     chunks.forEach((v, i) => samples.set(v, i * 1024));

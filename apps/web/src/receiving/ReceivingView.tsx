@@ -1665,6 +1665,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         <div className="flex flex-wrap items-center gap-2">
           <ReceivePack
             key={selectedSupplierId}
+            lines={draft.lines}
             catalogue={catalogue}
             disabled={posting || !!busyMessage || catalogue.length === 0}
             onAdd={(line) => {
@@ -1678,7 +1679,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                   line.description +
                   ' · batch ' +
                   line.batchNo +
-                  '. Enter the quantity and cost, then check against the invoice.',
+                  (line.invoicedQty
+                    ? '. Check the quantity and enter cost per selected unit before posting.'
+                    : '. Enter the quantity and cost, then check against the invoice.'),
               );
               window.setTimeout(() => {
                 const input = document.querySelector<HTMLInputElement>(

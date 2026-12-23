@@ -61,6 +61,9 @@ const PackUnitSchema = z.object({
 });
 
 const PackProductSchema = z.object({
+  // Earlier packs remain readable. The generic lets a counter speak an ingredient
+  // even when a pharmacy stocks several differently branded products.
+  genericName: z.string().max(250).optional(),
   id: z.string().min(1).max(100),
   name: z.string().min(1).max(160),
   strength: z.string().max(60),
@@ -172,6 +175,7 @@ export async function buildCountPack(input: BuildPackInput): Promise<CountPack> 
     .map((p) => ({
       id: p.id,
       name: p.name,
+      ...(p.genericName ? { genericName: p.genericName } : {}),
       strength: p.strength,
       form: p.form,
       kind: p.kind,

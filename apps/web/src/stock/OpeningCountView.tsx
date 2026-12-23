@@ -1,3 +1,6 @@
+import { SpeakLine } from '../label-capture/SpeakLine.js';
+import { lineValues } from '../label-capture/stock-speech.js';
+import { packProductsFromCatalogue } from './phone-count-pack.js';
 import { LabelButton } from '../label-capture/LabelCapture.js';
 import {
   finishOpeningSection,
@@ -127,6 +130,10 @@ export function OpeningCountView({
   const { productsById, barcodeToProductId } = useSyncExternalStore(
     catalogue.subscribe,
     catalogue.snapshot,
+  );
+  const spokenProducts = useMemo(
+    () => packProductsFromCatalogue(productsById.values()),
+    [productsById],
   );
   const [version, setVersion] = useState(0);
   const [sections, setSections] = useState<OpeningSectionSummary[]>([]);
@@ -343,7 +350,7 @@ export function OpeningCountView({
   const product = form ? productsById.get(form.productId) : undefined;
 
   const startForProduct = useCallback(
-    async (productId: string, edit?: { entryId: string; form: FormState }) => {
+    async (productId: string, edit?: { entryId: string | null; form: FormState }) => {
       let mine = -1;
       await openCountForm<ProductCountState>({
         show: () => {
@@ -747,6 +754,20 @@ export function OpeningCountView({
               />
             </div>
 
+            {!form && (
+              <SpeakLine
+                products={spokenProducts}
+                revision={active.id}
+                disabled={busy}
+                action="Use opening count"
+                onUse={(reading) =>
+                  void startForProduct(reading.product.id, {
+                    entryId: null,
+                    form: { productId: reading.product.id, ...lineValues(reading) },
+                  })
+                }
+              />
+            )}
             {!form && (
               <div className="relative">
                 <div className="ds-scanrow flex items-stretch gap-2">

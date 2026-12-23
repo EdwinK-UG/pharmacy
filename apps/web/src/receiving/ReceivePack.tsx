@@ -1,6 +1,7 @@
-import { useState, useEffect, useContext } from 'react';
+import { SpeakLine } from '../label-capture/SpeakLine.js';
+import { useState, useEffect, useContext, useMemo } from 'react';
 import type { DraftInvoiceLine, MatchableProduct } from '@dawa/ingest';
-import { generateUlid } from '@dawa/core';
+import { generateUlid, batchNosEqual, toKampalaIsoDate } from '@dawa/core';
 import { LabelDialog } from '../label-capture/LabelCapture.js';
 import { barcodeFromScan } from '../products/scan-code.js';
 import { Button, Input, Modal } from '../ui/components.js';
@@ -14,13 +15,28 @@ type Unit = MatchableProduct['units'][number];
  * receiving unit, then confirms the two fields from the physical carton. */
 export function ReceivePack({
   catalogue,
+  lines,
   onAdd,
   disabled,
 }: {
   catalogue: readonly MatchableProduct[];
+  lines: readonly DraftInvoiceLine[];
   onAdd: (line: DraftInvoiceLine) => void;
   disabled: boolean;
 }) {
+  const spokenProducts = useMemo(
+    () =>
+      catalogue.map((p) => ({
+        id: p.id,
+        name: p.brandName,
+        form: p.dosageForm ?? '',
+        strength: p.strength ?? '',
+        genericName: p.genericName,
+        units: p.units,
+        barcodes: p.barcodes,
+      })),
+    [catalogue],
+  );
   const [open, setOpen] = useState(false);
   const [search, query] = useState('');
   const [choice, choose] = useState<{ product: MatchableProduct; unit: Unit } | null>(null);
@@ -72,6 +88,45 @@ export function ReceivePack({
         <Icon name="camera" size={17} />
         Receive by label
       </Button>
+      <SpeakLine
+        products={spokenProducts}
+        revision={lines}
+        blockReason={(reading) => {
+          if (reading.iso < toKampalaIsoDate(Date.now()))
+            return 'Expired stock. Set it aside and check with the pharmacist.';
+          return lines.some(
+            (l) =>
+              l.matchedProductId === reading.product.id &&
+              (!l.batchNo || batchNosEqual(l.batchNo, reading.batch)),
+          )
+            ? 'Check the existing invoice row for this product before adding another delivery line.'
+            : '';
+        }}
+        disabled={disabled || open}
+        action="Add delivery line"
+        onUse={(reading) => {
+          const product = catalogue.find((p) => p.id === reading.product.id);
+          const unit = product?.units.find((u) => u.level === reading.count.line.unit.level);
+          if (!product || !unit) return;
+          onAdd({
+            rowId: generateUlid(),
+            lineIndex: 0,
+            description: productLabel(product),
+            matchedProductId: product.id,
+            matchedUnitLevel: unit.level,
+            matchSource: 'manual',
+            packText: String(unit.baseQty),
+            packBaseQty: unit.baseQty,
+            batchNo: reading.batch,
+            expiryDate: reading.iso,
+            labelProductId: product.id,
+            ...emptyLabelAmounts(),
+            invoicedQty: reading.count.line.count,
+            receivedQty: reading.count.line.count,
+            qtyIssue: null,
+          });
+        }}
+      />
       {open &&
         !locked &&
         !disabled &&

@@ -1566,6 +1566,7 @@ function AppShell() {
                     />
                   ) : desk === 'products' ? (
                     <ProductsView
+                      storeVersion={posCatalogVersion}
                       catalogVersion={catalogVersion}
                       stockVersion={stockVersion}
                       onAdd={() => openQuickAdd()}

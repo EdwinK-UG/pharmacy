@@ -1,3 +1,5 @@
+import { SpeakLine } from '../label-capture/SpeakLine.js';
+import { lineValues, type StockReading } from '../label-capture/stock-speech.js';
 import { exchange, readTicket, type Ticket } from '@dawa/sync/count-link';
 import { batchOK } from '../label-capture/fields.js';
 import { LabelButton } from '../label-capture/LabelCapture.js';
@@ -74,6 +76,21 @@ function renameNewItem(draft: Draft, name: string): Draft {
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+function demoTablets(): CountPackProduct {
+  return {
+    id: 'demo-paracetamol-500',
+    name: 'Paracetamol',
+    strength: '500 mg',
+    form: 'tablet',
+    kind: 'medicine',
+    barcodes: [],
+    units: [
+      { level: 'piece', name: 'Tablet', baseQty: 1 },
+      { level: 'strip', name: 'Strip', baseQty: 10 },
+      { level: 'box', name: 'Box', baseQty: 100 },
+    ],
+  };
+}
 export function PhoneCountApp() {
   const [state, setState] = useState<PhoneState | null>(null);
   const [counting, setCounting] = useState(false);
@@ -136,6 +153,12 @@ export function PhoneCountApp() {
     void saveState(next).then((ok) => setSaveFailed(!ok));
   }, []);
 
+  // Offer the example to returning demo users without replacing their saved counts.
+  const legacyDemo =
+    __DAWA_DEMO__ &&
+    state?.pack?.products.length === 1 &&
+    state.pack.products[0]?.id === 'sample-tabs-500' &&
+    state.pack.products[0]?.barcodes[0] === '2900000000018';
   const index = useMemo(() => buildPackIndex(state?.pack ?? null), [state?.pack]);
 
   // ---- searching ----------------------------------------------------------------------------
@@ -239,27 +262,27 @@ export function PhoneCountApp() {
   }
 
   // ---- lines --------------------------------------------------------------------------------
-  function saveLine(values = draft?.values, spoken?: string) {
-    if (!draft || !state || !values || stateRef.current !== state) return;
+  function saveLine(values = draft?.values, spoken?: string, source = draft) {
+    if (!source || !state || !values || stateRef.current !== state) return;
     const res = buildLine({
-      item: draft.item,
+      item: source.item,
       values,
-      lineId: draft.editingLineId ?? generateUlid(),
-      countedAt: draft.countedAt,
+      lineId: source.editingLineId ?? generateUlid(),
+      countedAt: source.countedAt,
       todayIso: today,
     });
     if (!res.ok) return setError(res.error);
-    const others = state.lines.filter((l) => l.lineId !== draft.editingLineId);
+    const others = state.lines.filter((l) => l.lineId !== source.editingLineId);
     update({ ...state, lines: [...others, res.line] });
     setNotice(
       spoken
         ? [
-            draft.title,
+            source.title,
             res.line.batchNo,
             spoken,
             'Added to this phone. Edit the line to correct it.',
           ].join(' · ')
-        : `${draft.title}: ${res.line.unitQty} counted${res.expired ? ' (expired)' : ''}`,
+        : `${source.title}: ${res.line.unitQty} counted${res.expired ? ' (expired)' : ''}`,
     );
     setDraft(null);
     setError(null);
@@ -323,6 +346,7 @@ export function PhoneCountApp() {
     if (!state) return;
     if (!state.counter.trim()) return setError('Type your name first.');
     setError(null);
+    setNotice(null);
     update({ ...state, startedAt: state.startedAt ?? new Date().toISOString() });
     setCounting(true);
   }
@@ -456,6 +480,34 @@ export function PhoneCountApp() {
 
   // Only a new, identified lot can be added directly to the local section.
   // Corrections, possible duplicates, costs and expiry exceptions keep manual review.
+  function checkSpoken(reading: StockReading) {
+    if (reading.iso < today) return 'Expired stock. Check the printed date before counting.';
+    if (
+      state?.lines.some(
+        (l) => l.productId === reading.product.id && batchNosEqual(l.batchNo, reading.batch),
+      )
+    )
+      return 'A similar batch is already on this phone. Check the existing count first.';
+    return '';
+  }
+  function applySpoken(reading: StockReading) {
+    const p = index.byId.get(reading.product.id);
+    if (!p || p !== reading.product || !state || stateRef.current !== state || draft) return;
+    const values = lineValues(reading);
+    const line: Draft = {
+      item: { productId: p.id, barcode: '', mayHaveNoExpiry: isNonMedicine(p.kind) },
+      title: p.name,
+      subtitle: [p.strength, p.form].filter(Boolean).join(' · '),
+      units: p.units,
+      values,
+      countedAt: new Date().toISOString(),
+      editingLineId: null,
+    };
+    setQuery('');
+    setError(null);
+    if (checkSpoken(reading)) setDraft(line);
+    else saveLine(values, reading.count.calculation, line);
+  }
   const quickAdd =
     draft &&
     draft.item.productId &&
@@ -551,6 +603,7 @@ export function PhoneCountApp() {
                     packId: generateUlid(),
                     createdAt: new Date().toISOString(),
                     products: [
+                      demoTablets(),
                       {
                         id: 'sample-tabs-500',
                         name: 'Sample tablets',
@@ -569,7 +622,7 @@ export function PhoneCountApp() {
                   if (stateRef.current === state) {
                     update({ ...state, pack });
                     setNotice(
-                      'Sample catalogue loaded. Search for Sample tablets when you start counting.',
+                      'Demo loaded. Start counting to speak a full line or search for Sample tablets.',
                     );
                   }
                 }}
@@ -643,6 +696,37 @@ export function PhoneCountApp() {
 
             {!draft && (
               <div className="space-y-2">
+                {__DAWA_DEMO__ && legacyDemo && (
+                  <Button
+                    onClick={async () => {
+                      if (!state.pack) return;
+                      const pack = await buildCountPack({
+                        ...state.pack,
+                        packId: generateUlid(),
+                        createdAt: new Date().toISOString(),
+                        products: [...state.pack.products, demoTablets()],
+                      });
+                      if (stateRef.current === state) update({ ...state, pack });
+                    }}
+                  >
+                    Add Paracetamol demo
+                  </Button>
+                )}
+                {state.pack?.products.length ? (
+                  <SpeakLine
+                    setup
+                    products={state.pack.products}
+                    revision={state}
+                    example={state.pack.products.some((p) => p.id === 'demo-paracetamol-500')}
+                    action="Confirm & add"
+                    reviewReason={checkSpoken}
+                    onUse={applySpoken}
+                  />
+                ) : (
+                  <p className="text-sm text-fg-2">
+                    Load a count pack from the till to speak a complete line.
+                  </p>
+                )}
                 <div className="flex gap-2">
                   <div className="min-w-0 flex-1">
                     <Input
@@ -805,7 +889,7 @@ export function PhoneCountApp() {
             <h2 className="mb-2 text-sm font-semibold text-fg-2">Counted on this phone</h2>
             {state.lines.length === 0 ? (
               <p className="text-sm text-fg-3" data-testid="pc-empty">
-                Nothing counted yet. Scan the first item.
+                Speak a full line, scan a pack or search for the first item.
               </p>
             ) : (
               <ul className="divide-y divide-hairline text-sm" data-testid="pc-lines">

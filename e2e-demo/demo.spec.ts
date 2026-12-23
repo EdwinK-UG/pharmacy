@@ -217,7 +217,7 @@ test('offline quantity on Phone Count saves the catalogue total and survives a r
   await page.goto('/?count=phone');
   const id = (s: string) => page.getByTestId(s);
   await id('pc-example-pack').click();
-  await expect(id('pc-pack-status')).toContainText('Loaded: 1');
+  await expect(id('pc-pack-status')).toContainText('Loaded: 2');
   await id('pc-counter').fill('Grace');
   await id('pc-section').fill('Shelf A');
   await id('pc-start').click();
@@ -276,4 +276,46 @@ test('offline quantity on Phone Count saves the catalogue total and survives a r
   await id('oc-unit').selectOption('strip');
   await expect(id('oc-qty')).toHaveValue('');
   await expect(id('pc-line')).toHaveCount(2);
+});
+
+test('offline full line before product selection checks the pack and saves once', async ({
+  page,
+}) => {
+  test.setTimeout(180000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/?count=phone');
+  const id = (s: string) => page.getByTestId(s);
+  await id('pc-example-pack').click();
+  await expect(id('pc-pack-status')).toContainText('Loaded: 2');
+  await id('pc-counter').fill('Pat');
+  await id('pc-section').fill('Shelf B');
+  await id('pc-start').click();
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  await id('prepare-line').click();
+  const panel = id('line-dialog');
+  await expect(panel.getByRole('status')).toContainText('Speech loaded', { timeout: 95000 });
+  await panel.getByText('Done').click();
+  await page.context().setOffline(true);
+  await id('example-line').click();
+  await expect(id('line-math')).toContainText('Paracetamol', { timeout: 65000 });
+  await expect(id('line-math')).toContainText('500 mg');
+  await expect(id('line-math')).toContainText('3 × 100 + 10 = 310 tablets');
+  await expect(id('line-batch')).toHaveValue('P48');
+  await expect(id('line-expiry')).toHaveValue('12/2028');
+  await expect(id('pc-line')).toHaveCount(0);
+  await id('line-expiry').fill('13/2028');
+  await expect(id('apply-line')).toBeDisabled();
+  await id('line-expiry').fill('12/2028');
+  await id('apply-line').click();
+  await expect(id('pc-line')).toHaveCount(1);
+  await page.reload();
+  await expect(id('pc-line')).toContainText('310 Tablet');
+  await expect(id('pc-line')).toContainText('P48');
+  await id('example-line').click();
+  await expect(id('apply-line')).toHaveText('Review line', { timeout: 65000 });
+  await id('apply-line').click();
+  await expect(id('oc-qty')).toHaveValue('310');
+  await expect(id('pc-line')).toHaveCount(1);
 });

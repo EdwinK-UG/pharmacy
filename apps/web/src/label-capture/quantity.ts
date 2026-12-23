@@ -64,7 +64,7 @@ function underThousand(words: string[]): number | null {
   const rest = underHundred(words.slice(words[2] === 'and' ? 3 : 2));
   return rest ? n * 100 + rest : null;
 }
-function spokenNumber(words: string[]) {
+export function spokenNumber(words: string[]) {
   const split = words.indexOf('thousand');
   if (split === -1) return underThousand(words);
   const n = underThousand(words.slice(0, split));

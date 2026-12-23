@@ -362,6 +362,7 @@ export default defineConfig({
           'count-expiry.pcm',
           'quantity.pcm',
           'delivery-quantity.pcm',
+          'stock-line.pcm',
         ]) {
           this.emitFile({
             type: 'asset',

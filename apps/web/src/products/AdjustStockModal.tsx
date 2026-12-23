@@ -1,3 +1,4 @@
+import type { StockReading } from '../label-capture/stock-speech.js';
 import { SpeakQuantity } from '../label-capture/SpeakQuantity.js';
 import { packTotal } from './pack-total.js';
 import { expiryLabel } from '../stock/opening-model.js';
@@ -27,6 +28,7 @@ interface CountInfo {
   productId: string;
   name: string;
   medicine: boolean;
+  identity?: { brand: string; strength: string; form: string };
   unit: string;
   packs?: { level: string; name: string; base_qty: number }[];
   batches: BatchCount[];
@@ -81,6 +83,13 @@ async function loadCountInfo(
       .filter(Boolean)
       .join(' '),
     medicine: product.kind === 'medicine',
+    identity: {
+      brand: product.brand_name,
+      strength: product.strength_value
+        ? [product.strength_value, product.strength_unit].filter(Boolean).join(' ').trim()
+        : '',
+      form: product.dosage_form ?? (product.kind === 'medicine' ? 'tablet' : ''),
+    },
     unit: unit?.name ?? 'units',
     packs: units.filter((u) => u.base_qty > 1),
     batches: batches.map((b) => ({
@@ -108,14 +117,44 @@ export function StockAdjustmentForm({
   busy,
   onSave,
   review,
+  spoken,
 }: {
+  spoken?: StockReading;
   info: CountInfo;
   busy: boolean;
   onSave: (input: StockAdjustment) => void;
   review?: StockReview;
 }) {
+  // Recheck the product and every conversion against the ledger snapshot loaded
+  // after listening. A simultaneous catalogue edit must not change this count.
+  const matches = spoken
+    ? info.batches.filter((b) => batchNoKey(b.number) === batchNoKey(spoken.batch))
+    : [];
+  const matched =
+    matches.length === 1 &&
+    matches[0]?.number === spoken?.batch &&
+    matches[0]?.expiry === spoken?.iso
+      ? matches[0]
+      : undefined;
+  const compatible =
+    spoken &&
+    !review &&
+    spoken.product.id === info.productId &&
+    spoken.product.name === info.identity?.brand &&
+    spoken.product.strength === info.identity.strength &&
+    spoken.product.form === info.identity.form &&
+    spoken.product.units.length === (info.packs?.length ?? 0) + 1 &&
+    spoken.product.units.every((u) =>
+      u.baseQty === 1
+        ? u.name === info.unit
+        : info.packs?.some(
+            (pack) => pack.level === u.level && pack.name === u.name && pack.base_qty === u.baseQty,
+          ),
+    );
   const [counts, setCounts] = useState(() =>
-    info.batches.map((b) => (review ? '' : String(b.qty))),
+    info.batches.map((b) =>
+      review ? '' : compatible && b === matched ? String(spoken.count.total) : String(b.qty),
+    ),
   );
   // The ledger always receives base units. Changing counting units clears
   // the old number instead of interpreting e.g. 300 tablets as 300 boxes.
@@ -213,10 +252,35 @@ export function StockAdjustmentForm({
       </div>
     );
   }
-  const [unmatched, setUnmatched] = useState<{ batch: string; iso: string; expiry: string } | null>(
-    null,
+  const [unmatched, setUnmatched] = useState<{
+    batch: string;
+    iso: string;
+    expiry: string;
+    qty?: string;
+  } | null>(
+    compatible && !matches.length
+      ? {
+          batch: spoken.batch,
+          iso: spoken.iso,
+          expiry: spoken.expiry,
+          qty: String(spoken.count.total),
+        }
+      : null,
   );
-  const [labelNote, setLabelNote] = useState('');
+  const [labelNote, setLabelNote] = useState(
+    !spoken
+      ? ''
+      : !compatible
+        ? 'The product or its units changed. Check the pack and count again.'
+        : matched || !matches.length
+          ? spoken.batch +
+            ' · ' +
+            spoken.expiry +
+            ' · ' +
+            spoken.count.calculation +
+            '. Verify the physical total across all shelves for this lot.'
+          : 'Similar batch or different expiry. Count not applied. Check the printed details.',
+  );
   const [found, setFound] = useState<FoundLine[]>([]);
   const [nextId, setNextId] = useState(0);
   const [reason, setReason] = useState<StockAdjustment['reason'] | ''>('');
@@ -338,7 +402,12 @@ export function StockAdjustmentForm({
               onClick={() => {
                 setFound((rows) => [
                   ...rows,
-                  { id: nextId, qty: '', batchNo: unmatched.batch, expiryDate: unmatched.iso },
+                  {
+                    id: nextId,
+                    qty: unmatched.qty ?? '',
+                    batchNo: unmatched.batch,
+                    expiryDate: unmatched.iso,
+                  },
                 ]);
                 setNextId(nextId + 1);
                 setUnmatched(null);
@@ -525,7 +594,9 @@ export function AdjustStockModal({
   onClose,
   onChanged,
   review,
+  spoken,
 }: {
+  spoken?: StockReading;
   productId: string;
   review?: StockReview;
   onClose: () => void;
@@ -597,6 +668,7 @@ export function AdjustStockModal({
         {info && (
           <StockAdjustmentForm
             info={info}
+            {...(spoken ? { spoken } : {})}
             busy={busy}
             onSave={(input) => void save(input)}
             {...(review ? { review } : {})}

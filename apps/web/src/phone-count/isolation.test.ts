@@ -21,6 +21,8 @@ const ALLOWED = [
   'label-capture/fields.ts',
   'label-capture/quantity.ts',
   'label-capture/SpeakQuantity.tsx',
+  'label-capture/SpeakLine.tsx',
+  'label-capture/stock-speech.ts',
   'label-capture/readers.ts',
   'ocr/ocr-client.ts',
   'packscan/pack-ocr.ts',
