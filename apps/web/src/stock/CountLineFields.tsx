@@ -1,3 +1,4 @@
+import { SpeakQuantity } from '../label-capture/SpeakQuantity.js';
 import { GUESSED_NOTE, GUESSED_NOTE_TITLE } from '../products/scan-code.js';
 import { Input } from '../ui/components.js';
 
@@ -50,6 +51,8 @@ function FromPackNote({ field, guessed }: { field: 'batch' | 'expiry'; guessed?:
 }
 
 export function CountLineFields({
+  addSpoken,
+  product,
   values,
   onChange,
   units,
@@ -59,9 +62,11 @@ export function CountLineFields({
   expired,
   qtyRef,
 }: {
+  addSpoken?: (values: CountLineValues, calculation: string) => void;
+  product: string;
   values: CountLineValues;
   onChange: (patch: Partial<CountLineValues>) => void;
-  units: ReadonlyArray<{ level: string; name: string }>;
+  units: ReadonlyArray<{ level: string; name: string; baseQty?: number }>;
   /** Name of the selected unit, for the cost label. */
   unitName: string | undefined;
   nonMedicine: boolean;
@@ -72,6 +77,24 @@ export function CountLineFields({
 }) {
   return (
     <>
+      <SpeakQuantity
+        units={units}
+        target={[product, values.batch, values.expiry].filter(Boolean).join(' · ')}
+        revision={values}
+        addToSection={Boolean(addSpoken)}
+        onCount={({ line, calculation }) => {
+          const changed = values.unitLevel !== line.unit.level;
+          const patch = {
+            qty: String(line.count),
+            unitLevel: line.unit.level,
+            ...(changed ? { cost: '' } : {}),
+          };
+          if (addSpoken) addSpoken({ ...values, ...patch }, calculation);
+          else onChange(patch);
+          if (changed && values.cost)
+            return 'Unit changed. Check the cost per ' + line.unit.name + '.';
+        }}
+      />
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div>
           <label htmlFor="oc-qty" className="ds-field-label">

@@ -1,3 +1,4 @@
+import { quantityGrammar } from './quantity.js';
 import { createOcrClient } from '../ocr/ocr-client.js';
 import { prepareImage, toLines } from '../packscan/pack-ocr.js';
 import { type Field, grammar, printedFields } from './fields.js';
@@ -120,12 +121,19 @@ export async function prepareLocal(signal: AbortSignal) {
   const model = await loadModel(signal);
   model.terminate();
 }
-export async function transcribe(field: Field, pcm: Float32Array, signal: AbortSignal) {
+export async function transcribe(
+  field: Field | 'quantity',
+  pcm: Float32Array,
+  signal: AbortSignal,
+) {
   if (pcm.length < 3200 || pcm.length > 16000 * 12) throw new Error('Try a short phrase again.');
   const model = await loadModel(signal);
   try {
     signal.throwIfAborted();
-    const recognizer = new model.KaldiRecognizer(16000, JSON.stringify(grammar(field)));
+    const recognizer = new model.KaldiRecognizer(
+      16000,
+      JSON.stringify(field === 'quantity' ? quantityGrammar : grammar(field)),
+    );
     try {
       return await bounded(
         new Promise<string>((resolve, reject) => {

@@ -19,6 +19,8 @@ const ALLOWED = [
   'stock/CountLineFields.tsx',
   'label-capture/LabelCapture.tsx',
   'label-capture/fields.ts',
+  'label-capture/quantity.ts',
+  'label-capture/SpeakQuantity.tsx',
   'label-capture/readers.ts',
   'ocr/ocr-client.ts',
   'packscan/pack-ocr.ts',

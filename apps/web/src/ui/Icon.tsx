@@ -5,6 +5,7 @@ import type { SVGProps } from 'react';
  * any platform's symbol library.
  */
 const PATHS = {
+  mic: 'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4 M9 22h6',
   cart: 'M3.5 4h2.2l1.6 9.2a1.6 1.6 0 0 0 1.6 1.3h7.4a1.6 1.6 0 0 0 1.6-1.2L19.5 8H6.2 M9.5 19.2h.01 M16.5 19.2h.01',
   box: 'M4 7.5 12 3.5l8 4v9l-8 4-8-4v-9Z M4 7.5l8 4 8-4 M12 11.5v9',
   truck:

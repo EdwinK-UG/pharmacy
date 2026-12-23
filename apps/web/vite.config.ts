@@ -353,15 +353,21 @@ export default defineConfig({
     buildEnv.demo && {
       name: 'dawa-demo-labels',
       generateBundle() {
-        for (const kind of ['receive', 'count']) {
-          for (const suffix of ['.png', '-batch.pcm', '-expiry.pcm']) {
-            const file = kind + suffix;
-            this.emitFile({
-              type: 'asset',
-              fileName: 'label-examples/' + file,
-              source: readFileSync(resolve(__dirname, 'label-fixtures', file)),
-            });
-          }
+        for (const file of [
+          'receive.png',
+          'receive-batch.pcm',
+          'receive-expiry.pcm',
+          'count.png',
+          'count-batch.pcm',
+          'count-expiry.pcm',
+          'quantity.pcm',
+          'delivery-quantity.pcm',
+        ]) {
+          this.emitFile({
+            type: 'asset',
+            fileName: 'label-examples/' + file,
+            source: readFileSync(resolve(__dirname, 'label-fixtures', file)),
+          });
         }
       },
     },

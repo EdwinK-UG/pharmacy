@@ -1,3 +1,4 @@
+import { SpeakQuantity } from '../label-capture/SpeakQuantity.js';
 import { packTotal } from './pack-total.js';
 import { expiryLabel } from '../stock/opening-model.js';
 import { LabelButton } from '../label-capture/LabelCapture.js';
@@ -126,31 +127,44 @@ export function StockAdjustmentForm({
     const u = pack(id);
     return u ? packTotal(raw, u.base_qty, measures[id]?.loose ?? '') : quantity(raw);
   }
-  function unitChoice(id: string, raw: string, clear: () => void) {
-    if (!info.packs?.length || review) return null;
+  function unitChoice(
+    id: string,
+    raw: string,
+    batch: string,
+    expiry: string,
+    existing: boolean,
+    setQty: (qty: string) => void,
+  ) {
+    if (review) return null;
+    const units = [
+      { level: '', name: info.unit, baseQty: 1 },
+      ...(info.packs ?? []).map((u) => ({ level: u.level, name: u.name, baseQty: u.base_qty })),
+    ];
     const selected = pack(id);
     const total = base(id, raw);
     return (
       <div className="col-span-full flex flex-wrap items-center gap-2 text-xs">
-        <select
-          aria-label="Counting unit"
-          data-testid="count-unit"
-          className="ds-input max-w-48"
-          disabled={busy}
-          value={selected?.level ?? ''}
-          onChange={(event) => {
-            const level = event.target.value;
-            setMeasures((old) => ({ ...old, [id]: { level, loose: '' } }));
-            clear();
-          }}
-        >
-          <option value="">{info.unit}</option>
-          {info.packs.map((u) => (
-            <option key={u.level} value={u.level}>
-              {u.name} · {u.base_qty} per pack
-            </option>
-          ))}
-        </select>
+        {!!info.packs?.length && (
+          <select
+            aria-label="Counting unit"
+            data-testid="count-unit"
+            className="ds-input max-w-48"
+            disabled={busy}
+            value={selected?.level ?? ''}
+            onChange={(event) => {
+              const level = event.target.value;
+              setMeasures((old) => ({ ...old, [id]: { level, loose: '' } }));
+              setQty('');
+            }}
+          >
+            <option value="">{info.unit}</option>
+            {info.packs.map((u) => (
+              <option key={u.level} value={u.level}>
+                {u.name} · {u.base_qty} per pack
+              </option>
+            ))}
+          </select>
+        )}
         {selected && (
           <>
             <label className="flex items-center gap-2">
@@ -177,6 +191,25 @@ export function StockAdjustmentForm({
             </output>
           </>
         )}
+        <SpeakQuantity
+          target={[info.name, batch, expiry].filter(Boolean).join(' · ')}
+          revision={JSON.stringify([info.productId, id, raw, measures[id]])}
+          units={units}
+          allowZero={existing}
+          disabled={busy}
+          onCount={(result) => {
+            const sealed = result.packs;
+            setMeasures((old) => ({
+              ...old,
+              [id]: {
+                level: sealed?.unit.level ?? '',
+                loose: sealed && result.loose ? String(result.loose) : '',
+              },
+            }));
+            setQty(String(sealed?.count ?? result.line.count));
+            return undefined;
+          }}
+        />
       </div>
     );
   }
@@ -362,8 +395,8 @@ export function StockAdjustmentForm({
             }}
           />
           <output className="text-right ds-num">{stockDifference(differences[i] ?? 0)}</output>
-          {unitChoice(b.id, counts[i] ?? '', () =>
-            setCounts((rows) => rows.map((n, j) => (i === j ? '' : n))),
+          {unitChoice(b.id, counts[i] ?? '', b.number, b.expiry, true, (value) =>
+            setCounts((rows) => rows.map((n, j) => (i === j ? value : n))),
           )}
         </div>
       ))}
@@ -418,7 +451,9 @@ export function StockAdjustmentForm({
               />
             </label>
           </div>
-          {unitChoice('found-' + String(b.id), b.qty, () => editFound(b.id, { qty: '' }))}
+          {unitChoice('found-' + String(b.id), b.qty, b.batchNo, b.expiryDate, false, (qty) =>
+            editFound(b.id, { qty }),
+          )}
           <div className="flex items-center justify-between">
             <Button
               type="button"

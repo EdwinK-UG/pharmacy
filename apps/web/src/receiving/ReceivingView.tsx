@@ -1,3 +1,4 @@
+import { SpeakQuantity } from '../label-capture/SpeakQuantity.js';
 import { ReceivePack } from './ReceivePack.js';
 import { LabelButton } from '../label-capture/LabelCapture.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
@@ -2655,6 +2656,66 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               className={`rcv-fit rcv-num rounded border px-1 py-1 text-xs font-mono ${numBorder(idx, 'freeQty')}`}
                             />
                           </div>
+                          {matchedProd && (
+                            <SpeakQuantity
+                              delivery
+                              target={[productLabel(matchedProd), line.batchNo, line.expiryDate]
+                                .filter(Boolean)
+                                .join(' · ')}
+                              revision={line}
+                              units={matchedProd.units}
+                              disabled={posting || !!busyMessage}
+                              onCount={({ line: amount }) => {
+                                if (draftRef.current?.lines[idx] !== line)
+                                  throw new Error(
+                                    'This line changed. Check the invoice and repeat.',
+                                  );
+                                const current =
+                                  line.matchedUnitLevel ?? matchedProd.units[0]?.level;
+                                const changed = amount.unit.level !== current;
+                                if (!line.labelProductId) {
+                                  if (changed)
+                                    throw new Error(
+                                      'Quantity unchanged. Speak the actual received quantity in the selected invoice unit.',
+                                    );
+                                  updateLine(idx, {
+                                    receivedQty: amount.count,
+                                    verified: false,
+                                    discrepancyReason: null,
+                                  });
+                                  return 'Received quantity only. Check against the invoice.';
+                                }
+                                if (changed && line.freeQty)
+                                  throw new Error(
+                                    'Check the free units before changing the delivery unit.',
+                                  );
+                                if (changed) {
+                                  const unit = matchedProd.units.find(
+                                    (u) => u.level === amount.unit.level,
+                                  );
+                                  if (!unit) throw new Error('Check the selected pack.');
+                                  updateLine(idx, {
+                                    ...emptyLabelAmounts(),
+                                    matchedUnitLevel: unit.level,
+                                    packText: String(unit.baseQty),
+                                    packBaseQty: unit.baseQty,
+                                    invoicedQty: amount.count,
+                                    receivedQty: amount.count,
+                                    qtyIssue: null,
+                                    discrepancyReason: null,
+                                  });
+                                  return 'Unit changed. Enter cost per ' + unit.name + '.';
+                                }
+                                updateLine(idx, {
+                                  invoicedQty: amount.count,
+                                  receivedQty: amount.count,
+                                  discrepancyReason: null,
+                                  verified: false,
+                                });
+                                return 'Check the quantity against the invoice.';
+                              }}
+                            />
+                          )}
                           {line.receivedQty !== line.invoicedQty && (
                             <select
                               value={line.discrepancyReason ?? ''}

@@ -1,7 +1,10 @@
 import { exchange, readTicket, type Ticket } from '@dawa/sync/count-link';
+import { batchOK } from '../label-capture/fields.js';
 import { LabelButton } from '../label-capture/LabelCapture.js';
 import {
+  batchNosEqual,
   buildCountFile,
+  buildCountPack,
   countFileName,
   generateUlid,
   isNonMedicine,
@@ -54,7 +57,7 @@ interface Draft {
   item: DraftItem;
   title: string;
   subtitle: string;
-  units: ReadonlyArray<{ level: string; name: string }>;
+  units: ReadonlyArray<{ level: string; name: string; baseQty?: number }>;
   values: CountLineValues;
   countedAt: string;
   editingLineId: string | null;
@@ -236,11 +239,11 @@ export function PhoneCountApp() {
   }
 
   // ---- lines --------------------------------------------------------------------------------
-  function saveLine() {
-    if (!draft || !state) return;
+  function saveLine(values = draft?.values, spoken?: string) {
+    if (!draft || !state || !values || stateRef.current !== state) return;
     const res = buildLine({
       item: draft.item,
-      values: draft.values,
+      values,
       lineId: draft.editingLineId ?? generateUlid(),
       countedAt: draft.countedAt,
       todayIso: today,
@@ -248,7 +251,16 @@ export function PhoneCountApp() {
     if (!res.ok) return setError(res.error);
     const others = state.lines.filter((l) => l.lineId !== draft.editingLineId);
     update({ ...state, lines: [...others, res.line] });
-    setNotice(`${draft.title}: ${res.line.unitQty} counted${res.expired ? ' (expired)' : ''}`);
+    setNotice(
+      spoken
+        ? [
+            draft.title,
+            res.line.batchNo,
+            spoken,
+            'Added to this phone. Edit the line to correct it.',
+          ].join(' · ')
+        : `${draft.title}: ${res.line.unitQty} counted${res.expired ? ' (expired)' : ''}`,
+    );
     setDraft(null);
     setError(null);
   }
@@ -441,6 +453,20 @@ export function PhoneCountApp() {
       )
     : [];
 
+  // Only a new, identified lot can be added directly to the local section.
+  // Corrections, possible duplicates, costs and expiry exceptions keep manual review.
+  const quickAdd =
+    draft &&
+    draft.item.productId &&
+    !draft.editingLineId &&
+    !draft.values.qty &&
+    !draft.values.cost &&
+    !draft.values.noExpiry &&
+    !draft.values.packGuessed &&
+    expiry?.iso &&
+    !expiry.expired &&
+    batchOK(draft.values.batch.trim()) &&
+    !alreadyHere.some((line) => batchNosEqual(line.batchNo, draft.values.batch));
   return (
     <main className="mx-auto max-w-xl space-y-4 px-4 py-4" data-testid="phone-count">
       <header className="space-y-1">
@@ -516,6 +542,40 @@ export function PhoneCountApp() {
                 ? `Loaded: ${String(state.pack.products.length)} products (made ${state.pack.createdAt.slice(0, 10)}).`
                 : 'Not loaded. Without it every item is recorded as a new item.'}
             </p>
+            {__DAWA_DEMO__ && !state.pack && (
+              <Button
+                data-testid="pc-example-pack"
+                onClick={async () => {
+                  const pack = await buildCountPack({
+                    packId: generateUlid(),
+                    createdAt: new Date().toISOString(),
+                    products: [
+                      {
+                        id: 'sample-tabs-500',
+                        name: 'Sample tablets',
+                        strength: '500 mg',
+                        form: 'tablet',
+                        kind: 'medicine',
+                        barcodes: ['2900000000018'],
+                        units: [
+                          { level: 'piece', name: 'Tablet', baseQty: 1 },
+                          { level: 'strip', name: 'Strip', baseQty: 10 },
+                          { level: 'box', name: 'Box', baseQty: 100 },
+                        ],
+                      },
+                    ],
+                  });
+                  if (stateRef.current === state) {
+                    update({ ...state, pack });
+                    setNotice(
+                      'Sample catalogue loaded. Search for Sample tablets when you start counting.',
+                    );
+                  }
+                }}
+              >
+                Load demo catalogue · tablets
+              </Button>
+            )}
             <div className="mb-2">
               <CameraScanButton
                 testId="pc-wifi-pack"
@@ -718,6 +778,10 @@ export function PhoneCountApp() {
                   }
                 />
                 <CountLineFields
+                  {...(quickAdd ? { addSpoken: saveLine } : {})}
+                  product={[draft.item.newItem?.name || draft.title, draft.subtitle]
+                    .filter(Boolean)
+                    .join(' · ')}
                   values={draft.values}
                   onChange={(patch) =>
                     setDraft({ ...draft, values: { ...draft.values, ...patch } })

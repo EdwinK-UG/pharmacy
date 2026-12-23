@@ -976,6 +976,14 @@ export function OpeningCountView({
                   }}
                 />
                 <CountLineFields
+                  product={[
+                    product.brandName,
+                    product.strengthValue,
+                    product.strengthUnit,
+                    product.dosageForm,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
                   values={form}
                   onChange={(patch) => setForm((f) => (f ? { ...f, ...patch } : f))}
                   units={product.units}
