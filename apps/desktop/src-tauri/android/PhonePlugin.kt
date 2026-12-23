@@ -79,6 +79,13 @@ class PrintArgs {
 }
 
 @InvokeArg
+class VoiceArgs {
+    lateinit var path: String
+    var hint = ""
+    var data = ""
+}
+
+@InvokeArg
 class StoreArgs {
     lateinit var name: String
     lateinit var action: String
@@ -94,13 +101,15 @@ private const val COMPLETE = 97
 
 // Only the Rust shell has access to this plugin. The page has no plugin permissions for it.
 @TauriPlugin(permissions = [
-    Permission(strings = [Manifest.permission.BLUETOOTH_CONNECT], alias = "bluetooth")
+    Permission(strings = [Manifest.permission.BLUETOOTH_CONNECT], alias = "bluetooth"),
+    Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone")
 ])
 class PhonePlugin(private val host: Activity) : Plugin(host) {
     private val worker = Executors.newSingleThreadExecutor()
     // A printer can take minutes over a job. Nothing else may wait for it.
     private val printing = Executors.newCachedThreadPool()
     private val bluetooth = BluetoothPrinters(host.applicationContext)
+    private val voice = VoiceLine(host.applicationContext)
     private lateinit var page: WebView
     private val alias = "dawa.phone.v1"
 
@@ -530,5 +539,49 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
                 invoke.reject("Android secure storage is unavailable. Unlock the phone and try again.")
             }
         }
+    }
+
+    private fun reason(word: String) = JSObject().apply { put("reason", word) }
+
+    /** Why Voice Sale cannot run on this phone now, or nothing. Asks for no permission. */
+    @Command
+    fun voiceProblem(invoke: Invoke) {
+        printing.execute { invoke.resolve(voice.problem()?.let(::reason) ?: JSObject()) }
+    }
+
+    /** The talk button: the one place that asks for the microphone. */
+    @Command
+    fun voiceMicrophone(invoke: Invoke) {
+        if (getPermissionState("microphone") == PermissionState.GRANTED) invoke.resolve(JSObject())
+        else requestPermissionForAlias("microphone", invoke, "microphoneAnswered")
+    }
+
+    @PermissionCallback
+    fun microphoneAnswered(invoke: Invoke) {
+        invoke.resolve(if (getPermissionState("microphone") == PermissionState.GRANTED) JSObject()
+            else reason("microphone"))
+    }
+
+    /** One call of the page to the engine, with its answer (apps/voice/android/jni.cpp). */
+    @Command
+    fun voice(invoke: Invoke) {
+        printing.execute {
+            try {
+                val args = invoke.parseArgs(VoiceArgs::class.java)
+                val answer = voice.ask(args.path, args.hint, Base64.decode(args.data, Base64.DEFAULT))
+                invoke.resolve(JSObject().apply {
+                    put("status", (answer[0].toInt() and 255 shl 8) or (answer[1].toInt() and 255))
+                    put("search", answer[2].toInt() == 1)
+                    put("body", String(answer, 3, answer.size - 3, Charsets.UTF_8))
+                })
+            } catch (_: Exception) {
+                invoke.resolve(reason(voice.problem() ?: "stopped"))
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        voice.rest()
     }
 }
