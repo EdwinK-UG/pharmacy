@@ -329,7 +329,14 @@ export function DevicesView() {
         )}
       </section>
 
-      {available && <LocalNetworkCard />}
+      {available &&
+        (isAndroidShell() && !loadSyncSecret(licence.licenceId) ? (
+          <p className="ds-card p-4 text-sm text-fg-2">
+            Join the pharmacy first. Then use Local network to connect to the PC over Wi-Fi.
+          </p>
+        ) : (
+          <LocalNetworkCard />
+        ))}
 
       {contested && (
         <Banner tone="expired" data-testid="sync-contested-code">

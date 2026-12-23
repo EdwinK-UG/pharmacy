@@ -16,6 +16,7 @@ import {
   requestFreshStart,
   setAwaitingJoin,
 } from './fresh-start.js';
+import { discardPendingHubLink, hasPendingHubLink } from './lan/lan-link.js';
 import { keepPhoneJoin, readPhoneCode } from './phone-join.js';
 
 // Before catalogue seeding or automatic TEST activation. Choosing a standalone
@@ -43,6 +44,7 @@ export function PhoneWelcome() {
 }
 
 export function PhoneJoin({ current }: { current?: Licence }) {
+  const [pendingHub, setPendingHub] = useState(hasPendingHubLink);
   const [scan, setScan] = useState(false);
   const [paste, setPaste] = useState(false);
   const [text, setText] = useState('');
@@ -119,6 +121,24 @@ export function PhoneJoin({ current }: { current?: Licence }) {
   }
   return (
     <div className="space-y-3 text-sm text-fg-2">
+      {current && pendingHub && !loadSyncSecret() && (
+        <div className="space-y-2">
+          <p>
+            A local network code was scanned before pairing. Discard this unused code, then scan the
+            pharmacy join code.
+          </p>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              discardPendingHubLink();
+              setPendingHub(false);
+              setError('');
+            }}
+          >
+            Discard unused network code
+          </Button>
+        </div>
+      )}
       {reset && standalone ? (
         <>
           <h3 className="font-semibold text-fg-1">This phone has its own practice data</h3>

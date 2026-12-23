@@ -1480,16 +1480,16 @@ Each heading gives the source, Android status and verification phase. The list i
 - L286 Button · `Sync now · sync-now`
 - L306 Button · `Retire this device · retire-device`
 - L316 Button · `Change the sync key · change-sync-key`
-- L347 Button · `Done, the key was changed · sync-contested-dismiss`
-- L363 h3 · `Needs attention`
-- L378 h3 · `Devices on this licence ( of seats)`
-- L382 Button · `Add a phone or another computer · add-device`
-- L417 Button · `Cancel`
-- L437 Button · `Remove this device · {remove-device-${r.deviceId}}`
-- L681 Modal · `Add a phone or another computer · add-device-panel`
-- L715 Button · `Show a new code`
-- L766 textarea · `Link to add a device · add-device-link`
-- L783 Button · `Close · add-device-close`
+- L354 Button · `Done, the key was changed · sync-contested-dismiss`
+- L370 h3 · `Needs attention`
+- L385 h3 · `Devices on this licence ( of seats)`
+- L389 Button · `Add a phone or another computer · add-device`
+- L424 Button · `Cancel`
+- L444 Button · `Remove this device · {remove-device-${r.deviceId}}`
+- L688 Modal · `Add a phone or another computer · add-device-panel`
+- L722 Button · `Show a new code`
+- L773 textarea · `Link to add a device · add-device-link`
+- L790 Button · `Close · add-device-close`
 
 #### [sync/FreshStartScreens.tsx](../../apps/web/src/sync/FreshStartScreens.tsx) · works · phase 2
 
@@ -1519,19 +1519,20 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [sync/PhoneJoin.tsx](../../apps/web/src/sync/PhoneJoin.tsx) · works · phase 2
 
-- L37 h1 · `Connect to your pharmacy`
-- L124 h3 · `This phone has its own practice data`
-- L132 Input · `Type RESET · phone-reset-word`
-- L139 Button · `Erase this test phone`
-- L146 Button · `Keep my data`
-- L159 h2 · `Join ?`
-- L165 Button · `Join pharmacy · phone-confirm-join`
-- L172 Button · `Cancel`
-- L195 Button · `Scan join code · phone-scan`
-- L208 Button · `phone-paste`
-- L227 Input · `Join link · phone-link`
-- L236 Button · `Check link · phone-check`
-- L246 Button · `Use this phone on its own · phone-alone`
+- L38 h1 · `Connect to your pharmacy`
+- L130 Button · `Discard unused network code`
+- L144 h3 · `This phone has its own practice data`
+- L152 Input · `Type RESET · phone-reset-word`
+- L159 Button · `Erase this test phone`
+- L166 Button · `Keep my data`
+- L179 h2 · `Join ?`
+- L185 Button · `Join pharmacy · phone-confirm-join`
+- L192 Button · `Cancel`
+- L215 Button · `Scan join code · phone-scan`
+- L228 Button · `phone-paste`
+- L247 Input · `Join link · phone-link`
+- L256 Button · `Check link · phone-check`
+- L266 Button · `Use this phone on its own · phone-alone`
 
 #### [sync/RemovalRequestBanner.tsx](../../apps/web/src/sync/RemovalRequestBanner.tsx) · works · phase 2
 

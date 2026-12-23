@@ -49,6 +49,9 @@ import {
   LAN_CODE_ROTATED,
   consumeLanLink,
   hubFor,
+  hasPendingHubLink,
+  discardPendingHubLink,
+  acceptScannedLanLink,
   hubSwitchOn,
   setFirewallDeclined,
   setHubSwitch,
@@ -140,8 +143,16 @@ describe('the hub’s signed code on a device (ADR-027 §2)', () => {
       } as unknown as History,
     );
     expect(replaced).toBe('/');
+    expect(hasPendingHubLink()).toBe(true);
+    discardPendingHubLink();
+    expect(hasPendingHubLink()).toBe(false);
+    expect(await hubFor(input)).toBeNull();
+    expect(acceptScannedLanLink(link)).toBe(true);
     const adopted = await hubFor(input);
     expect(adopted && 'record' in adopted && adopted.record.hubDeviceId).toBe('pc-hub01');
+    // Discarding another candidate cannot remove an adopted hub.
+    expect(acceptScannedLanLink(link)).toBe(true);
+    discardPendingHubLink();
     // Kept for next time.
     expect(await hubFor(input)).toEqual(adopted);
 
