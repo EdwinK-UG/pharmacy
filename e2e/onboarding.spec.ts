@@ -112,6 +112,10 @@ test('opening count: pick from the NDA dictionary, create inline, count with no 
   // Edit before the section is finished.
   await page.getByTestId('oc-edit').click();
   await expect(page.getByTestId('oc-qty')).toHaveValue('2');
+  // A saved count belongs to its unit, even if this session did not dictate it.
+  await page.getByTestId('oc-unit').selectOption('strip');
+  await expect(page.getByTestId('oc-qty')).toHaveValue('');
+  await page.getByTestId('oc-unit').selectOption('pack');
   await page.getByTestId('oc-qty').fill('3');
   await page.getByTestId('oc-save').click();
   await expect(page.getByTestId('oc-line')).toHaveCount(1);

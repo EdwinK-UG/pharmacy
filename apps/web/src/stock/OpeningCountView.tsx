@@ -51,7 +51,7 @@ import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { OverflowMenu } from '../ui/Popover.js';
 import { useToast } from '../ui/toast-context.js';
-import { CountLineFields } from './CountLineFields.js';
+import { CountLineFields, type CountLineValues } from './CountLineFields.js';
 import { focusQtyUnlessInForm, openCountForm } from './count-form-open.js';
 import { PhoneCountLauncher } from './PhoneCountLauncher.js';
 import {
@@ -102,23 +102,8 @@ function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-interface FormState {
+interface FormState extends CountLineValues {
   productId: string;
-  unitLevel: string;
-  qty: string;
-  expiry: string;
-  /** A non-medicine with no expiry date on it (a cannula, gloves). Medicines always need one. */
-  noExpiry: boolean;
-  batch: string;
-  cost: string;
-  /** The batch / expiry was filled from the GS1 code on the pack (until the person edits it). */
-  batchFromPack?: boolean;
-  expiryFromPack?: boolean;
-  /** The pack code came without separators, so its batch / expiry were split by a guess. */
-  packGuessed?: boolean;
-  /** Typed in by tapping Use on a photo reading: still to be checked against the pack. */
-  batchFromPhoto?: boolean;
-  expiryFromPhoto?: boolean;
 }
 
 export function OpeningCountView({
@@ -606,6 +591,7 @@ export function OpeningCountView({
         productId: entry.productId,
         unitLevel: entry.unitLevel,
         qty: String(entry.unitQty),
+        quantityBoundToUnit: true,
         expiry: hasExpiry(entry.expiryDate) ? editableExpiry(entry.expiryDate) : '',
         noExpiry: !hasExpiry(entry.expiryDate),
         batch: entry.batchAuto ? '' : entry.batchNo,
