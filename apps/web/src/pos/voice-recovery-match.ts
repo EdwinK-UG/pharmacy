@@ -215,6 +215,42 @@ export function familyLabel(name: string) {
     .split(packaging)[0];
   return (head ?? '').replace(/[^a-z]+/g, ' ').trim();
 }
+// Words that make it another product of the same name.
+const types =
+  'xr|sr|er|cr|mr|xl|la|ds|retard|forte|plus|extra|advance|cold|flu|night|junior|baby|adult'.split(
+    '|',
+  );
+const forms =
+  /cream|gel|ointment|lotion|syrup|suspension|drops|injection|inhaler|suppositor|pessar/g;
+const typed = (name: string) =>
+  name
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter((word) => types.includes(word));
+/**
+ * How well the type in a product name, such as XR or Extra, suits the name that was heard. A
+ * misheard type still counts: "glucophagex are" is closer to Glucophage XR than to Glucophage.
+ */
+export function typeFit(p: Product, heard: string) {
+  const base = letters(familyLabel(p.brandName)),
+    own = typed(p.brandName).filter((t) => !base.endsWith(t));
+  const key = letters(heard);
+  if (!base || !key) return 0;
+  // "Hydrocortisone cream" names the form too.
+  const listed = (p.brandName + ' ' + p.dosageForm).toLowerCase();
+  const form = Number(
+    (heard.toLowerCase().match(forms) ?? []).some((word) => listed.includes(word)),
+  );
+  if (!own.length) return form + sim(key, base);
+  const spelled = own.map((t) => (t.length === 2 ? spellOut(t.toUpperCase()) : t)).join('');
+  return form + Math.max(sim(key, base + own.join('')), sim(key, base + spelled));
+}
+/** The type that was heard, when this product does not have it. */
+export function missingType(p: Product, heard: string) {
+  const listed = [p.brandName, p.genericName, ...p.synonyms].join(' ').toLowerCase();
+  const missing = typed(heard).find((t) => t.length < 6 && !listed.split(/[^a-z]+/).includes(t));
+  return missing ? (missing.length === 2 ? missing.toUpperCase() : missing) : '';
+}
 function dictionary(products: ReadonlyMap<string, Product>) {
   const cached = indexes.get(products);
   if (cached) return cached;
@@ -301,8 +337,24 @@ function prefix(a: string, b: string) {
   while (i < 4 && i < a.length && a[i] === b[i]) i++;
   return i / 4;
 }
+// Twelve is what a dozen means. The unit can follow the name, as in "one salbutamol inhaler".
+const counted = quantities.slice(1).join('|');
+const dozen = new RegExp(
+  `\\b(?:(half|an?|${counted}|\\d)\\s+(?:a\\s+)?)?dozen\\s+(?=(?:${units}))`,
+  'gi',
+);
+const inhaler = new RegExp(`\\b(an?|${counted}|\\d{1,3})\\s+([a-z-]{5,})\\s+inhalers?\\b`, 'gi');
+function plainCounts(text: string) {
+  return text
+    .replace(dozen, (_, many: string | undefined) => {
+      const n = (many ?? 'a').toLowerCase();
+      const times = /^an?$/.test(n) ? 1 : Number(n) || quantities.indexOf(n);
+      return String(n === 'half' ? 6 : 12 * times) + ' ';
+    })
+    .replace(inhaler, '$1 inhaler of $2');
+}
 export function decodeLines(text: string) {
-  const normalized = text
+  const normalized = plainCounts(text)
     .replace(
       /(\d\s*(?:mg|mcg|ml|milligrams?|%))[, ]+too? (?=(?:tablets|capsules|strips|bottles|tubes)\b)/gi,
       '$1 two ',
@@ -371,9 +423,13 @@ function strengthRank(lex: Index, name: string, strength: string, unit: string) 
           0.05 * prefix(q.key, e.key);
     const trade = (p: Product) => Number(letters(p.brandName).startsWith(e.key));
     const named = (p: Product) => Number(!!unitFor(p, unit));
+    const fit = new Map(items.map((p) => [p, trade(p) ? typeFit(p, expanded) : 0]));
     ranked.push({
       score,
-      items: items.sort((a, b) => trade(b) - trade(a) || named(b) - named(a)),
+      items: items.sort(
+        (a, b) =>
+          trade(b) - trade(a) || (fit.get(b) ?? 0) - (fit.get(a) ?? 0) || named(b) - named(a),
+      ),
     });
   }
   ranked.sort((a, b) => b.score - a.score);
@@ -444,19 +500,30 @@ export function matchList(
       : scores
           .slice(0, 12)
           .filter((s) => !line.strength || (s.raw >= 0.5 && s.score >= (best?.score ?? 0) - 0.08));
-    const exactTrade = (p: Product) =>
-      Number(letters(p.brandName.split(/[\d(,+/%:;]/)[0] ?? '') === q.key);
+    // The product that carries the name goes before others that only contain the medicine.
+    const mixture = (p: Product) =>
+      Number(/\+|,|\band\b|\bwith\b/i.test([p.genericName, p.strengthValue].join(' ')));
     const choices = [
       ...new Set(
         families.flatMap((s) =>
           s.e.items
             .filter((p) => matchesStrength(p, line.strength))
+            .map((p) => ({
+              p,
+              trade: Number(letters(familyLabel(p.brandName)) === s.e.key),
+              fit: letters(familyLabel(p.brandName)) === s.e.key ? typeFit(p, line.name) : 0,
+              unit: Number(!!unitFor(p, line.unit)) || Number(eachForm(p, line.unit)) / 2,
+            }))
             .sort(
               (a, b) =>
-                Number(!!unitFor(b, line.unit)) - Number(!!unitFor(a, line.unit)) ||
-                exactTrade(b) - exactTrade(a) ||
-                (b.sales90Days ?? 0) - (a.sales90Days ?? 0),
-            ),
+                Number(b.unit > 0) - Number(a.unit > 0) ||
+                b.trade - a.trade ||
+                b.fit - a.fit ||
+                mixture(a.p) - mixture(b.p) ||
+                b.unit - a.unit ||
+                (b.p.sales90Days ?? 0) - (a.p.sales90Days ?? 0),
+            )
+            .map((x) => x.p),
         ),
       ),
     ];

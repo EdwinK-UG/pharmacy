@@ -4,9 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '../ui/components.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
 import { matchesStrength } from './voice-strength.js';
-import { matchList, reviewByName } from './voice-recovery-match.js';
+import { matchList, missingType, reviewByName } from './voice-recovery-match.js';
 import { unitFor, label } from './voice-match.js';
-import { heardText, withUnlisted } from './voice-reread.js';
+import { heardText, withoutLookalikes, withUnlisted } from './voice-reread.js';
 import { nativeReady, installed, install, warm, recognize, recoverNative } from './voice-engine.js';
 export type PickLine = { id: string; qty: number; level: string };
 type Row = PickLine & {
@@ -21,6 +21,12 @@ type Row = PickLine & {
   heard?: string;
   /** The name is in stock, but no strength is recorded for it. */
   unlisted?: boolean;
+  /** The name is in stock, but only in these strengths. */
+  listed?: { name: string; strengths: string[] };
+  /** Another medicine was named, and stock has nothing by that name. */
+  absent?: boolean;
+  /** The quantity was not clear and was worked out from the recording. */
+  guessed?: boolean;
 };
 type Props = {
   products: ReadonlyMap<string, Product>;
@@ -109,7 +115,7 @@ export function VoiceOrder({
             const readBrowser = async () => {
               const transcript = await recognize(blob, false);
               return {
-                lines: matchList(products, transcript),
+                lines: withoutLookalikes(products, matchList(products, transcript)),
                 transcript,
                 retry: false,
                 recheckFailed: false,
@@ -357,6 +363,7 @@ export function VoiceOrder({
             {rows.map((r, i) => {
               const p = products.get(r.id);
               const shown = p ?? (r.unsure ? undefined : r.choices[0]);
+              const missing = shown && r.name ? missingType(shown, r.name) : '';
               const notes = [
                 (r.strength || r.uncertain) &&
                   [
@@ -368,6 +375,9 @@ export function VoiceOrder({
                   r.strength &&
                   !matchesStrength(p, r.strength) &&
                   (r.unlisted ? 'Strength not confirmed' : 'Manually changed'),
+                r.guessed && 'Quantity was unclear, check it',
+                !r.qty && 'Enter the quantity',
+                missing && `Heard ${missing}, check the pack`,
                 p && r.unit && !unitFor(p, r.unit) && `Asked for ${r.unit}, check the quantity`,
                 shown && shown.totalSellableBase <= 0 && 'Out of stock',
               ].filter(Boolean);
@@ -382,7 +392,7 @@ export function VoiceOrder({
                       max={999}
                       aria-label={'Quantity ' + String(i + 1)}
                       value={r.qty || ''}
-                      onChange={(e) => patch(i, { qty: Number(e.target.value) })}
+                      onChange={(e) => patch(i, { qty: Number(e.target.value), guessed: false })}
                     />
                     <select
                       className="rounded border p-2"
@@ -410,17 +420,21 @@ export function VoiceOrder({
                       <span>
                         {!p && (
                           <small>
-                            {r.unsure
-                              ? 'No close match · choose or search'
-                              : r.unlisted
-                                ? 'Strength not listed in stock · check the pack'
-                                : r.choices.length
-                                  ? r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
-                                    ? 'Check selling unit before choosing'
-                                    : 'Confirm product and strength'
-                                  : r.strength
-                                    ? 'Check product, strength and unit'
-                                    : 'Select product'}
+                            {r.absent
+                              ? 'Not in this stock by that name · choose or search'
+                              : r.listed
+                                ? `No ${r.listed.name} ${r.strength ?? ''} listed, only ${r.listed.strengths.join(', ')} · choose or search`
+                                : r.unsure
+                                  ? 'No close match · choose or search'
+                                  : r.unlisted
+                                    ? 'Strength not listed in stock · check the pack'
+                                    : r.choices.length
+                                      ? r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
+                                        ? 'Check selling unit before choosing'
+                                        : 'Confirm product and strength'
+                                      : r.strength
+                                        ? 'Check product, strength and unit'
+                                        : 'Select product'}
                           </small>
                         )}
                         {p

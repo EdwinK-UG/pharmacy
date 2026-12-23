@@ -6,8 +6,10 @@ import {
   readTwice,
   repeats,
   segment,
+  withoutLookalikes,
   withUnlisted,
 } from './voice-reread.js';
+import { matchList } from './voice-recovery-match.js';
 import type { Reader, Search } from './voice-reread.js';
 
 const product = (
@@ -123,6 +125,41 @@ describe('splitting a reading into orders', () => {
     expect(found).toHaveLength(2);
     expect(found[0]?.items.at(-1)).toMatchObject({ kind: 'Q', qty: 2, unit: 'strip' });
     expect(found[1]?.items[0]).toMatchObject({ kind: 'Q', qty: 9, unit: 'tablet' });
+  });
+  const kinds = (text: string) =>
+    segment(text).map((o) =>
+      o.items.map((x) => (x.kind === 'Q' ? [x.qty, x.unit] : text.slice(x.from, x.to))),
+    );
+  it('counts in dozens', () => {
+    expect(kinds('A dozen tablets of Warfarin 3 mg')).toEqual([
+      [[12, 'tablet'], 'Warfarin', '3 mg'],
+    ]);
+    expect(kinds('Half a dozen capsules of Doxycycline')).toEqual([
+      [[6, 'capsule'], 'Doxycycline'],
+    ]);
+    expect(kinds('Warfarin 3 mg, two dozen tablets')).toEqual([
+      ['Warfarin', '3 mg', [24, 'tablet']],
+    ]);
+  });
+  it('never turns a part of a pack into a count', () => {
+    expect(kinds('Half a strip of Warfarin 3 mg')).toEqual([[[0, 'strip'], 'Warfarin', '3 mg']]);
+    expect(kinds('Warfarin 3 mg, one and a half strips')).toEqual([
+      ['Warfarin', '3 mg', [0, 'strip']],
+    ]);
+  });
+  it('reads a count that stands before the name, with the unit after it', () => {
+    expect(kinds('One Zentamol inhaler, two tablets of Warfarin 3 mg')).toEqual([
+      [[1, 'inhaler'], 'Zentamol'],
+      [[2, 'tablet'], 'Warfarin', '3 mg'],
+    ]);
+    // The words after a unit are not swallowed by the count before it.
+    expect(kinds('Warfarin 3 mg two tablets Bisacodyl 5 mg one strip')).toEqual([
+      ['Warfarin', '3 mg', [2, 'tablet']],
+      ['Bisacodyl', '5 mg', [1, 'strip']],
+    ]);
+  });
+  it('reads the form after a strength as part of the same order', () => {
+    expect(segment('Warfarin 3 mg tablets, five strips')).toHaveLength(1);
   });
   it('keeps an order whose strength was not understood', () => {
     expect(
@@ -250,6 +287,95 @@ describe('rechecking orders against stock', () => {
     );
     expect(line).toMatchObject({ qty: 6, unit: 'strip', strength: '5 mg' });
     expect(line?.choices[0]?.id).toBe('Bisacodyl 5 mg');
+  });
+  it('says that a count was worked out and not heard', async () => {
+    const stock = shop(product('Bisacodyl', '5 mg'));
+    const [guess] = await read(stock, 'Bisacodyl 5 mg, festrips.', 'Bisacodyl 5 mg, six strips.');
+    expect(guess).toMatchObject({ qty: 6, guessed: true });
+    const [clear] = await read(
+      stock,
+      'Bisa coddle 5 mg, six strips.',
+      'Bisacodyl 5 mg, six strips.',
+    );
+    expect(clear?.qty).toBe(6);
+    expect(clear?.guessed).toBeUndefined();
+  });
+  it('works out a count that was written as part of the name', async () => {
+    const [line] = await read(
+      shop(product('Bisacodyl', '5 mg'), product('Coversyl', '5 mg')),
+      '5 mg bisacode-8 tablets.',
+      '5 mg Bisacodyl, eight tablets.',
+    );
+    expect(line).toMatchObject({ qty: 8, unit: 'tablet', guessed: true });
+    expect(line?.choices[0]?.id).toBe('Bisacodyl 5 mg');
+    const [vitamin] = segment('Two bottles of Omega-3 capsules');
+    expect(vitamin?.items.filter((x) => x.kind === 'Q')).toHaveLength(1);
+  });
+  it('leaves the count empty when none was said', async () => {
+    const stock = shop(product('Bisacodyl', '5 mg'), product('Coversyl', '5 mg'));
+    for (const heard of ['Bisa coddle 5 mg.', 'Bisacodyl 5 mg.', '5 mg Bisacodyl.']) {
+      const [line] = await read(stock, heard, heard.replace('Bisa coddle', 'Bisacodyl'));
+      expect(line).toMatchObject({ qty: 0, unit: '', strength: '5 mg' });
+      expect(line?.choices[0]?.id).toBe('Bisacodyl 5 mg');
+    }
+    const [half] = await read(
+      stock,
+      'Half a strip of Bisacodyl 5 mg.',
+      'Half a strip of Bisacodyl 5 mg.',
+    );
+    expect(half).toMatchObject({ qty: 0, unit: 'strip' });
+  });
+  it('does not take the name before a unit for a count', async () => {
+    const stock = shop(product('Bisacodyl', '5 mg'), product('Zinc Oxide', '5 mg'));
+    for (const heard of [
+      'Bisacodyl tablets 5 mg.',
+      '5 mg Bisacodyl tablets.',
+      'Bisa coddle 5 mg.',
+    ]) {
+      const [line, more] = await read(stock, heard, heard.replace('Bisa coddle', 'Bisacodyl'));
+      expect(line).toMatchObject({ qty: 0, strength: '5 mg' });
+      expect(line?.guessed).toBeUndefined();
+      expect(line?.choices[0]?.id).toBe('Bisacodyl 5 mg');
+      expect(more).toBeUndefined();
+    }
+    expect(segment('Zinc oxide tablets 5 mg, two strips of Bisacodyl 5 mg')).toHaveLength(2);
+    const [two] = await read(stock, 'Zinc oxide tablets 5 mg.', 'Zinc oxide tablets 5 mg.');
+    expect(two).toMatchObject({ name: 'Zinc oxide', qty: 0, unit: 'tablet' });
+    const [alone] = await read(
+      shop(product('Zentamol Inhaler', '', 'Inhaler', 'inhaler')),
+      'Zentamol inhaler.',
+      'Zentamol inhaler.',
+    );
+    expect(alone).toMatchObject({ name: 'Zentamol', qty: 0, unit: 'inhaler' });
+    expect(alone?.choices[0]?.id).toBe('Zentamol Inhaler');
+  });
+  it('puts the type that was named first, also when it was misheard', async () => {
+    const stock = shop(product('Zentaphage', '500 mg'), product('Zentaphage XR', '500 mg'));
+    const first = async (heard: string, said: string) =>
+      (await read(stock, heard, said))[0]?.choices[0]?.id;
+    const xr = 'Ten tablets of Zentaphage XR 500 mg.';
+    expect(await first(xr, xr)).toBe('Zentaphage XR 500 mg');
+    expect(await first('Ten tablets of zentaphagex are 500 mg.', xr)).toBe('Zentaphage XR 500 mg');
+    const plain = 'Ten tablets of Zentaphage 500 mg.';
+    expect(await first(plain, plain)).toBe('Zentaphage 500 mg');
+  });
+  it('does not offer a different medicine that is only written alike', async () => {
+    const stock = shop(product('Prednisolone', '5 mg'), product('Hydralazine', '25 mg'));
+    for (const said of ['Two tablets of prednisone 5 mg.', 'Two tablets of hydroxyzine 25 mg.']) {
+      const [line] = await read(stock, said, said);
+      expect(line).toMatchObject({ qty: 2, unsure: true, absent: true });
+    }
+    const said = 'Two tablets of prednisolone 5 mg.';
+    const [line] = await read(stock, said.replace('prednisolone', 'prednisone alone'), said);
+    expect(line?.absent).toBeUndefined();
+    expect(line?.choices[0]?.id).toBe('Prednisolone 5 mg');
+  });
+  it('does not offer it either when only the text can be compared', () => {
+    const stock = shop(product('Prednisolone', '5 mg'), product('Warfarin', '5 mg'));
+    const lines = matchList(stock, 'Two tablets of prednisone 5 mg, one tablet of warfarin 5 mg');
+    const [other, same] = withoutLookalikes(stock, lines);
+    expect(other).toMatchObject({ qty: 2, unsure: true, absent: true });
+    expect(same).toBe(lines[1]);
   });
   it('searches only the spoken word order when just the count is unclear', async () => {
     const asked: number[] = [];
@@ -522,6 +648,41 @@ describe('an order that is written more than once', () => {
   });
 });
 
+describe('an order that is said twice and written once', () => {
+  const order = 'Two strips of Losartan 50 mg.';
+  // Speech, a pause, and speech again.
+  const pcm = new Int16Array(second * 9).map((_, i) =>
+    i > second * 4 && i < second * 5 ? 0 : i % 2 ? 3000 : -3000,
+  );
+  const listen = async (first: string, last: string, whole = order, samples = pcm) => {
+    const asked: number[] = [];
+    const { lines } = await readOrders(shop(product('Losartan', '50 mg')), samples, {
+      read: (part) => {
+        asked.push(part.length);
+        if (part.length === samples.length) return Promise.resolve(whole);
+        return Promise.resolve(part.byteOffset ? last : first);
+      },
+      end: () => Promise.reject(Error('Not needed')),
+      search: sound(whole),
+    });
+    return { asked: asked.length, counts: lines.map((l) => l.qty) };
+  };
+  it('keeps both when each side of the pause gives the same order', async () => {
+    expect(await listen(order, 'Two strips of Losarten 50 mg.')).toEqual({
+      asked: 3,
+      counts: [2, 2],
+    });
+  });
+  it('stays with one when the sides differ or are not complete', async () => {
+    expect((await listen(order, 'Three strips of Losartan 50 mg.')).counts).toEqual([2]);
+    expect((await listen('Two strips of', 'Losartan 50 mg.')).counts).toEqual([2]);
+  });
+  it('does not listen again when the recording is as long as its words', async () => {
+    const short = pcm.subarray(second * 2.5, second * 6.5);
+    expect(await listen(order, order, order, short)).toEqual({ asked: 1, counts: [2] });
+  });
+});
+
 describe('a name whose strength is not in the stock record', () => {
   const missed = (name: string, strength: string, unit = 'strip') => ({
     name,
@@ -552,6 +713,22 @@ describe('a name whose strength is not in the stock record', () => {
     expect(ids(stock, 'Losartan', '50 mg')).toEqual([]);
     expect(withUnlisted(stock, missed('Losartan', '50 mg')).unsure).toBe(true);
     expect(ids(stock, 'Losartan', '25 mg')).toEqual(['Losartan 25 30s']);
+  });
+  it('says which strengths stock lists when only the strength is missing', () => {
+    const stock = shop(product('Losartan', '100 mg'), product('Losartan', '25 mg'));
+    expect(withUnlisted(stock, missed('Losartan', '50 mg'))).toMatchObject({
+      unsure: true,
+      choices: [],
+      listed: { name: 'Losartan', strengths: ['25 mg', '100 mg'] },
+    });
+    expect(withUnlisted(stock, missed('Valsartan', '50 mg'))).not.toHaveProperty('listed');
+  });
+  it('finds a name that stock spells differently', () => {
+    const stock = shop(product('Metronidazloe', '400 mg'), product('Metronidazloe', '200 mg'));
+    expect(ids(stock, 'Metronidazole', '400 mg')).toEqual(['Metronidazloe 400 mg']);
+  });
+  it('never takes one well known medicine for another', () => {
+    expect(ids(shop(product('Cloxacillin')), 'Dicloxacillin', '250 mg')).toEqual([]);
   });
   it('never offers another medicine or another form', () => {
     const stock = shop(product('Zentamol Syrup 100ml', '', 'Syrup'), product('Warfarin'));

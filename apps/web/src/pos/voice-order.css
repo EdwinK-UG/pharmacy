@@ -187,7 +187,8 @@
   max-width: 52rem;
   margin: auto;
   min-height: 100%;
-  padding: max(1rem, env(safe-area-inset-top)) clamp(0.85rem, 3vw, 2rem)
+  /* Test builds have a strip across the top of every screen. It is 0 high in a real build. */
+  padding: calc(var(--test-strip-h) + max(1rem, env(safe-area-inset-top))) clamp(0.85rem, 3vw, 2rem)
     max(1rem, env(safe-area-inset-bottom));
 }
 .voice-head {

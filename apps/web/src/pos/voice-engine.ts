@@ -157,7 +157,7 @@ export async function recognize(blob: Blob, native = false, retry = false) {
 // Mixed-order native rechecks use only audio from this take.
 import { recoverOrder } from './voice-recovery.js';
 import { matchList } from './voice-recovery-match.js';
-import { readOrders, readTwice } from './voice-reread.js';
+import { readOrders, readTwice, withoutLookalikes } from './voice-reread.js';
 import type { Line, Path } from './voice-reread.js';
 type Recovered = {
   lines: Line[];
@@ -272,7 +272,7 @@ export async function recoverNative(
     return matchList(products, texts[0]);
   });
   return {
-    lines,
+    lines: withoutLookalikes(products, lines),
     recheckFailed,
     result: texts[0] ?? '',
     transcript: texts
