@@ -777,7 +777,12 @@ describe('orders that were left out of the text', () => {
   const pcm = new Int16Array(second * 16).map((_, i) =>
     i % (second * 4) < second * 3 ? (i % 2 ? 3000 : -3000) : 0,
   );
-  const listen = async (written: (orders: string[], from: number) => string, samples = pcm) => {
+  const listen = async (
+    written: (orders: string[], from: number) => string,
+    samples = pcm,
+    // Told how long the recording is that the helper has at that moment.
+    searched?: (held: number) => void,
+  ) => {
     const reads: number[] = [];
     const result = await readOrders(stock, samples, {
       read: (part) => {
@@ -790,7 +795,11 @@ describe('orders that were left out of the text', () => {
         return Promise.resolve(written(orders, from));
       },
       end: () => Promise.reject(Error('Not needed')),
-      search: () => Promise.reject(Error('Exact names need no recheck')),
+      search: () => {
+        if (!searched) return Promise.reject(Error('Exact names need no recheck'));
+        searched(reads.at(-1) ?? 0);
+        return Promise.resolve([]);
+      },
     });
     return {
       ...result,
@@ -800,14 +809,43 @@ describe('orders that were left out of the text', () => {
   };
   const all = ['Losartan', 'Cefalexin', 'Metformin', 'Salbutamol'];
   it('come back when the recording is heard in parts', async () => {
-    const { names, reads, missed, lines } = await listen((orders) =>
+    const { names, missed, lines } = await listen((orders) =>
       orders.length > 2 ? (orders[1] ?? '') : orders.join(' '),
     );
     expect(names).toEqual(all);
     expect(lines.map((l) => l.qty)).toEqual([2, 10, 3, 1]);
     expect(missed).toBe(false);
-    // The helper has the whole recording again for any recheck.
-    expect(reads.at(-1)).toBe(16);
+  });
+  it('are only compared with the part of the recording they are in', async () => {
+    // In the whole recording a search would skip the first order again and take the next one.
+    const held: number[] = [];
+    const { lines } = await listen(
+      (orders) =>
+        orders.length > 2
+          ? (orders[1] ?? '')
+          : orders
+              .join(' ')
+              .replace('Losartan', 'the fallen sin')
+              .replace('Metformin', 'the green one'),
+      pcm,
+      (seconds) => held.push(seconds),
+    );
+    expect(lines.map((l) => l.qty)).toEqual([2, 10, 3, 1]);
+    // Both parts have an unclear order.
+    expect(new Set(held).size).toBe(2);
+    expect(Math.max(...held)).toBeLessThan(9);
+  });
+  it('come back when the one that was written sounds different on its own', async () => {
+    const { lines, missed } = await listen(
+      (orders) =>
+        orders.length > 2
+          ? (orders[1] ?? '')
+          : orders.join(' ').replace('Cefalexin', 'the fallen sin'),
+      pcm,
+      () => undefined,
+    );
+    expect(lines.map((l) => l.qty)).toEqual([2, 10, 3, 1]);
+    expect(missed).toBe(false);
   });
   it('are looked for in smaller parts when a half is too short as well', async () => {
     const { names } = await listen((orders) => orders.at(-1) ?? '');

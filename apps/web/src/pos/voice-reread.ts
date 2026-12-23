@@ -1411,26 +1411,43 @@ function spokenAt(share: number, gaps: { at: number; length: number }[], length:
   }
   return at + left;
 }
-// The same order read twice. Only used where two parts of one recording overlap.
+function facts(text: string) {
+  const order = segment(text)[0],
+    n = order?.items.find((i) => i.kind === 'N'),
+    q = order?.items.find((i) => i.kind === 'Q'),
+    m = order?.items.find((i) => i.kind === 'M');
+  return {
+    name: n ? letters(text.slice(n.from, n.to)) : '',
+    count: q ? [q.qty, q.unit].join(' ') : '',
+    strength: m ? extractStrength(text.slice(m.from, m.to)).strength : '',
+    clear: !!q?.qty && !!m,
+  };
+}
+// The same order read twice.
 function sameOrder(a: string, b: string) {
-  const [x, y] = [a, b].map((text) => {
-    const order = segment(text)[0],
-      n = order?.items.find((i) => i.kind === 'N'),
-      q = order?.items.find((i) => i.kind === 'Q'),
-      m = order?.items.find((i) => i.kind === 'M');
-    return {
-      name: n ? letters(text.slice(n.from, n.to)) : '',
-      count: q ? [q.qty, q.unit].join(' ') : '',
-      strength: m ? extractStrength(text.slice(m.from, m.to)).strength : '',
-    };
-  });
+  const x = facts(a),
+    y = facts(b);
   return (
-    !!x &&
-    !!y &&
     x.count === y.count &&
     (!x.strength || !y.strength || x.strength === y.strength) &&
     spelling(x.name, y.name) >= 0.5
   );
+}
+// Every order is still there, each with its own match. A name can be written differently when it
+// is read again, so for the rest the same count and strength are enough.
+function keepsAll(old: string[], now: string[]) {
+  const left = [...now];
+  const without = (orders: string[], same: (a: string, b: string) => boolean) =>
+    orders.filter((o) => {
+      const at = left.findIndex((x) => same(x, o));
+      if (at >= 0) left.splice(at, 1);
+      return at < 0;
+    });
+  return !without(without(old, sameOrder), (a, b) => {
+    const x = facts(a),
+      y = facts(b);
+    return x.clear && y.clear && x.count === y.count && x.strength === y.strength;
+  }).length;
 }
 const written = (text: string) =>
   segment(text).map((o) => {
@@ -1502,12 +1519,13 @@ const repeated = (text: string, order: string) => {
   const [first, ...more] = segment(text);
   return !more.length && !!first && has(first, 'Q') && sameOrder(text, order);
 };
+type Side = { part: Int16Array<ArrayBuffer>; text: string };
 /** Read each side of the longest pause near the middle, and split a side again if it needs it. */
 async function inParts(
   part: Int16Array<ArrayBuffer>,
   whole: string,
   read: Reader['read'],
-): Promise<string[]> {
+): Promise<Side[]> {
   const gaps = pauses(part, true),
     speech = speechIn(part);
   const [middle] = gaps
@@ -1518,7 +1536,7 @@ async function inParts(
     .filter((p) => p.share > 0.25 && p.share < 0.75)
     .sort((a, b) => b.length - a.length);
   if (!middle) return [];
-  const sides: string[] = [];
+  const sides: Side[] = [];
   // From the end to the start, so that the helper keeps the first side.
   for (const side of [part.subarray(middle.at), part.subarray(0, middle.at)]) {
     const speech = speechIn(side);
@@ -1530,50 +1548,75 @@ async function inParts(
     // A slow speaker can need two seconds more for the same order. Another order takes longer.
     const enough = repeated(text, whole) ? 2.5 : 1;
     const more = unwritten(text, speech, doubted) >= enough ? await inParts(side, whole, read) : [];
-    sides.unshift(...(more.length ? more : [text]));
+    sides.unshift(...(more.length ? more : [{ part: side, text }]));
   }
   return sides;
 }
+type Full = {
+  text: string;
+  /** How often the one order in the text was said. */
+  copies: number;
+  /** There is still speech without words. */
+  missed: boolean;
+  /** The text is only that of the start, up to here. Go on from there. */
+  upTo?: number;
+};
 /**
  * Whisper can leave out whole orders, or write an order once that was said twice. Then the
  * recording is far too long for its words. Listen to it in parts, and believe those only if they
- * still have every order that was written and more. `copies` is how often one order was said, and
- * `missed` that there is still speech without words.
+ * still have every order that was written and more. The orders are then taken from one part after
+ * the other: in the whole recording a search would skip the same speech again and compare stock
+ * with the wrong order.
  */
 async function inFull(
   part: Int16Array<ArrayBuffer>,
   text: string,
-  read: Reader['read'],
-): Promise<{ text: string; copies: number; missed: boolean }> {
+  reader: Reader['read'],
+): Promise<Full> {
   const speech = speechIn(part);
   // Long enough to be an order, not a cough or a short name.
   if (unwritten(text, speech) < 1) return { text, copies: 1, missed: false };
+  // The helper keeps only its last reading.
+  let kept = part;
+  const read: Reader['read'] = (side, again) => reader((kept = side), again);
+  const keep = async (side: Int16Array<ArrayBuffer>) => {
+    if (kept !== side) await read(side);
+  };
   const sides = await inParts(part, text, read);
   const old = segment(text).map((o) => text.slice(o.from, o.to)),
-    alone = old.length === 1;
-  if (alone && sides.length > 1 && sides.every((side) => repeated(side, text)))
-    return { text: sides[0] ?? text, copies: sides.length, missed: false };
-  // The helper keeps only its last reading.
-  if (sides.length) await read(part);
-  const joined = sides.map((s) => s.trim()).join(' '),
+    alone = old.length === 1,
+    [first, ...others] = sides;
+  if (alone && first && others.length && sides.every((side) => repeated(side.text, text))) {
+    await keep(first.part);
+    return { text: first.text, copies: sides.length, missed: false };
+  }
+  const join = (some: Side[]) => some.map((s) => s.text.trim()).join(' ');
+  const joined = join(sides),
     orders = segment(joined),
     raw = orders.map((o) => joined.slice(o.from, o.to));
   // "Two tablets of furosemide 40 mg. Four tablets of furosemide 20 mg" can be written as one
   // order. Each part then has to name a count, a medicine and a strength of its own.
   const better =
-    old.every((o) => raw.some((x) => sameOrder(x, o))) &&
+    keepsAll(old, raw) &&
     (alone
       ? orders.length > 1 && orders.every((o) => has(o, 'Q', 'N', 'M'))
       : orders.filter((o) => has(o, 'Q', 'N')).length >
         segment(text).filter((o) => has(o, 'Q', 'N')).length);
-  const best = better ? joined : text;
+  // No order may lie across the place where the first part ends.
+  const apart = first && segment(first.text).length + segment(join(others)).length;
+  if (better && first && apart === orders.length) {
+    await keep(first.part);
+    const missed = unwritten(first.text, speechIn(first.part)) >= 2;
+    return { text: first.text, copies: 1, missed, upTo: first.part.length };
+  }
+  await keep(part);
   // A slow speaker is no reason to warn when the parts give the same list, all with words.
   const same =
     old.length === raw.length &&
     old.every((o, i) => sameOrder(o, raw[i] ?? '')) &&
-    sides.every(letters) &&
+    sides.every((side) => letters(side.text)) &&
     letters(joined).length < 1.4 * letters(text).length;
-  return { text: best, copies: 1, missed: !same && unwritten(best, speech) >= 2 };
+  return { text, copies: 1, missed: !same && unwritten(text, speech) >= 2 };
 }
 
 // Chance, in log odds, that the best stock reading is what was said. Fitted on separate
@@ -1745,7 +1788,7 @@ export async function readOrders(
         ? await recording(start + limit)
         : { pcm: recording, ended: true };
     const rest = start ? pcm.subarray(start) : pcm;
-    const long = rest.length > limit;
+    let long = rest.length > limit;
     const gaps = pauses(rest);
     let part = rest;
     if (long) {
@@ -1763,6 +1806,12 @@ export async function readOrders(
     const full = await attempt(() => inFull(part, reading.text, reader.read));
     const text = full?.text ?? reading.text;
     if (full?.missed) missed = true;
+    // The rest is read again on its own, so nothing at the end of this part has to be.
+    const whole = !long || !!full?.upTo;
+    if (full?.upTo) {
+      part = part.subarray(0, full.upTo);
+      long = true;
+    }
     const orders = ordersIn(products, text);
     const raw = orders.map((o) => text.slice(o.from, o.to));
     // If this part still starts too early, its first orders are ones already kept.
@@ -1778,7 +1827,7 @@ export async function readOrders(
       resume = part.length;
     // The last order may be cut, so it is read again from its start. Without a pause there
     // the start is only a guess that could lose a word. Then go back to an earlier order.
-    for (let k = orders.length - 1; long && k > 0 && k >= orders.length - 3; k--) {
+    for (let k = orders.length - 1; !whole && k > 0 && k >= orders.length - 3; k--) {
       // "And 10 mg" at the start of a part would have lost its name.
       if (orders[k]?.sameName) continue;
       const words = text.slice(0, orders[k]?.from).replace(/\s+$/, '');
