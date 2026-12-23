@@ -293,15 +293,22 @@ export async function quickSale(page) {
   );
 }
 
+/** The app's page. Android 7 does not tell Playwright whose it is, and has no other one open. */
+async function appView(device, pkg) {
+  const find = () => device.webViews().find((view) => view.pkg() === pkg || view.pkg() === '');
+  await expect.poll(() => find() !== undefined, { timeout: 90_000 }).toBe(true);
+  return find();
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const devices = await android.devices({ omitDriverInstall: true });
   try {
     if (devices.length !== 1 || !process.argv[2])
       throw new Error('Expected one emulator and an application ID');
-    const view = await devices[0].webView({ pkg: process.argv[2] }, { timeout: 90_000 });
     const device = devices[0];
     const pkg = process.argv[2];
     if (!/^[a-zA-Z0-9_.]+$/.test(pkg)) throw new Error('Invalid application ID');
+    const view = await appView(device, pkg);
     const quick = process.argv[3] === 'quick';
     if (quick) await quickSale(await view.page());
     else
@@ -329,7 +336,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           await device.shell('am force-stop ' + pkg);
           await expect.poll(() => device.webViews().some((v) => v.pkg() === pkg)).toBe(false);
           await device.shell('monkey -p ' + pkg + ' -c android.intent.category.LAUNCHER 1');
-          const next = await device.webView({ pkg }, { timeout: 90_000 });
+          const next = await appView(device, pkg);
           return next.page();
         },
       });
