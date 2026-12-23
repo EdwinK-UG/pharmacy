@@ -47,6 +47,60 @@ it('checks the native helper and keeps audio on the loopback endpoint', async ()
   }
 });
 
+describe('when the engine still reads an earlier recording', () => {
+  const setUp = (answers: () => Response) => {
+    const post = vi.fn(async (_url: string, _init: RequestInit) => answers());
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', post);
+    vi.stubGlobal(
+      'OfflineAudioContext',
+      class {
+        decodeAudioData = async () => ({ getChannelData: () => new Float32Array(16000).fill(0.1) });
+      },
+    );
+    return post;
+  };
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  it('waits and then reads the new one', async () => {
+    let busy = 3;
+    const post = setUp(() =>
+      busy-- > 0 ? new Response('', { status: 429 }) : Response.json({ text: 'Panadol' }),
+    );
+    const read = recognize(new Blob(), true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await read).toBe('Panadol');
+    expect(post).toHaveBeenCalledTimes(4);
+  });
+  it('says so when it takes more than a minute', async () => {
+    const post = setUp(() => new Response('', { status: 429 }));
+    const read = recognize(new Blob(), true).catch((e: Error) => e.message);
+    await vi.advanceTimersByTimeAsync(59000);
+    const asked = post.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await read).toBe('Voice engine is busy. Try again.');
+    expect(asked).toBeGreaterThan(100);
+    const after = post.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(post).toHaveBeenCalledTimes(after);
+  });
+  it('stops waiting when the recording is no longer wanted', async () => {
+    const post = setUp(() => new Response('', { status: 429 }));
+    let active = true;
+    const read = recoverNative(new Blob(), new Map(), () => active).catch((e: Error) => e.message);
+    await vi.advanceTimersByTimeAsync(700);
+    active = false;
+    await vi.advanceTimersByTimeAsync(700);
+    const asked = post.mock.calls.length;
+    expect(asked).toBeGreaterThan(0);
+    await read;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(post).toHaveBeenCalledTimes(asked);
+  });
+});
+
 it('reuses native samples only for a retry of the same recording', async () => {
   const decode = vi.fn(async () => ({ getChannelData: () => new Float32Array(16000).fill(0.1) }));
   const post = vi.fn(async (_url: string, _init: RequestInit) =>

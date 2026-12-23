@@ -103,6 +103,26 @@ async function decodeRecording(blob: Blob) {
     throw Error('No clear speech. Try again.');
   return data;
 }
+const patience = 60000;
+/**
+ * The helper reads one recording at a time and goes on with one that the page no longer waits for,
+ * for example after leaving Voice Sale. A new recording waits for that instead of being lost.
+ */
+async function ask(path: string, init: RequestInit, active: () => boolean = () => true) {
+  const until = Date.now() + patience;
+  for (;;) {
+    const r = await fetch(nativeHost + path, {
+      method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
+      ...init,
+      signal: AbortSignal.timeout(90000),
+    });
+    if (r.status !== 429 || Date.now() >= until) return r;
+    await new Promise((done) => setTimeout(done, 300));
+    if (!active()) throw Error('Recording cancelled');
+  }
+}
 export async function recognize(blob: Blob, native = false, retry = false) {
   if (native) {
     let samples = retry ? retrySamples.get(blob) : undefined;
@@ -116,13 +136,9 @@ export async function recognize(blob: Blob, native = false, retry = false) {
       samples = withRoom(samples);
       if (!retry) retrySamples.set(blob, samples);
     }
-    const r = await fetch(nativeHost + (retry ? '/orders/plain' : '/orders'), {
-      method: 'POST',
-      credentials: 'omit',
-      redirect: 'error',
+    const r = await ask(retry ? '/orders/plain' : '/orders', {
       headers: { 'Content-Type': 'application/octet-stream' },
       body: samples,
-      signal: AbortSignal.timeout(90000),
     });
     if (!r.ok)
       throw Error(
@@ -181,16 +197,8 @@ async function rereadNative(
     offset = 0;
   const post = async (path: string, body: Int16Array<ArrayBuffer> | string) => {
     if (!active()) throw Error('Recording cancelled');
-    const r = await fetch(nativeHost + path, {
-      method: 'POST',
-      credentials: 'omit',
-      redirect: 'error',
-      headers: {
-        'Content-Type': typeof body === 'string' ? 'application/json' : 'application/octet-stream',
-      },
-      body,
-      signal: AbortSignal.timeout(90000),
-    });
+    const type = typeof body === 'string' ? 'application/json' : 'application/octet-stream';
+    const r = await ask(path, { headers: { 'Content-Type': type }, body }, active);
     if (!r.ok)
       throw Error(
         r.status === 429
@@ -312,14 +320,8 @@ export async function recoverNative(
       const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' };
       if (mode === 3 && hint) headers['X-Dawa-Hint'] = hint;
       const listen = async (again: boolean) => {
-        const r = await fetch(nativeHost + '/orders' + path, {
-          method: 'POST',
-          credentials: 'omit',
-          redirect: 'error',
-          headers,
-          body: withRoom(samples, again),
-          signal: AbortSignal.timeout(90000),
-        });
+        const body = withRoom(samples, again);
+        const r = await ask('/orders' + path, { headers, body }, active);
         if (!r.ok) throw Error('Voice recheck unavailable. Verify the order or retry.');
         return String(((await r.json()) as { text?: string }).text ?? '');
       };
