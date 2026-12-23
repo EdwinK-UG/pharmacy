@@ -79,8 +79,15 @@ export function asides(text: string): Aside[] {
     }
   return out.sort((a, b) => a.from - b.from);
 }
-/** How many letters at the start of a name only lead on to it, or all of them. */
-export const leading = (part: string) =>
-  only.test(part.replace(/[^a-z]+$/i, '')) ? part.length : (lead.exec(part)?.[0].length ?? 0);
+/**
+ * How many letters at the start of a name only lead on to it, or all of them. Nobody starts a
+ * recording with "next", so there "Next yum" is a name that was misheard.
+ */
+export const leading = (part: string, first: boolean) =>
+  first && /^next\s+[a-z]/i.test(part)
+    ? 0
+    : only.test(part.replace(/[^a-z]+$/i, ''))
+      ? part.length
+      : (lead.exec(part)?.[0].length ?? 0);
 /** Words after a complete order that say who it is for. */
 export const afterwards = (part: string) => rest.test(part);

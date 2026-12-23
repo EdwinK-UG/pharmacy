@@ -290,7 +290,7 @@ function items(text: string, talk: Aside[]): Item[] {
     }
     const part = text.slice(at, end);
     let lead = /^(?:[\s,.;:!?]|(?:of|and)(?![a-z]))*/i.exec(part)?.[0].length ?? 0;
-    lead += leading(part.slice(lead));
+    lead += leading(part.slice(lead), !/[a-z0-9]/i.test(text.slice(0, at)));
     const tail = /(?:[\s,.;:!?]|(?<![a-z])(?:of|and))*$/i.exec(part.slice(lead))?.[0].length ?? 0;
     // "Metformin 500 mg tablets, five strips" names the form as well as the unit.
     const form = new RegExp(`^(?:${unitWords})(?:es|s)?$`, 'i');

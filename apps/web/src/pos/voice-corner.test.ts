@@ -76,6 +76,16 @@ describe('talk around an order', () => {
   it('does not take a price for a quantity', () => {
     expect(split('Panadol for 2,000 shillings.')).toEqual(['Panadol |  | ']);
   });
+  it('takes "next" for a lead-in only after another order', () => {
+    expect(split('Next yum 40 mg, ten tablets.')).toEqual(['Next yum | 40 mg | 10 tablet']);
+    expect(split('Next ten tablets of Furosemide 40 mg.')).toEqual([
+      'Furosemide | 40 mg | 10 tablet',
+    ]);
+    expect(split('Furosemide 40 mg, ten tablets. Next Metformin 500 mg, two tablets.')).toEqual([
+      'Furosemide | 40 mg | 10 tablet',
+      'Metformin | 500 mg | 2 tablet',
+    ]);
+  });
   it('separates orders that are joined by words', () => {
     expect(split('Ten tablets of Furosemide 40 mg, then 2 strips of Metformin 500 mg')).toEqual([
       'Furosemide | 40 mg | 10 tablet',
