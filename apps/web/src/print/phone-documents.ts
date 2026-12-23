@@ -38,8 +38,16 @@ export function layOutPaper(paper: { html: string } | { element: Element }): () 
   } else {
     // Its styles name `body` and `header`. In a shadow root they reach nothing else.
     const doc = new DOMParser().parseFromString(paper.html, 'text/html');
+    // A receipt is laid out for 80 mm paper, which cuts its lines short. A4 has room for them.
+    const lines = doc.querySelectorAll<HTMLElement>('pre.receipt, pre.slip');
+    if (lines.length > 0) doc.body.style.width = 'max-content';
+    for (const block of lines) block.style.whiteSpace = 'pre';
     const root = holder.attachShadow({ mode: 'open' });
-    root.append(...doc.querySelectorAll('style'), document.importNode(doc.body, true));
+    // The app's line height and font would still be inherited, and push the last line of a
+    // fixed-height cell (the digits under a barcode) out of it.
+    const plain = document.createElement('style');
+    plain.textContent = ':host { all: initial; }';
+    root.append(plain, ...doc.querySelectorAll('style'), document.importNode(doc.body, true));
   }
   document.head.append(style);
   document.body.append(holder);

@@ -245,7 +245,7 @@ describe('a printer that does not finish', () => {
 
   it('is not given up on while the phone is still sending', async () => {
     vi.useFakeTimers();
-    let finish = () => undefined as void;
+    let finish: () => void = () => undefined;
     const { queue } = phone(
       { receiptPrinter: BLUETOOTH },
       () => new Promise((resolve) => (finish = resolve)),
