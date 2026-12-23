@@ -50,9 +50,12 @@ class StoreArgs {
     var value: String? = null
 }
 
-/** Oldest WebView (Chrome version) that can run the page, and the oldest the page is made for. */
+/**
+ * Oldest WebView (Chrome version) that can run the page, and the oldest that can do all of it: from
+ * 97 on the page may run the barcode and photo readers under this app's content rules.
+ */
 private const val BLOCKED = 83
-private const val TESTED = 91
+private const val COMPLETE = 97
 
 // Only the Rust shell has access to this plugin. The page has no plugin permissions for it.
 @TauriPlugin
@@ -70,13 +73,13 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
 
     /**
      * The page runs in the phone's Android System WebView, which has its own version and its own
-     * updates. Below [BLOCKED] the page cannot start and would stay blank. From there to [TESTED] it
-     * sells, but some screens are less tidy. This is a native window, so it shows either way.
+     * updates. Below [BLOCKED] the page cannot start and would stay blank. From there to [COMPLETE]
+     * it sells, but the camera cannot read barcodes and some screens are less tidy. This is a native window, so it shows either way.
      */
     private fun checkWebView(webView: WebView) {
         val found = Regex("Chrome/(\\d+)").find(webView.settings.userAgentString)
             ?.groupValues?.get(1)?.toIntOrNull() ?: return
-        if (found >= TESTED) return
+        if (found >= COMPLETE) return
         val provider = WebViewCompat.getCurrentWebViewPackage(host)
         val name = provider?.applicationInfo?.loadLabel(host.packageManager)?.toString()
             ?: "Android System WebView"
@@ -86,7 +89,8 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
             .setTitle("Update $name")
             .setMessage(
                 (if (blocked) "$app cannot open on this phone yet. " else
-                    "$app may not look right on this phone. ") +
+                    "$app cannot read barcodes with this phone's camera yet, and may not look " +
+                        "right. Selling works. ") +
                     "It uses $name, and this phone has version $found. " +
                     "Update $name in the Play Store, then open $app again. Your records are kept.")
             .setCancelable(false)

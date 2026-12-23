@@ -93,6 +93,16 @@ export function CameraScanner({
     const canvas = document.createElement('canvas');
 
     async function start() {
+      if (isAndroidShell()) {
+        const { barcodeReaderProblem } = await import('../pos/zxing-scanner.js');
+        if (stopped) return;
+        const tooOld = barcodeReaderProblem();
+        if (tooOld) {
+          setProblem(tooOld);
+          setStarting(false);
+          return;
+        }
+      }
       if (!navigator.mediaDevices?.getUserMedia) {
         setProblem('This device or browser cannot open a camera here.');
         setStarting(false);

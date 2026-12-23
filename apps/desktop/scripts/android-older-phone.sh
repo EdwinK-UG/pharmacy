@@ -92,8 +92,8 @@ fi
 adb shell pm grant "$pkg" android.permission.CAMERA
 open_app
 if [ -z "$webview" ]; then
-  # Old enough for a warning, new enough to sell.
-  expect_text 'may not look right on this phone'
+  # Too old for the camera reader, new enough to sell.
+  expect_text 'cannot read barcodes with this phone'
   adb exec-out screencap -p >android-warning.png
   # The window's second button, by its text: a tap in the middle of its bounds.
   bounds=$(screen | grep -oiE 'text="continue"[^>]*bounds="[^"]*"' | grep -oE '[0-9]+' | tail -4)

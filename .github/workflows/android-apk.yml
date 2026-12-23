@@ -241,20 +241,19 @@ jobs:
             adb shell monkey -p "$(apkanalyzer manifest application-id "$APK")" -c android.intent.category.LAUNCHER 1
             node apps/desktop/scripts/android-join.mjs "$(apkanalyzer manifest application-id "$APK")"
 
-      - name: Save the test receipt screenshot
+      - name: Save the screenshots
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Android-sale-screen
-          path: |
-            android-receipt.png
-            android-sync.png
+          path: android-*.png
           if-no-files-found: error
           retention-days: 7
 
   # A short start-and-sell check on older phones. Most phones update Android System WebView (what the
   # page runs in) from the Play Store, whatever their Android version, so both ends are covered:
   # - Android 7 (32-bit) with the WebView it came with, which must give the "update" message, and
-  #   then with version 91, the oldest the app is made for;
+  #   then with version 101, as after an update from the Play Store;
   # - Android 11 with the WebView it came with (83), running the phone APK itself as a 32-bit ARM
   #   phone does (this emulator image translates ARM code).
   older:
@@ -272,9 +271,9 @@ jobs:
             arch: x86
             artifact: android-emulator-apk
             abi: x86
-            webview: android-12.0.0_r1
-            version: 91.0.4472.114
-            sha256: e6933f2d354ec17d2e45be7b53d3599dd5cdf373f05849144aa80caec117af0f
+            webview: android-13.0.0_r1
+            version: 101.0.4951.61
+            sha256: 81471b3ef16b9ea936a4e23410fd4e575ecb9c721bb6f3541caa208d72dac3cc
           - name: Sell on Android 11 (32-bit ARM)
             api: 30
             image: google_apis
@@ -309,7 +308,7 @@ jobs:
           path: webview.apk
           key: aosp-webview-x86-${{ matrix.webview }}
 
-      # Google's own open-source build, as Android 12 shipped it. Used in this emulator only.
+      # Google's own open-source build, as Android 13 shipped it. Used in this emulator only.
       - name: Fetch the older WebView
         if: matrix.webview && steps.webview.outputs.cache-hit != 'true'
         run: |
