@@ -269,10 +269,26 @@ export async function quickSale(page) {
   console.log(await page.evaluate(() => globalThis.navigator.userAgent));
   const { product } = await testSale(page, true, null);
   await testPrinting(page, { product });
-  await scanPhoto(page);
+  const chrome = Number(
+    /Chrome\/(\d+)/.exec(await page.evaluate(() => globalThis.navigator.userAgent))?.[1],
+  );
+  if (chrome >= 97) {
+    await scanPhoto(page);
+    await expect(page.getByTestId('pos-cart-lines')).toContainText('Cedar Test Tablets');
+  } else {
+    await page.getByTestId('scan-camera-btn').click();
+    await expect(page.getByTestId('camera-problem')).toContainText('Update Android System WebView');
+    await page.getByRole('button', { name: 'Close camera' }).click();
+  }
+  // A scanner that types, as a paired Bluetooth one does, works with every version.
+  await scanKeys(page);
   await expect(page.getByTestId('pos-cart-lines')).toContainText('Cedar Test Tablets');
   expect(errors).toEqual([]);
-  console.log('Started, signed in, sold, showed the receipt and read a barcode photo');
+  console.log(
+    'Started, signed in, sold, showed the receipt, ' +
+      (chrome >= 97 ? 'read a barcode photo' : 'said the camera cannot read barcodes yet') +
+      ' and took a barcode from a scanner',
+  );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -326,6 +342,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await openShift(page);
       await testPrinting(page, { product, device, pkg, phone: { ...phone, restart } });
     }
+  } catch (error) {
+    // The whole screen, with any window of Android's own that got in the way.
+    await devices[0]?.screenshot({ path: 'android-problem.png' }).catch(() => undefined);
+    throw error;
   } finally {
     await Promise.all(devices.map((device) => device.close()));
   }

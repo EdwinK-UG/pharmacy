@@ -132,7 +132,11 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
     await search.fill(product);
     await byId('pos-search-results').locator('li').filter({ hasText: product }).first().click();
     await expect(byId('pos-cart-lines')).toContainText(product);
-    if (dose) await page.getByPlaceholder('Dose e.g. 1x3x5').fill(dose);
+    if (dose) {
+      // The line's name opens its unit, discount and dose on a phone.
+      await byId('pos-cart-lines').getByRole('button', { name: product }).first().click();
+      await page.getByPlaceholder('Dose e.g. 1x3x5').fill(dose);
+    }
     await byId('exact-cash-btn').click();
     const banner = byId('pos-status-banner');
     const done = async () =>
@@ -274,11 +278,6 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
     await page.waitForTimeout(4000);
     await printer.take(1);
 
-    // Every reprint is written down once: two here, one in the sale check before.
-    if (!(await byId('nav-audit').isVisible())) await byId('nav-more').click();
-    await byId('nav-audit').click();
-    await expect(byId('audit-row').filter({ hasText: /Printed receipt .+ again/ })).toHaveCount(3);
-
     // In-store barcodes: a sheet of stickers for the label printer, and the scan book on A4.
     await byId('nav-products').click();
     for (let n = 1; n <= 37; n++) {
@@ -346,6 +345,12 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
     await byId('print-label-size').selectOption('off');
     await closeSetup();
     expect(printer.jobs).toHaveLength(0);
+
+    // Every reprint is written down once: two here, one in the sale check before.
+    if (!(await byId('nav-audit').isVisible())) await byId('nav-more').click();
+    await byId('nav-audit').click();
+    await page.getByPlaceholder('Search the description').fill('Printed receipt');
+    await expect(byId('audit-row').filter({ hasText: /Printed receipt .+ again/ })).toHaveCount(3);
     return page;
   } finally {
     await printer.off().catch(() => undefined);

@@ -3,6 +3,20 @@ import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
 let zxingPrepared = false;
 
 /**
+ * A phone whose Android System WebView is older than 97 does not know the content rule that lets the
+ * reader (WebAssembly) run, so it refuses every reader. The smallest valid module shows it at once,
+ * without loading the reader. Null when barcodes can be read.
+ */
+export function barcodeReaderProblem(): string | null {
+  try {
+    new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
+    return null;
+  } catch {
+    return 'This phone cannot read barcodes with its camera yet. Update Android System WebView in the Play Store, then open the app again. Until then, type the name or use a barcode scanner.';
+  }
+}
+
+/**
  * Decodes a GS1 DataMatrix or 1D retail barcode from an image/camera capture offline
  * using locally bundled `/zxing/reader/zxing_reader.wasm` (zero external network calls).
  */
@@ -35,6 +49,8 @@ export async function decodeBarcodeFromImageData(frame: ImageData): Promise<stri
 }
 
 export async function decodeBarcodeFromBlob(blob: Blob): Promise<string | null> {
+  const problem = barcodeReaderProblem();
+  if (problem) throw new Error(problem);
   prepareOnce();
   const results = await readBarcodes(blob, {
     formats: ['DataMatrix', 'EAN-13', 'EAN-8', 'UPC-A', 'Code128', 'QRCode'],

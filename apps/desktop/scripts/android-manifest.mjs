@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url';
  *   keys live in the app's own storage, and a pharmacy's records must not go to a Google account
  *   by themselves.
  *
+ * It also pins one library of the shell in the generated Gradle project (`patchGradle`).
+ *
  * Idempotent: running it twice changes nothing the second time.
  */
 
@@ -64,6 +66,29 @@ export function patchManifest(xml) {
   });
 }
 
+/**
+ * Tauri reads its plugin messages with Jackson 2.15, which needs Android 8 and stops the app at once
+ * on Android 7 (`NoClassDefFoundError: java.lang.BootstrapMethodError`). 2.13 is the last line made
+ * for Android 7 (SDK 24), the oldest Android this app installs on. Same library, same licence.
+ */
+const JACKSON = '2.13.5';
+
+/** Returns the generated project's top-level build.gradle.kts with that pin at its end. */
+export function patchGradle(gradle) {
+  if (!/\ballprojects\s*\{/.test(gradle)) throw new Error('Not the generated build.gradle.kts');
+  if (gradle.includes('com.fasterxml.jackson')) return gradle;
+  return `${gradle.trimEnd()}
+
+allprojects {
+    configurations.all {
+        resolutionStrategy.eachDependency {
+            if (requested.group.startsWith("com.fasterxml.jackson")) useVersion("${JACKSON}")
+        }
+    }
+}
+`;
+}
+
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -73,6 +98,8 @@ if (isMain) {
   const after = patchManifest(before);
   if (after !== before) writeFileSync(path, after);
   const main = dirname(path);
+  const gradle = resolve(main, '../../../build.gradle.kts');
+  writeFileSync(gradle, patchGradle(readFileSync(gradle, 'utf8')));
   for (const [file, folder] of [
     ['PhonePlugin.kt', 'java/ug/dawa/pharmacy/pos'],
     ['BluetoothPrinters.kt', 'java/ug/dawa/pharmacy/pos'],

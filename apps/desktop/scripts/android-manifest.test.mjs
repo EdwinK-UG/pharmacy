@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { patchManifest } from './android-manifest.mjs';
+import { patchGradle, patchManifest } from './android-manifest.mjs';
 
 const GENERATED = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -82,4 +82,13 @@ test('the phone excludes both backup paths and exposes no raw credential plugin'
     ['opener:allow-open-url'],
   );
   assert.ok(!JSON.parse(source('capabilities/default.json')).platforms.includes('android'));
+});
+
+test('the shell keeps the last Jackson that runs on Android 7, in every module, once', () => {
+  const generated = 'buildscript {\n}\n\nallprojects {\n    repositories {\n    }\n}\n';
+  const out = patchGradle(generated);
+  assert.ok(out.startsWith(generated.trimEnd()));
+  assert.match(out, /startsWith\("com\.fasterxml\.jackson"\)\) useVersion\("2\.13\.5"\)/);
+  assert.equal(patchGradle(out), out);
+  assert.throws(() => patchGradle('plugins {}'), /build\.gradle/);
 });
