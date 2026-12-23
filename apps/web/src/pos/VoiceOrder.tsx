@@ -154,11 +154,12 @@ export function VoiceOrder({
                 recheckFailed: false,
               };
             };
-            const { lines, transcript, retry, recheckFailed } = ahead
-              ? await ahead.finish(blob)
-              : await readBrowser();
+            const read = ahead ? await ahead.finish(blob) : await readBrowser();
+            const { lines, transcript, retry, recheckFailed } = read;
             if (!alive.current) return;
             if (recheckFailed) fail('Could not recheck. Verify the first reading.');
+            else if ('missed' in read && read.missed)
+              fail('Some speech was not understood. Check that every order is here.');
             heard(transcript);
             select(-1);
             search('');

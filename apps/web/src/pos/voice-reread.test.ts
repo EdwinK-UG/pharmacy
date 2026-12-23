@@ -160,6 +160,24 @@ describe('splitting a reading into orders', () => {
       ['Bisacodyl', '5 mg', [1, 'strip']],
     ]);
   });
+  it('keeps the count when the unit was misheard, and leaves the unit open', () => {
+    expect(kinds('One vio of Zentamol. Two circuits of Warfarin 3 mg.')).toEqual([
+      [[1, ''], 'Zentamol'],
+      [[2, ''], 'Warfarin', '3 mg'],
+    ]);
+    // Neither the end of a decimal, a part of a number nor a kind of something is a count.
+    for (const text of [
+      '1.5 strips of Warfarin 3 mg',
+      'Two hundred of Warfarin 3 mg',
+      'Twenty five of Warfarin 3 mg',
+      'Two dozen of Warfarin 3 mg',
+      'Two kinds of Warfarin 3 mg',
+    ])
+      expect(segment(text)[0]?.items.some((x) => x.kind === 'Q' && x.qty)).toBe(false);
+    // The word before "of" can also be the medicine.
+    expect(kinds('Two Zentamol of 500 mg.').flat(2).join(' ')).toContain('Zentamol');
+    expect(kinds('Two Zentamol of five hundred mg.').flat(2).join(' ')).toContain('Zentamol');
+  });
   it('reads the form after a strength as part of the same order', () => {
     expect(segment('Warfarin 3 mg tablets, five strips')).toHaveLength(1);
   });
@@ -486,13 +504,14 @@ describe('rechecking orders against stock', () => {
     expect(result.lines.every((l) => l.ambiguous)).toBe(true);
   });
   it('does not lose or repeat an order where a long recording is split', async () => {
-    // Four orders of ten seconds. The third runs across the end of the first part.
+    // Four orders of ten seconds. The third runs across the end of the first part. With such short
+    // pauses the tone counts as a steady noise, not as speech that was left out of the text.
     const said = ['Losartan', 'Metformin', 'Amlodipine', 'Losartan'].map(
       (name) => `Two tablets of ${name} 50 mg.`,
     );
     const pcm = new Int16Array(second * 40);
     for (let i = 0; i < pcm.length; i++)
-      if (i % (second * 10) < second * 9) pcm[i] = i % 2 ? 3000 : -3000;
+      if (i % (second * 10) < second * 9.3) pcm[i] = i % 2 ? 3000 : -3000;
     const stock = shop(
       ...['Losartan', 'Metformin', 'Amlodipine'].map((name) => product(name, '50 mg')),
     );
@@ -525,7 +544,7 @@ describe('rechecking orders against stock', () => {
     );
     const whole = new Int16Array(second * 40);
     for (let i = 0; i < whole.length; i++)
-      if (i % (second * 10) < second * 9) whole[i] = i % 2 ? 3000 : -3000;
+      if (i % (second * 10) < second * 9.3) whole[i] = i % 2 ? 3000 : -3000;
     const steps: string[] = [];
     let spoken = 31;
     const reader = {
@@ -738,6 +757,80 @@ describe('an order that is said twice and written once', () => {
   it('does not listen again when the recording is as long as its words', async () => {
     const short = pcm.subarray(second * 2.5, second * 6.5);
     expect(await listen(order, order, order, short)).toEqual({ asked: 1, counts: [2] });
+  });
+});
+
+describe('orders that were left out of the text', () => {
+  const said = [
+    'Two tablets of Losartan 50 mg.',
+    'Ten capsules of Cefalexin 250 mg.',
+    'Three tablets of Metformin 500 mg.',
+    'One bottle of Salbutamol 100 mg.',
+  ];
+  const stock = shop(
+    product('Losartan', '50 mg'),
+    product('Cefalexin', '250 mg', 'Capsule'),
+    product('Metformin', '500 mg'),
+    product('Salbutamol', '100 mg', 'Bottle'),
+  );
+  // Each order takes three seconds and is followed by one of silence.
+  const pcm = new Int16Array(second * 16).map((_, i) =>
+    i % (second * 4) < second * 3 ? (i % 2 ? 3000 : -3000) : 0,
+  );
+  const listen = async (written: (orders: string[], from: number) => string, samples = pcm) => {
+    const reads: number[] = [];
+    const result = await readOrders(stock, samples, {
+      read: (part) => {
+        const from = part.byteOffset / 2 / second;
+        reads.push(part.length / second);
+        const orders = said.slice(
+          Math.round(from / 4),
+          Math.round((from + part.length / second) / 4),
+        );
+        return Promise.resolve(written(orders, from));
+      },
+      end: () => Promise.reject(Error('Not needed')),
+      search: () => Promise.reject(Error('Exact names need no recheck')),
+    });
+    return {
+      ...result,
+      reads,
+      names: result.lines.map((l) => l.choices[0]?.brandName.split(' ')[0]),
+    };
+  };
+  const all = ['Losartan', 'Cefalexin', 'Metformin', 'Salbutamol'];
+  it('come back when the recording is heard in parts', async () => {
+    const { names, reads, missed, lines } = await listen((orders) =>
+      orders.length > 2 ? (orders[1] ?? '') : orders.join(' '),
+    );
+    expect(names).toEqual(all);
+    expect(lines.map((l) => l.qty)).toEqual([2, 10, 3, 1]);
+    expect(missed).toBe(false);
+    // The helper has the whole recording again for any recheck.
+    expect(reads.at(-1)).toBe(16);
+  });
+  it('are looked for in smaller parts when a half is too short as well', async () => {
+    const { names } = await listen((orders) => orders.at(-1) ?? '');
+    expect(names).toEqual(all);
+  });
+  it('are not made up from a part that repeats itself', async () => {
+    const { names, missed } = await listen((orders) =>
+      orders.length > 2 ? (orders[1] ?? '') : Array(25).fill(orders[0]).join(' '),
+    );
+    expect(names).toEqual(['Cefalexin']);
+    expect(missed).toBe(true);
+  });
+  it('are reported when no part has them', async () => {
+    const { names, missed } = await listen((orders, from) => (from ? '' : (orders[0] ?? '')));
+    expect(names).toEqual(['Losartan']);
+    expect(missed).toBe(true);
+  });
+  it('are not suspected in a complete text or behind a steady noise', async () => {
+    const complete = await listen((orders) => orders.join(' '));
+    expect(complete).toMatchObject({ names: all, missed: false, reads: [16] });
+    const noise = new Int16Array(second * 16).map((_, i) => (i % 2 ? 900 : -900));
+    const steady = await listen((orders) => orders[0] ?? '', noise);
+    expect(steady).toMatchObject({ names: ['Losartan'], missed: false, reads: [16] });
   });
 });
 

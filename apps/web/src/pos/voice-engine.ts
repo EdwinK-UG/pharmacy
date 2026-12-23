@@ -163,6 +163,8 @@ import type { Feed, Line, Path } from './voice-reread.js';
 type Recovered = {
   lines: Line[];
   recheckFailed: boolean;
+  /** There was more speech than text, also after listening again in parts. */
+  missed?: boolean;
   result: string;
   transcript: string;
   retry: boolean;
@@ -197,7 +199,7 @@ async function rereadNative(
       );
     return (await r.json()) as { text?: string; take?: number; at?: number; paths?: Path[] };
   };
-  const { lines, texts, failed } = await readOrders(products, pcm, {
+  const { lines, texts, failed, missed } = await readOrders(products, pcm, {
     read: async (part, again) => {
       const view = speechWindow(Float32Array.from(part, (v) => v / 32768));
       offset = view.byteOffset / 4;
@@ -219,7 +221,7 @@ async function rereadNative(
     .filter(Boolean)
     .join(' ');
   if (!transcript || !lines.length) throw Error('No orders heard. Try again.');
-  return { lines, recheckFailed: failed, result: transcript, transcript, retry: failed };
+  return { lines, recheckFailed: failed, missed, result: transcript, transcript, retry: failed };
 }
 async function samplesOf(blob: Blob) {
   const raw = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await blob.arrayBuffer());

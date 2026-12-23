@@ -1,5 +1,11 @@
 import type { PosProductRecord as Product } from './RetailPos.js';
-import { extractStrength, labelStrength, loosely, matchesStrength } from './voice-strength.js';
+import {
+  asSpoken,
+  extractStrength,
+  labelStrength,
+  loosely,
+  matchesStrength,
+} from './voice-strength.js';
 import {
   alike,
   matchList,
@@ -124,6 +130,13 @@ const sized = new RegExp(
 );
 // "Tablets of metformin" at the start of an order has lost its count.
 const headless = new RegExp(`(?<=(?:^|[.,;!?])\\s*)(${unitWords})(?:es|s)?\\s+of(?![a-z])`, 'gi');
+// "One vio of ampicillin" starts an order as well. Its unit was misheard and has to be chosen. A
+// number is no unit, as in "two hundred of", and nor is a name, as in "two Panadol of 500 mg".
+const noUnit = `${unitWords}|${said.join('|')}|hundred|thousand|dozen|couple|pair|half|halve|third|quarter|kind|type|sort|brand|day|week|month|hour|time|percent`;
+const unknown = new RegExp(
+  `(?<=(?:^|[.,;!?]\\s)\\s*)(${numbers.join('|')}|\\d{1,3})\\s+(?!(?:${noUnit})(?:es|s)?\\s)[a-z]{3,10}(?=\\s+of\\s+(?!\\d|(?:${said.join('|')}|hundred|point)(?![a-z])))`,
+  'gi',
+);
 // "Quantity ten tablets".
 const announced = /(?<![a-z])(?:quantity|qty|quantities)(?:\s+(?:is|of))?[\s:,]*$/i;
 // "Half a strip" is no whole number of strips. The dispenser enters what it comes to.
@@ -262,6 +275,7 @@ function items(text: string, talk: Aside[]): Item[] {
         qty: quantity(m[1] ?? ''),
         unit: unitName(m[2] ?? ''),
       });
+  for (const m of text.matchAll(unknown)) counted(m, '', { qty: quantity(m[1] ?? '') });
   for (const m of text.matchAll(merged))
     if (!taken(m.index, m.index + m[0].length))
       fixed.push({
@@ -1364,14 +1378,17 @@ export async function readOrder(
 // always read again, whole, at the start of the next part.
 const rate = 16000,
   step = 320;
-function pauses(pcm: Int16Array<ArrayBuffer>) {
+function pauses(pcm: Int16Array<ArrayBuffer>, overNoise = false) {
   const level: number[] = [];
   for (let i = 0; i + step <= pcm.length; i += step) {
     let v = 0;
     for (let j = i; j < i + step; j++) v += (pcm[j] ?? 0) ** 2;
     level.push(Math.sqrt(v / step));
   }
-  const quiet = (level.slice().sort((a, b) => a - b)[Math.floor(level.length * 0.9)] ?? 0) * 0.065;
+  const sorted = level.slice().sort((a, b) => a - b),
+    at = (share: number) => sorted[Math.floor(sorted.length * share)] ?? 0;
+  // Speech has quiet moments. What is there all the time is a fan or the street.
+  const quiet = Math.max(at(0.9) * 0.065, overNoise ? at(0.1) * 2 : 0);
   const out: { at: number; length: number }[] = [];
   for (let i = 0; i < level.length; i++) {
     const from = i;
@@ -1463,48 +1480,100 @@ export type Reader = {
   search: Search;
 };
 
-// Letters and figures a second. The slowest of 94 separate recordings had 4.8. An order said
-// twice and written once has about half the usual 7.
-const slowest = 4.7;
-/**
- * Whisper can also write an order once that was said twice. Then the recording is far too long
- * for its words. Listen to each side of the pause in the middle, and believe it only if both
- * sides give the same complete order. The first side is read last, so it is the one kept.
- */
-async function saidTwice(
+const speechIn = (part: Int16Array<ArrayBuffer>) =>
+  part.length - pauses(part, true).reduce((sum, p) => sum + p.length, 0);
+// Letters a second, with figures and units as they are said. The usual is 13, and lists with
+// strengths that were written in full had at least 11. A short order can be said more slowly: one
+// in forty had less than 7, and most of those that were said twice and written once. Once
+// something is known to be missing, a part with less than 8.5 is worth another look.
+const usual = 13,
+  slowest = 7,
+  doubted = 8.5;
+/** Seconds of speech for which there are no words, if the text is far too short. */
+function unwritten(text: string, speech: number, least = slowest) {
+  const seconds = speech / rate,
+    count = asSpoken(text).replace(/[^a-z]/g, '').length;
+  return count < least * seconds ? seconds - count / usual : 0;
+}
+const has = (order: Order, ...kinds: string[]) =>
+  kinds.every((k) => order.items.some((i) => i.kind === k && (k !== 'Q' || i.qty)));
+/** The text is this one order again, with its count. */
+const repeated = (text: string, order: string) => {
+  const [first, ...more] = segment(text);
+  return !more.length && !!first && has(first, 'Q') && sameOrder(text, order);
+};
+/** Read each side of the longest pause near the middle, and split a side again if it needs it. */
+async function inParts(
   part: Int16Array<ArrayBuffer>,
-  gaps: { at: number; length: number }[],
+  whole: string,
+  read: Reader['read'],
+): Promise<string[]> {
+  const gaps = pauses(part, true),
+    speech = speechIn(part);
+  const [middle] = gaps
+    .map((p) => {
+      const before = gaps.reduce((sum, q) => sum + (q.at < p.at ? q.length : 0), p.length / 2);
+      return { ...p, share: (p.at - before) / speech };
+    })
+    .filter((p) => p.share > 0.25 && p.share < 0.75)
+    .sort((a, b) => b.length - a.length);
+  if (!middle) return [];
+  const sides: string[] = [];
+  // From the end to the start, so that the helper keeps the first side.
+  for (const side of [part.subarray(middle.at), part.subarray(0, middle.at)]) {
+    const speech = speechIn(side);
+    const { text, doubtful } = await readTwice(
+      (again) => read(side, again),
+      Math.max(1, speech / rate),
+    );
+    if (doubtful) return [];
+    // A slow speaker can need two seconds more for the same order. Another order takes longer.
+    const enough = repeated(text, whole) ? 2.5 : 1;
+    const more = unwritten(text, speech, doubted) >= enough ? await inParts(side, whole, read) : [];
+    sides.unshift(...(more.length ? more : [text]));
+  }
+  return sides;
+}
+/**
+ * Whisper can leave out whole orders, or write an order once that was said twice. Then the
+ * recording is far too long for its words. Listen to it in parts, and believe those only if they
+ * still have every order that was written and more. `copies` is how often one order was said, and
+ * `missed` that there is still speech without words.
+ */
+async function inFull(
+  part: Int16Array<ArrayBuffer>,
   text: string,
   read: Reader['read'],
-) {
-  const speech = part.length - gaps.reduce((sum, p) => sum + p.length, 0);
-  if (text.replace(/[^a-z0-9]/gi, '').length > (slowest * speech) / rate)
-    return { text, twice: false };
-  const middle = gaps
-    .map((p) => ({
-      at: p.at,
-      length: p.length,
-      share:
-        gaps.reduce((sum, q) => sum - (q.at < p.at ? q.length : 0), p.at - p.length / 2) / speech,
-    }))
-    .filter((p) => p.share > 0.35 && p.share < 0.65)
-    .sort((a, b) => b.length - a.length)[0];
-  if (!middle) return { text, twice: false };
-  const second = await read(part.subarray(middle.at)),
-    first = await read(part.subarray(0, middle.at));
-  const complete = (side: string) => {
-    const [order, ...more] = segment(side);
-    return !more.length && !!order?.items.some((i) => i.kind === 'Q' && i.qty);
-  };
-  if (complete(first) && complete(second) && sameOrder(first, second) && sameOrder(first, text))
-    return { text: first, twice: true };
+): Promise<{ text: string; copies: number; missed: boolean }> {
+  const speech = speechIn(part);
+  // Long enough to be an order, not a cough or a short name.
+  if (unwritten(text, speech) < 1) return { text, copies: 1, missed: false };
+  const sides = await inParts(part, text, read);
+  const old = segment(text).map((o) => text.slice(o.from, o.to)),
+    alone = old.length === 1;
+  if (alone && sides.length > 1 && sides.every((side) => repeated(side, text)))
+    return { text: sides[0] ?? text, copies: sides.length, missed: false };
+  // The helper keeps only its last reading.
+  if (sides.length) await read(part);
+  const joined = sides.map((s) => s.trim()).join(' '),
+    orders = segment(joined),
+    raw = orders.map((o) => joined.slice(o.from, o.to));
   // "Two tablets of furosemide 40 mg. Four tablets of furosemide 20 mg" can be written as one
-  // order as well. Each side then names a count, a medicine and a strength of its own.
-  const whole = (side: string) =>
-    complete(side) && ['N', 'M'].every((k) => segment(side)[0]?.items.some((i) => i.kind === k));
-  const both = whole(first) && whole(second) && sameOrder(first, text);
-  const again = await read(part);
-  return { text: both ? `${first.trim()} ${second.trim()}` : again, twice: false };
+  // order. Each part then has to name a count, a medicine and a strength of its own.
+  const better =
+    old.every((o) => raw.some((x) => sameOrder(x, o))) &&
+    (alone
+      ? orders.length > 1 && orders.every((o) => has(o, 'Q', 'N', 'M'))
+      : orders.filter((o) => has(o, 'Q', 'N')).length >
+        segment(text).filter((o) => has(o, 'Q', 'N')).length);
+  const best = better ? joined : text;
+  // A slow speaker is no reason to warn when the parts give the same list, all with words.
+  const same =
+    old.length === raw.length &&
+    old.every((o, i) => sameOrder(o, raw[i] ?? '')) &&
+    sides.every(letters) &&
+    letters(joined).length < 1.4 * letters(text).length;
+  return { text: best, copies: 1, missed: !same && unwritten(best, speech) >= 2 };
 }
 
 // Chance, in log odds, that the best stock reading is what was said. Fitted on separate
@@ -1653,7 +1722,8 @@ export async function readOrders(
 ) {
   const texts: string[] = [];
   const lines: Line[] = [];
-  let failed = false;
+  let failed = false,
+    missed = false;
   // A failed recheck keeps the first reading, which the caller asks the user to verify.
   const attempt = async <T>(run: () => Promise<T>) => {
     if (failed) return undefined;
@@ -1690,10 +1760,9 @@ export async function readOrders(
       Math.max(1, (part.length - quiet) / rate),
     );
     if (reading.doubtful) failed = true;
-    const alone = !start && !long && segment(reading.text).length === 1;
-    const { text, twice } = (alone
-      ? await attempt(() => saidTwice(part, gaps, reading.text, reader.read))
-      : undefined) ?? { text: reading.text, twice: false };
+    const full = await attempt(() => inFull(part, reading.text, reader.read));
+    const text = full?.text ?? reading.text;
+    if (full?.missed) missed = true;
     const orders = ordersIn(products, text);
     const raw = orders.map((o) => text.slice(o.from, o.to));
     // If this part still starts too early, its first orders are ones already kept.
@@ -1784,9 +1853,9 @@ export async function readOrders(
       const settled = settle(products, line, text, order, { ...result, answer: second });
       lines[at] = completed(order, lookAlike(products, settled));
     }
-    const [only] = lines;
-    if (twice && only) {
-      lines.push({ ...only });
+    const last = lines.at(-1);
+    for (let n = 1; last && !long && n < (full?.copies ?? 1); n++) {
+      lines.push({ ...last });
       texts.push(text);
     }
     if (!long) break;
@@ -1794,7 +1863,7 @@ export async function readOrders(
     awaited = raw[kept] ?? '';
     start += resume;
   }
-  return { lines, texts, failed };
+  return { lines, texts, failed, missed };
 }
 type Unclear = {
   at: number;

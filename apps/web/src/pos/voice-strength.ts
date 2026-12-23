@@ -12,6 +12,31 @@ const small =
   );
 const tens = 'twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
 const words = [...small, ...tens, 'hundred', 'thousand', 'point', 'and'].join('|');
+const aloud = (n: number): string => {
+  if (n < 20) return small[n] ?? '';
+  const [step, word] = n < 100 ? [10, ''] : n < 1000 ? [100, 'hundred'] : [1000, 'thousand'];
+  const first = Math.floor(n / step);
+  const start = step === 10 ? (tens[first - 2] ?? '') : aloud(first) + ' ' + word;
+  return n % step ? start + ' ' + aloud(n % step) : start;
+};
+/** The words of a text as they are said: "6.25 mg" is "six point two five milligrams". */
+export const asSpoken = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/(?<=\d),(?=\d{3}(?!\d))/g, '')
+    .replace(/(?<=\d)\s*mg(?![a-z])/g, ' milligrams')
+    .replace(/(?<=\d)\s*mcg(?![a-z])/g, ' micrograms')
+    .replace(/(?<=\d)\s*ml(?![a-z])/g, ' millilitres')
+    .replace(/(?<=\d)\s*g(?![a-z])/g, ' grams')
+    .replace(/%/g, ' percent ')
+    .replace(/\/(?=\d)/g, ' per ')
+    .replace(/(\d+)(?:\.(\d+))?/g, (_, whole: string, part?: string) => {
+      const digits = (n: string) => Array.from(n, (d) => small[Number(d)]).join(' ');
+      const start = whole.length > 5 ? digits(whole) : aloud(Number(whole));
+      return ` ${start}${part ? ' point ' + digits(part) : ''} `;
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
 const spoken = new RegExp('\\b(?:' + words + ')(?:[ -]+(?:' + words + '))*\\b', 'gi');
 function numeric(phrase: string) {
   // Do not swallow "and" between separate medicines or measurements.

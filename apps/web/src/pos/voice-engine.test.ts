@@ -261,7 +261,7 @@ describe('reading a long recording ahead', () => {
         decodeAudioData(data: ArrayBuffer) {
           const pcm = new Float32Array(data.byteLength * second);
           for (let i = 0; i < pcm.length; i++)
-            if (i % (second * 10) < second * 9) pcm[i] = i % 2 ? 0.1 : -0.1;
+            if (i % (second * 10) < second * 9.3) pcm[i] = i % 2 ? 0.1 : -0.1;
           return Promise.resolve({ getChannelData: () => pcm });
         }
       },

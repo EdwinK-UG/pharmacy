@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractStrength, matchesStrength } from './voice-strength.js';
+import { asSpoken, extractStrength, matchesStrength } from './voice-strength.js';
 
 it.each([
   ['Metformin five hundred milligrams', '500 mg'],
@@ -98,4 +98,17 @@ describe('a figure without a unit on a label of tablets', () => {
   ])('is something else in "%s"', (name, strength) => {
     expect(matchesStrength(label(name), strength)).toBe(false);
   });
+});
+
+it.each([
+  ['Metformin 500 mg, 2 tablets.', 'metformin five hundred milligrams, two tablets.'],
+  ['Carvedilol 6.25mg', 'carvedilol six point two five milligrams'],
+  ['Augmentin 228 mg/5 ml', 'augmentin two hundred twenty eight milligrams per five millilitres'],
+  ['Coartem 80/480', 'coartem eighty per four hundred eighty'],
+  ['Digoxin 125 mcg, 10', 'digoxin one hundred twenty five micrograms, ten'],
+  ['1,000 mg', 'one thousand milligrams'],
+  ['cream 2%', 'cream two percent'],
+  ['Item 1234567', 'item one two three four five six seven'],
+])('writes %s as it is said', (text, said) => {
+  expect(asSpoken(text)).toBe(said);
 });
