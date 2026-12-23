@@ -14,6 +14,7 @@ Paths are relative to `apps/web/src` unless prefixed with a repository directory
 
 | Flow and entry point | Android | Phase | Source and remaining check |
 |---|---|---|---|
+| Opening on an older phone | works | 10 | `old-webview.ts`, `scripts/lib/old-webview-css.mjs`, `apps/desktop/src-tauri/android/PhonePlugin.kt`. Android 7 and later. WebView below 83 gets a message, 83 to 96 a warning. See [PLAN](PLAN.md). |
 | TEST banner, agreement, sample panel | partly | 0 | `components/TestBuildBanner.tsx`, `components/SampleDataPanel.tsx`, `licence/ActivationScreen.tsx`. Test licence skips real activation. Browser practice erase unavailable in the shell. |
 | TEST import examples | works | 1 | `receiving/ReceivingView.tsx` imports a three-line supplier invoice. `move-in/MoveInView.tsx` opens the stock workbook through the regular worker. Both still require review. |
 | First owner, sign in, Lock, Switch user, short PIN, duty | works | 1, 6 | `auth/AuthProvider.tsx`, `auth/LoginScreen.tsx`, `auth/device-pins.ts`, `auth/DutyControl.tsx`. Verify restart, lock and PIN reset on phone. |

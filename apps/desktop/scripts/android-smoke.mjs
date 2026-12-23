@@ -128,8 +128,18 @@ export async function testSale(page, inShell, phone) {
     await byId('nav-more').click();
     const menu = page.getByRole('menu', { name: 'More' });
     await expect(menu).toBeVisible();
-    if (phone) await phone.back();
-    else
+    if (phone) {
+      // Android gives the first Back to its own things: a keyboard still closing, a system message.
+      await phone.back();
+      const closed = await menu.waitFor({ state: 'hidden', timeout: 5000 }).then(
+        () => true,
+        () => false,
+      );
+      if (!closed) {
+        console.log('The first Back did not reach the app; pressing it again');
+        await phone.back();
+      }
+    } else
       await page.evaluate(() =>
         globalThis.dispatchEvent(new Event('dawa-back', { cancelable: true })),
       );
