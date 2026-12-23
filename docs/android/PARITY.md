@@ -14,6 +14,7 @@ Paths are relative to `apps/web/src` unless prefixed with a repository directory
 
 | Flow and entry point | Android | Phase | Source and remaining check |
 |---|---|---|---|
+| Opening on an older phone | works | 10 | `old-webview.ts`, `scripts/lib/old-webview-css.mjs`, `apps/desktop/src-tauri/android/PhonePlugin.kt`. Android 7 and later. WebView below 83 gets a message, 83 to 96 a warning. See [PLAN](PLAN.md). |
 | TEST banner, agreement, sample panel | partly | 0 | `components/TestBuildBanner.tsx`, `components/SampleDataPanel.tsx`, `licence/ActivationScreen.tsx`. Test licence skips real activation. Browser practice erase unavailable in the shell. |
 | TEST import examples | works | 1 | `receiving/ReceivingView.tsx` imports a three-line supplier invoice. `move-in/MoveInView.tsx` opens the stock workbook through the regular worker. Both still require review. |
 | First owner, sign in, Lock, Switch user, short PIN, duty | works | 1, 6 | `auth/AuthProvider.tsx`, `auth/LoginScreen.tsx`, `auth/device-pins.ts`, `auth/DutyControl.tsx`. Verify restart, lock and PIN reset on phone. |
@@ -1098,26 +1099,27 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [pos/VoiceOrder.tsx](../../apps/web/src/pos/VoiceOrder.tsx) · hidden · phase 8
 
-- L217 Modal · `Voice sale`
-- L252 Button · `Exit voice`
-- L259 Button · `Cancel`
-- L272 input · `{(e) => { const file = e.target.files?.[0]; if (file) { set('Installing…'); void install(file) .t…`
-- L292 button · `{listening ? 'Stop & review' : 'Start recording'}`
-- L320 h2 · `dynamic`
-- L340 h2 · `Review order`
-- L363 input · `{'Quantity ' + String(i + 1)}`
-- L372 select · `{'Unit ' + String(i + 1)}`
-- L379 option · `dynamic`
-- L381 option · `{u.level}`
-- L386 Button · `{() => { select(edit === i ? -1 : i); search(''); }}`
-- L415 Button · `{'Remove line ' + String(i + 1)}`
-- L428 input · `Search products`
-- L448 button · `· · in stock`
-- L481 Button · `{() => void record()}`
-- L484 Button · `+ Item`
-- L494 Button · `Add to cart`
-- L497 Button · `Review payment`
-- L518 Button · `Review payment`
+- L266 Modal · `Voice sale`
+- L301 Button · `Exit voice`
+- L308 Button · `Cancel`
+- L321 input · `{(e) => { const file = e.target.files?.[0]; if (file) { set('Installing…'); void install(file) .t…`
+- L341 button · `{listening ? 'Stop & review' : 'Start recording'}`
+- L369 h2 · `dynamic`
+- L389 h2 · `Review order`
+- L407 Button · `Put back`
+- L441 input · `{'Quantity ' + String(i + 1)}`
+- L450 select · `{'Unit ' + String(i + 1)}`
+- L457 option · `dynamic`
+- L459 option · `{u.level}`
+- L464 Button · `{() => { select(edit === i ? -1 : i); search(''); }}`
+- L483 Button · `{'Remove line ' + String(i + 1)}`
+- L496 input · `Search products`
+- L516 button · `· · in stock`
+- L549 Button · `{() => void record()}`
+- L552 Button · `+ Item`
+- L562 Button · `Add to cart`
+- L565 Button · `Review payment`
+- L586 Button · `Review payment`
 
 #### [print/DirectPrintSetup.tsx](../../apps/web/src/print/DirectPrintSetup.tsx) · hidden · phase 4
 
@@ -1617,11 +1619,11 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [ui/CameraScanner.tsx](../../apps/web/src/ui/CameraScanner.tsx) · partly · phase 3
 
-- L197 Modal · `{title} · camera-scanner`
-- L200 h3 · `dynamic`
-- L201 Button · `Close camera`
-- L233 input · `camera-file`
-- L276 Button · `{label} · {testId}`
+- L207 Modal · `{title} · camera-scanner`
+- L210 h3 · `dynamic`
+- L211 Button · `Close camera`
+- L243 input · `camera-file`
+- L286 Button · `{label} · {testId}`
 
 #### [ui/Icon.tsx](../../apps/web/src/ui/Icon.tsx) · works · phase 1
 
