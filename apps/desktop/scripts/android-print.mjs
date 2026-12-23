@@ -16,11 +16,31 @@ class Printer {
   breaks = false;
   #server = null;
   #open = new Set();
+  #keepsOpen;
+
+  /**
+   * Some printers close the connection when the job is in, others keep it open. The Android 15
+   * emulator's own network turns the first kind into a broken connection, which the app rightly
+   * reports as a job to check, so there the printer is of the second kind.
+   */
+  constructor(keepsOpen) {
+    this.#keepsOpen = keepsOpen;
+  }
 
   async on() {
-    this.#server = createServer((socket) => {
+    this.#server = createServer({ allowHalfOpen: true }, (socket) => {
       this.#open.add(socket);
       const parts = [];
+      let done = false;
+      const finish = () => {
+        if (!done) this.jobs.push(Buffer.concat(parts));
+        done = true;
+      };
+      socket.on('end', () => {
+        finish();
+        if (!this.#keepsOpen) socket.end();
+        else setTimeout(() => socket.end(), 3000).unref();
+      });
       socket.on('data', (part) => {
         parts.push(part);
         if (this.breaks) socket.resetAndDestroy();
@@ -28,7 +48,7 @@ class Printer {
       socket.on('error', () => undefined);
       socket.on('close', () => {
         this.#open.delete(socket);
-        this.jobs.push(Buffer.concat(parts));
+        finish();
       });
     });
     await new Promise((resolve, reject) => {
@@ -98,7 +118,7 @@ const inFront = async (device) => (await device.shell('dumpsys activity activiti
  */
 export async function testPrinting(page, { product, phone, device, pkg }) {
   const byId = (id) => page.getByTestId(id);
-  const printer = new Printer();
+  const printer = new Printer(Boolean(device));
   // Asked for anew each time: the app is restarted half way, and gets a new page.
   const setup = () => byId('print-setup-panel');
   const result = () => byId('print-test-result');

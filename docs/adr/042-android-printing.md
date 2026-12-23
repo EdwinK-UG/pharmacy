@@ -29,6 +29,9 @@ paper runs out. A job that stops half way must not print, charge or open the dra
    word. `notSent` means no byte left the phone. Anything after the first byte is `uncertain`. No
    layer sends a job again. The document shows on screen with the reason, and printing it again is
    the person's choice through **Reprint**, which is recorded and leaves the drawer shut (ADR-034).
+   A printer that breaks the connection right after the last byte also counts as `uncertain`: it may
+   have thrown the job away. If a real printer always ends that way, its receipts come out whole and
+   the till still says to check the paper. That is safe but tiresome, so look for it on real printers.
 5. **"Sent" is not "printed".** Neither connection reports paper, so the app says "sent to the
    printer" and asks the person to check the paper after a test.
 6. **Every wait has a limit.** The shell ends a job within 13 minutes at most (15 seconds when the
