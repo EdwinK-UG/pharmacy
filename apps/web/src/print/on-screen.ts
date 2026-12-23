@@ -26,6 +26,8 @@ interface Preview {
   kind: HtmlPrintKind;
   /** Why the printer did not print it. */
   problem?: string | undefined;
+  /** Some of it may be on paper, so printing it is a reprint, which is written down first. */
+  printed?: boolean | undefined;
 }
 const previews: Preview[] = [];
 
@@ -34,17 +36,19 @@ export function showPrintOnScreen(
   html: string,
   kind: HtmlPrintKind,
   problem?: string,
+  printed?: boolean,
 ): Promise<void> {
   if (typeof document === 'undefined') return Promise.resolve();
   const session = getCurrentUser();
   if (!session) return Promise.reject(new Error('Sign in to view this document.'));
-  previews.push({ html, kind, problem });
-  if (previews.length === 1) openPreview({ html, kind, problem }, session);
+  const preview = { html, kind, problem, printed };
+  previews.push(preview);
+  if (previews.length === 1) openPreview(preview, session);
   return Promise.resolve();
 }
 
 function openPreview(
-  { html, kind, problem }: Preview,
+  { html, kind, problem, printed }: Preview,
   session: NonNullable<ReturnType<typeof getCurrentUser>>,
 ): void {
   const scrim = document.createElement('div');
@@ -96,7 +100,8 @@ function openPreview(
   const note = document.createElement('div');
   const canShare = kind === 'receipt' && isAndroidShell();
   // An A4 printer can take these two. Labels and stickers need a label printer (Print setup).
-  const onA4 = isAndroidShell() && (kind === 'receipt' || kind === 'scanbook');
+  // A receipt goes on paper once from here. After that, Reprint does it, which is written down.
+  const onA4 = isAndroidShell() && ((kind === 'receipt' && !printed) || kind === 'scanbook');
   const usual = canShare
     ? 'Check the recipient before sharing.'
     : onA4
@@ -127,7 +132,7 @@ function openPreview(
     text: string,
     testId: string,
     look: Partial<CSSStyleDeclaration>,
-    work: () => Promise<void>,
+    work: () => Promise<unknown>,
     failed: string,
   ): void => {
     heading.style.flexBasis = '100%';
@@ -177,7 +182,13 @@ function openPreview(
       'Print on A4',
       'print-on-a4',
       { background: '#f8fafc', border: '1px solid #cbd5e1' },
-      () => sendPaper('print', TITLES[kind], { html }, { still: current }),
+      async () => {
+        const opened = await sendPaper('print', TITLES[kind], { html }, { still: current });
+        if (opened && kind === 'receipt') {
+          const button = actions.pop();
+          button?.remove();
+        }
+      },
       'Could not open printing. Try again.',
     );
   }

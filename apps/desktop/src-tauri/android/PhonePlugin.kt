@@ -44,6 +44,7 @@ import app.tauri.plugin.Plugin
 import java.io.File
 import java.security.KeyStore
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -91,6 +92,8 @@ class StoreArgs {
  */
 private const val BLOCKED = 83
 private const val COMPLETE = 97
+/** The longest a document may take to become a PDF. */
+private const val PREPARE_MS = 60_000L
 
 // Only the Rust shell has access to this plugin. The page has no plugin permissions for it.
 @TauriPlugin(permissions = [
@@ -387,18 +390,29 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
             sheet.set(null)
             val (input, output) = ParcelFileDescriptor.createPipe()
             val written = AtomicReference(false)
+            val answered = AtomicBoolean()
+            val stop = CancellationSignal()
+            // A page the WebView never finishes must not leave the person without an answer.
+            page.postDelayed({
+                if (answered.compareAndSet(false, true)) {
+                    stop.cancel()
+                    invoke.reject("Could not prepare the document")
+                }
+            }, PREPARE_MS)
             printing.execute {
                 try {
                     val pdf = ParcelFileDescriptor.AutoCloseInputStream(input).use { it.readBytes() }
                     check(written.get() && pdf.size > 5)
-                    hold(invoke, Sheet(args.name, pdf, !args.secret))
+                    if (answered.compareAndSet(false, true))
+                        hold(invoke, Sheet(args.name, pdf, !args.secret))
                 } catch (_: Exception) {
-                    invoke.reject("Could not prepare the document")
+                    if (answered.compareAndSet(false, true))
+                        invoke.reject("Could not prepare the document")
                 }
             }
             host.runOnUiThread {
                 try {
-                    PagePdf(page.createPrintDocumentAdapter(args.name), a4).write(output) { ok ->
+                    PagePdf(page.createPrintDocumentAdapter(args.name), a4).write(output, stop) { ok ->
                         written.set(ok)
                         output.close()
                     }

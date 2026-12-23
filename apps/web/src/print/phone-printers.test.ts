@@ -251,8 +251,8 @@ describe('a printer that does not finish', () => {
       () => new Promise((resolve) => (finish = resolve)),
     );
     const job = queue.enqueue(receipt, {});
-    // The shell stops a job after 13 minutes at the latest (phone_print.rs, BluetoothPrinters.kt).
-    await vi.advanceTimersByTimeAsync(13 * 60_000);
+    // The shell stops a job after 14 minutes at the latest (phone_print.rs, BluetoothPrinters.kt).
+    await vi.advanceTimersByTimeAsync(14 * 60_000);
     expect(job.status).toBe('printing');
     expect(queue.retry(job.id)).toBeNull();
     finish();
@@ -283,6 +283,61 @@ describe('the shell', () => {
       getItem: () => JSON.stringify({ ...DEFAULT_PRINT_SETTINGS, ...settings }),
     });
   }
+
+  it('opens a failed receipt only for the person whose sale it was', async () => {
+    const person = (id: string) =>
+      setCurrentUser({ id, displayName: id, role: 'cashier' } as Parameters<
+        typeof setCurrentUser
+      >[0]);
+    const make = vi.fn(() => {
+      throw new Error('no screen in this test');
+    });
+    vi.stubGlobal('document', { createElement: make });
+    let answer: (report: unknown) => void = () => undefined;
+    const invoke = vi.fn(() => new Promise((resolve) => (answer = resolve)));
+    shell(invoke, { receiptPrinter: 'network:192.168.1.50' });
+    const queue = createPrintQueue();
+    const failed = { outcome: 'notSent', reason: 'unreachable' };
+
+    // The second receipt waits behind the first while someone else signs in.
+    person('first');
+    const jobs = [queue.enqueue(receipt, {}), queue.enqueue(receipt, {})];
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    person('second');
+    answer(failed);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    answer(failed);
+    await queue.idle();
+    expect(jobs.map((j) => j.status)).toEqual(['failed', 'failed']);
+    expect(make).not.toHaveBeenCalled();
+
+    // Their own reprint of it does open.
+    queue.retry(jobs[0]?.id ?? '');
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+    answer(failed);
+    await queue.idle();
+    expect(make).toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ outcome: 'notSent', reason: 'unreachable' }, false],
+    [{ outcome: 'uncertain', reason: 'stalled' }, true],
+  ])('after %j, says whether some of it may be on paper (%s)', async (answer, printed) => {
+    shell(vi.fn().mockResolvedValue(answer));
+    const show = vi.fn().mockResolvedValue(undefined);
+    const queue = new BackgroundPrintQueue(
+      new PhonePrintTransport(
+        undefined,
+        () => ({ ...DEFAULT_PRINT_SETTINGS, receiptPrinter: BLUETOOTH }),
+        undefined,
+        show,
+      ),
+    );
+    queue.enqueue(receipt, {});
+    await queue.idle();
+    expect(show).toHaveBeenCalledOnce();
+    expect(show.mock.calls[0]?.[3]).toBe(printed);
+  });
 
   it('gets the job from the real queue of the phone app', async () => {
     const invoke = vi.fn().mockResolvedValue({ outcome: 'sent', reason: null });

@@ -225,6 +225,41 @@ describe('PrintStatusBar', () => {
     }
   });
 
+  it.each([
+    ['queued', 'printed'],
+    ['printing', 'printed'],
+    ['printed', 'printing'],
+    ['printed', 'failed'],
+  ] as const)(
+    'on a phone, Reprint waits for the printer (receipt %s, labels %s)',
+    (receipt, labels) => {
+      const button = (html: string) => /<button[^>]*print-reprint[^>]*>/.exec(html)?.[0] ?? '';
+      const bar = () =>
+        button(
+          renderToStaticMarkup(
+            <PrintStatusBar
+              jobs={{
+                saleId: 'sale-1',
+                receipt: job({ status: receipt }),
+                labels: job({ id: 'j2', kind: 'labels', status: labels }),
+              }}
+              queue={queue}
+              onReprint={() => Promise.resolve()}
+            />,
+          ),
+        );
+      // As before in Chrome and on Windows.
+      expect(bar()).not.toContain('disabled=""');
+      vi.stubGlobal('navigator', { userAgent: 'Android' });
+      vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+      try {
+        expect(bar().includes('disabled=""')).toBe(labels !== 'failed');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it('a failed job shows its error next to Reprint', () => {
     const html = renderToStaticMarkup(
       <PrintStatusBar

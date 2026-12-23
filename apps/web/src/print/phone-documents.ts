@@ -64,16 +64,17 @@ let busy = false;
 /**
  * Opens Android's print or sharing screen with this document. Stops quietly when the till was locked,
  * another person signed in, or the document was closed (`still`) while the PDF was being made.
+ * Tells whether the screen opened.
  */
 export async function sendPaper(
   action: 'print' | 'share',
   name: string,
   paper: Paper,
   opts: { secret?: boolean; still?: () => boolean } = {},
-): Promise<void> {
+): Promise<boolean> {
   const invoke = getTauriInvoke();
   if (!invoke) throw new Error('Printing works in the phone app only');
-  if (busy) return;
+  if (busy) return false;
   busy = true;
   try {
     const session = getCurrentUser();
@@ -88,8 +89,9 @@ export async function sendPaper(
         takeAway();
       }
     }
-    if (getCurrentUser() !== session || opts.still?.() === false) return;
+    if (getCurrentUser() !== session || opts.still?.() === false) return false;
     await invoke(action === 'print' ? 'print_pdf' : 'share_pdf', { ticket });
+    return true;
   } finally {
     busy = false;
   }

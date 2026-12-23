@@ -4,7 +4,8 @@ import { _android as android, expect } from '@playwright/test';
 import { randomBytes, randomInt } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { testPrinting } from './android-print.mjs';
+import { testBluetooth } from './android-bluetooth.mjs';
+import { leave, testPrinting } from './android-print.mjs';
 
 const barcode = '4006381333931';
 async function scanPhoto(page) {
@@ -273,12 +274,12 @@ export async function testSale(page, inShell, phone) {
 }
 
 /** The short check for older phones: start, sign in, stock, sale, receipt, printer, one scan. */
-export async function quickSale(page) {
+export async function quickSale(page, device) {
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   console.log(await page.evaluate(() => globalThis.navigator.userAgent));
   const { product } = await testSale(page, true, null);
-  await testPrinting(page, { product });
+  await testPrinting(page, { product, device });
   const chrome = Number(
     /Chrome\/(\d+)/.exec(await page.evaluate(() => globalThis.navigator.userAgent))?.[1],
   );
@@ -310,9 +311,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const device = devices[0];
     const pkg = process.argv[2];
     if (!/^[a-zA-Z0-9_.]+$/.test(pkg)) throw new Error('Invalid application ID');
-    const quick = process.argv[3] === 'quick';
-    if (quick) await quickSale(await view.page());
-    else {
+    if (process.argv[3] === 'quick') await quickSale(await view.page(), device);
+    else if (process.argv[3] === 'bluetooth') {
+      const { page, product } = await testSale(await view.page(), true, null);
+      await openShift(page);
+      await testBluetooth(page, { product, device, pkg });
+    } else {
       const phone = {
         allowCamera: () => device.shell('pm grant ' + pkg + ' android.permission.CAMERA'),
         checkShare: async () => {
@@ -328,7 +332,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           expect(files).toMatch(/^DawaTill-[0-9]+\.pdf$/);
           const header = await device.shell('run-as ' + pkg + ' head -c 5 cache/receipts/' + files);
           expect(header.toString()).toBe('%PDF-');
-          await device.shell('input keyevent KEYCODE_BACK');
+          await leave(device, '(Chooser|IntentResolver|intentresolver)');
           console.log('Verified native PDF and Android sharing chooser');
         },
         back: () => device.shell('input keyevent KEYCODE_BACK'),

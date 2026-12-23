@@ -1453,9 +1453,13 @@ export function RetailPos({
               ? queue.enqueueLabels(labelDocs, settings.labelSize, receiptNumber)
               : null;
           const show = () =>
-            void showPrintOnScreen(formatReceiptHtml(receiptDoc, receiptOptions), 'receipt').catch(
-              () => undefined,
-            );
+            void showPrintOnScreen(
+              formatReceiptHtml(receiptDoc, receiptOptions),
+              'receipt',
+              undefined,
+              // It was printed, or shown for printing, when the sale was made.
+              true,
+            ).catch(() => undefined);
           setLastSaleJobs({ saleId, receipt, labels, ...(isAndroidShell() ? { show } : {}) });
         } catch (err) {
           printNote = ` · Printing could not start: ${err instanceof Error ? err.message : String(err)}`;

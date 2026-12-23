@@ -170,7 +170,9 @@ export function DocumentPreview({
           <meta name="dawa-watermark" content={watermark.tag} />
         </>
       )}
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 print:hidden">
+      <div
+        className={`mb-4 flex items-center justify-between print:hidden${isAndroidShell() ? ' flex-wrap gap-2' : ''}`}
+      >
         <div className="flex rounded-lg bg-slate-100 p-1 text-sm">
           <button
             type="button"
@@ -189,7 +191,7 @@ export function DocumentPreview({
             Delivery note
           </button>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className={`flex gap-2${isAndroidShell() ? ' flex-wrap' : ''}`}>
           {/* Android phone app: Android's own print and sharing screens instead of the dialog. */}
           {isAndroidShell() ? (
             <PhonePaperButtons

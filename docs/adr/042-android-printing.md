@@ -29,14 +29,27 @@ paper runs out. A job that stops half way must not print, charge or open the dra
    word. `notSent` means no byte left the phone. Anything after the first byte is `uncertain`. No
    layer sends a job again. The document shows on screen with the reason, and printing it again is
    the person's choice through **Reprint**, which is recorded and leaves the drawer shut (ADR-034).
+   Reprint waits until the printer is done with both the receipt and the labels, so nothing is
+   recorded that is not printed. The document opens only for the person whose job it was. From the
+   screen a receipt goes to an A4 printer once, and not at all when some of it may be on paper.
    A printer that breaks the connection right after the last byte also counts as `uncertain`: it may
-   have thrown the job away. If a real printer always ends that way, its receipts come out whole and
-   the till still says to check the paper. That is safe but tiresome, so look for it on real printers.
+   have thrown the job away. The Android 11 and 15 emulators sometimes showed this with a pretend
+   printer that hung up at once, most likely their own network rather than Android, so the checks use
+   a printer that stays connected for a moment. If a real printer always ends that way, its receipts come out whole and
+   the till still says to check the paper. That is safe but tiresome: check it first on real
+   printers.
 5. **"Sent" is not "printed".** Neither connection reports paper, so the app says "sent to the
-   printer" and asks the person to check the paper after a test.
-6. **Every wait has a limit.** The shell ends a job within 13 minutes at most (15 seconds when the
+   printer" and asks the person to check the paper after a test. For a network printer, "sent" means
+   the printer's side confirmed every byte: an ordinary receipt fits in the phone's own buffer, so
+   writing it proves nothing. A job that is given up is also thrown away on the phone, so it cannot
+   come out later. Android gives no such confirmation for Bluetooth. There the app waits a moment
+   that grows with the job before it hangs up, and a printer that vanishes in that moment is still
+   called "sent". The words on screen and the paper are the only check.
+6. **Every wait has a limit.** The shell ends a job within 14 minutes at most (15 seconds when the
    printer takes no data), and the queue waits 15, so it never offers a job again while the printer
-   is still working on it. A second job for a busy printer is refused, not queued behind the first.
+   is still working on it. A second job for a busy printer is refused, not queued behind the first:
+   a receipt sold during a long sheet of stickers on the same printer shows on screen, with Reprint.
+   A page that does not become a PDF within a minute is given up.
 7. **A4 documents** become a PDF first, through the WebView's own print adapter, then open Android's
    print screen or the sharing screen. The PDF is held in memory under a one-time ticket that lapses
    after a minute, so what is printed cannot change if the till locks. Printing writes no file.
@@ -53,6 +66,6 @@ paper runs out. A job that stops half way must not print, charge or open the dra
 - A printer that accepts data and then fails (paper out after the last byte) still counts as sent.
 - USB printers, Bluetooth Low Energy printers and AirPrint-style discovery of receipt printers are
   not covered.
-- Checked in CI against a pretend network printer in the Android emulator, and with Rust tests for a
-  printer that is off, stalls or breaks the connection. The emulator has no Bluetooth printer: that
-  path and real paper need a physical check.
+- Checked in CI against a pretend network printer and a pretend Bluetooth printer in the Android
+  emulator, and with Rust tests for a printer that is off, stalls, confirms only part of the job or
+  breaks the connection. Real radio and real paper need a physical check.

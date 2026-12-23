@@ -1059,6 +1059,7 @@ dependencies = [
  "ed25519-dalek",
  "keyring",
  "lettre",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

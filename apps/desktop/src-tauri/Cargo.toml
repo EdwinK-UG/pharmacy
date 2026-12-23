@@ -49,6 +49,11 @@ keyring = { version = "3", default-features = false, features = ["apple-native"]
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["linux-native"] }
 
+# How much of a network print job the printer has confirmed (src/phone_print.rs). Already in the
+# build through other libraries. Licence: MIT OR Apache-2.0.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+libc = "0.2"
+
 # The shipping build (`tauri build`: the Windows installer and its updates). One codegen unit with
 # whole-program LTO and no symbol table make the exe about 4.5 MB (LTO) + 8 MB (symbols, Linux)
 # smaller; on Windows the debug symbols already live in a .pdb that is not shipped. Measured cost:

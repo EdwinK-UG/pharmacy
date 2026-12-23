@@ -2,6 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setCurrentUser } from '../auth/session.js';
 import { showPrintOnScreen } from './on-screen.js';
 
+const paper = vi.hoisted(() => ({ sendPaper: vi.fn() }));
+vi.mock('./phone-documents.js', () => paper);
+
 const owner = {
   id: 'test-owner',
   displayName: 'Test Owner',
@@ -57,6 +60,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   setCurrentUser(null);
+  paper.sendPaper.mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -116,6 +120,29 @@ it.each(['lock', 'close'])('cancels pending PDF sharing on %s', async (action) =
   else close();
   await Promise.resolve();
   expect(invoke).toHaveBeenCalledOnce();
+});
+
+it('prints a receipt on A4 once, and not at all when some of it may be on paper', async () => {
+  const invoke = vi.fn().mockResolvedValue('ticket');
+  android(invoke);
+  paper.sendPaper.mockResolvedValueOnce(false).mockResolvedValue(true);
+  await showPrintOnScreen('rendered', 'receipt', 'Nothing was printed.');
+  const a4 = () => find('data-testid', 'print-on-a4');
+  const tap = () => a4()?.dispatchEvent(new Event('click'));
+  // Android's print screen did not open the first time, so it may be asked again.
+  tap();
+  await vi.waitFor(() => expect(a4()).toHaveProperty('disabled', false));
+  expect(a4()?.remove).not.toHaveBeenCalled();
+  tap();
+  await vi.waitFor(() => expect(a4()?.remove).toHaveBeenCalledOnce());
+  expect(paper.sendPaper).toHaveBeenCalledTimes(2);
+  expect(paper.sendPaper.mock.calls[1]?.[0]).toBe('print');
+  close();
+
+  nodes = [];
+  await showPrintOnScreen('rendered', 'receipt', undefined, true);
+  expect(a4()).toBeUndefined();
+  expect(find('data-testid', 'share-receipt')).toBeDefined();
 });
 
 it('does not offer a PDF of a label', async () => {
