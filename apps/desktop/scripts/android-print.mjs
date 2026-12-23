@@ -7,7 +7,7 @@ import { createServer } from 'node:net';
 import { pathToFileURL } from 'node:url';
 
 const PRINTER = '10.0.2.2';
-const DRAWER = Buffer.from([0x1b, 0x70]); // ESC p, whichever pin
+export const DRAWER = Buffer.from([0x1b, 0x70]); // ESC p, whichever pin
 
 class Printer {
   /** Every finished connection, oldest first. */
@@ -16,16 +16,6 @@ class Printer {
   breaks = false;
   #server = null;
   #open = new Set();
-  #keepsOpen;
-
-  /**
-   * Some printers close the connection when the job is in, others keep it open. The Android 15
-   * emulator's own network turns the first kind into a broken connection, which the app rightly
-   * reports as a job to check, so there the printer is of the second kind.
-   */
-  constructor(keepsOpen) {
-    this.#keepsOpen = keepsOpen;
-  }
 
   async on() {
     this.#server = createServer({ allowHalfOpen: true }, (socket) => {
@@ -38,8 +28,10 @@ class Printer {
       };
       socket.on('end', () => {
         finish();
-        if (!this.#keepsOpen) socket.end();
-        else setTimeout(() => socket.end(), 3000).unref();
+        // A printer may hang up at once, or stay. The emulators' own network sometimes turns the
+        // first into a broken connection, which the app rightly reports as a job to check. So this
+        // one stays; the Rust tests cover both.
+        setTimeout(() => socket.end(), 3000).unref();
       });
       socket.on('data', (part) => {
         parts.push(part);
@@ -75,7 +67,7 @@ class Printer {
 }
 
 /** Taps a button of Android's own windows by the start of its text. */
-export async function tapNative(device, text) {
+export async function tapNative(device, text, timeout = 30_000) {
   let at = null;
   await expect
     .poll(
@@ -88,7 +80,7 @@ export async function tapNative(device, text) {
         at = node ? /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node) : null;
         return at !== null;
       },
-      { timeout: 30000 },
+      { timeout },
     )
     .toBe(true);
   const [, left, top, right, bottom] = at.map(Number);
@@ -112,14 +104,28 @@ async function pdfPages(bytes) {
 
 const inFront = async (device) => (await device.shell('dumpsys activity activities')).toString();
 
-/**
- * `phone` is missing for the short check on older phones: one network receipt with its reprint, and
- * what the app says about Bluetooth there.
- */
-export async function testPrinting(page, { product, phone, device, pkg }) {
-  const byId = (id) => page.getByTestId(id);
-  const printer = new Printer(Boolean(device));
-  // Asked for anew each time: the app is restarted half way, and gets a new page.
+/** Goes back from one of Android's own screens. It misses the key while it is still opening. */
+export async function leave(device, screen) {
+  await expect(async () => {
+    await device.shell('input keyevent KEYCODE_BACK');
+    await expect
+      .poll(async () => new RegExp('ResumedActivity.*' + screen).test(await inFront(device)), {
+        timeout: 5000,
+      })
+      .toBe(false);
+  }).toPass({ timeout: 40_000 });
+}
+
+/** Waits for Android's own print screen, leaves it, and waits until it is gone. */
+async function printScreen(device, look = () => Promise.resolve()) {
+  await expect.poll(() => inFront(device), { timeout: 60000 }).toMatch(/PrintActivity/);
+  await look();
+  await leave(device, 'PrintActivity');
+}
+
+/** The parts of the Sell screen the printing checks use. `page` gives the page of the moment. */
+export function desk(page, product) {
+  const byId = (id) => page().getByTestId(id);
   const setup = () => byId('print-setup-panel');
   const result = () => byId('print-test-result');
   const preview = () => byId('on-screen-print');
@@ -155,7 +161,7 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
     if (dose) {
       // The line's name opens its unit, discount and dose on a phone.
       await byId('pos-cart-lines').getByRole('button', { name: product }).first().click();
-      await page.getByPlaceholder('Dose e.g. 1x3x5').fill(dose);
+      await page().getByPlaceholder('Dose e.g. 1x3x5').fill(dose);
     }
     await byId('exact-cash-btn').click();
     const banner = byId('pos-status-banner');
@@ -174,6 +180,20 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
     expect(job.text).toContain('Cedar Test Tablets');
     expect(job.text).toContain('NOT FOR SALE');
   };
+  return { byId, setup, result, preview, openSetup, closeSetup, stock, sell, receiptText };
+}
+
+/**
+ * `phone` is missing for the short check on older phones: one network receipt with its reprint, what
+ * the app says about Bluetooth there, and a receipt on A4.
+ */
+export async function testPrinting(page, { product, phone, device, pkg }) {
+  // Asked for anew each time: the app is restarted half way, and gets a new page.
+  const { byId, result, preview, openSetup, closeSetup, stock, sell, receiptText } = desk(
+    () => page,
+    product,
+  );
+  const printer = new Printer();
 
   await printer.on();
   try {
@@ -241,6 +261,13 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
       console.log('Bluetooth on this Android: ' + (await result().innerText()));
       await byId('print-receipt-printer').selectOption('');
       await closeSetup();
+      // Without a printer. The WebView makes the page, and older ones do it their own way.
+      await sell();
+      await byId('print-on-a4').click();
+      await printScreen(device);
+      await expect(byId('print-on-a4')).toHaveCount(0); // once; after that it is a reprint
+      await byId('on-screen-print-close').click();
+      console.log('A receipt as an A4 page in the print screen of this Android');
       return page;
     }
 
@@ -321,42 +348,70 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
     await byId('print-new-scanbook').click();
     await expect(preview()).toHaveAccessibleName('Scan book');
     await byId('print-on-a4').click();
-    await expect.poll(() => inFront(device), { timeout: 60000 }).toMatch(/PrintActivity/);
-    // It stays through a turn of the phone.
-    await phone.rotate(1);
-    await phone.rotate(0);
-    await device.shell('sleep 4');
-    expect(await inFront(device)).toMatch(/PrintActivity/);
-    await phone.picture('android-print-a4.png');
-    await phone.back();
-    await expect
-      .poll(async () => /topResumedActivity=.*PrintActivity/.test(await inFront(device)), {
-        timeout: 30000,
-      })
-      .toBe(false);
+    await printScreen(device, async () => {
+      // It stays through a turn of the phone.
+      await phone.rotate(1);
+      await phone.rotate(0);
+      await device.shell('sleep 4');
+      expect(await inFront(device)).toMatch(/PrintActivity/);
+      await phone.picture('android-print-a4.png');
+    });
     const files = async () =>
       (await device.shell(`run-as ${pkg} ls cache/receipts`))
         .toString()
         .split('\n')
         .map((line) => line.trim())
-        .filter((line) => line.startsWith('Scan'));
+        .filter((line) => line.endsWith('.pdf') && !/^DawaTill-\d+\.pdf$/.test(line)); // not a receipt
     expect(await files()).toEqual([]); // printing leaves no file
 
-    await byId('share-document').click();
-    await expect.poll(() => inFront(device), { timeout: 60000 }).toMatch(/Chooser|IntentResolver/i);
-    const [shared, ...others] = await files();
-    expect(others).toEqual([]);
-    const pages = await pdfPages(
-      await device.shell(`run-as ${pkg} cat 'cache/receipts/${shared}'`),
-    );
+    /** Shares a document as far as Android's list of apps, and reads what they would get. */
+    const share = async (button) => {
+      const old = await files();
+      await byId(button).click();
+      await expect
+        .poll(() => inFront(device), { timeout: 60000 })
+        .toMatch(/Chooser|IntentResolver/i);
+      const added = (await files()).filter((name) => !old.includes(name));
+      expect(added).toHaveLength(1);
+      // As text: this shell changes line ends, which breaks a PDF.
+      const pdf = await device.shell(`run-as ${pkg} base64 'cache/receipts/${added[0]}'`);
+      await leave(device, '(Chooser|IntentResolver|intentresolver)');
+      return pdfPages(Buffer.from(pdf.toString(), 'base64'));
+    };
+    const pages = await share('share-document');
     expect(pages).toHaveLength(2);
     expect(pages[0]).toContain('page 1 of 2');
     expect(pages[1]).toContain('page 2 of 2');
     // The document only: nothing of the app's own screen behind it.
     expect(pages.join(' ')).not.toMatch(/Print setup|Products known|Receive/);
-    await phone.back();
     await byId('on-screen-print-close').click();
     console.log('37 stickers in one job, and a 2-page scan book printed, cancelled and shared');
+
+    // The other two kinds of A4 document: a part of the screen, and a finished PDF.
+    const open = async (id) => {
+      if (!(await byId(id).isVisible())) await byId('nav-more').click();
+      await byId(id).click();
+    };
+    await open('nav-wholesale');
+    await byId('ws-tab-invoice').click();
+    await byId('ws-search-input').fill('2*' + product);
+    await byId('ws-search-hits').waitFor();
+    await byId('ws-search-input').press('Enter');
+    await byId('ws-issue-btn').click();
+    const number = (await byId('ws-doc-number').innerText()).trim();
+    expect(number).toMatch(/^INV-/);
+    await byId('ws-doc-print').click();
+    await printScreen(device);
+    const invoice = (await share('ws-doc-share')).join(' ');
+    expect(invoice).toContain(number);
+    expect(invoice).toContain(product);
+    expect(invoice).not.toMatch(/Share as PDF|Receivables/);
+    await byId('ws-doc-close').click();
+    await open('nav-reports');
+    await byId('rpt-doc').waitFor();
+    await byId('rpt-export-pdf').click();
+    expect((await share('rpt-pdf-share')).join(' ')).toContain('Day close (Z-report)');
+    console.log('A wholesale invoice printed and shared, and a report shared');
 
     // Back to no printer: the screen again.
     await openSetup();

@@ -29,9 +29,11 @@ screen with the reason, and only **Reprint** prints it again: recorded, with the
 **Print** and **Share as PDF** work for the scan book, wholesale documents and reports through
 Android's own screens. The recovery-key sheet has **Print** only.
 
-The emulator prints to a pretend network printer, breaks the connection half way, prints 37 stickers
-and a two-page scan book, and cancels and rotates the print screen. No real printer has been tested,
-and the emulator has no Bluetooth printer. Next is phase 5, receiving, products and stock.
+The emulator prints to a pretend network printer and a pretend Bluetooth printer, turns them off,
+breaks the connection after the first bytes, prints 37 stickers, and takes a two-page scan book, a
+wholesale invoice and a report to Android's print or sharing screen. Printing the recovery-key sheet
+is covered by unit tests only. No real printer has been tested. Next is phase 5, receiving, products
+and stock.
 
 ## Older phones in review
 

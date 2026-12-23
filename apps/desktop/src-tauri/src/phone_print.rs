@@ -169,18 +169,100 @@ fn send(printer: SocketAddr, bytes: &[u8], waits: Waits) -> Report {
                 Err(_) => "lost",
             }
         };
-        let _ = stream.shutdown(Shutdown::Both);
+        socket::abandon(&stream);
         return if done == 0 {
             Report::not_sent(failed)
         } else {
             Report::uncertain(failed)
         };
     }
+    if let Err(failed) = confirmed(&stream, started, waits) {
+        socket::abandon(&stream);
+        return Report::uncertain(failed);
+    }
     finish(stream, waits.finish)
 }
 
-/// Every byte is with the phone's network layer. Say so to the printer and give it a moment: a
-/// connection it breaks off now means it may have thrown the job away.
+/// `write` only hands the bytes to the phone. Wait until the printer's side has confirmed them all,
+/// so a phone that lost its Wi-Fi does not say "sent".
+fn confirmed(stream: &TcpStream, started: Instant, waits: Waits) -> Result<(), &'static str> {
+    let mut left = usize::MAX;
+    let mut since = Instant::now();
+    loop {
+        if !matches!(stream.take_error(), Ok(None)) {
+            return Err("lost");
+        }
+        let now = socket::unconfirmed(stream);
+        if now == 0 {
+            return Ok(());
+        }
+        if now < left {
+            left = now;
+            since = Instant::now();
+        }
+        if since.elapsed() > waits.stall {
+            return Err("stalled");
+        }
+        if started.elapsed() > waits.whole_job {
+            return Err("slow");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod socket {
+    use std::net::TcpStream;
+    use std::os::fd::AsRawFd;
+
+    /// Bytes the other side has not confirmed yet.
+    pub fn unconfirmed(stream: &TcpStream) -> usize {
+        let mut bytes: libc::c_int = 0;
+        // SAFETY: the socket is open, and this call writes one int.
+        let failed = unsafe { libc::ioctl(stream.as_raw_fd(), libc::TIOCOUTQ, &mut bytes) } != 0;
+        if failed {
+            0
+        } else {
+            bytes.max(0) as usize
+        }
+    }
+
+    /// Closing would otherwise leave the phone trying to deliver the rest for minutes, and it could
+    /// come out after someone printed the receipt again. This throws the rest away.
+    pub fn abandon(stream: &TcpStream) {
+        let now = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        // SAFETY: the socket is open, and the option is read from a value of its own type.
+        unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                (&raw const now).cast(),
+                std::mem::size_of::<libc::linger>() as libc::socklen_t,
+            );
+        }
+    }
+}
+
+/// Only the phone app prints this way. The other systems build it, and test what they can.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+mod socket {
+    use std::net::{Shutdown, TcpStream};
+
+    pub fn unconfirmed(_: &TcpStream) -> usize {
+        0
+    }
+
+    pub fn abandon(stream: &TcpStream) {
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+}
+
+/// The printer's side has every byte. Say that this was all and give it a moment: a connection it
+/// breaks off now means it may have thrown the job away.
 fn finish(mut stream: TcpStream, wait: Duration) -> Report {
     let until = Instant::now() + wait;
     if stream.shutdown(Shutdown::Write).is_err() {
@@ -274,6 +356,37 @@ mod tests {
         assert_eq!(report, Report::uncertain("stalled"));
         assert!(started.elapsed() < Duration::from_secs(5));
         holder.join().unwrap();
+    }
+
+    /// An ordinary receipt fits in the phone's own buffer, so writing it always succeeds.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_receipt_the_printer_never_took_is_not_called_sent() {
+        use std::os::fd::AsRawFd;
+        let (listener, address) = printer();
+        // The smallest window there is: the printer's side confirms only the first few kilobytes.
+        let smallest: libc::c_int = 1;
+        let set = unsafe {
+            libc::setsockopt(
+                listener.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                (&raw const smallest).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(set, 0);
+        let holder = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_millis(1200));
+            // The till gave up. What was still on the way must not arrive now.
+            let mut late = Vec::new();
+            let _ = stream.read_to_end(&mut late);
+            late.len()
+        });
+        let job = vec![0x20; 8_000];
+        assert_eq!(send(address, &job, QUICK), Report::uncertain("stalled"));
+        assert!(holder.join().unwrap() < job.len());
     }
 
     #[test]

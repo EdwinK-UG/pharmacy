@@ -10,17 +10,20 @@ class PagePdf(
     private val adapter: PrintDocumentAdapter,
     private val attributes: PrintAttributes,
 ) {
-    /** Call on the main thread. [done] runs once, after the last byte is in [output]. */
-    fun write(output: ParcelFileDescriptor, done: (Boolean) -> Unit) {
+    /**
+     * Call on the main thread. [done] runs once, after the last byte is in [output]. It may never run
+     * when the WebView gives no answer, so the caller keeps the time and uses [stop].
+     */
+    fun write(output: ParcelFileDescriptor, stop: CancellationSignal, done: (Boolean) -> Unit) {
         fun end(ok: Boolean) {
             adapter.onFinish()
             done(ok)
         }
         adapter.onStart()
-        adapter.onLayout(null, attributes, CancellationSignal(),
+        adapter.onLayout(null, attributes, stop,
             object : PrintDocumentAdapter.LayoutResultCallback() {
                 override fun onLayoutFinished(info: PrintDocumentInfo, changed: Boolean) {
-                    adapter.onWrite(arrayOf(PageRange.ALL_PAGES), output, CancellationSignal(),
+                    adapter.onWrite(arrayOf(PageRange.ALL_PAGES), output, stop,
                         object : PrintDocumentAdapter.WriteResultCallback() {
                             override fun onWriteFinished(pages: Array<out PageRange>) = end(true)
                             override fun onWriteFailed(error: CharSequence?) = end(false)

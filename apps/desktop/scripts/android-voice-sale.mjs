@@ -175,4 +175,7 @@ export async function testVoice(page, { product, wav, device, pkg }) {
   await shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
   await expect(byId('pos-cart-lines')).toContainText(product);
   console.log('In the background: the engine stopped, the cart stayed');
+  // Android's own "isn't responding" windows are hidden here, so ask for the app's.
+  const stuck = (await shell('logcat -b events -d -s am_anr')).split('\n');
+  expect(stuck.filter((line) => line.includes(pkg))).toEqual([]);
 }

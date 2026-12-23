@@ -11,6 +11,7 @@ import {
   type ReceiptDocument,
   type ReceiptOptions,
 } from '@dawa/print';
+import { getCurrentUser } from '../auth/session.js';
 import { getTauriInvoke } from '../db/client.js';
 import { showPrintOnScreen } from './on-screen.js';
 import { loadPrintSettings, type PrintSettings } from './print-settings.js';
@@ -114,10 +115,23 @@ export async function listBluetoothPrinters(): Promise<PairedList> {
   };
 }
 
+/** A job that was not wholly sent, in words for the screen. */
+export class PhonePrintError extends Error {
+  constructor(
+    message: string,
+    /** Nothing reached the printer. Otherwise some of it may be on paper. */
+    readonly nothingSent: boolean,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'PhonePrintError';
+  }
+}
+
 /** Sends one job. Resolves only when all of it was sent; otherwise the error says what is known. */
 export async function sendToPhonePrinter(printer: PhonePrinter, bytes: Uint8Array): Promise<void> {
   const invoke = getTauriInvoke();
-  if (!invoke) throw new Error(phonePrintProblem('notSent', null));
+  if (!invoke) throw new PhonePrintError(phonePrintProblem('notSent', null), true);
   let report: { outcome: string; reason?: string | null };
   try {
     report = await invoke('phone_print', {
@@ -127,9 +141,13 @@ export async function sendToPhonePrinter(printer: PhonePrinter, bytes: Uint8Arra
   } catch (err) {
     // The shell refused the job before it touched a printer.
     const why = err instanceof Error ? err.message : String(err);
-    throw new Error(`Nothing was printed. ${why}`, { cause: err });
+    throw new PhonePrintError(`Nothing was printed. ${why}`, true, { cause: err });
   }
-  if (report.outcome !== 'sent') throw new Error(phonePrintProblem(report.outcome, report.reason));
+  if (report.outcome !== 'sent')
+    throw new PhonePrintError(
+      phonePrintProblem(report.outcome, report.reason),
+      report.outcome === 'notSent',
+    );
 }
 
 /** A test print from Print setup. It never opens the cash drawer (ADR-034). */
@@ -150,7 +168,12 @@ export function sendPhoneTest(
   );
 }
 
-type ShowOnScreen = (html: string, kind: HtmlPrintKind, problem?: string) => Promise<void>;
+type ShowOnScreen = (
+  html: string,
+  kind: HtmlPrintKind,
+  problem?: string,
+  printed?: boolean,
+) => Promise<void>;
 
 /**
  * Picks the printer for ONE job from the settings as they are now. No printer chosen: the document
@@ -166,6 +189,8 @@ export class PhonePrintTransport implements PrinterTransport {
     private readonly settings: () => PrintSettings = loadPrintSettings,
     private readonly send: typeof sendToPhonePrinter = sendToPhonePrinter,
     private readonly show: ShowOnScreen = showPrintOnScreen,
+    /** Who asked for the job that is printing now. A document opens for nobody else. */
+    private readonly owner: () => string | null = () => getCurrentUser()?.id ?? null,
   ) {}
 
   printReceipt(doc: ReceiptDocument, opts?: ReceiptOptions): Promise<void> {
@@ -184,8 +209,13 @@ export class PhonePrintTransport implements PrinterTransport {
     saved: string,
     job: (to: RawBytesTransport | BrowserPrintTransport) => Promise<void>,
   ): Promise<void> {
-    const screen = (problem?: string) =>
-      new BrowserPrintTransport((html, kind) => this.show(html, kind, problem));
+    const owner = this.owner();
+    const screen = (problem?: string, printed?: boolean) =>
+      new BrowserPrintTransport((html, kind) =>
+        (getCurrentUser()?.id ?? null) === owner
+          ? this.show(html, kind, problem, printed)
+          : Promise.reject(new Error('Someone else is signed in now.')),
+      );
     const printer = parsePhonePrinter(saved);
     this.onScreen(!printer);
     if (!printer) return job(screen());
@@ -199,8 +229,9 @@ export class PhonePrintTransport implements PrinterTransport {
       );
     } catch (err) {
       const problem = err instanceof Error ? err.message : String(err);
-      // Locked or signed out meanwhile: no document on screen, the job is still marked failed.
-      await job(screen(problem)).catch(() => undefined);
+      const printed = !(err instanceof PhonePrintError && err.nothingSent);
+      // Locked, or someone else signed in: no document on screen, the job is still marked failed.
+      await job(screen(problem, printed)).catch(() => undefined);
       throw err;
     }
   }
@@ -214,14 +245,34 @@ export class PhonePrintTransport implements PrinterTransport {
 export const PHONE_JOB_MS = 15 * 60_000;
 
 export function createPhonePrintQueue(): BackgroundPrintQueue {
+  // A job can wait behind a long one while the till is locked and someone else signs in.
+  const owners = new Map<string, string | null>();
+  const printing = () => queue.getRecentJobs().find((j) => j.status === 'printing');
   const queue: BackgroundPrintQueue = new BackgroundPrintQueue(
-    new PhonePrintTransport((shown) => {
-      const job = queue.getRecentJobs().find((j) => j.status === 'printing');
-      if (job) job.onScreen = shown;
-    }),
+    new PhonePrintTransport(
+      (shown) => {
+        const job = printing();
+        if (job) job.onScreen = shown;
+      },
+      undefined,
+      undefined,
+      undefined,
+      () => owners.get(printing()?.id ?? '') ?? null,
+    ),
     { timeoutMs: PHONE_JOB_MS },
   );
+  queue.subscribe(() => {
+    for (const job of queue.getRecentJobs()) {
+      if (!stillPrinting(job)) owners.delete(job.id);
+      else if (!owners.has(job.id)) owners.set(job.id, getCurrentUser()?.id ?? null);
+    }
+  });
   return queue;
+}
+
+/** Reprint waits for these: the shell would refuse a second job, after it was written down. */
+export function stillPrinting(job: Pick<PrintJobStatus, 'status'> | null): boolean {
+  return job?.status === 'queued' || job?.status === 'printing';
 }
 
 /** What the phone says about a job: "sent" is all it can know, the paper is the person's to check. */

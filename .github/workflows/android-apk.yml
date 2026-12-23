@@ -159,6 +159,11 @@ jobs:
           out="DawaTill-test-${version}-${GITHUB_SHA::7}.apk"
           cp "$src" "$out"
           ls -l "$out"
+          # What was built, and which key signed it: a phone takes an update from the same key only.
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+          "$tools/aapt2" dump badging "$out" | grep -E '^(package|minSdkVersion|targetSdkVersion|native-code|alt-native-code)' || true
+          "$tools/apksigner" verify --print-certs "$out" | grep -i 'certificate SHA-256'
+          sha256sum "$out"
           echo "file=$out" >> "$GITHUB_OUTPUT"
 
       - name: Upload the APK
@@ -250,6 +255,7 @@ jobs:
           enable-hw-keyboard: true
           script: |
             adb reverse tcp:8788 tcp:8788
+            adb shell settings put global hide_error_dialogs 1
             adb install "$APK"
             adb shell monkey -p "$(apkanalyzer manifest application-id "$APK")" -c android.intent.category.LAUNCHER 1
             node apps/desktop/scripts/android-smoke.mjs "$(apkanalyzer manifest application-id "$APK")"
@@ -264,6 +270,72 @@ jobs:
           name: Android-sale-screen
           path: android-*.png
           if-no-files-found: error
+          retention-days: 7
+
+  # A pretend Bluetooth printer on the emulator's virtual radio, paired in Android's own settings.
+  bluetooth:
+    name: Print over Bluetooth on the Android emulator
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # For this check only, never in the app. Google's Bluetooth test stack, Apache-2.0.
+      - name: Install the pretend printer's radio
+        run: |
+          python3 -m venv "$RUNNER_TEMP/radio"
+          "$RUNNER_TEMP/radio/bin/pip" install --quiet "bumble[android]==0.0.238"
+          echo "$RUNNER_TEMP/radio/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-emulator-apk
+          path: emulator
+
+      - name: Allow the runner to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Pair, print and lose the printer
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          APK: emulator/app.apk
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          ram-size: 2048M
+          disable-animations: true
+          enable-hw-keyboard: true
+          script: |
+            adb shell settings put global hide_error_dialogs 1
+            adb install "$APK"
+            adb shell monkey -p "$(apkanalyzer manifest application-id "$APK")" -c android.intent.category.LAUNCHER 1
+            node apps/desktop/scripts/android-smoke.mjs "$(apkanalyzer manifest application-id "$APK")" bluetooth
+
+      - name: Save the screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Android-bluetooth-screens
+          path: android-*.png
+          if-no-files-found: ignore
           retention-days: 7
 
   # Voice sale with computer speech, the network off, and the engine ended by Android on the way. Its
@@ -320,7 +392,8 @@ jobs:
           disable-animations: true
           enable-hw-keyboard: true
           script: |
-            adb shell "grep -m1 flags /proc/cpuinfo; grep MemTotal /proc/meminfo"
+            adb shell "grep -m1 flags /proc/cpuinfo | tr ' ' '\n' | grep -xE 'avx2|fma|f16c|bmi2'; grep MemTotal /proc/meminfo; nproc"
+            adb shell settings put global hide_error_dialogs 1
             adb install "$APK"
             adb shell monkey -p "$(apkanalyzer manifest application-id "$APK")" -c android.intent.category.LAUNCHER 1
             node apps/desktop/scripts/android-smoke.mjs "$(apkanalyzer manifest application-id "$APK")" voice order.wav

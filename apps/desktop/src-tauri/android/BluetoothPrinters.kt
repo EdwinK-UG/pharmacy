@@ -42,10 +42,14 @@ class BluetoothPrinters(private val context: Context) {
         return adapter
     }
 
+    /** Android gives no list at all while Bluetooth is being turned off. */
+    private fun paired(adapter: BluetoothAdapter): Set<BluetoothDevice> =
+        adapter.bondedDevices ?: throw Trouble("bluetoothOff")
+
     /** `printers`, or the `reason` there is no list. Devices that call themselves printers first. */
     fun paired(): JSObject = try {
         val printers = JSArray()
-        ready().bondedDevices
+        paired(ready())
             .map { it to (it.name?.trim().orEmpty().ifEmpty { it.address }) }
             .sortedWith(compareBy({ (device, _) ->
                 device.bluetoothClass?.majorDeviceClass != BluetoothClass.Device.Major.IMAGING
@@ -68,7 +72,7 @@ class BluetoothPrinters(private val context: Context) {
 
     fun send(address: String, bytes: ByteArray): JSObject {
         val device = try {
-            ready().bondedDevices.firstOrNull { it.address.equals(address, ignoreCase = true) }
+            paired(ready()).firstOrNull { it.address.equals(address, ignoreCase = true) }
                 ?: throw Trouble("notPaired")
         } catch (trouble: Trouble) {
             return report("notSent", trouble.reason)

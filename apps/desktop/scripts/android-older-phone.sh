@@ -26,11 +26,13 @@ problem() {
 }
 trap problem ERR
 
+# Every call has a limit: an emulator that stops answering fails this check in minutes, not half an hour.
+adb() { timeout --foreground 180 "$(type -P adb)" "$@"; }
 ready() {
   adb wait-for-device
   for _ in $(seq 1 90); do
     if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] &&
-      adb shell pm path android >/dev/null 2>&1; then
+      adb shell pm path android 2>/dev/null | grep -q package:; then
       return 0
     fi
     sleep 2
@@ -86,9 +88,11 @@ if [ -n "$webview" ]; then
   adb shell mkdir -p "$folder/lib/$abi"
   for library in webview-lib/*.so; do adb push "$library" "$folder/lib/$abi/"; done
   adb shell "chmod 755 $folder/lib $folder/lib/$abi && chmod 644 $folder/webview.apk $folder/lib/$abi/*"
-  adb shell df /system
-  adb reboot
-  sleep 5
+  # Android reads its system apps again when its own software starts. A full reboot of this old
+  # emulator sometimes never comes back.
+  adb shell setprop sys.boot_completed 0
+  adb shell stop
+  adb shell start
   ready
   describe
   adb shell dumpsys package com.android.webview | grep -m1 "versionName=$wanted"
@@ -106,7 +110,7 @@ if [ -z "$webview" ]; then
   read -r left top right bottom <<<"$(echo "$bounds" | tr '\n' ' ')"
   adb shell input tap $(((left + right) / 2)) $(((top + bottom) / 2))
 fi
-node "$here/android-smoke.mjs" "$pkg" quick
+timeout --foreground 480 node "$here/android-smoke.mjs" "$pkg" quick
 adb exec-out screencap -p >"android-old-$abi.png"
 if adb logcat -d -b crash | grep -q "$pkg"; then
   echo 'The app crashed during the check' >&2
