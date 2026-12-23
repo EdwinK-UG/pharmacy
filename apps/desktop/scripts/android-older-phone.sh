@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Runs in a fresh CI emulator only: a short start-and-sell check of one APK on an older Android.
+# Never run it against a phone: it clears the app's data and may replace a system app.
+#
+#   android-older-phone.sh <apk> <abi> [<webview.apk> <version>]
+#
+# With a WebView APK, the emulator's own one is first shown to be too old for DawaTill (the app must
+# say so in plain words), then replaced the way an update from the Play Store would on a real phone.
+set -euo pipefail
+
+apk=$1
+abi=$2
+webview=${3:-}
+wanted=${4:-}
+here=$(dirname "$0")
+pkg=$(apkanalyzer manifest application-id "$apk")
+
+ready() {
+  adb wait-for-device
+  for _ in $(seq 1 90); do
+    if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] &&
+      adb shell pm path android >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "The emulator did not come back" >&2
+  return 1
+}
+describe() {
+  echo "Android $(adb shell getprop ro.build.version.release | tr -d '\r')" \
+    "(API $(adb shell getprop ro.build.version.sdk | tr -d '\r')," \
+    "$(adb shell getprop ro.product.cpu.abilist | tr -d '\r'))"
+  adb shell dumpsys webviewupdate | grep -i 'current webview' || true
+}
+open_app() { adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null; }
+# Text of the native window on screen, or nothing.
+screen() {
+  adb shell uiautomator dump /sdcard/dawa.xml >/dev/null 2>&1 || true
+  adb shell cat /sdcard/dawa.xml 2>/dev/null || true
+}
+expect_text() {
+  for _ in $(seq 1 30); do
+    if screen | grep -q "$1"; then return 0; fi
+    sleep 2
+  done
+  echo "Not on the screen: $1" >&2
+  adb exec-out screencap -p >"android-old-$abi-problem.png" || true
+  screen | head -c 3000 >&2
+  return 1
+}
+
+ready
+describe
+adb install --abi "$abi" "$apk"
+adb shell dumpsys package "$pkg" | grep -E 'primaryCpuAbi|versionName' || true
+
+if [ -n "$webview" ]; then
+  open_app
+  expect_text 'cannot open on this phone yet'
+  adb exec-out screencap -p >android-too-old.png
+  echo 'An outdated WebView gets a plain message, not a blank screen'
+  adb shell am force-stop "$pkg"
+
+  adb root
+  sleep 3
+  ready
+  adb remount
+  # x86 images keep it in /system/app/webview; a stale compiled copy must go with it.
+  folder=$(adb shell pm path com.android.webview | tr -d '\r' | sed 's/^package://; s#/[^/]*$##')
+  test "$folder" = /system/app/webview
+  adb shell "rm -rf $folder/oat $folder/lib"
+  adb push "$webview" "$folder/webview.apk"
+  adb shell chmod 644 "$folder/webview.apk"
+  adb reboot
+  sleep 5
+  ready
+  describe
+  adb shell dumpsys package com.android.webview | grep -m1 "versionName=$wanted"
+  adb shell pm clear "$pkg"
+fi
+
+adb shell pm grant "$pkg" android.permission.CAMERA
+open_app
+if [ -z "$webview" ]; then
+  # Old enough for a warning, new enough to sell.
+  expect_text 'may not look right on this phone'
+  adb exec-out screencap -p >android-warning.png
+  # The window's second button, by its text: a tap in the middle of its bounds.
+  bounds=$(screen | grep -oiE 'text="continue"[^>]*bounds="[^"]*"' | grep -oE '[0-9]+' | tail -4)
+  read -r left top right bottom <<<"$(echo "$bounds" | tr '\n' ' ')"
+  adb shell input tap $(((left + right) / 2)) $(((top + bottom) / 2))
+fi
+node "$here/android-smoke.mjs" "$pkg" quick
+adb exec-out screencap -p >"android-old-$abi.png"
+if adb logcat -d -b crash | grep -q "$pkg"; then
+  echo 'The app crashed during the check' >&2
+  adb logcat -d -b crash >&2
+  exit 1
+fi

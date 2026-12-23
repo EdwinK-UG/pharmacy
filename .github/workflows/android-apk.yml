@@ -38,9 +38,10 @@ jobs:
           - name: Build the Android test APK
             targets: aarch64 armv7
             rust: aarch64-linux-android,armv7-linux-androideabi
-          - name: Sell on the Android emulator
-            targets: x86_64
-            rust: x86_64-linux-android
+          # For the emulators: 64-bit, and 32-bit for the Android 7 check.
+          - name: Build the emulator APK
+            targets: x86_64 i686
+            rust: x86_64-linux-android,i686-linux-android
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -81,7 +82,7 @@ jobs:
       # one on the phone (Android refuses an update signed with another key). Made by Gradle on the
       # first run; a debug key only, never a release key.
       - name: Keep the debug signing key between runs
-        if: matrix.targets != 'x86_64'
+        if: matrix.targets == 'aarch64 armv7'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.android/debug.keystore
@@ -123,7 +124,7 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: '0'
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          if [ "${{ matrix.targets }}" = "x86_64" ]; then
+          if [ "${{ matrix.targets }}" = "x86_64 i686" ]; then
             export VITE_CLOUD_READER_URL=http://127.0.0.1:8788
           fi
           config="$(node apps/desktop/scripts/android-test-config.mjs)"
@@ -144,7 +145,7 @@ jobs:
           echo "file=$out" >> "$GITHUB_OUTPUT"
 
       - name: Upload the APK
-        if: matrix.targets != 'x86_64'
+        if: matrix.targets == 'aarch64 armv7'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: DawaTill-android-test-apk
@@ -154,15 +155,63 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+      # Handed to the emulator jobs below. The page is built once; the paired desktop uses it too.
+      - name: Keep the emulator APK and page for the checks
+        if: matrix.targets != 'aarch64 armv7'
+        run: |
+          mkdir -p emulator
+          mv "${{ steps.apk.outputs.file }}" emulator/app.apk
+          tar -czf emulator/page.tgz -C apps/web dist
+      - name: Upload the emulator APK
+        if: matrix.targets != 'aarch64 armv7'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-emulator-apk
+          path: emulator
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  sell:
+    name: Sell on the Android emulator
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DAWA_ENV: staging
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace packages
+        run: pnpm -r --filter "@dawa/web^..." run build
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-emulator-apk
+          path: emulator
+
+      - name: Unpack the page
+        run: tar -xzf emulator/page.tgz -C apps/web
+
       - name: Allow the runner to use KVM
-        if: matrix.targets == 'x86_64'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
       - name: Prepare the local relay and desktop for pairing
-        if: matrix.targets == 'x86_64'
         run: |
           pnpm exec playwright install --with-deps chromium
           pnpm --filter @dawa/web exec vite preview --host 127.0.0.1 --port 4175 --strictPort > "$RUNNER_TEMP/desktop.log" 2>&1 &
@@ -171,10 +220,9 @@ jobs:
           curl -sS --retry 30 --retry-connrefused --retry-delay 2 http://127.0.0.1:8788/v1/sync/heads -o /dev/null
 
       - name: Install, sign in, sell and sync both ways
-        if: matrix.targets == 'x86_64'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
-          APK: ${{ steps.apk.outputs.file }}
+          APK: emulator/app.apk
         with:
           api-level: 35
           arch: x86_64
@@ -193,7 +241,6 @@ jobs:
             node apps/desktop/scripts/android-join.mjs "$(apkanalyzer manifest application-id "$APK")"
 
       - name: Save the test receipt screenshot
-        if: matrix.targets == 'x86_64'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Android-sale-screen
@@ -201,4 +248,95 @@ jobs:
             android-receipt.png
             android-sync.png
           if-no-files-found: error
+          retention-days: 7
+
+  # A short start-and-sell check on older phones. Most phones update Android System WebView (what the
+  # page runs in) from the Play Store, whatever their Android version, so both ends are covered:
+  # - Android 7 (32-bit) with the WebView it came with, which must give the "update" message, and
+  #   then with version 91, the oldest the app is made for;
+  # - Android 11 with the WebView it came with (83), running the phone APK itself as a 32-bit ARM
+  #   phone does (this emulator image translates ARM code).
+  older:
+    name: ${{ matrix.name }}
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Sell on Android 7 (32-bit)
+            api: 24
+            image: default
+            arch: x86
+            artifact: android-emulator-apk
+            abi: x86
+            webview: android-12.0.0_r1
+            version: 91.0.4472.114
+          - name: Sell on Android 11 (32-bit ARM)
+            api: 30
+            image: google_apis
+            arch: x86_64
+            artifact: DawaTill-android-test-apk
+            abi: armeabi-v7a
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: older
+
+      - name: Keep the older WebView between runs
+        if: matrix.webview
+        id: webview
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: webview.apk
+          key: aosp-webview-x86-${{ matrix.webview }}
+
+      # Google's own open-source build, as Android 12 shipped it. Used in this emulator only.
+      - name: Fetch the older WebView
+        if: matrix.webview && steps.webview.outputs.cache-hit != 'true'
+        run: |
+          curl -fsS --retry 4 --retry-all-errors "https://android.googlesource.com/platform/external/chromium-webview/+/refs/tags/${{ matrix.webview }}/prebuilt/x86/webview.apk?format=TEXT" | base64 -d > webview.apk
+          sha256sum webview.apk
+
+      - name: Allow the runner to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Start and sell
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          arch: ${{ matrix.arch }}
+          target: ${{ matrix.image }}
+          profile: pixel_5
+          ram-size: 2048M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -writable-system -no-snapshot
+          script: bash apps/desktop/scripts/android-older-phone.sh "$(find older -name '*.apk')" ${{ matrix.abi }} ${{ matrix.webview && 'webview.apk' }} ${{ matrix.version }}
+
+      - name: Save the screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Android-${{ matrix.api }}-screens
+          path: android-*.png
+          if-no-files-found: ignore
           retention-days: 7

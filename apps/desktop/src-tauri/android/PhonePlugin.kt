@@ -1,8 +1,10 @@
 package ug.dawa.pharmacy.pos
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
@@ -16,6 +18,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.WebViewCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -47,6 +50,10 @@ class StoreArgs {
     var value: String? = null
 }
 
+/** Oldest WebView (Chrome version) that can run the page, and the oldest the page is made for. */
+private const val BLOCKED = 83
+private const val TESTED = 91
+
 // Only the Rust shell has access to this plugin. The page has no plugin permissions for it.
 @TauriPlugin
 class PhonePlugin(private val host: Activity) : Plugin(host) {
@@ -61,9 +68,54 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
         receipts.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
     }
 
+    /**
+     * The page runs in the phone's Android System WebView, which has its own version and its own
+     * updates. Below [BLOCKED] the page cannot start and would stay blank. From there to [TESTED] it
+     * sells, but some screens are less tidy. This is a native window, so it shows either way.
+     */
+    private fun checkWebView(webView: WebView) {
+        val found = Regex("Chrome/(\\d+)").find(webView.settings.userAgentString)
+            ?.groupValues?.get(1)?.toIntOrNull() ?: return
+        if (found >= TESTED) return
+        val provider = WebViewCompat.getCurrentWebViewPackage(host)
+        val name = provider?.applicationInfo?.loadLabel(host.packageManager)?.toString()
+            ?: "Android System WebView"
+        val app = host.applicationInfo.loadLabel(host.packageManager)
+        val blocked = found < BLOCKED
+        val dialog = AlertDialog.Builder(host)
+            .setTitle("Update $name")
+            .setMessage(
+                (if (blocked) "$app cannot open on this phone yet. " else
+                    "$app may not look right on this phone. ") +
+                    "It uses $name, and this phone has version $found. " +
+                    "Update $name in the Play Store, then open $app again. Your records are kept.")
+            .setCancelable(false)
+            .setPositiveButton("Open Play Store", null)
+            .setNegativeButton(if (blocked) "Close" else "Continue") { window, _ ->
+                window.dismiss()
+                if (blocked) host.finishAndRemoveTask()
+            }
+            .create()
+        dialog.show()
+        // Set here so the window stays open while the person is in the Play Store.
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val id = provider?.packageName ?: "com.google.android.webview"
+            for (address in listOf("market://details?id=$id",
+                "https://play.google.com/store/apps/details?id=$id")) {
+                try {
+                    host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)))
+                    break
+                } catch (_: android.content.ActivityNotFoundException) {
+                    // No Play Store on this phone: the web page, then nothing.
+                }
+            }
+        }
+    }
+
     override fun load(webView: WebView) {
         worker.execute { purgeReceipts() }
         host.runOnUiThread {
+            checkWebView(webView)
             // Resize the actual WebView on edge-to-edge Android, including landscape cutouts.
             val content = host.findViewById<android.view.View>(android.R.id.content)
             ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->

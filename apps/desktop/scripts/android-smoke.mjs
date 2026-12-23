@@ -255,6 +255,18 @@ export async function testSale(page, inShell, phone) {
   }
 }
 
+/** The short check for older phones: first start, sign in, stock, one sale, receipt, one scan. */
+export async function quickSale(page) {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  console.log(await page.evaluate(() => globalThis.navigator.userAgent));
+  await testSale(page, true, null);
+  await scanPhoto(page);
+  await expect(page.getByTestId('pos-cart-lines')).toContainText('Cedar Test Tablets');
+  expect(errors).toEqual([]);
+  console.log('Started, signed in, sold, showed the receipt and read a barcode photo');
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const devices = await android.devices({ omitDriverInstall: true });
   try {
@@ -264,34 +276,37 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const device = devices[0];
     const pkg = process.argv[2];
     if (!/^[a-zA-Z0-9_.]+$/.test(pkg)) throw new Error('Invalid application ID');
-    await testSale(await view.page(), true, {
-      allowCamera: () => device.shell('pm grant ' + pkg + ' android.permission.CAMERA'),
-      checkShare: async () => {
-        // No recipient is selected. Check the native file and the Android chooser, then cancel.
-        await expect
-          .poll(async () => (await device.shell('dumpsys activity activities')).toString(), {
-            timeout: 30000,
-          })
-          .toMatch(/ChooserActivity|IntentResolver/i);
-        const files = (await device.shell('run-as ' + pkg + ' ls cache/receipts'))
-          .toString()
-          .trim();
-        expect(files).toMatch(/^DawaTill-[0-9]+\.pdf$/);
-        const header = await device.shell('run-as ' + pkg + ' head -c 5 cache/receipts/' + files);
-        expect(header.toString()).toBe('%PDF-');
-        await device.shell('input keyevent KEYCODE_BACK');
-        console.log('Verified native PDF and Android sharing chooser');
-      },
-      back: () => device.shell('input keyevent KEYCODE_BACK'),
-      rotate: (angle) => device.shell('wm user-rotation lock ' + String(angle)),
-      restart: async () => {
-        await device.shell('am force-stop ' + pkg);
-        await expect.poll(() => device.webViews().some((v) => v.pkg() === pkg)).toBe(false);
-        await device.shell('monkey -p ' + pkg + ' -c android.intent.category.LAUNCHER 1');
-        const next = await device.webView({ pkg }, { timeout: 90_000 });
-        return next.page();
-      },
-    });
+    const quick = process.argv[3] === 'quick';
+    if (quick) await quickSale(await view.page());
+    else
+      await testSale(await view.page(), true, {
+        allowCamera: () => device.shell('pm grant ' + pkg + ' android.permission.CAMERA'),
+        checkShare: async () => {
+          // No recipient is selected. Check the native file and the Android chooser, then cancel.
+          await expect
+            .poll(async () => (await device.shell('dumpsys activity activities')).toString(), {
+              timeout: 30000,
+            })
+            .toMatch(/ChooserActivity|IntentResolver/i);
+          const files = (await device.shell('run-as ' + pkg + ' ls cache/receipts'))
+            .toString()
+            .trim();
+          expect(files).toMatch(/^DawaTill-[0-9]+\.pdf$/);
+          const header = await device.shell('run-as ' + pkg + ' head -c 5 cache/receipts/' + files);
+          expect(header.toString()).toBe('%PDF-');
+          await device.shell('input keyevent KEYCODE_BACK');
+          console.log('Verified native PDF and Android sharing chooser');
+        },
+        back: () => device.shell('input keyevent KEYCODE_BACK'),
+        rotate: (angle) => device.shell('wm user-rotation lock ' + String(angle)),
+        restart: async () => {
+          await device.shell('am force-stop ' + pkg);
+          await expect.poll(() => device.webViews().some((v) => v.pkg() === pkg)).toBe(false);
+          await device.shell('monkey -p ' + pkg + ' -c android.intent.category.LAUNCHER 1');
+          const next = await device.webView({ pkg }, { timeout: 90_000 });
+          return next.page();
+        },
+      });
   } finally {
     await Promise.all(devices.map((device) => device.close()));
   }

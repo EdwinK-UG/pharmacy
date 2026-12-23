@@ -7,6 +7,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin, type Rollup } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { isPagesBuild, resolveBuildEnv } from '../../scripts/build-env.mjs';
+import { oldWebviewCss } from '../../scripts/lib/old-webview-css.mjs';
 import { opencvNoEvalPlugin } from '../../scripts/lib/opencv-no-eval-plugin.mjs';
 import { ortCpuOnlyPlugin } from '../../scripts/lib/ort-cpu-only-plugin.mjs';
 
@@ -97,6 +98,69 @@ function ocrChunkFileNames(chunk: { name: string; moduleIds: readonly string[] }
     chunk.moduleIds.some((id) => id.includes('/@techstark/opencv-js/'))
     ? 'assets/ocr-opencv-[hash].js'
     : 'assets/[name]-[hash].js';
+}
+
+/**
+ * The phone app runs in the phone's own Android System WebView, which can be years older than the
+ * WebView2 or Chrome of a computer. Tauri names the platform while it builds the page for the APK, and
+ * only then: the script is written for Chrome 80, src/old-webview.ts adds what else is missing before
+ * the app and at the top of each worker, and the stylesheet is rewritten (old-webview-css.mjs). The
+ * oldest version that may open is in PhonePlugin.kt. Every other build is unchanged.
+ */
+const androidBuild = process.env['TAURI_ENV_PLATFORM'] === 'android';
+const OLDEST_WEBVIEW = 83;
+
+function oldWebviewPlugin(where: 'page' | 'worker'): Plugin {
+  const patch = resolve(__dirname, 'src/old-webview.ts').replace(/\\/g, '/');
+  const entries = new Set<string>();
+  return {
+    name: 'dawa-old-webview',
+    apply: 'build',
+    enforce: 'post',
+    buildStart() {
+      if (where === 'page') {
+        this.emitFile({ type: 'chunk', id: patch, name: 'old-webview' });
+      }
+    },
+    resolveId: {
+      order: 'pre',
+      handler(source, _importer, { isEntry }) {
+        if (isEntry && where === 'worker') entries.add(source.replace(/[?#].*$/, ''));
+        return null;
+      },
+    },
+    transform(code, id) {
+      if (!entries.has(id.replace(/[?#].*$/, ''))) return null;
+      return { code: `import ${JSON.stringify(patch)};\n${code}`, map: null };
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(_html, { bundle = {} }) {
+        const own = Object.values(bundle).find(
+          (o) => o.type === 'chunk' && o.facadeModuleId?.replace(/\\/g, '/') === patch,
+        );
+        if (!own) throw new Error('dawa-old-webview: its chunk is missing');
+        // Its own script, in front: module scripts run in the order of the page.
+        return [
+          {
+            tag: 'script',
+            attrs: { type: 'module', crossorigin: true, src: `/${own.fileName}` },
+            injectTo: 'head-prepend',
+          },
+        ];
+      },
+    },
+    generateBundle(_options, bundle) {
+      for (const item of Object.values(bundle)) {
+        if (item.type === 'asset' && item.fileName.endsWith('.css')) {
+          item.source = oldWebviewCss(
+            typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString(),
+            OLDEST_WEBVIEW,
+          );
+        }
+      }
+    },
+  };
 }
 
 /** Icons for both manifests: Chrome needs 192 and 512 px (and a maskable one) to install the page as an app. */
@@ -319,6 +383,10 @@ export default defineConfig({
     exclude: ['@sqlite.org/sqlite-wasm'],
   },
   build: {
+    ...(androidBuild && {
+      target: 'chrome80',
+      cssTarget: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14'],
+    }),
     rollupOptions: {
       output: {
         chunkFileNames: ocrChunkFileNames,
@@ -329,7 +397,12 @@ export default defineConfig({
     format: 'es',
     // The invoice photo reader runs in a worker (ocr.worker.ts): its bundle needs the same CPU-only
     // ONNX Runtime and the same OpenCV chunk name as the page's, so neither is precached.
-    plugins: () => [opencvNoEvalPlugin(), ortCpuOnlyPlugin(), rewriteExternalOcrUrlsPlugin()],
+    plugins: () => [
+      opencvNoEvalPlugin(),
+      ortCpuOnlyPlugin(),
+      rewriteExternalOcrUrlsPlugin(),
+      ...(androidBuild ? [oldWebviewPlugin('worker')] : []),
+    ],
     rollupOptions: {
       output: {
         chunkFileNames: ocrChunkFileNames,
@@ -348,6 +421,7 @@ export default defineConfig({
     linkManifestPlugin(),
     rewriteExternalOcrUrlsPlugin(),
     appModulePreloadPlugin(),
+    ...(androidBuild ? [oldWebviewPlugin('page')] : []),
     {
       name: 'dawa-brand-html',
       transformIndexHtml(html) {
