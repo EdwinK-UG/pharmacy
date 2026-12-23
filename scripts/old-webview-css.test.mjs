@@ -54,6 +54,16 @@ test('newer values get an older one in front of them', () => {
   );
 });
 
+test('start and end sides become left and right', () => {
+  const out = css(`.a { padding-inline: 1px 2px; border-start-end-radius: 0 }
+    .b { border-inline: 1px solid red; inset: 1px var(--y) 3px }`);
+  assert.match(out, /padding-left:1px;padding-right:2px/);
+  assert.match(out, /border-top-right-radius:0/);
+  assert.match(out, /border-left:1px solid red;border-right:1px solid red/);
+  assert.match(out, /top:1px;right:var\(--y\);bottom:3px;left:var\(--y\)/);
+  assert.doesNotMatch(out, /-inline|-start|-end-|inset/);
+});
+
 test('a width range is written out for the fallback', () => {
   const out = css('@container (360px <= width <= 499px) { .d { width: 1px } }');
   assert.match(out, /@media \(min-width:360px\) and \(max-width:499px\)\{/);

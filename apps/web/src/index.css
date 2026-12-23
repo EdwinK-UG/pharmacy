@@ -1,6 +1,9 @@
 @import 'tailwindcss';
 /* The free Invoice Reader (licence/FreeInvoiceReader.tsx) uses the standalone reader's screens. */
 @source '../../invoice-reader/src';
+/* Android build only (vite.config.ts), and it styles nothing: its words are not class names. */
+@source not './old-webview.ts';
+@source not './old-webview.test.ts';
 @import './ui/ds.css';
 
 /*

@@ -93,7 +93,10 @@ function flattenLayers(root) {
   });
 }
 
-/** One value for several sides (Chrome 87). Nothing here is written right to left. */
+/**
+ * Sides named by the direction of writing, and `inset` (Chrome 87 to 89). Nothing here is written
+ * right to left, so start is left and end is right.
+ */
 const SIDES = {
   inset: ['top', 'right', 'bottom', 'left'],
   'inset-inline': ['left', 'right'],
@@ -102,6 +105,12 @@ const SIDES = {
   'padding-block': ['padding-top', 'padding-bottom'],
   'margin-inline': ['margin-left', 'margin-right'],
   'margin-block': ['margin-top', 'margin-bottom'],
+  'border-inline': ['border-left', 'border-right'],
+  'border-block': ['border-top', 'border-bottom'],
+  'border-start-start-radius': ['border-top-left-radius'],
+  'border-start-end-radius': ['border-top-right-radius'],
+  'border-end-start-radius': ['border-bottom-left-radius'],
+  'border-end-end-radius': ['border-bottom-right-radius'],
 };
 
 /** `(360px<=width<=499px)` in the words every version knows (ranges are Chrome 104). */
@@ -137,8 +146,10 @@ function addFallbacks(root) {
     if (/\ddvh\b/.test(d.value)) {
       d.cloneBefore({ value: d.value.replace(/(\d)dvh\b/g, '$1vh') });
     }
-    if (Object.hasOwn(SIDES, d.prop) && postcss.list.space(d.value).length === 1) {
-      for (const prop of SIDES[d.prop]) d.cloneBefore({ prop });
+    if (Object.hasOwn(SIDES, d.prop)) {
+      const sides = SIDES[d.prop];
+      const v = d.prop.startsWith('border-') ? [d.value] : postcss.list.space(d.value);
+      sides.forEach((prop, i) => d.cloneBefore({ prop, value: v[i] ?? v[i - 2] ?? v[0] }));
       d.remove();
     }
   });
@@ -154,7 +165,8 @@ export function oldWebviewCss(css, chrome) {
     minify: true,
     targets: { chrome: chrome << 16 },
     // `:-webkit-any()`, the older `:is()`, weighs differently. Only hover styles need it here.
-    exclude: Features.IsSelector,
+    // Its version of the start and end sides tells languages apart; SIDES above does not need to.
+    exclude: Features.IsSelector | Features.LogicalProperties,
   }).code.toString();
   const out = postcss.parse(lowered);
   addFallbacks(out);
