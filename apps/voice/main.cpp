@@ -2,18 +2,22 @@
 #include "json.hpp"
 #include <whisper.h>
 #include "voice-search.h"
+#include <atomic>
+#include <chrono>
 #include <mutex>
+#include <thread>
 #include <stdexcept>
 #include <set>
 #include <cmath>
 #include <cstring>
 #ifdef _WIN32
 #include <windows.h>
-#include <thread>
 #endif
 using namespace httplib;
 using nlohmann::json;
 static const char* const vocabulary="Pharmacy orders. Tablets, capsules, bottles, strips, vials, tubes, inhalers and sachets.";
+// Seconds without a request after which the model is released.
+static const long long rest=600;
 // Bounds for one order. A larger request is a mistake, not a bigger stock.
 static std::string words(const json&v,size_t limit){
  auto s=v.get<std::string>();
@@ -73,7 +77,21 @@ int main(int argc,char**argv){
 #endif
  Server server;
  std::mutex gate;
- whisper_context* ctx=nullptr;
+ std::atomic<whisper_context*> ctx{nullptr};
+ // The model is loaded when a recording starts and released after a quiet while, so a till that
+ // is not using Voice Sale gets the memory back. The gate is held wherever the model is used.
+ // Loading has its own lock, so an order that arrives while it loads waits instead of failing.
+ std::mutex loading;
+ auto load=[&]{
+  std::lock_guard<std::mutex> lock(loading);
+  if(ctx)return true;
+  auto cp=whisper_context_default_params();cp.use_gpu=false;cp.flash_attn=true;
+  ctx=whisper_init_from_file_with_params_no_state(argv[1],cp);
+  return ctx!=nullptr;
+ };
+ const auto now=[]{return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();};
+ std::atomic<long long> used{now()};
+ std::atomic<bool> warming{false};
  // Number of the recording that can be searched. A later recording replaces it.
  int take=0;bool kept=false;
  const std::set<std::string> origins={"https://app.dawatill.app","https://feature-voice-sale.pharmacy-64p.pages.dev","https://dev-phase-1.pharmacy-64p.pages.dev","https://experiment-voice-stock-accur.pharmacy-64p.pages.dev","https://staging.dawatill.app","http://tauri.localhost","https://tauri.localhost","http://127.0.0.1:4186","http://localhost:5173"};
@@ -91,7 +109,10 @@ int main(int argc,char**argv){
  if(r.method=="OPTIONS"){s.status=204;return Server::HandlerResponse::Handled;}
  return Server::HandlerResponse::Unhandled;
  });
- server.Get("/ready",[](const Request&,Response&s){
+ server.Get("/ready",[&](const Request&,Response&s){
+ used=now();
+ // The page asks this when a recording starts. The model is then ready when it ends.
+ if(!warming.exchange(true))std::thread([&]{load();warming=false;}).detach();
  // Older pages read only the text. Newer pages use the header to offer rechecks.
  s.set_header("Access-Control-Expose-Headers","X-Dawa-Search");
  s.set_header("X-Dawa-Search","1");
@@ -100,11 +121,8 @@ int main(int argc,char**argv){
  if(r.get_header_value("Content-Type")!="application/octet-stream"||r.body.size()%2||r.body.size()<6400){s.status=400;return;}
  std::unique_lock<std::mutex> lock(gate,std::try_to_lock);
  if(!lock){s.status=429;return;}
- if(!ctx){
- auto cp=whisper_context_default_params();cp.use_gpu=false;cp.flash_attn=true;
- ctx=whisper_init_from_file_with_params_no_state(argv[1],cp);
- if(!ctx){s.status=503;return;}
- }
+ used=now();
+ if(!load()){s.status=503;return;}
  std::vector<float>x(r.body.size()/2);
  for(size_t i=0;i<x.size();i++){int16_t v;memcpy(&v,&r.body[i*2],2);x[i]=v/32768.f;}
  auto p=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
@@ -141,6 +159,7 @@ int main(int argc,char**argv){
   const auto before=words(q.at("before"),1500);
   std::unique_lock<std::mutex> lock(gate,std::try_to_lock);
   if(!lock){s.status=429;return;}
+  used=now();
   if(!ctx||!kept||q.at("take").get<int>()!=take){s.status=409;return;}
   if(r.path=="/orders/time"){
    const float at=whisper_voice_time(ctx,vocabulary,before,4);
@@ -161,6 +180,18 @@ int main(int argc,char**argv){
   s.set_content(json({{"paths",paths}}).dump(),"application/json");
  }catch(const std::exception&){s.status=400;}
  });
+ std::thread([&]{
+  for(;;){
+   std::this_thread::sleep_for(std::chrono::seconds(15));
+   if(now()-used<rest)continue;
+   std::unique_lock<std::mutex> lock(gate,std::try_to_lock);
+   if(!lock)continue;
+   std::lock_guard<std::mutex> loaded(loading);
+   if(!ctx||now()-used<rest)continue;
+   whisper_voice_drop();kept=false;
+   whisper_free(ctx);ctx=nullptr;
+  }
+ }).detach();
  bool ok=server.listen("127.0.0.1",18796);
  if(ctx)whisper_free(ctx);
  return ok?0:1;

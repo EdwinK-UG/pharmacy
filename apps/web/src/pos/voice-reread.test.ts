@@ -372,6 +372,14 @@ describe('rechecking orders against stock', () => {
     expect(line?.absent).toBeUndefined();
     expect(line?.choices[0]?.id).toBe('Prednisolone 5 mg');
   });
+  it('does not take a shorter name in stock for the medicine that was said', async () => {
+    const stock = shop(product('Hydroxy', '500 mg'), product('Hydralazine', '25 mg'));
+    const said = 'Two tablets of hydroxyzine 25 mg.';
+    const [line] = await read(stock, 'Two tablets of hydroxazine 25 mg.', said);
+    expect(line).toMatchObject({ qty: 2, unsure: true, absent: true });
+    const [text] = withoutLookalikes(stock, matchList(stock, said));
+    expect(text).toMatchObject({ absent: true, known: 'Hydroxyzine' });
+  });
   it('does not offer it either when only the text can be compared', () => {
     const stock = shop(product('Prednisolone', '5 mg'), product('Warfarin', '5 mg'));
     const lines = matchList(stock, 'Two tablets of prednisone 5 mg, one tablet of warfarin 5 mg');
@@ -829,6 +837,43 @@ describe('a close name that both looks agree on', () => {
   });
 });
 
+describe('a medicine that stock only has in another strength', () => {
+  const stock = shop(
+    product('Pelvas', '5 mg'),
+    product('Corlovas', '10 mg'),
+    product('Zenrovas', '10 mg'),
+    product('Tolvidin', '10 mg'),
+  );
+  it('is named, and a similar name in the right strength is not put forward', async () => {
+    const said = 'Six tablets of Pelvas 10 mg.';
+    for (const heard of [said, 'Six tablets of Plvas 10 mg.']) {
+      const [first] = await read(stock, heard, said);
+      const line = first && withUnlisted(stock, first);
+      expect(line).toMatchObject({ qty: 6, unsure: true, strength: '10 mg' });
+      expect(line?.listed).toEqual({ name: 'Pelvas', strengths: ['5 mg'] });
+      expect(line?.choices[0]?.id).toBe('Pelvas 5 mg');
+    }
+  });
+  it('goes before a similar name in the right strength', async () => {
+    const names = ['Corlovas', 'Pulvinal', 'Palvidex'].map((name) => product(name, '10 mg'));
+    const near = shop(product('Pelvas', '312.5 mg'), ...names);
+    const [line] = await read(near, 'Six tablets of Pulvis 10 mg.', 'Six tablets of Pelvas 10 mg.');
+    expect(line).toMatchObject({ unsure: true, listed: { name: 'Pelvas' } });
+  });
+  it('does not stand in the way of the one that was asked for', async () => {
+    const said = 'Six tablets of Corlovas 10 mg.';
+    const [line] = await read(stock, 'Six tablets of Corlvas 10 mg.', said);
+    expect(line?.unsure).toBeFalsy();
+    expect(line?.choices[0]?.id).toBe('Corlovas 10 mg');
+  });
+  it('is still found when only the volume was left out', async () => {
+    const syrup = shop(product('Pelvas', '125 mg/5 ml', 'Bottle'), product('Corlovas', '125 mg'));
+    const said = 'One bottle of Pelvas 125 mg.';
+    const [line] = await read(syrup, said, said);
+    expect(line?.choices[0]?.id).toBe('Pelvas 125 mg/5 ml');
+  });
+});
+
 describe('two brands with nearly the same name', () => {
   const stock = shop(
     product('Vantolac', '10 mg'),
@@ -858,6 +903,17 @@ describe('two brands with nearly the same name', () => {
     const other = await ask(strength, 1, strength);
     expect(other?.either).toBeUndefined();
     expect(other?.choices[0]?.id).toBe('Vantolar 20 mg');
+  });
+  it('need no question when a figure in the name tells them apart', async () => {
+    const vitamins = shop(
+      ...['Vitamin B 12', 'Vitamin C Orange', 'Vitamin D Drops', 'Pelorin'].map((n) => product(n)),
+    );
+    const said = 'Ten tablets of Vitamin B12.';
+    const listen = take(said, sound('Ten tablets of Vitamin B.', 1));
+    const [line] = (await readOrders(vitamins, new Int16Array(second * 5), listen)).lines;
+    expect(line?.either).toBeUndefined();
+    expect(line?.unsure).toBeFalsy();
+    expect(line?.choices[0]?.brandName).toBe('Vitamin B 12');
   });
   it('are told apart by the recording when the wrong one was written', async () => {
     const line = await ask('Three tablets of Vantolac 10 mg.', 6);
@@ -930,6 +986,19 @@ describe('medicines in the national register', () => {
     const [line] = await read(stock, 'Ten tablets of Rovus 10 mg.', own);
     expect(line?.absent).toBeUndefined();
     expect(line?.choices[0]?.id).toBe('Rovas 10 mg');
+  });
+  it('only takes a similar name into account in a strength it is made in', async () => {
+    await loadRegisteredNames();
+    // Rofast is registered with 10 and 20 mg.
+    const between = (mg: number) => `Ten tablets of Rofas ${mg} mg.`;
+    for (const mg of [5, 10]) {
+      const stock = shop(product('Rovas', `${mg} mg`), product('Warfarin', `${mg} mg`));
+      const [line] = await read(stock, between(mg), between(mg));
+      expect(line?.unsure ?? false).toBe(mg === 10);
+    }
+    const stock = shop(product('Rovas', '5 mg'), product('Warfarin', '5 mg'));
+    const [line] = await read(stock, 'Ten tablets of Rofast 5 mg.', 'Ten tablets of Rofast 5 mg.');
+    expect(line).toMatchObject({ absent: true, known: 'Rofast' });
   });
   it('does not take the end of a longer name for a stocked medicine', async () => {
     await loadRegisteredNames();

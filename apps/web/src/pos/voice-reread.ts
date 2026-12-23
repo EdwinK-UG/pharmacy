@@ -11,7 +11,7 @@ import {
   familyLabel,
   typeFit,
 } from './voice-recovery-match.js';
-import { medicineNames, registeredNames } from './voice-names.js';
+import { medicineNames, registeredFigures, registeredNames } from './voice-names.js';
 import { afterwards, asides, correction, leading, numbers, type Aside } from './voice-talk.js';
 import { unitName } from './voice-units.js';
 
@@ -532,7 +532,7 @@ function withName(text: string, order: Order, after: number): Order {
 
 const letters = (s: string) => s.toLowerCase().replace(/[^a-z]/g, '');
 /** A family without items is a medicine that stock does not have. It is only there to be ruled out. */
-type Family = { key: string; label: string; items: Product[] };
+type Family = { key: string; label: string; items: Product[]; figures?: string };
 const salts =
   /^(?!(?:ferrous|zinc|magnesium|calcium|potassium|sodium|aluminium) )([a-z ]{5,}?) (?:axetil|sodium|potassium|hydrochloride|hcl|maleate|besylate|besilate|trihydrate|monohydrate|dihydrate|succinate|tartrate|fumarate|mesylate|phosphate|sulphate|sulfate)$/;
 const typesAfter =
@@ -951,6 +951,7 @@ function allNames() {
       key: letters(label),
       label,
       items: [],
+      figures: registeredFigures(label),
     }));
   return names;
 }
@@ -959,7 +960,7 @@ const stocked = new WeakMap<
   { keys: Set<string>; sounds: Set<string>; text: string }
 >();
 /** Whether stock has this name, a longer one with it, or the same one without its last words. */
-function hasName(products: ReadonlyMap<string, Product>, key: string) {
+function hasName(products: ReadonlyMap<string, Product>, { key, label }: Family) {
   let own = stocked.get(products);
   if (!own) {
     const keys = stockFamilies(products).map((f) => f.key);
@@ -972,18 +973,37 @@ function hasName(products: ReadonlyMap<string, Product>, key: string) {
     stocked.set(products, own);
   }
   if (own.sounds.has(soundKey(key)) || own.text.includes(' ' + key)) return true;
-  for (let n = 5; n < key.length; n++) if (own.keys.has(key.slice(0, n))) return true;
-  return false;
+  // Whole words only: "Hydroxy" in stock is not hydroxyzine.
+  const words = label.split(' ');
+  return words.some((_, i) => {
+    const start = letters(words.slice(0, i).join(''));
+    return start.length >= 5 && own.keys.has(start);
+  });
 }
 /** Medicines with a name at least this close to one that was heard, which stock does not have. */
 function notStocked(
   products: ReadonlyMap<string, Product>,
   closeness: (key: string) => number,
   least: number,
+  strength: string,
 ) {
   return allNames()
     .map((family) => ({ family, spell: closeness(family.key) }))
-    .filter((x) => x.spell >= least && !hasName(products, x.family.key));
+    .filter(
+      (x) =>
+        x.spell >= least &&
+        (x.spell === 1 || made(x.family, strength)) &&
+        !hasName(products, x.family),
+    );
+}
+/** A similar name that is registered, but never in this strength, was not what was said. */
+function made({ figures }: Family, strength: string) {
+  const [figure] = strength.match(/\d+(?:\.\d+)?/) ?? [];
+  if (!figures || !figure) return true;
+  // 1 g can be written as 1000 mg.
+  return figures
+    .split(' ')
+    .some((x) => [1, 1000, 0.001].some((k) => Math.abs(Number(x) * k - Number(figure)) < 1e-6));
 }
 
 export const settings = {
@@ -1002,6 +1022,8 @@ export const settings = {
   habit: 0.3,
   // The cost of a label that has the figure without a unit, as in "Lorsatan 50".
   loose: 3,
+  // The cost of a medicine that stock only has in other strengths. Most orders are for what there is.
+  lacking: 8,
   // The least odds of an unclear order that is worth hearing once more on its own, and how many.
   again: -3,
   most: 3,
@@ -1011,7 +1033,7 @@ export const settings = {
   // How much worse than the best medicine in stock such a name may fit the sound to be asked again.
   behind: 2,
   // Two nearly identical names in stock are asked about when the sound favours neither by more.
-  twin: 2,
+  twin: 2.5,
   window: 29,
 };
 const title = (s: string) => s.replace(/\b[a-z]/g, (c) => c.toUpperCase());
@@ -1040,6 +1062,8 @@ type Option = {
   spell: number;
   bias: number;
   changed: boolean;
+  /** Stock has the medicine, but not in the strength that was heard. */
+  lacking?: boolean;
   /** The label has this figure without a unit. */
   loose: boolean;
 };
@@ -1062,6 +1086,8 @@ export type Reread = {
 type Limits = {
   /** Search only these families and tell the helper to expect their names. */
   only?: ReadonlySet<Family>;
+  /** What did best so far. These are always scored, whatever the search prefers. */
+  best?: readonly { family: Family; strength: string }[];
   exclude?: (f: Family) => boolean;
 };
 /** Score every plausible stock reading of one order against the retained recording. */
@@ -1071,7 +1097,7 @@ export async function readOrder(
   order: Order,
   next: Order | undefined,
   search: Search,
-  { only, exclude }: Limits = {},
+  { only, best = [], exclude }: Limits = {},
 ): Promise<Reread | undefined> {
   const n = order.items.find((x) => x.kind === 'N'),
     measures = order.items.filter((x) => x.kind === 'M'),
@@ -1114,7 +1140,7 @@ export async function readOrder(
   const ranked = [
     ...stockFamilies(products).map((family) => ({ family, spell: likeness(family.key) })),
     // Figures without a unit were read with the help of stock, so only stock can answer them.
-    ...(m?.strength ? [] : notStocked(products, likeness, settings.other)),
+    ...(m?.strength ? [] : notStocked(products, likeness, settings.other, heard)),
   ]
     .filter(({ family }) => (!only || only.has(family)) && !exclude?.(family))
     .sort((a, b) => b.spell - a.spell);
@@ -1129,11 +1155,18 @@ export async function readOrder(
     // A heard strength that is in stock is final. Others only show that it is missing.
     const stocked = !!heard && onOffer.some((p) => matchesStrength(p, heard));
     if (stocked) strengths.add(heard);
+    // Then a medicine in stock with a similar name must not win only because its strength fits.
+    // "125 mg" is only incomplete for 125 mg/5 ml, and a label without a strength says nothing.
+    const lacking =
+      !!heard &&
+      near &&
+      !stocked &&
+      !m?.strength &&
+      onOffer.length > 0 &&
+      onOffer.map(listedStrength).every((s) => s && s !== other && !s.startsWith(heard + '/'));
+    if (lacking) strengths.add(heard);
     if (heard ? stocked : onOffer.length) pool++;
-    for (const p of stocked ? [] : onOffer) {
-      const s =
-        extractStrength(p.strengthValue + ' ' + p.strengthUnit).strength ||
-        labelStrength(p.brandName);
+    for (const s of stocked ? [] : onOffer.map(listedStrength)) {
       if ((near || (m && !heard)) && s) strengths.add(s.split(' + ')[0] ?? s);
       if (!heard && !m) strengths.add('');
     }
@@ -1146,9 +1179,15 @@ export async function readOrder(
         strength,
         spell,
         // "125 mg" for a syrup sold as 125 mg/5 ml is incomplete, not different.
-        changed: changed && strength !== other && !strength.startsWith(heard + '/'),
+        changed:
+          (lacking && !changed) ||
+          (changed && strength !== other && !strength.startsWith(heard + '/')),
+        ...(lacking && !changed ? { lacking } : {}),
         loose,
-        bias: settings.spell * (spell - top) - (changed ? 1 : 0) - (loose ? settings.loose : 0),
+        bias:
+          settings.spell * (spell - top) -
+          (changed ? 1 : lacking ? settings.lacking : 0) -
+          (loose ? settings.loose : 0),
       });
     }
   }
@@ -1247,6 +1286,11 @@ export async function readOrder(
   // The best spelled readings are always scored in full, whatever the search prefers.
   const pins =
     complete || unsaid ? options.filter((o) => o.spell >= 0.5).slice(0, settings.pins) : [];
+  if (complete || unsaid)
+    for (const { family, strength } of best) {
+      const o = options.find((x) => x.family === family && x.strength === strength);
+      if (o && !pins.includes(o)) pins.push(o);
+    }
   for (const o of pins) {
     const name = title(o.family.label),
       s = write(o.strength);
@@ -1277,7 +1321,7 @@ export async function readOrder(
       (c.unit ? [c.unit] : units).some((u) => offered(x, u, o.spell >= alike));
     if (
       o.family.items.length &&
-      !o.family.items.some((x) => sold(x) && matchesStrength(x, o.strength))
+      !o.family.items.some((x) => sold(x) && (o.lacking || matchesStrength(x, o.strength)))
     )
       continue;
     const habit = only ? (p.l ?? 0) - (spokenPath.l ?? 0) : 0;
@@ -1290,7 +1334,8 @@ export async function readOrder(
         settings.habit * habit +
         c.bias +
         settings.spell * (o.spell - 1) -
-        (o.loose ? settings.loose : 0),
+        (o.loose ? settings.loose : 0) -
+        (o.lacking ? settings.lacking : 0),
       qty: c.qty,
       unit: c.unit,
     });
@@ -1499,8 +1544,12 @@ function sameMedicine(a: Family, b: Family) {
 function features(look: Reread) {
   const best = look.options[0];
   if (!best) return { sound: -50, spell: 0, lead: 0, habit: 0 };
+  // A strength that stock lacks only counts when it is the best answer.
   const rival = look.options.find(
-    (o) => spelling(o.family.key, best.family.key) < 0.78 && !sameMedicine(o.family, best.family),
+    (o) =>
+      !o.lacking &&
+      spelling(o.family.key, best.family.key) < 0.78 &&
+      !sameMedicine(o.family, best.family),
   );
   return {
     sound: (best.acoustic - look.reference) / Math.max(4, best.family.key.length),
@@ -1566,7 +1615,10 @@ export async function recheck(
       .map((o) => o.family),
     ...near.map((x) => x.f),
   ]);
-  const second = await readOrder(products, text, order, next, search, { only });
+  const second = await readOrder(products, text, order, next, search, {
+    only,
+    best: first.options.slice(0, 2),
+  });
   if (!second) return { first, odds: sure };
   const final = finalOdds(first, second);
   // A name written exactly as in stock needs no better odds, if the sound agrees each time.
@@ -1858,7 +1910,7 @@ const wording = (text: string, order: Order) =>
 // prednisolone. The recording then has to decide between them.
 const resembles = (products: ReadonlyMap<string, Product>, line: Line) => {
   const least = Math.max(settings.other, line.confidence - 0.05);
-  return notStocked(products, speller(letters(line.name)), least).length > 0;
+  return notStocked(products, speller(letters(line.name)), least, line.strength).length > 0;
 };
 /**
  * For a reader that cannot recheck the sound. The name that was written is that of a medicine
@@ -1868,8 +1920,11 @@ export function withoutLookalikes<T extends { name: string; choices: Product[] }
   products: ReadonlyMap<string, Product>,
   lines: T[],
 ): (T & { unsure?: boolean; absent?: boolean; known?: string })[] {
-  const known = new Set(allNames().map((f) => f.key));
-  const other = (key: string) => known.has(key) && !hasName(products, key);
+  const known = new Map(allNames().map((f) => [f.key, f]));
+  const other = (key: string) => {
+    const family = known.get(key);
+    return !!family && !hasName(products, family);
+  };
   return lines.map((line) =>
     other(letters(line.name))
       ? { ...line, unsure: true, absent: true, known: title(line.name), ambiguous: true }
@@ -1974,7 +2029,12 @@ function twins(line: Line, look: Reread | undefined): Line {
   for (const o of heard) {
     if (o.strength !== own.strength || own.acoustic - o.acoustic >= settings.twin) continue;
     if (o.family.items.includes(best) || !nearlySame(own.family.key, o.family.key)) continue;
-    const others = o.family.items.filter((p) => matchesStrength(p, line.strength));
+    // There is no Vitamin C 12 to confuse with Vitamin B 12.
+    const others = o.family.items.filter(
+      (p) =>
+        matchesStrength(p, line.strength) &&
+        (sameFigures(p, line.name) || !sameFigures(best, line.name)),
+    );
     if (!others.length) continue;
     const mine = line.choices.filter((p) => own.family.items.includes(p)).slice(0, 3);
     return {
@@ -2143,7 +2203,13 @@ function settle(
     strength: spoken,
     uncertain: false,
     inferred: false,
-    choices: [...new Set([...possible, ...(line?.choices ?? [])])].slice(0, 12),
+    choices: [
+      ...new Set([
+        ...(only ? (elsewhere?.family.items.slice(0, 4) ?? []) : []),
+        ...possible,
+        ...(line?.choices ?? []),
+      ]),
+    ].slice(0, 12),
     confidence: 0,
     gap: 0,
     ambiguous: true,
