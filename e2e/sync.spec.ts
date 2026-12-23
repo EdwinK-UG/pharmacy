@@ -496,11 +496,15 @@ async function joinedPair(browser: Browser) {
 /** Units on hand of the seeded paracetamol, as the till shows it. */
 async function onHand(page: Page): Promise<number> {
   const search = page.getByTestId('pos-search-input');
+  const results = page.getByTestId('pos-search-results');
   let n = Number.NaN;
   await expect(async () => {
     await search.fill('');
+    await expect(results).toBeEmpty();
     await search.fill('pcm');
-    const text = (await page.getByTestId('pos-search-results').textContent()) ?? '';
+    // The hits come from a worker, after the typing. Wait for them: typing again drops them.
+    await expect(results).toContainText(/tablets? in stock/, { timeout: 5_000 });
+    const text = (await results.textContent()) ?? '';
     const m = /([\d,]+) tablets? in stock/.exec(text);
     expect(m).not.toBeNull();
     n = Number(m?.[1].replaceAll(',', ''));

@@ -15,7 +15,8 @@
  * is only in an older file is KEPT, marked "not in the current register" (pharmacies still hold
  * that stock). Output: apps/web/src/reference/nda-dictionary.json (compact, versioned,
  * deterministic). The app bundles it and loads it lazily in a worker; there is no network at
- * runtime. To update: drop the newer file(s) into data/reference/nda/ and run `pnpm nda:build`.
+ * runtime. To update: drop the newer file(s) into data/reference/nda/ and run `pnpm nda:build`, then
+ * `pnpm --filter @dawa/web exec vitest run voice-register -u` for the names used by voice orders.
  *
  * Needs `pnpm build` first (it uses the compiled @dawa/core).
  */

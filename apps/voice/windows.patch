@@ -55,8 +55,8 @@
 -        }
 -    }
 -
-+    size_t mapped_size=0;
-+    char* base=map_weights(mapped_size);
++    static size_t mapped_size=0;
++    static char* base=nullptr;if(!base)base=map_weights(mapped_size);
 +    if(!base)return false;
 +    auto weights=ggml_backend_cpu_buffer_from_ptr(base,mapped_size);
 +    if(!weights)return false;
