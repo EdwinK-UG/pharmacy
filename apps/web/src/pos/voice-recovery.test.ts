@@ -1,5 +1,12 @@
 import { it, expect } from 'vitest';
-import { matchList, missingType, reviewByName, typeFit, unitFor } from './voice-recovery-match.js';
+import {
+  matchList,
+  missingType,
+  reviewByName,
+  typeFit,
+  unclearName,
+  unitFor,
+} from './voice-recovery-match.js';
 import type { PosProductRecord } from './RetailPos.js';
 const product = (brandName: string, name: string): PosProductRecord => ({
   brandName,
@@ -164,4 +171,24 @@ it('names the type that was heard when a product does not have it', () => {
   expect(typeFit(plain, 'glucophage')).toBeGreaterThan(typeFit(slow, 'glucophage'));
   const fit = (name: string) => typeFit(product(name, 'each'), 'Hydrocortisone cream');
   expect(fit('Hydrocortisone Cream 15g')).toBeGreaterThan(fit('Hydrocortisone 10mg Tabs'));
+});
+it('asks for a check when the heard name is nothing like the product', () => {
+  const named = (name: string, more: Partial<PosProductRecord> = {}) => ({
+    ...product(name, 'tablet'),
+    ...more,
+  });
+  expect(unclearName(named('Fluoxetine 20mg'), 'Finomec')).toBe(true);
+  expect(unclearName(named('Vitamin B6 50mg 100s'), 'Viagra')).toBe(true);
+  expect(unclearName(named('Fluoxetine 20mg'), 'Fluoxetin')).toBe(false);
+  expect(unclearName(named('Furosemide 40mg'), 'furosimide tablets')).toBe(false);
+  // The generic name or another name of the product counts as well.
+  expect(unclearName(named('Lasix 40mg', { genericName: 'Furosemide' }), 'furosemide')).toBe(false);
+  expect(unclearName(named('Brufen 400mg', { synonyms: ['Ibuprofen'] }), 'ibuprofen')).toBe(false);
+  // Short names, spelled letters, numbers in a name and types do not make a name unclear.
+  expect(unclearName(named('HCT'), 'HCT')).toBe(false);
+  expect(unclearName(named('Atenolol 50mg'), 'A 10-olol')).toBe(false);
+  expect(unclearName(named('Panadol Advance 500mg'), 'Panadol')).toBe(false);
+  expect(unclearName(named('Ferrous + Folic acid 1000s'), 'ferrous and folic acid')).toBe(false);
+  // Nothing was heard as a name, so there is nothing to compare.
+  expect(unclearName(named('Fluoxetine 20mg'), '')).toBe(false);
 });
