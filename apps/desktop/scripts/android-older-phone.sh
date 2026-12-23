@@ -80,7 +80,13 @@ if [ -n "$webview" ]; then
   test "$folder" = /system/app/webview
   adb shell "rm -rf $folder/oat $folder/lib"
   adb push "$webview" "$folder/webview.apk"
-  adb shell chmod 644 "$folder/webview.apk"
+  # Android unpacks the libraries of an installed app. For one put on the system disk, nobody does.
+  mkdir -p webview-lib
+  unzip -oqj "$webview" "lib/$abi/*" -d webview-lib
+  adb shell mkdir -p "$folder/lib/$abi"
+  for library in webview-lib/*.so; do adb push "$library" "$folder/lib/$abi/"; done
+  adb shell "chmod 755 $folder/lib $folder/lib/$abi && chmod 644 $folder/webview.apk $folder/lib/$abi/*"
+  adb shell df /system
   adb reboot
   sleep 5
   ready
