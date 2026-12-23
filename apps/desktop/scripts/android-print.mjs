@@ -55,7 +55,7 @@ class Printer {
 }
 
 /** Taps a button of Android's own windows by the start of its text. */
-async function tapNative(device, text) {
+export async function tapNative(device, text) {
   let at = null;
   await expect
     .poll(

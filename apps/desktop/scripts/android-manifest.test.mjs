@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { patchGradle, patchManifest } from './android-manifest.mjs';
+import { patchApp, patchGradle, patchManifest } from './android-manifest.mjs';
 
 const GENERATED = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -91,4 +91,24 @@ test('the shell keeps the last Jackson that runs on Android 7, in every module, 
   assert.match(out, /startsWith\("com\.fasterxml\.jackson"\)\) useVersion\("2\.13\.5"\)/);
   assert.equal(patchGradle(out), out);
   assert.throws(() => patchGradle('plugins {}'), /build\.gradle/);
+});
+
+test('Voice sale: the microphone, and an engine in its own process that other apps cannot reach', () => {
+  const out = patchManifest(GENERATED);
+  assert.match(out, /android\.permission\.RECORD_AUDIO"/);
+  assert.match(out, /android\.hardware\.microphone" android:required="false"/);
+  assert.match(
+    out,
+    /<service android:name="\.VoiceService" android:process=":voice" android:exported="false" \/>\s*<\/application>/,
+  );
+  assert.equal((patchManifest(out).match(/VoiceService/g) ?? []).length, 1);
+});
+
+test('the speech model is kept uncompressed in the APK, once', () => {
+  const generated = 'plugins {\n}\n\nandroid {\n    compileSdk = 36\n}\n';
+  const out = patchApp(generated);
+  assert.ok(out.startsWith(generated.trimEnd()));
+  assert.match(out, /noCompress \+= "bin"/);
+  assert.equal(patchApp(out), out);
+  assert.throws(() => patchApp('plugins {}'), /build\.gradle/);
 });

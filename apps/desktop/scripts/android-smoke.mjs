@@ -5,6 +5,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { testPrinting } from './android-print.mjs';
+import { testNoVoice, testVoice } from './android-voice-sale.mjs';
 
 const barcode = '4006381333931';
 async function scanPhoto(page) {
@@ -293,6 +294,8 @@ export async function quickSale(page) {
   // A scanner that types, as a paired Bluetooth one does, works with every version.
   await scanKeys(page);
   await expect(page.getByTestId('pos-cart-lines')).toContainText('Cedar Test Tablets');
+  // The older phones of this check are 32-bit.
+  await testNoVoice(page, 'needs a phone with a 64-bit processor');
   expect(errors).toEqual([]);
   console.log(
     'Started, signed in, sold, showed the receipt, ' +
@@ -310,9 +313,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const device = devices[0];
     const pkg = process.argv[2];
     if (!/^[a-zA-Z0-9_.]+$/.test(pkg)) throw new Error('Invalid application ID');
-    const quick = process.argv[3] === 'quick';
-    if (quick) await quickSale(await view.page());
-    else {
+    if (process.argv[3] === 'quick') await quickSale(await view.page());
+    else if (process.argv[3] === 'voice') {
+      const { page, product } = await testSale(await view.page(), true, null);
+      await testVoice(page, { product, wav: process.argv[4], device, pkg });
+    } else {
       const phone = {
         allowCamera: () => device.shell('pm grant ' + pkg + ' android.permission.CAMERA'),
         checkShare: async () => {
@@ -350,6 +355,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       };
       await page.getByTestId('nav-retail-pos').click();
       await openShift(page);
+      // This emulator has 2 GB of memory.
+      await testNoVoice(page, 'needs a phone with at least 3 GB of memory');
       await testPrinting(page, { product, device, pkg, phone: { ...phone, restart } });
     }
   } catch (error) {

@@ -1,4 +1,6 @@
 import { VoiceOrder, type PickLine } from './VoiceOrder.js';
+import { connectPhoneVoice, phoneVoiceOn } from './phone-voice.js';
+import { PhoneVoiceSetup } from './PhoneVoiceSetup.js';
 import { NO_SHIFT_PAYMENT_MESSAGE, SHIFT_DRAWER_NOTE } from './shift-drawer-note.js';
 import { setCartOpen } from '../sync/activity.js';
 import { getSyncService } from '../sync/service.js';
@@ -270,8 +272,10 @@ export function RetailPos({
     isAndroidShell() ||
     (!isTauriRuntime() && /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent));
   const [linkScanner, setLinkScanner] = useState(false);
-  // Voice sale needs the Windows speech engine (or a 175 MB model in Chrome): not on the phone app.
-  const voiceSaleAvailable = !isAndroidShell();
+  // The phone app has its own speech engine, which the owner turns on for each phone.
+  const [phoneVoice, setPhoneVoice] = useState(() => isAndroidShell() && phoneVoiceOn());
+  const [phoneVoiceSetup, setPhoneVoiceSetup] = useState(false);
+  const voiceSaleAvailable = !isAndroidShell() || phoneVoice;
   // Phone: the cart line whose options (unit, discount, dose) are open. Desktop shows them always.
   const [openLineKey, setOpenLineKey] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -365,6 +369,13 @@ export function RetailPos({
     catalog: typeof productsById;
   } | null>(null);
   const [voiceTake, setVoiceTake] = useState(0);
+  useEffect(() => {
+    if (!phoneVoice) return;
+    return connectPhoneVoice((problem) => {
+      setVoice(null);
+      setSafetyAlert(problem);
+    });
+  }, [phoneVoice]);
   function resetVoiceTake() {
     setVoiceTake((n) => n + 1);
   }
@@ -484,6 +495,7 @@ export function RetailPos({
     service: authService,
     user: signedInUser,
     guidedSale,
+    can,
   } = useAuth();
   const guideMode = useMemo(
     () => guideModeFor(guidedSale, signedInUser?.id),
@@ -2700,6 +2712,16 @@ export function RetailPos({
                     },
                   ]
                 : []),
+              ...(isAndroidShell() && can('settings.manage')
+                ? [
+                    {
+                      label: 'Voice sale on this phone',
+                      icon: 'settings' as const,
+                      testId: 'pos-phone-voice',
+                      onSelect: () => setPhoneVoiceSetup(true),
+                    },
+                  ]
+                : []),
             ]}
           />
           <input
@@ -2718,6 +2740,16 @@ export function RetailPos({
 
       {linkScanner && (
         <PhoneScanLinkDialog label="Connect phone" onClose={() => setLinkScanner(false)} />
+      )}
+      {phoneVoiceSetup && (
+        <PhoneVoiceSetup
+          on={phoneVoice}
+          onChange={(on) => {
+            setPhoneVoice(on);
+            if (!on) setVoice(null);
+          }}
+          onClose={() => setPhoneVoiceSetup(false)}
+        />
       )}
       {printSetupOpen && (
         <GlassPanel

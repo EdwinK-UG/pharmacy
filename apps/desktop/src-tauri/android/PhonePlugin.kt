@@ -580,8 +580,7 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
         }
     }
 
-    override fun onStop() {
-        super.onStop()
-        voice.rest()
-    }
+    override fun onStop() = voice.rest()
+
+    override fun onResume() = voice.wake()
 }

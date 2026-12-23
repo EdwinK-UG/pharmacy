@@ -5,7 +5,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.Process
@@ -21,7 +23,9 @@ import java.util.concurrent.TimeUnit
 class VoiceLine(private val context: Context) {
     private var door: CompletableFuture<IBinder>? = null
     private var calls = 0
-    private var resting = false
+    private var away = false
+    private val clock = Handler(Looper.getMainLooper())
+    private val leave = Runnable { synchronized(this) { if (away && calls == 0) hangUp() } }
     /** The engine answered since it started, so it already has the memory it needs. */
     @Volatile private var warm = false
 
@@ -66,7 +70,6 @@ class VoiceLine(private val context: Context) {
     @Synchronized
     private fun connect(): CompletableFuture<IBinder> {
         calls++
-        resting = false
         door?.let { return it }
         val next = CompletableFuture<IBinder>()
         door = next
@@ -76,16 +79,28 @@ class VoiceLine(private val context: Context) {
         return next
     }
 
-    /** The till went to the background. A call that is running may finish first. */
+    /** The till went to the background. An order that is being read may finish: it is many calls. */
     @Synchronized
     fun rest() {
-        if (calls == 0) hangUp() else resting = true
+        away = true
+        leaveSoon()
+    }
+
+    @Synchronized
+    fun wake() {
+        away = false
+        clock.removeCallbacks(leave)
+    }
+
+    private fun leaveSoon() {
+        clock.removeCallbacks(leave)
+        clock.postDelayed(leave, LINGER_MS)
     }
 
     @Synchronized
     private fun done() {
         calls--
-        if (calls == 0 && resting) hangUp()
+        if (away && calls == 0) leaveSoon()
     }
 
     /** Not on the main thread. Throws when the engine could not start or stopped half way. */
@@ -110,7 +125,7 @@ class VoiceLine(private val context: Context) {
                 }
                 output.flush()
                 val input = DataInputStream(FileInputStream(mine.fileDescriptor).buffered())
-                return ByteArray(input.readInt()).also(input::readFully).also { warm = true }
+                return ByteArray(input.readInt()).also { input.readFully(it) }.also { warm = true }
             }
         } catch (error: Exception) {
             hangUp()
@@ -125,5 +140,6 @@ class VoiceLine(private val context: Context) {
         const val SMALLEST_PHONE = 2_500_000_000L
         const val NEEDED = 450_000_000L
         const val START_SECONDS = 20L
+        const val LINGER_MS = 8_000L
     }
 }

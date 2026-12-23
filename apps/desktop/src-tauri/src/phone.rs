@@ -144,6 +144,24 @@ fn check_pdf(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Only the calls the voice engine answers (apps/voice/main.cpp), within its own limits: 91 seconds
+/// of recording, or a question of a million characters.
+fn check_voice(path: &str, hint: &str, data: &str) -> Result<(), String> {
+    const PATHS: [&str; 7] = [
+        "/ready",
+        "/orders",
+        "/orders/plain",
+        "/orders/strength",
+        "/orders/hint",
+        "/orders/time",
+        "/orders/search",
+    ];
+    if !PATHS.contains(&path) || hint.len() > 200 || data.len() > 16_000 * 2 * 91 * 4 / 3 + 4 {
+        return Err("Voice sale could not read this".into());
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "android")]
 pub mod native {
     use super::*;
@@ -294,6 +312,45 @@ pub mod native {
         .or_else(|_| Ok(Report::uncertain("lost")))
     }
 
+    /// Why Voice sale cannot run on this phone now (`reason`), or an empty answer.
+    #[tauri::command(async)]
+    pub fn phone_voice_problem(store: State<'_, Phone>) -> Result<serde_json::Value, String> {
+        store
+            .0
+            .run_mobile_plugin("voiceProblem", serde_json::json!({}))
+            .map_err(|_| "Voice sale could not start".into())
+    }
+
+    /// Asks for the microphone if it is not allowed yet. Only the talk button calls this.
+    #[tauri::command(async)]
+    pub fn phone_voice_microphone(store: State<'_, Phone>) -> Result<serde_json::Value, String> {
+        store
+            .0
+            .run_mobile_plugin("voiceMicrophone", serde_json::json!({}))
+            .map_err(|_| "Voice sale could not start".into())
+    }
+
+    /// One call of the page to the voice engine (`VoiceService.kt`), and its answer.
+    #[tauri::command]
+    pub async fn phone_voice(
+        app: tauri::AppHandle,
+        path: String,
+        hint: String,
+        data: String,
+    ) -> Result<serde_json::Value, String> {
+        check_voice(&path, &hint, &data)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            app.state::<Phone>().0.run_mobile_plugin(
+                "voice",
+                serde_json::json!({ "path": path, "hint": hint, "data": data }),
+            )
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| "Voice sale stopped. Try again.".into())
+    }
+
     impl Vault for Phone {
         fn access(
             &self,
@@ -406,6 +463,18 @@ mod tests {
         let mut big = b"%PDF-".to_vec();
         big.resize(MAX_PDF + 1, 0);
         assert!(check_pdf(&big).is_err());
+    }
+
+    #[test]
+    fn the_voice_engine_gets_only_its_own_calls() {
+        assert!(check_voice("/ready", "", "").is_ok());
+        assert!(check_voice("/orders", "", &"A".repeat(1_280_000)).is_ok());
+        assert!(check_voice("/orders/search", "", "e30=").is_ok());
+        for path in ["", "/", "/orders/", "/orders/other", "http://127.0.0.1/ready"] {
+            assert!(check_voice(path, "", "").is_err(), "{path}");
+        }
+        assert!(check_voice("/orders/hint", &"a".repeat(201), "").is_err());
+        assert!(check_voice("/orders", "", &"A".repeat(4_000_000)).is_err());
     }
 
     #[derive(Default)]

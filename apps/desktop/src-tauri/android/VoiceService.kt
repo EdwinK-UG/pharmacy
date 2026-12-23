@@ -57,7 +57,7 @@ class VoiceService : Service() {
             open.incrementAndGet()
             calls.execute {
                 try {
-                    line.use(::answer)
+                    line.use { answer(it) }
                 } catch (_: Exception) {
                     // The till is gone, or it sent half a call.
                 } finally {
@@ -70,7 +70,7 @@ class VoiceService : Service() {
 
     private fun answer(line: ParcelFileDescriptor) {
         val input = DataInputStream(FileInputStream(line.fileDescriptor).buffered())
-        val parts = List(3) { ByteArray(input.readInt()).also(input::readFully) }
+        val parts = List(3) { ByteArray(input.readInt()).also { input.readFully(it) } }
         val answer = ask(parts[0], parts[1], parts[2])
         val output = DataOutputStream(FileOutputStream(line.fileDescriptor).buffered())
         output.writeInt(answer.size)
