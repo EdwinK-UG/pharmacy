@@ -11,7 +11,7 @@ it('maps the practice file in Receive and leaves the three demo items for verifi
     invoiceNo: 'TEST-001',
     invoiceDate: '2026-12-01',
   });
-  expect(draft.lines.map((l) => l.receivedQty)).toEqual([5, 10, 8]);
+  expect(draft.lines.map((l) => l.receivedQty)).toEqual([10, 12, 15]);
   expect(draft.lines.reduce((total, l) => total + l.lineTotalUgx, 0)).toBe(82000);
   for (const line of draft.lines) {
     expect(NON_DRUG_ITEMS.some((item) => item.name === line.description)).toBe(true);

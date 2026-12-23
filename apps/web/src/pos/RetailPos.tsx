@@ -2888,7 +2888,13 @@ export function RetailPos({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
-                placeholder={isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'}
+                placeholder={
+                  isAndroidShell()
+                    ? 'Search'
+                    : isPhone
+                      ? 'Scan or type a name…'
+                      : 'USB scanner or product name…'
+                }
                 title={
                   isPhone
                     ? undefined

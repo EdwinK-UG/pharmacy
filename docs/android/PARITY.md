@@ -1045,20 +1045,20 @@ Each heading gives the source, Android status and verification phase. The list i
 - L2818 Button · `Sell from the next batch (FEFO) · unknown-batch-sell`
 - L2831 Button · `Cancel · unknown-batch-cancel`
 - L2852 Pill · `{parked-cart-${pc.id}}`
-- L2881 Input · `{isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'} · pos-search-input`
-- L2932 Button · `No match? Add product`
-- L2957 h3 · `Active Cart ( )`
-- L2958 Button · `Park · park-cart-btn`
-- L3032 Modal · `Shift & Z-Report`
-- L3035 h3 · `Shift &amp; Z-Report`
-- L3036 Button · `Close`
-- L3057 input · `{openingFloatStr}`
-- L3065 Button · `Open Shift`
-- L3102 input · `{countedCashStr}`
-- L3110 Button · `Close Shift`
-- L3125 h4 · `Recent Sales`
-- L3136 Button · `Refund · sale-refund-btn`
-- L3147 Button · `Void · sale-void-btn`
+- L2881 Input · `{ isAndroidShell() ? 'Search' : isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'…`
+- L2938 Button · `No match? Add product`
+- L2963 h3 · `Active Cart ( )`
+- L2964 Button · `Park · park-cart-btn`
+- L3038 Modal · `Shift & Z-Report`
+- L3041 h3 · `Shift &amp; Z-Report`
+- L3042 Button · `Close`
+- L3063 input · `{openingFloatStr}`
+- L3071 Button · `Open Shift`
+- L3108 input · `{countedCashStr}`
+- L3116 Button · `Close Shift`
+- L3131 h4 · `Recent Sales`
+- L3142 Button · `Refund · sale-refund-btn`
+- L3153 Button · `Void · sale-void-btn`
 
 #### [pos/SearchResultsList.tsx](../../apps/web/src/pos/SearchResultsList.tsx) · works · phase 3
 
@@ -1252,79 +1252,79 @@ Each heading gives the source, Android status and verification phase. The list i
 #### [receiving/ReceivingView.tsx](../../apps/web/src/receiving/ReceivingView.tsx) · partly · phase 5
 
 - L244 textarea · `Item description`
-- L1608 h2 · `Receive stock`
-- L1617 input · `grn-csv-input`
-- L1628 button · `Upload CSV / XLSX`
-- L1642 button · `Try sample invoice · grn-practice-invoice`
-- L1661 input · `grn-pdf-input`
-- L1672 button · `Upload PDF (T0)`
-- L1680 input · `grn-photo-input`
-- L1692 button · `Read invoice photo`
-- L1699 PhoneLinkButton · `Send invoice photo from phone · grn-phone-link`
-- L1707 input · `grn-photo-next-page-input`
-- L1719 button · `+ Next page (photo) · grn-photo-next-page`
-- L1731 button · `+ New product · grn-new-product-btn`
-- L1741 button · `+ Add Line · grn-add-line-btn`
-- L1801 select · `{grn-photo-col-${String(ci)}}`
-- L1819 option · `{k}`
-- L1828 button · `Read again with these columns · grn-photo-columns-apply`
-- L1836 button · `Columns are right: remember for this supplier · grn-photo-columns-save`
-- L1867 button · `Use scanned batch (replace line ) · grn-scan-use-scanned`
-- L1877 button · `Add scanned batch as new line · grn-scan-add-line`
-- L1886 button · `Keep line as is · grn-scan-keep`
-- L1921 select · `grn-supplier-select`
-- L1928 option · `-- Select Supplier --`
-- L1930 option · `{s.id}`
-- L1935 button · `+ · grn-new-supplier-toggle`
-- L1946 input · `Supplier name (TIN optional) · grn-new-supplier-name`
-- L1954 button · `Save · grn-new-supplier-save`
-- L1968 input · `e.g. INV-2026-0418 · grn-invoice-no`
-- L1981 input · `grn-invoice-date`
-- L1999 input · `Scan a box with a USB scanner · grn-scan-tick`
-- L2021 CameraScanButton · `grn-scan-camera`
-- L2027 PhoneLinkButton · `grn-scan-phone`
-- L2039 h3 · `dynamic`
-- L2046 button · `Cancel`
-- L2069 select · `{wizardMap[key] ?? -1}`
-- L2080 option · `(None)`
-- L2082 option · `Col :`
-- L2091 button · `Apply Mapping &amp; Import Row(s) · grn-wizard-apply`
-- L2124 input · `{markupPct}`
-- L2180 input · `{Verify line ${String(idx + 1)}} · {grn-line-verify-${String(idx)}}`
-- L2210 button · `{Undo row-number removal, line ${String(idx + 1)}} · {grn-line-was-undo-${String(idx)}}`
-- L2221 select · `{grn-line-product-${String(idx)}}`
-- L2249 option · `+ New product…`
-- L2251 option · `-- Match Catalogue Product --`
-- L2253 option · `{p.id}`
-- L2269 button · `{${sg.source === 'nda' ? 'NDA register' : 'Common item'} \u2022 ${String(Math.round(sg.score * 10…`
-- L2287 button · `Suggest names from the NDA register · {grn-line-suggest-${String(idx)}}`
-- L2310 select · `{grn-line-unit-${String(idx)}}`
-- L2319 option · `Unit: ( base)`
-- L2342 input · `{line.packText}`
-- L2357 input · `{line.noBatchOnInvoice ? 'From the pack' : 'Batch No'} · {grn-line-batch-${String(idx)}}`
-- L2387 input · `{grn-line-nobatch-${String(idx)}}`
-- L2410 input · `{line.noExpiry ? 'No expiry' : 'YYYY-MM-DD or MM/YY'} · {grn-line-expiry-${String(idx)}}`
-- L2434 PackPhotoButton · `Photo · {grn-photo-${String(idx)}}`
-- L2490 input · `{grn-line-noexpiry-${String(idx)}}`
-- L2506 input · `Invoiced qty · {grn-line-qty-${String(idx)}}`
-- L2519 input · `Received qty`
-- L2531 input · `Free qty · {grn-line-free-${String(idx)}}`
-- L2546 select · `{line.discrepancyReason ?? ''}`
-- L2557 option · `Discrepancy reason...`
-- L2558 option · `Short delivery`
-- L2559 option · `Damaged`
-- L2560 option · `Wrong item`
-- L2561 option · `Over delivery`
-- L2566 input · `{grn-line-cost-${String(idx)}}`
-- L2599 input · `{(e) => setAcceptedSellPrices((prev) => ({ ...prev, [rowKey]: e.target.checked ? suggestedSell : …`
-- L2613 button · `✕`
-- L2683 input · `capture-kit-consent`
-- L2694 select · `Capture source kind · capture-kit-source-kind`
-- L2703 option · `Invoice`
-- L2704 option · `Pack Photo`
-- L2706 button · `Export Bundle · capture-kit-export-btn`
-- L2718 button · `grn-post-btn`
-- L2734 h3 · `Recent Posted GRNs`
+- L1607 h2 · `Receive stock`
+- L1616 input · `grn-csv-input`
+- L1627 button · `Upload CSV / XLSX`
+- L1641 button · `Try sample invoice · grn-practice-invoice`
+- L1660 input · `grn-pdf-input`
+- L1671 button · `Upload PDF (T0)`
+- L1679 input · `grn-photo-input`
+- L1691 button · `Read invoice photo`
+- L1698 PhoneLinkButton · `Send invoice photo from phone · grn-phone-link`
+- L1706 input · `grn-photo-next-page-input`
+- L1718 button · `+ Next page (photo) · grn-photo-next-page`
+- L1730 button · `+ New product · grn-new-product-btn`
+- L1740 button · `+ Add Line · grn-add-line-btn`
+- L1800 select · `{grn-photo-col-${String(ci)}}`
+- L1818 option · `{k}`
+- L1827 button · `Read again with these columns · grn-photo-columns-apply`
+- L1835 button · `Columns are right: remember for this supplier · grn-photo-columns-save`
+- L1866 button · `Use scanned batch (replace line ) · grn-scan-use-scanned`
+- L1876 button · `Add scanned batch as new line · grn-scan-add-line`
+- L1885 button · `Keep line as is · grn-scan-keep`
+- L1920 select · `grn-supplier-select`
+- L1927 option · `-- Select Supplier --`
+- L1929 option · `{s.id}`
+- L1934 button · `+ · grn-new-supplier-toggle`
+- L1945 input · `Supplier name (TIN optional) · grn-new-supplier-name`
+- L1953 button · `Save · grn-new-supplier-save`
+- L1967 input · `e.g. INV-2026-0418 · grn-invoice-no`
+- L1980 input · `grn-invoice-date`
+- L1998 input · `Scan a box with a USB scanner · grn-scan-tick`
+- L2020 CameraScanButton · `grn-scan-camera`
+- L2026 PhoneLinkButton · `grn-scan-phone`
+- L2038 h3 · `dynamic`
+- L2045 button · `Cancel`
+- L2071 select · `{wizardMap[key] ?? -1}`
+- L2082 option · `(None)`
+- L2084 option · `Col :`
+- L2093 button · `Apply Mapping &amp; Import Row(s) · grn-wizard-apply`
+- L2126 input · `{markupPct}`
+- L2182 input · `{Verify line ${String(idx + 1)}} · {grn-line-verify-${String(idx)}}`
+- L2212 button · `{Undo row-number removal, line ${String(idx + 1)}} · {grn-line-was-undo-${String(idx)}}`
+- L2223 select · `{grn-line-product-${String(idx)}}`
+- L2251 option · `+ New product…`
+- L2253 option · `-- Match Catalogue Product --`
+- L2255 option · `{p.id}`
+- L2271 button · `{${sg.source === 'nda' ? 'NDA register' : 'Common item'} \u2022 ${String(Math.round(sg.score * 10…`
+- L2289 button · `Suggest names from the NDA register · {grn-line-suggest-${String(idx)}}`
+- L2312 select · `{grn-line-unit-${String(idx)}}`
+- L2321 option · `Unit: ( base)`
+- L2344 input · `{line.packText}`
+- L2359 input · `{line.noBatchOnInvoice ? 'From the pack' : 'Batch No'} · {grn-line-batch-${String(idx)}}`
+- L2389 input · `{grn-line-nobatch-${String(idx)}}`
+- L2412 input · `{line.noExpiry ? 'No expiry' : 'YYYY-MM-DD or MM/YY'} · {grn-line-expiry-${String(idx)}}`
+- L2436 PackPhotoButton · `Photo · {grn-photo-${String(idx)}}`
+- L2492 input · `{grn-line-noexpiry-${String(idx)}}`
+- L2508 input · `Invoiced qty · {grn-line-qty-${String(idx)}}`
+- L2521 input · `Received qty`
+- L2533 input · `Free qty · {grn-line-free-${String(idx)}}`
+- L2548 select · `{line.discrepancyReason ?? ''}`
+- L2559 option · `Discrepancy reason...`
+- L2560 option · `Short delivery`
+- L2561 option · `Damaged`
+- L2562 option · `Wrong item`
+- L2563 option · `Over delivery`
+- L2568 input · `{grn-line-cost-${String(idx)}}`
+- L2601 input · `{(e) => setAcceptedSellPrices((prev) => ({ ...prev, [rowKey]: e.target.checked ? suggestedSell : …`
+- L2615 button · `✕`
+- L2685 input · `capture-kit-consent`
+- L2696 select · `Capture source kind · capture-kit-source-kind`
+- L2705 option · `Invoice`
+- L2706 option · `Pack Photo`
+- L2708 button · `Export Bundle · capture-kit-export-btn`
+- L2720 button · `grn-post-btn`
+- L2736 h3 · `Recent Posted GRNs`
 
 #### [reports/ReportChartView.tsx](../../apps/web/src/reports/ReportChartView.tsx) · works · phase 6
 

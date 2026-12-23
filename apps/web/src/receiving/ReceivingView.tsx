@@ -701,7 +701,6 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       const tplKey = `${selectedSupplierId}:${isXlsx ? 'xlsx' : 'csv'}`;
       const savedMap = selectedSupplierId ? savedTemplatesBySupplier.get(tplKey) : undefined;
       setWizardMap((sample ? undefined : savedMap) ?? inferColumnMapping(rows[0] ?? []));
-      if (sample) setDraft((prev) => ({ ...prev, invoiceNo: prev.invoiceNo || 'TEST-001' }));
       setWizardSourceTier(isXlsx ? 'T0_XLSX' : 'T0_CSV');
       setSampleMapping(sample);
       setWizardRows(rows);
@@ -716,7 +715,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     const extracted = extractInvoiceFromTableRows(wizardRows, wizardMap, {
       sourceTier: wizardSourceTier,
       supplierName: supplierObj?.name ?? draft.supplierName,
-      invoiceNo: draft.invoiceNo,
+      invoiceNo: sampleMapping && !draft.invoiceNo.trim() ? 'TEST-001' : draft.invoiceNo,
       invoiceDate: draft.invoiceDate ?? asOfDateIso,
     });
     const matched = applyAutoMatching(extracted, selectedSupplierId);
@@ -2045,7 +2044,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             </h3>
             <button
               type="button"
-              onClick={() => setWizardRows(null)}
+              onClick={() => {
+                if (sampleMapping) setAttachedFile(null);
+                setWizardRows(null);
+              }}
               className="text-xs text-slate-600 underline"
             >
               Cancel

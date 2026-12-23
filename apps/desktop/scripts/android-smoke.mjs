@@ -117,6 +117,26 @@ export async function testSale(page, inShell, phone) {
     await byId('on-screen-print-close').click();
   }
   await expect(byId('exact-cash-btn')).toBeDisabled();
+  if (phone) {
+    await byId('nav-receiving').click();
+    await byId('grn-new-supplier-toggle').click();
+    await byId('grn-new-supplier-name').fill('Central Uganda Pharma Distributors (Demo)');
+    await byId('grn-new-supplier-save').click();
+    await byId('grn-practice-invoice').click();
+    await byId('grn-wizard-apply').click();
+    await expect(byId('grn-invoice-no')).toHaveValue('TEST-001');
+    await expect(byId('grn-line-2')).toBeVisible();
+    await expect(byId('nav-more')).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            globalThis.document.documentElement.scrollWidth <=
+            globalThis.document.documentElement.clientWidth + 1,
+        ),
+      )
+      .toBe(true);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

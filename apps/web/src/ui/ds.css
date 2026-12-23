@@ -2956,3 +2956,10 @@ button:hover:not(:disabled):is(
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+
+/* A long supplier in the catalogue must fit beside the Add button. Otherwise the
+   select's intrinsic width widens the viewport and pushes More off the phone. */
+.android-shell [data-testid='grn-supplier-select'],
+.android-shell [data-testid='grn-new-supplier-name'] {
+  min-width: 0;
+}
