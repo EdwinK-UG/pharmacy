@@ -15,6 +15,7 @@ on:
       - 'apps/desktop/lan-hub/**'
       - 'apps/desktop/scripts/android-*.mjs'
       - 'scripts/build-env.mjs'
+      - 'scripts/lib/old-webview-css.mjs'
       - 'apps/web/**'
       - 'packages/**'
       - 'pnpm-lock.yaml'
