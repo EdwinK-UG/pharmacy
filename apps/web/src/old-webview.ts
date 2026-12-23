@@ -27,6 +27,39 @@ function rawStream(
     flush: () => codec.push(new Uint8Array(0), true),
   });
 }
+/** `structuredClone` for the plain data the photo and PDF readers copy. Nothing is transferred. */
+function clone(value: unknown, seen = new Map<object, unknown>()): unknown {
+  if (typeof value === 'function' || typeof value === 'symbol')
+    throw new DOMException('This value cannot be cloned', 'DataCloneError');
+  if (typeof value !== 'object' || value === null) return value;
+  if (seen.has(value)) return seen.get(value);
+  const keep = <T extends object>(copy: T): T => {
+    seen.set(value, copy);
+    return copy;
+  };
+  if (value instanceof Date) return keep(new Date(value));
+  if (value instanceof RegExp) return keep(new RegExp(value));
+  if (value instanceof ArrayBuffer) return keep(value.slice(0));
+  if (ArrayBuffer.isView(value)) {
+    const View = value.constructor as new (b: ArrayBufferLike, at: number, n: number) => object;
+    const length = 'length' in value ? (value.length as number) : value.byteLength;
+    return keep(new View(clone(value.buffer, seen) as ArrayBuffer, value.byteOffset, length));
+  }
+  if (value instanceof Map) {
+    const copy = keep(new Map());
+    for (const [k, v] of value) copy.set(clone(k, seen), clone(v, seen));
+    return copy;
+  }
+  if (value instanceof Set) {
+    const copy = keep(new Set());
+    for (const v of value) copy.add(clone(v, seen));
+    return copy;
+  }
+  const copy = keep((Array.isArray(value) ? new Array(value.length) : {}) as Obj);
+  for (const [k, v] of Object.entries(value)) copy[k] = clone(v, seen);
+  return copy;
+}
+
 export function addMissing(): void {
   // Chrome 85 and 92.
   add(String.prototype, 'replaceAll', function (this: string, find: string | RegExp, to: never) {
@@ -95,6 +128,9 @@ export function addMissing(): void {
       return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
     });
   }
+
+  // Chrome 98.
+  add(globalThis, 'structuredClone', (value: unknown) => clone(value));
 
   // Chrome 103.
   if (typeof AbortSignal !== 'undefined') {
