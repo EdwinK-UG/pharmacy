@@ -3,10 +3,13 @@ mod lan;
 mod lan_host;
 mod licence;
 mod machine;
+#[cfg(any(target_os = "android", test))]
+mod phone;
 mod print_commands;
 mod printing;
 mod savefile;
 mod secrets;
+#[cfg(not(target_os = "android"))]
 mod smtp;
 mod smtp_core;
 #[cfg(desktop)]
@@ -167,7 +170,57 @@ pub fn run() {
                     .spawn();
             }
             update::register(app)
-        })
+        });
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        app_info,
+        db::db_open,
+        db::db_execute,
+        db::db_begin,
+        db::db_commit,
+        db::db_rollback,
+        db::db_pragma_status,
+        db::db_close,
+        smtp::smtp_status,
+        smtp::smtp_save_config,
+        smtp::smtp_clear_config,
+        smtp::smtp_send,
+        licence::licence_verify,
+        licence::licence_trusted_keys,
+        licence::licence_build_id,
+        print_commands::print_list_printers,
+        print_commands::print_raw,
+        save_download,
+        update::update_status,
+        update::update_check,
+        update::update_install,
+        update::update_progress,
+        lan::lan_hub_start,
+        lan::lan_hub_stop,
+        lan::lan_hub_info,
+        lan::lan_network_identity,
+        lan::lan_firewall_status,
+        lan::lan_firewall_allow,
+        lan::lan_hub_next,
+        lan::lan_hub_send,
+        lan::lan_hub_close_peer,
+        lan::lan_store_get,
+        lan::lan_store_list,
+        lan::lan_store_commit,
+        machine::machine_id_hash,
+        secrets::secrets_read_all,
+        secrets::secrets_write,
+        secrets::secrets_delete,
+        wipe::confirm_device_wipe,
+        wipe::forget_device_wipe_confirm,
+        wipe::device_wipe,
+        wipe::start_over_snapshot
+    ]);
+    // Android registers only the commands available on the phone. The private plugin
+    // has no web capability. Mail credentials are never returned to the WebView.
+    #[cfg(target_os = "android")]
+    let builder = builder
+        .plugin(phone::native::init())
         .invoke_handler(tauri::generate_handler![
             app_info,
             db::db_open,
@@ -177,36 +230,18 @@ pub fn run() {
             db::db_rollback,
             db::db_pragma_status,
             db::db_close,
-            smtp::smtp_status,
-            smtp::smtp_save_config,
-            smtp::smtp_clear_config,
-            smtp::smtp_send,
+            phone::native::smtp_status,
+            phone::native::smtp_save_config,
+            phone::native::smtp_clear_config,
+            phone::native::smtp_send,
             licence::licence_verify,
             licence::licence_trusted_keys,
             licence::licence_build_id,
-            print_commands::print_list_printers,
-            print_commands::print_raw,
             save_download,
-            update::update_status,
-            update::update_check,
-            update::update_install,
-            update::update_progress,
-            lan::lan_hub_start,
-            lan::lan_hub_stop,
-            lan::lan_hub_info,
-            lan::lan_network_identity,
-            lan::lan_firewall_status,
-            lan::lan_firewall_allow,
-            lan::lan_hub_next,
-            lan::lan_hub_send,
-            lan::lan_hub_close_peer,
-            lan::lan_store_get,
-            lan::lan_store_list,
-            lan::lan_store_commit,
             machine::machine_id_hash,
-            secrets::secrets_read_all,
-            secrets::secrets_write,
-            secrets::secrets_delete,
+            phone::native::secrets_read_all,
+            phone::native::secrets_write,
+            phone::native::secrets_delete,
             wipe::confirm_device_wipe,
             wipe::forget_device_wipe_confirm,
             wipe::device_wipe,

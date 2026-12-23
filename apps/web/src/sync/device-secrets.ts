@@ -11,6 +11,7 @@
  * storage as before. A value still in local storage when the desktop app starts (an older version,
  * or a change the credential store refused) is copied over, read back, and only then removed.
  */
+import { isAndroidShell } from '../android-shell.js';
 import type { NativeInvoke } from './fresh-start.js';
 
 export const SECRET_NAMES = [
@@ -19,7 +20,17 @@ export const SECRET_NAMES = [
   'dawa.backup.keyset.v1',
   'dawa.backup.drive.link.v1',
 ] as const;
-export type SecretName = (typeof SECRET_NAMES)[number];
+// On a phone these recovery records can carry temporary key material too.
+const PHONE_NAMES = [
+  ...SECRET_NAMES,
+  'dawa.sync.joining.v1',
+  'dawa.sync.eraseAndJoin',
+  'dawa.start-over.v1',
+] as const;
+export type SecretName = (typeof PHONE_NAMES)[number];
+function names(): readonly SecretName[] {
+  return isAndroidShell() ? PHONE_NAMES : SECRET_NAMES;
+}
 
 /** What the shell answers when this computer has no credential store for these values. */
 const UNAVAILABLE = 'SECRET_STORE_UNAVAILABLE';
@@ -41,6 +52,7 @@ interface State {
   queue: Promise<void>;
 }
 
+let phoneWriteFailed = false;
 const state: State = {
   native: null,
   values: new Map(),
@@ -97,12 +109,12 @@ function readLeftover(ls: Store): Set<SecretName> {
     const raw: unknown = JSON.parse(ls.getItem(LEFTOVER_KEY) ?? '[]');
     return new Set(
       Array.isArray(raw)
-        ? raw.filter((n): n is SecretName => (SECRET_NAMES as readonly unknown[]).includes(n))
+        ? raw.filter((n): n is SecretName => (names() as readonly unknown[]).includes(n))
         : [],
     );
   } catch {
     // A damaged list: ignore every value it could have named rather than take one over.
-    return new Set(SECRET_NAMES);
+    return new Set(names());
   }
 }
 
@@ -130,15 +142,29 @@ export async function loadDeviceSecrets(
   invoke: NativeInvoke | null,
   ls: Store | null = storage(),
 ): Promise<'ok' | 'unreadable'> {
+  phoneWriteFailed = false;
   state.native = null;
   state.values = new Map();
   state.leftover = new Set();
-  if (!invoke || !ls) return 'ok';
+  const phone = isAndroidShell();
+  if (!invoke || !ls) return phone ? 'unreadable' : 'ok';
   let stored: ReadAll | null = null;
   let lastError: unknown = null;
   for (let attempt = 0; attempt < 3 && !stored; attempt += 1) {
     try {
-      stored = asReadAll(await invoke('secrets_read_all'));
+      const reply = await invoke('secrets_read_all');
+      if (
+        phone &&
+        (!reply ||
+          typeof reply !== 'object' ||
+          !('values' in reply) ||
+          !reply.values ||
+          typeof reply.values !== 'object' ||
+          !('unread' in reply) ||
+          !Array.isArray(reply.unread))
+      )
+        return 'unreadable';
+      stored = asReadAll(reply);
     } catch (err) {
       lastError = err;
       if (errorText(err).includes(UNAVAILABLE)) break;
@@ -146,7 +172,7 @@ export async function loadDeviceSecrets(
     }
   }
   if (!stored) {
-    if (marked(ls)) {
+    if (phone || marked(ls)) {
       console.warn('[dawa] credential store not read:', lastError);
       return 'unreadable';
     }
@@ -155,8 +181,9 @@ export async function loadDeviceSecrets(
     }
     return 'ok';
   }
+  if (phone && (stored.unread.length || stored.problems.length)) return 'unreadable';
   for (const p of stored.problems) console.warn('[dawa] credential store:', p);
-  const isName = (n: string): n is SecretName => (SECRET_NAMES as readonly string[]).includes(n);
+  const isName = (n: string): n is SecretName => (names() as readonly string[]).includes(n);
   // Without the mark, this profile has never moved its values over: whatever the credential store
   // holds was left there by someone else (an earlier install whose app folder was deleted).
   const leftover = marked(ls)
@@ -172,14 +199,14 @@ export async function loadDeviceSecrets(
   }
 
   const values = new Map<SecretName, string>();
-  for (const name of SECRET_NAMES) {
+  for (const name of names()) {
     const v = stored.values[name];
     if (typeof v === 'string' && !leftover.has(name)) values.set(name, v);
   }
   // Values still in local storage are newer than the credential store's: a later change that the
   // credential store did not take, or an older version of the app. They are used, and moved over.
   const moved: SecretName[] = [];
-  for (const name of SECRET_NAMES) {
+  for (const name of names()) {
     const local = ls.getItem(name);
     if (local === REMOVED_MARK) {
       values.delete(name);
@@ -188,6 +215,7 @@ export async function loadDeviceSecrets(
         ls.removeItem(name);
         leftover.delete(name);
       } catch (err) {
+        if (phone) return 'unreadable';
         console.warn('[dawa] credential store: could not remove', name, err);
       }
     } else if (local !== null) {
@@ -196,6 +224,7 @@ export async function loadDeviceSecrets(
         await invoke('secrets_write', { name, value: local });
         moved.push(name);
       } catch (err) {
+        if (phone) return 'unreadable';
         console.warn('[dawa] credential store: could not keep', name, err);
       }
     }
@@ -210,6 +239,7 @@ export async function loadDeviceSecrets(
   }
   // Only a value read back unchanged is this profile's in the credential store.
   const confirmed = moved.filter((name) => readBack?.values[name] === ls.getItem(name));
+  if (phone && confirmed.length !== moved.length) return 'unreadable';
   for (const name of moved) {
     if (!confirmed.includes(name))
       console.warn('[dawa] credential store: read back differs for', name);
@@ -238,6 +268,7 @@ export function secretsInCredentialStore(): boolean {
 
 export function getSecret(name: SecretName): string | null {
   if (state.native) return state.values.get(name) ?? null;
+  if (isAndroidShell()) return null;
   const v = storage()?.getItem(name) ?? null;
   return v === REMOVED_MARK ? null : v;
 }
@@ -255,6 +286,7 @@ function enqueue(work: (invoke: NativeInvoke) => Promise<void>): void {
  */
 export function setSecret(name: SecretName, value: string): void {
   if (!state.native) {
+    if (isAndroidShell()) throw new Error('Android secure storage is unavailable');
     const ls = storage();
     if (!ls) throw new Error('Storage is not available');
     ls.setItem(name, value);
@@ -266,6 +298,14 @@ export function setSecret(name: SecretName, value: string): void {
       await invoke('secrets_write', { name, value });
       ownNow(name);
     } catch (err) {
+      if (isAndroidShell()) {
+        if (state.values.get(name) === value) {
+          phoneWriteFailed = true;
+          state.values.delete(name);
+          window.dispatchEvent(new Event('dawa-store-failed'));
+        }
+        return;
+      }
       console.warn('[dawa] credential store: kept in local storage instead:', name, err);
       if (state.values.get(name) === value) {
         storage()?.setItem(name, value);
@@ -300,6 +340,8 @@ export async function flushDeviceSecrets(): Promise<void> {
     seen = state.queue;
     await seen;
   }
+  if (phoneWriteFailed)
+    throw new Error('Android could not save the key. Unlock the phone and reopen DawaTill.');
 }
 
 /**
@@ -314,7 +356,7 @@ export async function clearDeviceSecrets(
   await flushDeviceSecrets();
   if (!invoke) return [];
   const left: string[] = [];
-  for (const name of SECRET_NAMES) {
+  for (const name of names()) {
     if (keep.includes(name)) continue;
     state.values.delete(name);
     try {
@@ -322,15 +364,32 @@ export async function clearDeviceSecrets(
       ownNow(name);
     } catch (err) {
       const text = errorText(err);
-      if (text.includes(UNAVAILABLE)) return [];
+      if (!isAndroidShell() && text.includes(UNAVAILABLE)) return [];
       left.push(`${name}: ${text}`);
     }
   }
   return left;
 }
 
+// Each reset step has to reach the phone before the next one (including a reload).
+export async function savePhoneReset(value: string | null): Promise<void> {
+  const name = 'dawa.start-over.v1';
+  const invoke = state.native;
+  if (!isAndroidShell() || !invoke) throw new Error('Android secure storage is unavailable');
+  await flushDeviceSecrets();
+  if (value === null) {
+    await invoke('secrets_delete', { name });
+    state.values.delete(name);
+  } else {
+    await invoke('secrets_write', { name, value });
+    state.values.set(name, value);
+  }
+  ownNow(name);
+}
+
 /** Test-only: back to a fresh start. */
 export function resetDeviceSecretsForTest(): void {
+  phoneWriteFailed = false;
   state.native = null;
   state.values = new Map();
   state.leftover = new Set();

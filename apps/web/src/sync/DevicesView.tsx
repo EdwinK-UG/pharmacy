@@ -1,3 +1,5 @@
+import { isAndroidShell } from '../android-shell.js';
+import { flushDeviceSecrets } from '../sync/device-secrets.js';
 /**
  * Devices & sync (ADR-025 §6): how this device stands with the others, which devices the licence
  * lists, and "Add a phone or another computer".
@@ -529,6 +531,7 @@ function AddDeviceModal({
       const keyCreated = !loadSyncSecret(licence.licenceId);
       try {
         made = ensureSyncSecret(licence.licenceId);
+        if (isAndroidShell()) await flushDeviceSecrets();
         if (!cancelled) setSecret(made);
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));

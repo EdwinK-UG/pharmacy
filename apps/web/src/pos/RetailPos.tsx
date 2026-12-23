@@ -674,7 +674,11 @@ export function RetailPos({
     [persistActiveDraft],
   );
   useEffect(() => {
-    if (cartTouchedRef.current) draftSaver.schedule(cart);
+    if (!cartTouchedRef.current) return;
+    draftSaver.schedule(cart);
+    // Android may reclaim the process before another timer runs. Keep the same
+    // sale/park transaction ordering, but begin the write on this commit.
+    if (isAndroidShell()) draftSaver.flush();
   }, [cart, draftSaver]);
   // Leaving the screen (a desk switch), the window going to the background or being closed: what is
   // waiting is saved at once, so a crash right after a change does not lose it (review of #189).
@@ -893,7 +897,8 @@ export function RetailPos({
         updateCart((prev) => replaceGroups(prev, replaceKeys, newLines));
         if (fromScan) {
           setQuery('');
-          if (options?.focusSearch !== false) searchInputRef.current?.focus();
+          if (isAndroidShell()) searchInputRef.current?.blur();
+          else if (options?.focusSearch !== false) searchInputRef.current?.focus();
         }
       };
 
@@ -1482,7 +1487,7 @@ export function RetailPos({
           .then(() => loadPosView())
           .catch(() => undefined);
         onCatalogMutated();
-        searchInputRef.current?.focus();
+        if (!isAndroidShell()) searchInputRef.current?.focus();
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         setSafetyAlert(message);
@@ -1563,7 +1568,7 @@ export function RetailPos({
       resetTender();
       setStatusBanner(`Parked cart: ${label}`);
       await loadPosView().catch(() => undefined);
-      searchInputRef.current?.focus();
+      if (!isAndroidShell()) searchInputRef.current?.focus();
     } catch (err) {
       setSafetyAlert(
         `The cart was not parked: ${err instanceof Error ? err.message : String(err)}`,
@@ -1615,7 +1620,7 @@ export function RetailPos({
             .join(' '),
         );
         await loadPosView().catch(() => undefined);
-        searchInputRef.current?.focus();
+        if (!isAndroidShell()) searchInputRef.current?.focus();
       } catch (err) {
         setSafetyAlert(
           `Could not open the parked cart: ${err instanceof Error ? err.message : String(err)}`,
@@ -1758,7 +1763,7 @@ export function RetailPos({
         e.preventDefault();
         resetTender();
         sendTender({ type: 'cancel' });
-        searchInputRef.current?.focus();
+        if (!isAndroidShell()) searchInputRef.current?.focus();
       } else if (action === 'sell') {
         e.preventDefault();
         void completeSale();
@@ -2478,7 +2483,7 @@ export function RetailPos({
     sendTender({ type: 'cancel' });
     // Same as Escape: the cashier is mid-sale, so the field gets the focus (not on a phone, where
     // that would raise the keyboard).
-    if (!phone) searchInputRef.current?.focus();
+    if (!phone && !isAndroidShell()) searchInputRef.current?.focus();
   });
 
   // A reprint is written down first (ADR-034): who, which receipt, when. No record, no reprint.
@@ -2878,7 +2883,7 @@ export function RetailPos({
                 id="pos-search"
                 data-testid="pos-search-input"
                 type="text"
-                autoFocus
+                autoFocus={!isAndroidShell()}
                 icon="scan"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -2900,7 +2905,8 @@ export function RetailPos({
                 handleBarcodeOrGs1Scan(text, !isPhone);
                 // The field keeps the focus after a scan, so the next scan or key goes straight
                 // into it (after the scanner closes). Not on a phone: that would raise the keyboard.
-                if (!isPhone) window.setTimeout(() => searchInputRef.current?.focus(), 0);
+                if (!isPhone && !isAndroidShell())
+                  window.setTimeout(() => searchInputRef.current?.focus(), 0);
               }}
             />
           </div>

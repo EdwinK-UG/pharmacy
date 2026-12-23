@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearDeviceSecrets,
   flushDeviceSecrets,
@@ -11,6 +11,7 @@ import {
   resetDeviceSecretsForTest,
   secretsInCredentialStore,
   setSecret,
+  savePhoneReset,
 } from './device-secrets.js';
 import type { NativeInvoke } from './fresh-start.js';
 
@@ -303,5 +304,64 @@ describe('device keys kept in the credential store (desktop)', () => {
         ? Promise.reject(new Error('SECRET_STORE_UNAVAILABLE'))
         : none.invoke(cmd, args);
     expect(await clearDeviceSecrets(noStore)).toEqual([]);
+  });
+});
+
+describe('Android secure storage', () => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', { userAgent: 'Android' });
+    Object.assign(window, { __TAURI_INTERNALS__: {}, dispatchEvent: vi.fn() });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('blocks setup if the Keystore is unavailable even on first use', async () => {
+    expect(await loadDeviceSecrets(null)).toBe('unreadable');
+    expect(await loadDeviceSecrets(shell({ read: 'SECRET_STORE_UNAVAILABLE' }).invoke)).toBe(
+      'unreadable',
+    );
+    expect(() => setSecret(DEVICE, 'key')).toThrow();
+    expect(ls.m.has(DEVICE)).toBe(false);
+  });
+
+  it('requires read-back on upgrade and retains the old copy only until verified', async () => {
+    const phone = shell({ write: true });
+    ls.m.set(DEVICE, 'old');
+    expect(await loadDeviceSecrets(phone.invoke)).toBe('unreadable');
+    expect(ls.m.get(DEVICE)).toBe('old');
+    phone.fail.write = false;
+    expect(await loadDeviceSecrets(phone.invoke)).toBe('ok');
+    expect(ls.m.has(DEVICE)).toBe(false);
+    expect(phone.kept.get(DEVICE)).toBe('old');
+    expect(await loadDeviceSecrets(phone.invoke)).toBe('ok');
+    expect(getSecret(DEVICE)).toBe('old');
+  });
+
+  it('keeps join and reset material protected across restarts and clears it on a fresh wipe', async () => {
+    const phone = shell();
+    const pending = 'dawa.sync.joining.v1';
+    const reset = 'dawa.start-over.v1';
+    ls.m.set(pending, 'practice');
+    await loadDeviceSecrets(phone.invoke);
+    await savePhoneReset('recovery');
+    expect(ls.m.has(pending) || ls.m.has(reset)).toBe(false);
+    await loadDeviceSecrets(phone.invoke);
+    expect(getSecret(pending)).toBe('practice');
+    expect(getSecret(reset)).toBe('recovery');
+    expect(await clearDeviceSecrets(phone.invoke, [reset])).toEqual([]);
+    expect(phone.kept.size).toBe(1);
+    await savePhoneReset(null);
+    expect(phone.kept.size).toBe(0);
+  });
+
+  it('reports failed writes without a plaintext fallback', async () => {
+    const phone = shell({ write: true });
+    expect(await loadDeviceSecrets(phone.invoke)).toBe('ok');
+    setSecret(SYNC, 'test');
+    await expect(flushDeviceSecrets()).rejects.toThrow('Android');
+    expect(getSecret(SYNC)).toBeNull();
+    expect(ls.m.has(SYNC)).toBe(false);
+    expect(window.dispatchEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'dawa-store-failed' }),
+    );
   });
 });

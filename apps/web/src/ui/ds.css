@@ -2949,3 +2949,10 @@ button:hover:not(:disabled):is(
     }
   }
 }
+
+/* The WebView resizes when the IME opens. Keep every More destination reachable. */
+.android-shell .ds-bottombar .ds-popover {
+  max-height: calc(100dvh - var(--test-strip-h) - 88px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}

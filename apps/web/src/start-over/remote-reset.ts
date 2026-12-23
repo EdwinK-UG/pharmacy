@@ -1,3 +1,5 @@
+import { isAndroidShell } from '../android-shell.js';
+import { flushDeviceSecrets } from '../sync/device-secrets.js';
 import {
   mayStartOverPharmacy,
   claimsTestLicence,
@@ -225,6 +227,7 @@ export async function publishNewLedger(note: StartOverNote): Promise<void> {
   ) {
     throw new Error('The new sync key could not be saved. Try again.');
   }
+  if (isAndroidShell()) await flushDeviceSecrets();
 }
 
 export async function sharedResetDevices() {

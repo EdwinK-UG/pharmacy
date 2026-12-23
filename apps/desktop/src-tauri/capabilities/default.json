@@ -19,5 +19,6 @@
         }
       ]
     }
-  ]
+  ],
+  "platforms": ["linux", "macOS", "windows", "iOS"]
 }

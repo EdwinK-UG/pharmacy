@@ -1,5 +1,12 @@
 # DawaTill on Android
 
+## Phase 1 in review
+
+The secure storage and shell branch builds on #317. It adds Android Keystore storage,
+native Back and keyboard handling, early draft saves and TEST import examples. The emulator
+scenario now rotates the screen, restarts the app with an unpaid cart and completes the sale.
+The next phase is pharmacy pairing and sync. Production distribution stays undecided.
+
 ## Phase 0 in review
 
 The starting point is the Android TEST shell in #307 at `94a94d9` with

@@ -22,7 +22,12 @@ test('adds the camera permission, an optional camera and no cloud backup', () =>
   assert.match(out, /android\.hardware\.camera" android:required="false"/);
   assert.match(out, /<application\s+android:allowBackup="false"/);
   assert.match(out, /android\.permission\.INTERNET/);
-  assert.match(out, /<activity android:name="\.MainActivity" \/>/);
+  assert.match(out, /android:dataExtractionRules="@xml\/data_extraction_rules"/);
+  assert.match(out, /android:fullBackupContent="false"/);
+  assert.match(
+    out,
+    /<activity android:windowSoftInputMode="adjustResize" android:name="\.MainActivity" \/>/,
+  );
 });
 
 test('running it twice changes nothing the second time', () => {
@@ -39,4 +44,33 @@ test('an allowBackup="true" from the template is turned off, not doubled', () =>
 
 test('refuses a file that is not a manifest', () => {
   assert.throws(() => patchManifest('<html></html>'), /Not an Android manifest/);
+});
+
+test('the phone excludes both backup paths and exposes no raw credential plugin', async () => {
+  const { readFileSync } = await import('node:fs');
+  const source = (name) => readFileSync(new URL('../src-tauri/' + name, import.meta.url), 'utf8');
+  const rules = source('android/data_extraction_rules.xml');
+  for (const path of ['cloud-backup', 'device-transfer']) {
+    const body = rules.split('<' + path + '>')[1].split('</' + path + '>')[0];
+    for (const domain of [
+      'root',
+      'database',
+      'sharedpref',
+      'file',
+      'external',
+      'device_root',
+      'device_file',
+      'device_database',
+      'device_sharedpref',
+    ]) {
+      assert.ok(body.includes('<exclude domain="' + domain + '" path="." />'));
+    }
+  }
+  const phone = JSON.parse(source('capabilities/android.json'));
+  assert.deepEqual(phone.platforms, ['android']);
+  assert.deepEqual(
+    phone.permissions.map((p) => p.identifier),
+    ['opener:allow-open-url'],
+  );
+  assert.ok(!JSON.parse(source('capabilities/default.json')).platforms.includes('android'));
 });

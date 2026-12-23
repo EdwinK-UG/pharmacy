@@ -15,12 +15,13 @@ Paths are relative to `apps/web/src` unless prefixed with a repository directory
 | Flow and entry point | Android | Phase | Source and remaining check |
 |---|---|---|---|
 | TEST banner, agreement, sample panel | partly | 0 | `components/TestBuildBanner.tsx`, `components/SampleDataPanel.tsx`, `licence/ActivationScreen.tsx`. Test licence skips real activation. Browser practice erase unavailable in the shell. |
+| TEST import examples | works | 1 | `receiving/ReceivingView.tsx` imports a three-line supplier invoice. `move-in/MoveInView.tsx` opens the stock workbook through the regular worker. Both still require review. |
 | First owner, sign in, Lock, Switch user, short PIN, duty | works | 1, 6 | `auth/AuthProvider.tsx`, `auth/LoginScreen.tsx`, `auth/device-pins.ts`, `auth/DutyControl.tsx`. Verify restart, lock and PIN reset on phone. |
 | Sell, Receive, Products, Patients, Wholesale, Dashboard, Reports | works | 3–6 | `App.tsx`, `ui/Shell.tsx`. Phone bar has the first four available items. Others go under More. Retail and wholesale follow profile, Patients requires lookup or view and reports require reports.view. |
 | More, Users, Backups, Devices & sync, Licence, Audit | works | 2, 6, 7 | `App.tsx`. Backups needs backup.manage, Audit needs audit.view. Sensitive actions retain `auth/OwnerConfirm.tsx`. |
 | Alert bell, status chips, appearance | works | 6, 10 | `App.tsx`, `ui/AppearanceMenu.tsx`. Theme and effects are local. Check large text and rotation. |
-| Device credentials, secure mail password, data extraction rules | missing | 1 | `apps/desktop/src-tauri/src/secrets.rs`, `smtp.rs`, `apps/desktop/scripts/android-manifest.mjs`. Backup disabled. Require protected storage before real onboarding. |
-| Native SQLite, saved cart, restart, back button, erase confirmation | partly | 1 | `db/client.ts`, `pos/RetailPos.tsx`, `apps/desktop/src-tauri/src/wipe.rs`. Verify process death and platform dialogs. |
+| Device credentials, secure mail password, data extraction rules | works | 1 | `apps/desktop/src-tauri/android/PhonePlugin.kt`, `src/phone.rs`, `sync/device-secrets.ts`. Keystore-backed files include temporary join and reset data. Test backup exclusions and mail on a physical device. |
+| Native SQLite, saved cart, restart, back button, erase confirmation | partly | 1 | `pos/RetailPos.tsx`, `android-shell.ts`, `apps/desktop/src-tauri/src/wipe.rs`. Android saves each cart change and resizes for the keyboard. Exercise rotation, process restart and native confirmation on a phone. |
 | Add a phone or another computer, pairing, activation, conflicts, removal, key changes | partly | 2 | `sync/DevicesView.tsx`, `sync/SyncProvider.tsx`. Existing link consumer in `main.tsx`. Test staging relay and foreground reconnect. |
 | Scan join code from first screen or Devices & sync | missing | 2 | `main.tsx`, `sync/JoinLinkScreens.tsx`. Add the camera entry into existing pairing after protected storage. |
 | Host a local-network hub | hidden | 2 | `sync/lan/desktop-hub.ts`. PC hosts. Joining a PC needs a phone test in `sync/lan/LocalNetworkCard.tsx`. |
@@ -34,7 +35,7 @@ Paths are relative to `apps/web/src` unless prefixed with a repository directory
 | Patients, consent, contact, erasure | partly | 6 | `patients/ContactPanel.tsx`, `patients/PatientDetails.tsx`. SMS hidden by Tauri. Test external messaging on phone. Keep prescription reading disabled pending consent. |
 | Wholesale, customers, price lists, invoices, payments, returns, credit and delivery notes | partly | 6 | `wholesale/WholesaleDesk.tsx`. Document output needs phase 4. |
 | Dashboard pins, reports, ranges, Excel and PDF | partly | 6 | `reports/runner.ts`, `dashboard/DashboardView.tsx`. Day close, sales and profit, valuation, expiry risk, receivables ageing, movers, supplier prices, expiry losses and sold with no stock. Native public Downloads is missing. Check export handoff. |
-| Alert centre, rules, preferences, outbox | partly | 6 | `alerts/AlertsView.tsx`, `alerts/transport.ts`. Mail transport requires protected credentials. |
+| Alert centre, rules, preferences, outbox | partly | 6 | `alerts/AlertsView.tsx`, `alerts/transport.ts`. Mail now uses the protected Android account. Verify delivery with a test server. |
 | Users, permissions, signing, audit | works | 6 | `auth/UsersView.tsx`, `auth/AuditView.tsx`. Test remote role changes against the same command bus. |
 | Backup, Drive, restore, speed check, start over, import, setup template, licence, data export | partly | 7 | `backup/BackupView.tsx`, `files/save-file.ts`, `licence/LicencePanel.tsx`. Verify Android Downloads, browser return, recovery and activation. |
 | Voice sale | hidden | 8 | `pos/RetailPos.tsx`, `pos/VoiceOrder.tsx`. Current shared code leaves ambiguous, inferred and close choices unselected. Await the shared product decision before changing matching. |
@@ -144,27 +145,27 @@ Each heading gives the source, Android status and verification phase. The list i
 - L221 item · `Read-only`
 - L223 item · `Checking licence`
 - L225 item · `Licence problem`
-- L1282 item · `Sell`
-- L1291 item · `Receive`
-- L1296 item · `Products`
-- L1301 item · `Patients`
-- L1312 item · `Wholesale`
-- L1324 item · `Dashboard`
-- L1331 item · `Reports`
-- L1344 item · `Users`
-- L1349 item · `Backups`
-- L1358 item · `Devices & sync`
-- L1363 item · `Licence`
-- L1368 item · `Guided sale (experimental)`
-- L1379 item · `Audit`
-- L1403 Sidebar · `{desk === 'opening_count' ? 'products' : desk}`
-- L1431 Button · `New version is ready · app-update-available`
-- L1441 Button · `Update Ready (Idle)`
-- L1461 StatusDot · `{Licence: ${licenceTone.label}} · licence-pill`
-- L1468 Button · `{Alerts (Alt+A), ${String(alerts.unread)} unread} · nav-alerts`
-- L1502 Button · `Switch user · session-switch`
-- L1514 Button · `Lock · session-lock`
-- L1715 BottomBar · `{desk === 'opening_count' ? 'products' : desk}`
+- L1293 item · `Sell`
+- L1302 item · `Receive`
+- L1307 item · `Products`
+- L1312 item · `Patients`
+- L1323 item · `Wholesale`
+- L1335 item · `Dashboard`
+- L1342 item · `Reports`
+- L1355 item · `Users`
+- L1360 item · `Backups`
+- L1369 item · `Devices & sync`
+- L1374 item · `Licence`
+- L1379 item · `Guided sale (experimental)`
+- L1390 item · `Audit`
+- L1414 Sidebar · `{desk === 'opening_count' ? 'products' : desk}`
+- L1442 Button · `New version is ready · app-update-available`
+- L1452 Button · `Update Ready (Idle)`
+- L1472 StatusDot · `{Licence: ${licenceTone.label}} · licence-pill`
+- L1479 Button · `{Alerts (Alt+A), ${String(alerts.unread)} unread} · nav-alerts`
+- L1513 Button · `Switch user · session-switch`
+- L1525 Button · `Lock · session-lock`
+- L1726 BottomBar · `{desk === 'opening_count' ? 'products' : desk}`
 
 #### [StaleVersionBanner.tsx](../../apps/web/src/StaleVersionBanner.tsx) · partly · phase 1
 
@@ -698,106 +699,107 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [main.tsx](../../apps/web/src/main.tsx) · works · phase 1
 
-- L73 h1 · `This page cannot run here`
+- L74 h1 · `This page cannot run here`
 
 #### [move-in/MoveInView.tsx](../../apps/web/src/move-in/MoveInView.tsx) · partly · phase 7
 
-- L105 item · `Product name`
-- L106 item · `Sell price (UGX)`
-- L107 item · `Generic name`
-- L108 item · `Strength`
-- L109 item · `Form / type`
-- L110 item · `Kind`
-- L111 item · `Selling unit`
-- L112 item · `Wholesale price`
-- L113 item · `Barcode`
-- L114 item · `Shelf`
-- L115 item · `Batch number`
-- L116 item · `Expiry date`
-- L117 item · `Quantity`
-- L118 item · `Cost price`
-- L119 item · `Supplier`
-- L123 item · `Medicine`
-- L124 item · `Medical device / consumable`
-- L125 item · `Cosmetic / personal care`
-- L126 item · `Supplement`
-- L127 item · `Other`
-- L207 h3 · `Move in from another system`
-- L219 Button · `Move in from another system… · move-in-open`
-- L267 item · `Reading file…`
-- L365 item · `Reading file…`
-- L754 Modal · `Move in from another system`
-- L758 h3 · `Move in from another system`
-- L763 Button · `Close · move-in-close`
-- L788 h4 · `1. Take a backup first`
-- L804 Button · `move-in-backup-now`
-- L833 Button · `Continue · move-in-continue-before`
-- L850 h4 · `2. Choose your file`
-- L856 input · `move-in-file-input`
-- L866 Button · `Download the spreadsheet template · move-in-download-template`
-- L874 Button · `Back`
-- L913 h4 · `Match your spreadsheet columns`
-- L927 select · `{move-in-map-${field.key}}`
-- L936 option · `— Not in file —`
-- L938 option · `{String(idx)}`
-- L976 Button · `Choose another file`
-- L979 Button · `Continue · move-in-apply-mapping`
-- L989 h4 · `When was this file taken from the old system?`
-- L1005 Button · `Choose another file`
-- L1020 input · `move-in-as-of-input`
-- L1049 Button · `Back`
-- L1052 Button · `move-in-to-review`
-- L1131 input · `ws-list-mode`
-- L1142 select · `{reviewState.selectedWholesalePriceListId ?? ''}`
-- L1158 option · `{pl.id}`
-- L1165 input · `ws-list-mode`
-- L1192 button · `{move-in-tab-${t.id}}`
-- L1231 Button · `Untick all in this group · {move-in-untick-${group.key}}`
-- L1260 Button · `Medicine · {move-in-cat-med-${cat.key}}`
-- L1271 Button · `Other · {move-in-cat-other-${cat.key}}`
-- L1307 input · `{(e) => setReviewState((prev) => prev ? { ...prev, selectedProducts: { ...prev.selectedProducts, …`
-- L1339 input · `Sell price UGX · {move-in-fix-price-${pid}}`
-- L1371 input · `{edit?.brandName ?? p.suggestedName ?? p.brandName}`
-- L1393 Button · `Keep as`
-- L1420 input · `Barcode`
-- L1442 Button · `Clear barcode`
-- L1497 input · `{(e) => setReviewState((prev) => prev ? { ...prev, selectedLots: { ...prev.selectedLots, [lk]: e.…`
-- L1534 input · `{move-in-fix-expiry-${lk}}`
-- L1559 select · `{linkedPid ?? ''}`
-- L1579 option · `— Pick product —`
-- L1581 option · `{p.productId}`
-- L1590 input · `Whole qty · {move-in-fix-qty-${lk}}`
-- L1657 Button · `Medicine`
-- L1667 Button · `Other`
-- L1678 select · `{cat.kind ?? ''}`
-- L1689 option · `— Choose —`
-- L1691 option · `{opt.value}`
-- L1705 Input · `Search products…`
-- L1711 select · `{productFilter}`
-- L1720 option · `All`
-- L1721 option · `To bring`
-- L1722 option · `Left out`
-- L1723 option · `Already in DawaTill`
-- L1729 input · `move-in-include-inactive`
-- L1758 input · `{(e) => setReviewState((prev) => prev ? { ...prev, selectedProducts: { ...prev.selectedProducts, …`
-- L1806 input · `{(e) => setReviewState((prev) => prev ? { ...prev, productEdits: { ...prev.productEdits, [p.produ…`
-- L1848 Input · `Search stock batches…`
-- L1865 input · `{(e) => setReviewState((prev) => prev ? { ...prev, selectedLots: { ...prev.selectedLots, [l.lotKe…`
-- L1913 Input · `Search suppliers…`
-- L1926 input · `{(e) => setReviewState((prev) => prev ? { ...prev, selectedSuppliers: { ...prev.selectedSuppliers…`
-- L1974 Input · `Enter your PIN · move-in-pin`
-- L1989 Button · `Back`
-- L1992 Button · `Check and import · move-in-start`
-- L2017 h4 · `dynamic`
-- L2044 Button · `Continue`
-- L2047 Button · `Close for now`
-- L2053 Button · `Cancel · move-in-cancel`
-- L2103 h4 · `All done`
-- L2119 h4 · `dynamic`
-- L2143 Button · `Try again · move-in-try-again`
-- L2155 h4 · `dynamic`
-- L2187 Button · `Save report (.xlsx) · move-in-save-report`
-- L2205 Button · `Open Products &amp; stock · move-in-spot-check`
+- L106 item · `Product name`
+- L107 item · `Sell price (UGX)`
+- L108 item · `Generic name`
+- L109 item · `Strength`
+- L110 item · `Form / type`
+- L111 item · `Kind`
+- L112 item · `Selling unit`
+- L113 item · `Wholesale price`
+- L114 item · `Barcode`
+- L115 item · `Shelf`
+- L116 item · `Batch number`
+- L117 item · `Expiry date`
+- L118 item · `Quantity`
+- L119 item · `Cost price`
+- L120 item · `Supplier`
+- L124 item · `Medicine`
+- L125 item · `Medical device / consumable`
+- L126 item · `Cosmetic / personal care`
+- L127 item · `Supplement`
+- L128 item · `Other`
+- L208 h3 · `Move in from another system`
+- L220 Button · `Move in from another system… · move-in-open`
+- L268 item · `Reading file…`
+- L366 item · `Reading file…`
+- L755 Modal · `Move in from another system`
+- L759 h3 · `Move in from another system`
+- L764 Button · `Close · move-in-close`
+- L789 h4 · `1. Take a backup first`
+- L805 Button · `move-in-backup-now`
+- L834 Button · `Continue · move-in-continue-before`
+- L851 h4 · `2. Choose your file`
+- L862 Button · `Try sample stock · move-in-practice`
+- L880 input · `move-in-file-input`
+- L890 Button · `Download the spreadsheet template · move-in-download-template`
+- L898 Button · `Back`
+- L937 h4 · `Match your spreadsheet columns`
+- L951 select · `{move-in-map-${field.key}}`
+- L960 option · `— Not in file —`
+- L962 option · `{String(idx)}`
+- L1000 Button · `Choose another file`
+- L1003 Button · `Continue · move-in-apply-mapping`
+- L1013 h4 · `When was this file taken from the old system?`
+- L1029 Button · `Choose another file`
+- L1044 input · `move-in-as-of-input`
+- L1073 Button · `Back`
+- L1076 Button · `move-in-to-review`
+- L1155 input · `ws-list-mode`
+- L1166 select · `{reviewState.selectedWholesalePriceListId ?? ''}`
+- L1182 option · `{pl.id}`
+- L1189 input · `ws-list-mode`
+- L1216 button · `{move-in-tab-${t.id}}`
+- L1255 Button · `Untick all in this group · {move-in-untick-${group.key}}`
+- L1284 Button · `Medicine · {move-in-cat-med-${cat.key}}`
+- L1295 Button · `Other · {move-in-cat-other-${cat.key}}`
+- L1331 input · `{(e) => setReviewState((prev) => prev ? { ...prev, selectedProducts: { ...prev.selectedProducts, …`
+- L1363 input · `Sell price UGX · {move-in-fix-price-${pid}}`
+- L1395 input · `{edit?.brandName ?? p.suggestedName ?? p.brandName}`
+- L1417 Button · `Keep as`
+- L1444 input · `Barcode`
+- L1466 Button · `Clear barcode`
+- L1521 input · `{(e) => setReviewState((prev) => prev ? { ...prev, selectedLots: { ...prev.selectedLots, [lk]: e.…`
+- L1558 input · `{move-in-fix-expiry-${lk}}`
+- L1583 select · `{linkedPid ?? ''}`
+- L1603 option · `— Pick product —`
+- L1605 option · `{p.productId}`
+- L1614 input · `Whole qty · {move-in-fix-qty-${lk}}`
+- L1681 Button · `Medicine`
+- L1691 Button · `Other`
+- L1702 select · `{cat.kind ?? ''}`
+- L1713 option · `— Choose —`
+- L1715 option · `{opt.value}`
+- L1729 Input · `Search products…`
+- L1735 select · `{productFilter}`
+- L1744 option · `All`
+- L1745 option · `To bring`
+- L1746 option · `Left out`
+- L1747 option · `Already in DawaTill`
+- L1753 input · `move-in-include-inactive`
+- L1782 input · `{(e) => setReviewState((prev) => prev ? { ...prev, selectedProducts: { ...prev.selectedProducts, …`
+- L1830 input · `{(e) => setReviewState((prev) => prev ? { ...prev, productEdits: { ...prev.productEdits, [p.produ…`
+- L1872 Input · `Search stock batches…`
+- L1889 input · `{(e) => setReviewState((prev) => prev ? { ...prev, selectedLots: { ...prev.selectedLots, [l.lotKe…`
+- L1937 Input · `Search suppliers…`
+- L1950 input · `{(e) => setReviewState((prev) => prev ? { ...prev, selectedSuppliers: { ...prev.selectedSuppliers…`
+- L1998 Input · `Enter your PIN · move-in-pin`
+- L2013 Button · `Back`
+- L2016 Button · `Check and import · move-in-start`
+- L2041 h4 · `dynamic`
+- L2068 Button · `Continue`
+- L2071 Button · `Close for now`
+- L2077 Button · `Cancel · move-in-cancel`
+- L2127 h4 · `All done`
+- L2143 h4 · `dynamic`
+- L2167 Button · `Try again · move-in-try-again`
+- L2179 h4 · `dynamic`
+- L2211 Button · `Save report (.xlsx) · move-in-save-report`
+- L2229 Button · `Open Products &amp; stock · move-in-spot-check`
 
 #### [packscan/PackPhoto.tsx](../../apps/web/src/packscan/PackPhoto.tsx) · partly · phase 5
 
@@ -1027,36 +1029,36 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [pos/RetailPos.tsx](../../apps/web/src/pos/RetailPos.tsx) · partly · phase 3
 
-- L2509 h2 · `Sell`
-- L2511 Button · `Voice sale`
-- L2573 Button · `shift-zreport-btn`
-- L2601 PopoverButton · `Keyboard shortcuts · pos-help-btn`
-- L2634 item · `Print setup`
-- L2640 item · `Customer (optional)`
-- L2647 item · `Scan a barcode photo`
-- L2654 input · `pos-scan-photo-input`
-- L2675 select · `print-label-size`
-- L2688 option · `None: print dose slips on the receipt`
-- L2690 option · `mm labels`
-- L2698 input · `blank = write-in line · print-initials`
-- L2782 Button · `Dismiss rescan reminder`
-- L2813 Button · `Sell from the next batch (FEFO) · unknown-batch-sell`
-- L2826 Button · `Cancel · unknown-batch-cancel`
-- L2847 Pill · `{parked-cart-${pc.id}}`
-- L2876 Input · `{isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'} · pos-search-input`
-- L2926 Button · `No match? Add product`
-- L2951 h3 · `Active Cart ( )`
-- L2952 Button · `Park · park-cart-btn`
-- L3026 Modal · `Shift & Z-Report`
-- L3029 h3 · `Shift &amp; Z-Report`
-- L3030 Button · `Close`
-- L3051 input · `{openingFloatStr}`
-- L3059 Button · `Open Shift`
-- L3096 input · `{countedCashStr}`
-- L3104 Button · `Close Shift`
-- L3119 h4 · `Recent Sales`
-- L3130 Button · `Refund · sale-refund-btn`
-- L3141 Button · `Void · sale-void-btn`
+- L2514 h2 · `Sell`
+- L2516 Button · `Voice sale`
+- L2578 Button · `shift-zreport-btn`
+- L2606 PopoverButton · `Keyboard shortcuts · pos-help-btn`
+- L2639 item · `Print setup`
+- L2645 item · `Customer (optional)`
+- L2652 item · `Scan a barcode photo`
+- L2659 input · `pos-scan-photo-input`
+- L2680 select · `print-label-size`
+- L2693 option · `None: print dose slips on the receipt`
+- L2695 option · `mm labels`
+- L2703 input · `blank = write-in line · print-initials`
+- L2787 Button · `Dismiss rescan reminder`
+- L2818 Button · `Sell from the next batch (FEFO) · unknown-batch-sell`
+- L2831 Button · `Cancel · unknown-batch-cancel`
+- L2852 Pill · `{parked-cart-${pc.id}}`
+- L2881 Input · `{isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'} · pos-search-input`
+- L2932 Button · `No match? Add product`
+- L2957 h3 · `Active Cart ( )`
+- L2958 Button · `Park · park-cart-btn`
+- L3032 Modal · `Shift & Z-Report`
+- L3035 h3 · `Shift &amp; Z-Report`
+- L3036 Button · `Close`
+- L3057 input · `{openingFloatStr}`
+- L3065 Button · `Open Shift`
+- L3102 input · `{countedCashStr}`
+- L3110 Button · `Close Shift`
+- L3125 h4 · `Recent Sales`
+- L3136 Button · `Refund · sale-refund-btn`
+- L3147 Button · `Void · sale-void-btn`
 
 #### [pos/SearchResultsList.tsx](../../apps/web/src/pos/SearchResultsList.tsx) · works · phase 3
 
@@ -1249,79 +1251,80 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [receiving/ReceivingView.tsx](../../apps/web/src/receiving/ReceivingView.tsx) · partly · phase 5
 
-- L242 textarea · `Item description`
-- L1597 h2 · `Receive stock`
-- L1606 input · `grn-csv-input`
-- L1617 button · `Upload CSV / XLSX`
-- L1625 input · `grn-pdf-input`
-- L1636 button · `Upload PDF (T0)`
-- L1644 input · `grn-photo-input`
-- L1656 button · `Read invoice photo`
-- L1663 PhoneLinkButton · `Send invoice photo from phone · grn-phone-link`
-- L1671 input · `grn-photo-next-page-input`
-- L1683 button · `+ Next page (photo) · grn-photo-next-page`
-- L1695 button · `+ New product · grn-new-product-btn`
-- L1705 button · `+ Add Line · grn-add-line-btn`
-- L1765 select · `{grn-photo-col-${String(ci)}}`
-- L1783 option · `{k}`
-- L1792 button · `Read again with these columns · grn-photo-columns-apply`
-- L1800 button · `Columns are right: remember for this supplier · grn-photo-columns-save`
-- L1831 button · `Use scanned batch (replace line ) · grn-scan-use-scanned`
-- L1841 button · `Add scanned batch as new line · grn-scan-add-line`
-- L1850 button · `Keep line as is · grn-scan-keep`
-- L1885 select · `grn-supplier-select`
-- L1892 option · `-- Select Supplier --`
-- L1894 option · `{s.id}`
-- L1899 button · `+ · grn-new-supplier-toggle`
-- L1910 input · `Supplier name (TIN optional) · grn-new-supplier-name`
-- L1918 button · `Save · grn-new-supplier-save`
-- L1932 input · `e.g. INV-2026-0418 · grn-invoice-no`
-- L1945 input · `grn-invoice-date`
-- L1963 input · `Scan a box with a USB scanner · grn-scan-tick`
-- L1985 CameraScanButton · `grn-scan-camera`
-- L1991 PhoneLinkButton · `grn-scan-phone`
-- L2003 h3 · `Column Mapping Wizard ( ) &mdash; Remembered per Supplier`
-- L2006 button · `Cancel`
-- L2029 select · `{wizardMap[key] ?? -1}`
-- L2040 option · `(None)`
-- L2042 option · `Col :`
-- L2051 button · `Apply Mapping &amp; Import Row(s) · grn-wizard-apply`
-- L2084 input · `{markupPct}`
-- L2140 input · `{Verify line ${String(idx + 1)}} · {grn-line-verify-${String(idx)}}`
-- L2170 button · `{Undo row-number removal, line ${String(idx + 1)}} · {grn-line-was-undo-${String(idx)}}`
-- L2181 select · `{grn-line-product-${String(idx)}}`
-- L2209 option · `+ New product…`
-- L2211 option · `-- Match Catalogue Product --`
-- L2213 option · `{p.id}`
-- L2229 button · `{${sg.source === 'nda' ? 'NDA register' : 'Common item'} \u2022 ${String(Math.round(sg.score * 10…`
-- L2247 button · `Suggest names from the NDA register · {grn-line-suggest-${String(idx)}}`
-- L2270 select · `{grn-line-unit-${String(idx)}}`
-- L2279 option · `Unit: ( base)`
-- L2302 input · `{line.packText}`
-- L2317 input · `{line.noBatchOnInvoice ? 'From the pack' : 'Batch No'} · {grn-line-batch-${String(idx)}}`
-- L2347 input · `{grn-line-nobatch-${String(idx)}}`
-- L2370 input · `{line.noExpiry ? 'No expiry' : 'YYYY-MM-DD or MM/YY'} · {grn-line-expiry-${String(idx)}}`
-- L2394 PackPhotoButton · `Photo · {grn-photo-${String(idx)}}`
-- L2450 input · `{grn-line-noexpiry-${String(idx)}}`
-- L2466 input · `Invoiced qty · {grn-line-qty-${String(idx)}}`
-- L2479 input · `Received qty`
-- L2491 input · `Free qty · {grn-line-free-${String(idx)}}`
-- L2506 select · `{line.discrepancyReason ?? ''}`
-- L2517 option · `Discrepancy reason...`
-- L2518 option · `Short delivery`
-- L2519 option · `Damaged`
-- L2520 option · `Wrong item`
-- L2521 option · `Over delivery`
-- L2526 input · `{grn-line-cost-${String(idx)}}`
-- L2559 input · `{(e) => setAcceptedSellPrices((prev) => ({ ...prev, [rowKey]: e.target.checked ? suggestedSell : …`
-- L2573 button · `✕`
-- L2643 input · `capture-kit-consent`
-- L2654 select · `Capture source kind · capture-kit-source-kind`
-- L2663 option · `Invoice`
-- L2664 option · `Pack Photo`
-- L2666 button · `Export Bundle · capture-kit-export-btn`
-- L2678 button · `grn-post-btn`
-- L2694 h3 · `Recent Posted GRNs`
+- L244 textarea · `Item description`
+- L1608 h2 · `Receive stock`
+- L1617 input · `grn-csv-input`
+- L1628 button · `Upload CSV / XLSX`
+- L1642 button · `Try sample invoice · grn-practice-invoice`
+- L1661 input · `grn-pdf-input`
+- L1672 button · `Upload PDF (T0)`
+- L1680 input · `grn-photo-input`
+- L1692 button · `Read invoice photo`
+- L1699 PhoneLinkButton · `Send invoice photo from phone · grn-phone-link`
+- L1707 input · `grn-photo-next-page-input`
+- L1719 button · `+ Next page (photo) · grn-photo-next-page`
+- L1731 button · `+ New product · grn-new-product-btn`
+- L1741 button · `+ Add Line · grn-add-line-btn`
+- L1801 select · `{grn-photo-col-${String(ci)}}`
+- L1819 option · `{k}`
+- L1828 button · `Read again with these columns · grn-photo-columns-apply`
+- L1836 button · `Columns are right: remember for this supplier · grn-photo-columns-save`
+- L1867 button · `Use scanned batch (replace line ) · grn-scan-use-scanned`
+- L1877 button · `Add scanned batch as new line · grn-scan-add-line`
+- L1886 button · `Keep line as is · grn-scan-keep`
+- L1921 select · `grn-supplier-select`
+- L1928 option · `-- Select Supplier --`
+- L1930 option · `{s.id}`
+- L1935 button · `+ · grn-new-supplier-toggle`
+- L1946 input · `Supplier name (TIN optional) · grn-new-supplier-name`
+- L1954 button · `Save · grn-new-supplier-save`
+- L1968 input · `e.g. INV-2026-0418 · grn-invoice-no`
+- L1981 input · `grn-invoice-date`
+- L1999 input · `Scan a box with a USB scanner · grn-scan-tick`
+- L2021 CameraScanButton · `grn-scan-camera`
+- L2027 PhoneLinkButton · `grn-scan-phone`
+- L2039 h3 · `dynamic`
+- L2046 button · `Cancel`
+- L2069 select · `{wizardMap[key] ?? -1}`
+- L2080 option · `(None)`
+- L2082 option · `Col :`
+- L2091 button · `Apply Mapping &amp; Import Row(s) · grn-wizard-apply`
+- L2124 input · `{markupPct}`
+- L2180 input · `{Verify line ${String(idx + 1)}} · {grn-line-verify-${String(idx)}}`
+- L2210 button · `{Undo row-number removal, line ${String(idx + 1)}} · {grn-line-was-undo-${String(idx)}}`
+- L2221 select · `{grn-line-product-${String(idx)}}`
+- L2249 option · `+ New product…`
+- L2251 option · `-- Match Catalogue Product --`
+- L2253 option · `{p.id}`
+- L2269 button · `{${sg.source === 'nda' ? 'NDA register' : 'Common item'} \u2022 ${String(Math.round(sg.score * 10…`
+- L2287 button · `Suggest names from the NDA register · {grn-line-suggest-${String(idx)}}`
+- L2310 select · `{grn-line-unit-${String(idx)}}`
+- L2319 option · `Unit: ( base)`
+- L2342 input · `{line.packText}`
+- L2357 input · `{line.noBatchOnInvoice ? 'From the pack' : 'Batch No'} · {grn-line-batch-${String(idx)}}`
+- L2387 input · `{grn-line-nobatch-${String(idx)}}`
+- L2410 input · `{line.noExpiry ? 'No expiry' : 'YYYY-MM-DD or MM/YY'} · {grn-line-expiry-${String(idx)}}`
+- L2434 PackPhotoButton · `Photo · {grn-photo-${String(idx)}}`
+- L2490 input · `{grn-line-noexpiry-${String(idx)}}`
+- L2506 input · `Invoiced qty · {grn-line-qty-${String(idx)}}`
+- L2519 input · `Received qty`
+- L2531 input · `Free qty · {grn-line-free-${String(idx)}}`
+- L2546 select · `{line.discrepancyReason ?? ''}`
+- L2557 option · `Discrepancy reason...`
+- L2558 option · `Short delivery`
+- L2559 option · `Damaged`
+- L2560 option · `Wrong item`
+- L2561 option · `Over delivery`
+- L2566 input · `{grn-line-cost-${String(idx)}}`
+- L2599 input · `{(e) => setAcceptedSellPrices((prev) => ({ ...prev, [rowKey]: e.target.checked ? suggestedSell : …`
+- L2613 button · `✕`
+- L2683 input · `capture-kit-consent`
+- L2694 select · `Capture source kind · capture-kit-source-kind`
+- L2703 option · `Invoice`
+- L2704 option · `Pack Photo`
+- L2706 button · `Export Bundle · capture-kit-export-btn`
+- L2718 button · `grn-post-btn`
+- L2734 h3 · `Recent Posted GRNs`
 
 #### [reports/ReportChartView.tsx](../../apps/web/src/reports/ReportChartView.tsx) · works · phase 6
 
@@ -1472,37 +1475,37 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [sync/DevicesView.tsx](../../apps/web/src/sync/DevicesView.tsx) · partly · phase 2
 
-- L256 h2 · `Devices &amp; sync`
-- L264 h3 · `This device`
-- L277 Button · `Sync now · sync-now`
-- L297 Button · `Retire this device · retire-device`
-- L307 Button · `Change the sync key · change-sync-key`
-- L338 Button · `Done, the key was changed · sync-contested-dismiss`
-- L354 h3 · `Needs attention`
-- L369 h3 · `Devices on this licence ( of seats)`
-- L373 Button · `Add a phone or another computer · add-device`
-- L408 Button · `Cancel`
-- L428 Button · `Remove this device · {remove-device-${r.deviceId}}`
-- L671 Modal · `Add a phone or another computer · add-device-panel`
-- L705 Button · `Show a new code`
-- L756 textarea · `Link to add a device · add-device-link`
-- L773 Button · `Close · add-device-close`
+- L258 h2 · `Devices &amp; sync`
+- L266 h3 · `This device`
+- L279 Button · `Sync now · sync-now`
+- L299 Button · `Retire this device · retire-device`
+- L309 Button · `Change the sync key · change-sync-key`
+- L340 Button · `Done, the key was changed · sync-contested-dismiss`
+- L356 h3 · `Needs attention`
+- L371 h3 · `Devices on this licence ( of seats)`
+- L375 Button · `Add a phone or another computer · add-device`
+- L410 Button · `Cancel`
+- L430 Button · `Remove this device · {remove-device-${r.deviceId}}`
+- L674 Modal · `Add a phone or another computer · add-device-panel`
+- L708 Button · `Show a new code`
+- L759 textarea · `Link to add a device · add-device-link`
+- L776 Button · `Close · add-device-close`
 
 #### [sync/FreshStartScreens.tsx](../../apps/web/src/sync/FreshStartScreens.tsx) · works · phase 2
 
-- L14 h2 · `Scan the pharmacy&rsquo;s code`
-- L21 Button · `Use this device on its own · await-join-alone`
-- L41 h2 · `Setting up as a new device did not finish`
-- L47 Button · `Try again`
-- L61 h2 · `DawaTill could not open its keys`
-- L67 Button · `Try again`
+- L15 h2 · `Scan the pharmacy&rsquo;s code`
+- L22 Button · `Use this device on its own · await-join-alone`
+- L42 h2 · `Setting up as a new device did not finish`
+- L48 Button · `Try again`
+- L62 h2 · `DawaTill could not open its keys`
+- L74 Button · `Try again`
 
 #### [sync/JoinLinkScreens.tsx](../../apps/web/src/sync/JoinLinkScreens.tsx) · partly · phase 2
 
-- L16 h2 · `This link is incomplete`
-- L22 Input · `The whole link · join-link-paste`
-- L39 Button · `Join · join-link-paste-go`
-- L54 Button · `Use this device on its own · join-link-alone`
+- L18 h2 · `This link is incomplete`
+- L24 Input · `The whole link · join-link-paste`
+- L41 Button · `Join · join-link-paste-go`
+- L62 Button · `Use this device on its own · join-link-alone`
 
 #### [sync/JoinRefusal.tsx](../../apps/web/src/sync/JoinRefusal.tsx) · works · phase 2
 
@@ -1563,8 +1566,8 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [sync/SyncProvider.tsx](../../apps/web/src/sync/SyncProvider.tsx) · works · phase 2
 
-- L305 h1 · `Getting &rsquo;s data`
-- L332 Button · `Try again now`
+- L309 h1 · `Getting &rsquo;s data`
+- L336 Button · `Try again now`
 
 #### [sync/lan/LocalNetworkCard.tsx](../../apps/web/src/sync/lan/LocalNetworkCard.tsx) · partly · phase 2
 

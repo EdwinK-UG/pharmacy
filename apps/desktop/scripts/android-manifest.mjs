@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -40,7 +40,22 @@ export function patchManifest(xml) {
     }
     return tag.replace(/<application\b/, '<application\n        android:allowBackup="false"');
   });
-  return out;
+  if (!out.includes('android:dataExtractionRules=')) {
+    out = out.replace(
+      'android:allowBackup="false"',
+      'android:allowBackup="false"\n        android:fullBackupContent="false"\n        android:dataExtractionRules="@xml/data_extraction_rules"',
+    );
+  }
+  return out.replace(/<activity\b[^>]*>/g, (tag) => {
+    if (
+      !tag.includes('android:name=".MainActivity"') ||
+      tag.includes('android:windowSoftInputMode=')
+    )
+      return tag;
+    return tag
+      .replace('<activity ', '<activity android:windowSoftInputMode="adjustResize" ')
+      .replace('<activity\n', '<activity android:windowSoftInputMode="adjustResize"\n');
+  });
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -51,5 +66,13 @@ if (isMain) {
   const before = readFileSync(path, 'utf8');
   const after = patchManifest(before);
   if (after !== before) writeFileSync(path, after);
+  const main = dirname(path);
+  for (const [file, folder] of [
+    ['PhonePlugin.kt', 'java/ug/dawa/pharmacy/pos'],
+    ['data_extraction_rules.xml', 'res/xml'],
+  ]) {
+    mkdirSync(resolve(main, folder), { recursive: true });
+    copyFileSync(resolve(here, '../src-tauri/android', file), resolve(main, folder, file));
+  }
   console.log(`Android manifest ready: ${path}`);
 }

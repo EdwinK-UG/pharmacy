@@ -4,7 +4,7 @@ import { _android as android, expect } from '@playwright/test';
 import { randomBytes, randomInt } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
-export async function testSale(page, inShell) {
+export async function testSale(page, inShell, phone) {
   page.setDefaultTimeout(60_000);
   const byId = (id) => page.getByTestId(id);
   const name = 'Olivia Owner';
@@ -50,6 +50,19 @@ export async function testSale(page, inShell) {
   await byId('nav-retail-pos').click();
   const search = byId('pos-search-input');
   await search.waitFor();
+  if (inShell) {
+    await expect(search).not.toBeFocused();
+    await expect(byId('nav-more')).toBeInViewport();
+    await byId('nav-more').click();
+    const menu = page.getByRole('menu', { name: 'More' });
+    await expect(menu).toBeVisible();
+    if (phone) await phone.back();
+    else
+      await page.evaluate(() =>
+        globalThis.dispatchEvent(new Event('dawa-back', { cancelable: true })),
+      );
+    await expect(menu).toBeHidden();
+  }
   if (inShell) await expect(page.getByRole('button', { name: 'Voice sale' })).toHaveCount(0);
   await byId('shift-zreport-btn').click();
   const shift = page.getByRole('dialog', { name: 'Shift & Z-Report' });
@@ -61,6 +74,32 @@ export async function testSale(page, inShell) {
   await search.fill(product);
   await byId('pos-search-results').locator('li').filter({ hasText: product }).first().click();
   await expect(byId('pos-cart-lines')).toContainText(product);
+  if (phone) {
+    // Rotation and process death are separate events. Wait for SQLite to commit the
+    // draft before killing this test process, then unlock the same user on relaunch.
+    await phone.rotate(1);
+    await page.waitForFunction(() => globalThis.innerWidth > globalThis.innerHeight);
+    await expect(byId('pos-cart-lines')).toContainText(product);
+    await phone.rotate(0);
+    await page.waitForFunction(() => globalThis.innerWidth < globalThis.innerHeight);
+    await expect(search).not.toBeFocused();
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const result = await globalThis.__TAURI_INTERNALS__.invoke('secrets_read_all');
+          const key = 'dawa.device.key.v1';
+          return !!result.values[key] && localStorage.getItem(key) === null;
+        }),
+      )
+      .toBe(true);
+    page = await phone.restart();
+    page.setDefaultTimeout(60_000);
+    await byId('login-user-' + name).click();
+    await byId('login-pin').fill(pin);
+    await byId('login-submit').click();
+    await expect(byId('pos-cart-lines')).toContainText(product, { timeout: 60_000 });
+    await expect(byId('pos-search-input')).not.toBeFocused();
+  }
   await byId('exact-cash-btn').click();
   await expect(byId('pos-status-banner')).toContainText(/Sale .+ completed/, { timeout: 60_000 });
   if (inShell) {
@@ -86,7 +125,20 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (devices.length !== 1 || !process.argv[2])
       throw new Error('Expected one emulator and an application ID');
     const view = await devices[0].webView({ pkg: process.argv[2] }, { timeout: 90_000 });
-    await testSale(await view.page(), true);
+    const device = devices[0];
+    const pkg = process.argv[2];
+    if (!/^[a-zA-Z0-9_.]+$/.test(pkg)) throw new Error('Invalid application ID');
+    await testSale(await view.page(), true, {
+      back: () => device.shell('input keyevent KEYCODE_BACK'),
+      rotate: (angle) => device.shell('wm user-rotation lock ' + String(angle)),
+      restart: async () => {
+        await device.shell('am force-stop ' + pkg);
+        await expect.poll(() => device.webViews().some((v) => v.pkg() === pkg)).toBe(false);
+        await device.shell('monkey -p ' + pkg + ' -c android.intent.category.LAUNCHER 1');
+        const next = await device.webView({ pkg }, { timeout: 90_000 });
+        return next.page();
+      },
+    });
   } finally {
     await Promise.all(devices.map((device) => device.close()));
   }

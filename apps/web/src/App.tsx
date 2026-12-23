@@ -35,7 +35,7 @@ import { addUserHere } from './auth/device-pins.js';
 import { getAppLedger } from './db/client.js';
 import { RetailPos } from './pos/RetailPos.js';
 import { remoteCatalogueEffect } from './pos/remote-change.js';
-import { isAndroidShell } from './android-shell.js';
+import { handlePhoneBack, isAndroidShell } from './android-shell.js';
 import { isTauriRuntime, useServiceWorker } from './pwa.js';
 import { prefetchQuickAddSoon, prefetchScreensLater } from './screens-prefetch.js';
 import { BrandMark } from './brand/BrandMark.js';
@@ -116,7 +116,7 @@ import { RemovedGate } from './sync/RemovedGate.js';
 import { CloudWipeBanner } from './sync/CloudWipeBanner.js';
 import { ShortPinBanner } from './auth/ShortPinBanner.js';
 import { StaleVersionBanner } from './StaleVersionBanner.js';
-import { markUnsavedWork } from './stale-version.js';
+import { markUnsavedWork, hasUnsavedWork } from './stale-version.js';
 import { KeyRestoredBanner } from './sync/KeyRestoredBanner.js';
 import { RemovalRequestBanner } from './sync/RemovalRequestBanner.js';
 import { SyncProvider } from './sync/SyncProvider.js';
@@ -255,6 +255,17 @@ function AppShell() {
     }
     return retailEnabled ? 'retail_pos' : 'wholesale_desk';
   });
+  useEffect(() => {
+    if (!isAndroidShell() || auth.locked) return;
+    const home =
+      (brand.homeScreen === 'wholesale_desk' && wholesaleEnabled) || !retailEnabled
+        ? 'wholesale_desk'
+        : 'retail_pos';
+    const back = (event: Event) =>
+      handlePhoneBack(event, desk === home || hasUnsavedWork() ? null : () => setDesk(home));
+    window.addEventListener('dawa-back', back);
+    return () => window.removeEventListener('dawa-back', back);
+  }, [auth.locked, brand.homeScreen, desk, retailEnabled, wholesaleEnabled]);
   // Warm the other screens a few seconds after start, when the till is idle (PERF1).
   useEffect(() => {
     const stopQuickAdd = prefetchQuickAddSoon();
