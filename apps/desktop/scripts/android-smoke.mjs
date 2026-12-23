@@ -293,6 +293,18 @@ export async function quickSale(page) {
   );
 }
 
+/** Goes back from one of Android's own screens. It misses the key while it is still opening. */
+async function leave(device, screen) {
+  await expect(async () => {
+    await device.shell('input keyevent KEYCODE_BACK');
+    await expect
+      .poll(async () => new RegExp('ResumedActivity.*' + screen).test((await device.shell('dumpsys activity activities')).toString()), {
+        timeout: 5000,
+      })
+      .toBe(false);
+  }).toPass({ timeout: 40_000 });
+}
+
 /** The app's page. Android 7 does not tell Playwright whose it is, and has no other one open. */
 async function appView(device, pkg) {
   const find = () => device.webViews().find((view) => view.pkg() === pkg || view.pkg() === '');
@@ -327,7 +339,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           expect(files).toMatch(/^DawaTill-[0-9]+\.pdf$/);
           const header = await device.shell('run-as ' + pkg + ' head -c 5 cache/receipts/' + files);
           expect(header.toString()).toBe('%PDF-');
-          await device.shell('input keyevent KEYCODE_BACK');
+          await leave(device, '(Chooser|IntentResolver|intentresolver)');
           console.log('Verified native PDF and Android sharing chooser');
         },
         back: () => device.shell('input keyevent KEYCODE_BACK'),
