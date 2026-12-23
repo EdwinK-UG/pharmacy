@@ -1,5 +1,5 @@
 # Update validation builds two versions in the same workspace.
-set(patches last-token workspace)
+set(patches last-token workspace search)
 if(VOICE_WINDOWS)
   list(PREPEND patches windows)
 endif()

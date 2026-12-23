@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest';
-import { matchList, reviewByName, unitFor } from './voice-recovery-match.js';
+import { matchList, missingType, reviewByName, typeFit, unitFor } from './voice-recovery-match.js';
 import type { PosProductRecord } from './RetailPos.js';
 const product = (brandName: string, name: string): PosProductRecord => ({
   brandName,
@@ -130,4 +130,38 @@ it('flags a quantity homophone for review after an explicit measurement', () => 
     unit: 'tablet',
     inferred: true,
   });
+});
+it('puts the plain product that carries the name before mixtures and other brands', () => {
+  const shelf = [
+    { ...product('Zentacid DSR', 'capsule'), genericName: 'Omeprazole + Domperidone' },
+    { ...product('Ocimax', 'capsule'), genericName: 'Omeprazole' },
+    { ...product('Omeprazole Caps 100s', 'each'), dosageForm: 'Capsule' },
+  ];
+  const [row] = matchList(new Map(shelf.map((p) => [p.id, p])), 'ten capsules of omeprazole');
+  expect(row?.choices.map((p) => p.id)).toEqual(['Omeprazole Caps 100s', 'Ocimax', 'Zentacid DSR']);
+});
+it('understands dozens and an inhaler named before its unit', () => {
+  const shelf = new Map([
+    ['Metformin', product('Metformin', 'tablet')],
+    ['Salbutamol Inhaler', product('Salbutamol Inhaler', 'inhaler')],
+  ]);
+  const counts = (text: string) => matchList(shelf, text).map((r) => [r.qty, r.unit]);
+  expect(counts('A dozen tablets of metformin')).toEqual([[12, 'tablet']]);
+  expect(counts('metformin, half a dozen tablets')).toEqual([[6, 'tablet']]);
+  expect(counts('One salbutamol inhaler')).toEqual([[1, 'inhaler']]);
+  expect(counts('Two salbutamol inhalers, two tablets of metformin')).toEqual([
+    [2, 'inhaler'],
+    [2, 'tablet'],
+  ]);
+});
+it('names the type that was heard when a product does not have it', () => {
+  const plain = product('Glucophage 500mg', 'tablet'),
+    slow = product('Glucophage XR 500mg', 'tablet');
+  expect(missingType(plain, 'Glucophage XR')).toBe('XR');
+  expect(missingType(slow, 'Glucophage XR')).toBe('');
+  expect(missingType(plain, 'Glucophage')).toBe('');
+  expect(typeFit(slow, 'glucophagex are')).toBeGreaterThan(typeFit(plain, 'glucophagex are'));
+  expect(typeFit(plain, 'glucophage')).toBeGreaterThan(typeFit(slow, 'glucophage'));
+  const fit = (name: string) => typeFit(product(name, 'each'), 'Hydrocortisone cream');
+  expect(fit('Hydrocortisone Cream 15g')).toBeGreaterThan(fit('Hydrocortisone 10mg Tabs'));
 });

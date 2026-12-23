@@ -4,9 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '../ui/components.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
 import { matchesStrength } from './voice-strength.js';
-import { matchList, reviewByName } from './voice-recovery-match.js';
+import { matchList, missingType, reviewByName } from './voice-recovery-match.js';
 import { unitFor, label } from './voice-match.js';
-import { nativeReady, installed, install, warm, recognize, recoverNative } from './voice-engine.js';
+import { heardText, withoutLookalikes, withUnlisted } from './voice-reread.js';
+import { nativeReady, installed, install, warm, recognize, readAhead } from './voice-engine.js';
 export type PickLine = { id: string; qty: number; level: string };
 type Row = PickLine & {
   name: string;
@@ -14,6 +15,25 @@ type Row = PickLine & {
   choices: Product[];
   strength?: string;
   uncertain?: boolean;
+  /** Nothing in stock is close enough to suggest. Choices are only possible matches. */
+  unsure?: boolean;
+  /** The strength as first heard, when another one fits the recording better. */
+  heard?: string;
+  /** The name is in stock, but no strength is recorded for it. */
+  unlisted?: boolean;
+  /** The name is in stock, but only in these strengths. */
+  listed?: { name: string; strengths: string[] };
+  /** Another medicine was named, and stock has nothing by that name. */
+  absent?: boolean;
+  known?: string;
+  /** Two medicines with nearly the same name that both fit. The dispenser has to choose. */
+  either?: string[];
+  /** The quantity was not clear and was worked out from the recording. */
+  guessed?: boolean;
+  /** Taken back while speaking, as in "cancel that". It stays in sight and is not sold. */
+  cancelled?: boolean;
+  /** A kind of product was asked for, such as "cough syrup". */
+  kind?: string;
 };
 type Props = {
   products: ReadonlyMap<string, Product>;
@@ -26,6 +46,21 @@ type Props = {
   cart: { key: string; label: string; qty: number; unit: string }[];
   apply: (rows: PickLine[], pay: boolean) => string;
 };
+/** What the dispenser still has to do on a row without a confirmed product. */
+function hint(r: Row) {
+  if (r.absent)
+    return `${r.known ? r.known + ' is not in this stock' : 'Not in this stock by that name'} · choose or search`;
+  if (r.either) return `${r.either.join(' or ')}? · choose`;
+  if (r.kind) return 'Several in stock · choose one';
+  if (r.listed)
+    return `No ${r.listed.name} ${r.strength ?? ''} listed, only ${r.listed.strengths.join(', ')} · choose or search`;
+  if (r.unsure) return 'No close match · choose or search';
+  if (r.unlisted) return 'Strength not listed in stock · check the pack';
+  if (!r.choices.length) return r.strength ? 'Check product, strength and unit' : 'Select product';
+  return r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
+    ? 'Check selling unit before choosing'
+    : 'Confirm product and strength';
+}
 export function VoiceOrder({
   products,
   close,
@@ -89,8 +124,19 @@ export function VoiceOrder({
       const rec = new MediaRecorder(stream);
       recorder.current = rec;
       const parts: Blob[] = [];
-      rec.ondataavailable = (e) => parts.push(e.data);
+      const began = performance.now();
+      // Only for this take. A new one replaces the recorder.
+      let stopped = false;
+      const ahead = native
+        ? readAhead(products, () => alive.current && (stopped || recorder.current === rec))
+        : undefined;
+      rec.ondataavailable = (e) => {
+        parts.push(e.data);
+        if (rec.state === 'recording')
+          ahead?.heard(new Blob(parts, { type: rec.mimeType }), (performance.now() - began) / 1000);
+      };
       rec.onstop = () => {
+        stopped = true;
         clearTimeout(limit);
         rec.stream.getTracks().forEach((t) => t.stop());
         recorder.current = null;
@@ -102,22 +148,24 @@ export function VoiceOrder({
             const readBrowser = async () => {
               const transcript = await recognize(blob, false);
               return {
-                lines: matchList(products, transcript),
+                lines: withoutLookalikes(products, matchList(products, transcript)),
                 transcript,
                 retry: false,
                 recheckFailed: false,
               };
             };
-            const { lines, transcript, retry, recheckFailed } = native
-              ? await recoverNative(blob, products, () => alive.current)
-              : await readBrowser();
+            const read = ahead ? await ahead.finish(blob) : await readBrowser();
+            const { lines, transcript, retry, recheckFailed } = read;
             if (!alive.current) return;
             if (recheckFailed) fail('Could not recheck. Verify the first reading.');
+            else if ('missed' in read && read.missed)
+              fail('Some speech was not understood. Check that every order is here.');
             heard(transcript);
             select(-1);
             search('');
             change(
-              lines.map((line) => {
+              lines.map((read) => {
+                const line = withUnlisted(products, read);
                 const choices = line.choices;
                 const first = choices[0];
                 const exact = choices.filter(
@@ -148,7 +196,7 @@ export function VoiceOrder({
           })
           .catch(report);
       };
-      rec.start();
+      rec.start(1000);
       const limit = window.setTimeout(() => {
         if (rec.state === 'recording') rec.stop();
       }, 90000);
@@ -180,14 +228,15 @@ export function VoiceOrder({
   }, []);
   const patch = (i: number, v: Partial<Row>) =>
     change(rows.map((r, j) => (i === j ? { ...r, ...v } : r)));
+  const sold = rows.filter((r) => !r.cancelled);
   function submit(pay: boolean) {
-    const message = apply(rows, pay);
+    const message = apply(sold, pay);
     if (message) fail(message);
     else reset();
   }
   const ready =
-    rows.length > 0 &&
-    rows.every((r) => r.id && r.level && Number.isInteger(r.qty) && r.qty > 0 && r.qty <= 999);
+    sold.length > 0 &&
+    sold.every((r) => r.id && r.level && Number.isInteger(r.qty) && r.qty > 0 && r.qty <= 999);
   const picking = rows[edit];
   const terms = query.toLowerCase().trim().split(/\s+/);
   const options =
@@ -347,18 +396,47 @@ export function VoiceOrder({
               </details>
             )}
             {rows.map((r, i) => {
+              if (r.cancelled)
+                return (
+                  <div className="voice-item" key={i}>
+                    <small>Cancelled while speaking</small>
+                    <div className="voice-line">
+                      <s className="voice-cancelled">
+                        {heardText(r.name || 'Item ' + String(i + 1), r.strength ?? '')}
+                      </s>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => patch(i, { cancelled: false })}
+                      >
+                        Put back
+                      </Button>
+                    </div>
+                  </div>
+                );
               const p = products.get(r.id);
+              const shown = p ?? (r.unsure ? undefined : r.choices[0]);
+              const missing = shown && r.name ? missingType(shown, r.name) : '';
+              const notes = [
+                (r.strength || r.uncertain) &&
+                  [
+                    r.uncertain ? 'Verify the recording and strength' : 'Heard',
+                    heardText(r.name, r.heard === 'unclear' ? '' : (r.heard ?? r.strength ?? '')),
+                  ].join(' · '),
+                r.heard && 'Check strength ' + (r.strength ?? ''),
+                p &&
+                  r.strength &&
+                  !matchesStrength(p, r.strength) &&
+                  (r.unlisted ? 'Strength not confirmed' : 'Manually changed'),
+                r.guessed && 'Quantity was unclear, check it',
+                !r.qty && 'Enter the quantity',
+                missing && `Heard ${missing}, check the pack`,
+                p && r.unit && !unitFor(p, r.unit) && `Asked for ${r.unit}, check the quantity`,
+                shown && shown.totalSellableBase <= 0 && 'Out of stock',
+              ].filter(Boolean);
               return (
                 <div className="voice-item" key={i}>
-                  {(r.strength || r.uncertain) && (
-                    <small>
-                      {r.uncertain ? 'Verify the recording and strength' : 'Heard'} · {r.name}{' '}
-                      {r.strength}
-                      {p && r.strength && !matchesStrength(p, r.strength)
-                        ? ' · Manually changed'
-                        : ''}
-                    </small>
-                  )}
+                  {notes.length > 0 && <small>{notes.join(' · ')}</small>}
                   <div className="voice-line">
                     <input
                       className="w-16 rounded border p-2"
@@ -367,7 +445,7 @@ export function VoiceOrder({
                       max={999}
                       aria-label={'Quantity ' + String(i + 1)}
                       value={r.qty || ''}
-                      onChange={(e) => patch(i, { qty: Number(e.target.value) })}
+                      onChange={(e) => patch(i, { qty: Number(e.target.value), guessed: false })}
                     />
                     <select
                       className="rounded border p-2"
@@ -393,20 +471,10 @@ export function VoiceOrder({
                       }}
                     >
                       <span>
-                        {!p && (
-                          <small>
-                            {r.choices.length
-                              ? r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
-                                ? 'Check selling unit before choosing'
-                                : 'Confirm product and strength'
-                              : r.strength
-                                ? 'Check product, strength and unit'
-                                : 'Select product'}
-                          </small>
-                        )}
+                        {!p && <small>{hint(r)}</small>}
                         {p
                           ? label(p)
-                          : r.choices[0]
+                          : r.choices[0] && !r.unsure
                             ? label(r.choices[0])
                             : r.name || 'Search inventory'}
                       </span>

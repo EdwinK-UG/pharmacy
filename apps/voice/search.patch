@@ -1,0 +1,28 @@
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -814,6 +814,9 @@
+ };
+ 
+ struct whisper_state {
++    // Leave the recording out of the decoder, to measure what it would write anyway.
++    bool voice_blind = false;
++
+     int64_t t_sample_us = 0;
+     int64_t t_encode_us = 0;
+     int64_t t_decode_us = 0;
+@@ -2821,7 +2824,7 @@
+         }
+ 
+         // add the input
+-        cur = ggml_add(ctx0, cur, inpCA);
++        cur = wstate.voice_blind ? ggml_add(ctx0, inpCA, layer.cross_attn_ln_1_b) : ggml_add(ctx0, cur, inpCA);
+ 
+         struct ggml_tensor * inpFF = cur;
+ 
+@@ -9415,3 +9418,6 @@
+     fputs(text, stderr);
+     fflush(stderr);
+ }
++
++// Voice Sale rechecks orders against the retained recording.
++#include "voice-search-impl.h"
