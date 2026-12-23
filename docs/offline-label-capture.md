@@ -1,0 +1,44 @@
+# Read a carton in DawaTill
+
+Use **Receive** for a delivery, **Products → Count** for a routine stock check and **Count opening stock** only when introducing stock into the books. An opening count adds stock. If a SQL import already established balances, use a routine count to check them.
+
+## Before the first offline shift
+
+Open the installed app or the HTTPS web app while connected. Allow camera and microphone access when prompted. On each counting device, open a pack reader, tap **Prepare offline tools** and wait for both readers to load. Reopen offline and test the camera and both speech fields. Browser cache eviction or clearing site data may require setup again. Check microphone and camera permissions separately. On a shared device, keep packs and patient labels out of the same photograph.
+
+The speech reader accepts one field at a time in English. Use **Speak batch** and say “Papa four eight” for P48. Say “Oscar” for O, “zero” for 0 and speak each digit separately. Use **Speak expiry**, say “October twenty twenty eight” and tap **Stop**. If the box prints a day, include it before the month. Check the displayed date. A month-only date is stored at month end. Type a correction when needed. Unreadable print goes to the pharmacist for inspection. Never borrow another box's lot.
+
+## A delivery
+
+1. Select the supplier in **Receive**. Choose **Receive by label** and scan the barcode or search for the exact medicine, strength and form. Select the actual delivery unit. If an invoice row already exists, read its label in place.
+2. Frame the printed LOT or BATCH and EXP together. Take a photo. If glare hides one field, speak that field. A new photo clears both suggestions. The manufacturing date cannot stand in for EXP.
+3. Compare every character with the carton, confirm and add the line. Enter the invoice number, quantity and unit cost. Verify the line and use normal goods receipt posting. A changed pack requires fresh amounts and sell-price approval.
+
+![Demo delivery after photo and speech](images/receive-by-label.png)
+
+## A shelf check
+
+Find the product in **Products** and tap **Count**. Check the entire quantity for each lot across its locations. Use **Read label** and **Find batch**. An exact match selects an existing row. A genuinely different pair needs an explicit **Use as found batch**. Investigate similar codes or mismatched dates. Leave untouched lots alone. Choose the catalogue unit and count loose tablets separately. Three full boxes of 100 plus ten loose tablets are 310. Review the change, give the reason and follow the existing approval process. Do not enter a single shelf as the whole stock for a batch stored in several places.
+
+![Demo stock check with boxes and loose tablets](images/count-found-batch.png)
+
+## A new pharmacy and a phone
+
+In **Products → Count opening stock**, use **Count with phones**. Open the counting app on the phone at `/?count=phone`. Assign one section and counter per phone. Use a count pack so an ordinary barcode identifies the product. Search by name when a pack has no code. For an unknown item, keep the exact strength, form, size and any scanned number for the owner's product review. Use the existing internal label process for a dedicated bin or unmarked pack. Check the printed label by scanning it back.
+
+The Windows app must be the running local network hub for direct exchange. The browser demo cannot host it. On the same Wi-Fi, with the internet uplink disconnected, try both directions.
+
+1. Choose **Share pack over Wi-Fi** on the PC and **Get pack over Wi-Fi** on the phone. Scan the PC screen and confirm. Check the number of products.
+2. Enter the counter and section. Select a product, read the print, confirm and save the counted quantity. Keep different lots on separate lines. Check that the section survives an offline reload.
+3. Open **Import a phone count → Receive over Wi-Fi** on the PC. On the phone tap **Send over Wi-Fi**, scan this new code, then confirm. The PC validates the file and opens a review. Check quantities, units, product matches, expiry, repeats and exceptions before importing.
+4. Verify the owner's import result before clearing the phone. If the connection drops, inspect the PC first. Reopen the panel for a fresh invitation or share the same count by file. A lost connection must never be treated as a completed import.
+
+Pairing codes are short lived and appear on the PC only. The phone transfers a snapshot when asked. No continuous background sync is assumed. The local link carries opening counts only. See [ADR-041](adr/041-count-labels-and-wifi.md).
+
+## Reproduce the demo
+
+Use the repository's Node and pnpm versions plus Python 3.9 or later. Run `pnpm install --frozen-lockfile` and `pnpm build` first. The speech preparation script uses the Python standard library and pins the Vosk runtime, English model and licences by SHA-256. A first build needs access to those downloads. Verified copies are reused under `node_modules/.cache/label-reader`.
+
+Run `pnpm exec playwright test -c playwright.demo.config.ts -g 'offline camera'` with Chromium installed. To try the demo manually, build with `DAWA_ENV=demo pnpm --filter @dawa/web build` and serve with `pnpm --filter @dawa/web exec vite preview`. Open `/?desk=receive` on localhost and complete the normal demo setup. Search **Aceclo Sera** and choose **Box (100)**. **Read sample photo** leaves the expiry blank. **Try sample speech · expiry** supplies October 2028. The stock check example leaves the batch blank instead. Fixtures are two synthetic carton images and four synthetic English clips generated with Piper Alba, included only in demo builds. They go through the local readers. No recognition results come from the example captions.
+
+Field acceptance still needs physical Android and Windows hardware, noisy speech, glossy or stamped print, limited storage, firewall prompts, access-point isolation and a real interruption during transfer. Do not infer pharmacy accuracy, memory use or latency from the examples.
