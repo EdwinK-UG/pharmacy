@@ -366,6 +366,8 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
 
     private fun hold(invoke: Invoke, next: Sheet) {
         sheet.set(next)
+        // Never asked for (the till locked meanwhile): it does not stay in memory.
+        page.postDelayed({ sheet.compareAndSet(next, null) }, 60_000)
         invoke.resolve(JSObject().apply { put("ticket", next.ticket) })
     }
 

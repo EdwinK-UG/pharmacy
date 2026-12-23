@@ -28,9 +28,9 @@ Paths are relative to `apps/web/src` unless prefixed with a repository directory
 | Search, strip selection, quantities, discounts, parked carts, tender, shift, approval, refund and void | works | 3 | `pos/RetailPos.tsx`, `pos/TenderDialog.tsx`, `auth/ApprovalPrompt.tsx`. Android adds a touch shortcut for the remaining mobile money amount, scrollable approval forms, explicit confirmation and wrapping reversal controls. |
 | Scan a barcode photo, camera and keyboard scanners | partly | 3 | `pos/SellScanControl.tsx`, `pos/hid-scanner.ts`, `pos/zxing-scanner.ts`. The Android shell uses the camera layout even on tablets. The emulator checks a photo and keyboard bursts. Test optical focus and a real paired Bluetooth scanner separately. |
 | Receipt, PDF sharing and reprint | works | 3 | `print/on-screen.ts`, `pos/reprint.ts`, `apps/desktop/src-tauri/android/PhonePlugin.kt`. Includes tear-off slips. Check lock during preparation and cancel the chooser. Reprint records an audit event without opening a drawer. |
-| Labels, stickers and scan book | partly | 4 | `print/queue.ts`, `print/on-screen.ts`. Preview only. |
-| Direct print setup, Test receipt, Test label, wholesale Print and recovery sheet Print | hidden | 4 | `print/DirectPrintSetup.tsx`, `wholesale/DocumentPreview.tsx`, `backup/RecoveryKeySheet.tsx`. No Windows spooler. |
-| Bluetooth and network printer writers, A4 print/share | missing | 4 | `packages/print/src/transports.ts`, `print/desktop-printing.ts`. Preserve formatting and drawer rules. Device fields in `print/print-settings.ts` cover label size, initials, receipt and label printers/models, language, DPI, columns, code page, cutter, drawer and footer. |
+| Labels, stickers and scan book | partly | 4 | `print/phone-printers.ts`, `print/phone-documents.ts`. Dose labels and stickers go to the label printer; the scan book opens Android's print screen or is shared as a PDF. Without a printer they show on screen. Check a real label printer: size, alignment and whether the barcodes scan. |
+| Print setup, Test receipt, Test label, wholesale Print and recovery sheet Print | partly | 4 | `print/PhonePrinterSetup.tsx`, `print/PhonePaperButtons.tsx`, `wholesale/DocumentPreview.tsx`, `backup/RecoveryKeySheet.tsx`. Replaces the Windows spooler list (`print/DirectPrintSetup.tsx`). The recovery sheet prints but is never shared. |
+| Bluetooth and network printer writers, A4 print/share | partly | 4 | `apps/desktop/src-tauri/src/phone_print.rs`, `apps/desktop/src-tauri/android/BluetoothPrinters.kt`, `android/PagePdf.kt`, `src/phone.rs`. Shared bytes from `packages/print`. A job is sent once ([ADR-042](../adr/042-android-printing.md)). The emulator checks a pretend network printer. Bluetooth and paper need a physical check. No USB or Bluetooth Low Energy printers. |
 | Receive, batch checks, merge, GRNs, invoice photo, PDF, spreadsheet, phone link | partly | 5 | `receiving/ReceivingView.tsx`, `receiving/table.worker.ts`, `phone-link/PhoneLinkApp.tsx`. Check file picker, local OCR, cloud and Max availability, and device reading override. |
 | Quick Add, edit, classes, units, price, barcodes, lifecycle, opening count, adjustments, write-offs, release, review, expiry | works | 5 | `products/ProductsView.tsx`, `stock/OpeningCountView.tsx`, `expiry/ExpiryReview.tsx`. Check every mutation offline. Pack photo and phone-count files are partial. |
 | Patients, consent, contact, erasure | partly | 6 | `patients/ContactPanel.tsx`, `patients/PatientDetails.tsx`. SMS hidden by Tauri. Test external messaging on phone. Keep prescription reading disabled pending consent. |
@@ -425,10 +425,10 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [backup/RecoveryKeySheet.tsx](../../apps/web/src/backup/RecoveryKeySheet.tsx) · partly · phase 4
 
-- L41 h3 · `Recovery key for`
-- L71 button · `Print this sheet · recovery-print`
-- L81 input · `recovery-saved`
-- L89 button · `Continue · recovery-continue`
+- L44 h3 · `Recovery key for`
+- L82 button · `Print this sheet · recovery-print`
+- L92 input · `recovery-saved`
+- L100 button · `Continue · recovery-continue`
 
 #### [backup/RestoreCredentialsScreen.tsx](../../apps/web/src/backup/RestoreCredentialsScreen.tsx) · works · phase 7
 
@@ -1026,41 +1026,42 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [pos/PrintStatusBar.tsx](../../apps/web/src/pos/PrintStatusBar.tsx) · partly · phase 4
 
-- L54 Button · `Reprint · print-reprint`
+- L55 Button · `Show receipt · print-show`
+- L59 Button · `Reprint · print-reprint`
 
 #### [pos/RetailPos.tsx](../../apps/web/src/pos/RetailPos.tsx) · partly · phase 3
 
-- L2540 h2 · `Sell`
-- L2542 Button · `Voice sale`
-- L2604 Button · `shift-zreport-btn`
-- L2632 PopoverButton · `Keyboard shortcuts · pos-help-btn`
-- L2671 item · `Print setup`
-- L2677 item · `Customer (optional)`
-- L2684 item · `Scan a barcode photo`
-- L2692 item · `Connect phone`
-- L2701 input · `pos-scan-photo-input`
-- L2725 select · `print-label-size`
-- L2738 option · `None: print dose slips on the receipt`
-- L2740 option · `mm labels`
-- L2748 input · `blank = write-in line · print-initials`
-- L2832 Button · `Dismiss rescan reminder`
-- L2863 Button · `Sell from the next batch (FEFO) · unknown-batch-sell`
-- L2876 Button · `Cancel · unknown-batch-cancel`
-- L2897 Pill · `{parked-cart-${pc.id}}`
-- L2926 Input · `{ isAndroidShell() ? 'Search' : isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'…`
-- L2984 Button · `No match? Add product`
-- L3009 h3 · `Active Cart ( )`
-- L3010 Button · `Park · park-cart-btn`
-- L3084 Modal · `Shift & Z-Report`
-- L3091 h3 · `Shift &amp; Z-Report`
-- L3092 Button · `Close`
-- L3113 input · `{openingFloatStr}`
-- L3121 Button · `Open Shift`
-- L3158 input · `{countedCashStr}`
-- L3166 Button · `Close Shift`
-- L3181 h4 · `Recent Sales`
-- L3195 Button · `Refund · sale-refund-btn`
-- L3206 Button · `Void · sale-void-btn`
+- L2544 h2 · `Sell`
+- L2546 Button · `Voice sale`
+- L2608 Button · `shift-zreport-btn`
+- L2636 PopoverButton · `Keyboard shortcuts · pos-help-btn`
+- L2675 item · `Print setup`
+- L2681 item · `Customer (optional)`
+- L2688 item · `Scan a barcode photo`
+- L2696 item · `Connect phone`
+- L2705 input · `pos-scan-photo-input`
+- L2729 select · `print-label-size`
+- L2742 option · `None: print dose slips on the receipt`
+- L2744 option · `mm labels`
+- L2752 input · `blank = write-in line · print-initials`
+- L2846 Button · `Dismiss rescan reminder`
+- L2877 Button · `Sell from the next batch (FEFO) · unknown-batch-sell`
+- L2890 Button · `Cancel · unknown-batch-cancel`
+- L2911 Pill · `{parked-cart-${pc.id}}`
+- L2940 Input · `{ isAndroidShell() ? 'Search' : isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'…`
+- L2998 Button · `No match? Add product`
+- L3023 h3 · `Active Cart ( )`
+- L3024 Button · `Park · park-cart-btn`
+- L3098 Modal · `Shift & Z-Report`
+- L3105 h3 · `Shift &amp; Z-Report`
+- L3106 Button · `Close`
+- L3127 input · `{openingFloatStr}`
+- L3135 Button · `Open Shift`
+- L3172 input · `{countedCashStr}`
+- L3180 Button · `Close Shift`
+- L3195 h4 · `Recent Sales`
+- L3209 Button · `Refund · sale-refund-btn`
+- L3220 Button · `Void · sale-void-btn`
 
 #### [pos/SearchResultsList.tsx](../../apps/web/src/pos/SearchResultsList.tsx) · works · phase 3
 
@@ -1098,26 +1099,27 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [pos/VoiceOrder.tsx](../../apps/web/src/pos/VoiceOrder.tsx) · hidden · phase 8
 
-- L217 Modal · `Voice sale`
-- L252 Button · `Exit voice`
-- L259 Button · `Cancel`
-- L272 input · `{(e) => { const file = e.target.files?.[0]; if (file) { set('Installing…'); void install(file) .t…`
-- L292 button · `{listening ? 'Stop & review' : 'Start recording'}`
-- L320 h2 · `dynamic`
-- L340 h2 · `Review order`
-- L363 input · `{'Quantity ' + String(i + 1)}`
-- L372 select · `{'Unit ' + String(i + 1)}`
-- L379 option · `dynamic`
-- L381 option · `{u.level}`
-- L386 Button · `{() => { select(edit === i ? -1 : i); search(''); }}`
-- L415 Button · `{'Remove line ' + String(i + 1)}`
-- L428 input · `Search products`
-- L448 button · `· · in stock`
-- L481 Button · `{() => void record()}`
-- L484 Button · `+ Item`
-- L494 Button · `Add to cart`
-- L497 Button · `Review payment`
-- L518 Button · `Review payment`
+- L266 Modal · `Voice sale`
+- L301 Button · `Exit voice`
+- L308 Button · `Cancel`
+- L321 input · `{(e) => { const file = e.target.files?.[0]; if (file) { set('Installing…'); void install(file) .t…`
+- L341 button · `{listening ? 'Stop & review' : 'Start recording'}`
+- L369 h2 · `dynamic`
+- L389 h2 · `Review order`
+- L407 Button · `Put back`
+- L441 input · `{'Quantity ' + String(i + 1)}`
+- L450 select · `{'Unit ' + String(i + 1)}`
+- L457 option · `dynamic`
+- L459 option · `{u.level}`
+- L464 Button · `{() => { select(edit === i ? -1 : i); search(''); }}`
+- L483 Button · `{'Remove line ' + String(i + 1)}`
+- L496 input · `Search products`
+- L516 button · `· · in stock`
+- L549 Button · `{() => void record()}`
+- L552 Button · `+ Item`
+- L562 Button · `Add to cart`
+- L565 Button · `Review payment`
+- L586 Button · `Review payment`
 
 #### [print/DirectPrintSetup.tsx](../../apps/web/src/print/DirectPrintSetup.tsx) · hidden · phase 4
 
@@ -1132,6 +1134,25 @@ Each heading gives the source, Android status and verification phase. The list i
 - L115 option · `TSPL (Xprinter XP-365B, TSC, most label printers)`
 - L116 option · `ESC/POS`
 - L119 button · `Test label · print-test-label`
+
+#### [print/PhonePaperButtons.tsx](../../apps/web/src/print/PhonePaperButtons.tsx) · partly · phase 4
+
+- L49 button · `{${testId}-print}`
+- L59 button · `Share as PDF · {${testId}-share}`
+
+#### [print/PhonePrinterSetup.tsx](../../apps/web/src/print/PhonePrinterSetup.tsx) · partly · phase 4
+
+- L52 select · `{testId}`
+- L62 option · `None: show it on screen`
+- L64 option · `{o.value}`
+- L68 option · `Network printer (Wi-Fi or cable)`
+- L74 input · `192.168.1.50 · {${testId}-address}`
+- L142 button · `Find Bluetooth printers · print-find-bluetooth`
+- L158 button · `Test receipt · print-test-receipt`
+- L176 select · `print-label-language`
+- L182 option · `TSPL (Xprinter XP-365B, TSC, most label printers)`
+- L183 option · `ESC/POS`
+- L186 button · `Test label · print-test-label`
 
 #### [print/PrinterModelSetup.tsx](../../apps/web/src/print/PrinterModelSetup.tsx) · partly · phase 4
 
@@ -1177,28 +1198,28 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [products/ProductsView.tsx](../../apps/web/src/products/ProductsView.tsx) · partly · phase 5
 
-- L237 item · `Give every product without a barcode one`
-- L244 item · `Print stickers for in-store barcodes`
-- L251 item · `Print the scan book (A4), in-store barcodes`
-- L257 item · `Print the scan book (A4), every product`
-- L270 h2 · `Products`
-- L279 Button · `count-opening-stock-btn`
-- L285 Button · `Add product · quick-add-product-btn`
-- L311 Button · `Give barcodes · assign-all-go`
-- L319 Button · `Cancel`
-- L341 Button · `Print stickers · print-new-stickers`
-- L351 Button · `Print the scan book · print-new-scanbook`
-- L358 Button · `Dismiss`
-- L373 Button · `Try again`
-- L383 Input · `Find a product · products-search`
-- L395 CameraScanButton · `dynamic`
-- L400 PhoneLinkButton · `products-phone-link`
-- L404 input · `show-discontinued`
-- L424 Button · `No match? Add product`
-- L564 item · `Edit product…`
-- L567 item · `Adjust stock`
-- L579 item · `Make an in-store barcode`
-- L585 item · `Print barcode sticker`
+- L239 item · `Give every product without a barcode one`
+- L246 item · `Print stickers for in-store barcodes`
+- L253 item · `Print the scan book (A4), in-store barcodes`
+- L259 item · `Print the scan book (A4), every product`
+- L272 h2 · `Products`
+- L281 Button · `count-opening-stock-btn`
+- L287 Button · `Add product · quick-add-product-btn`
+- L313 Button · `Give barcodes · assign-all-go`
+- L321 Button · `Cancel`
+- L343 Button · `Print stickers · print-new-stickers`
+- L353 Button · `Print the scan book · print-new-scanbook`
+- L360 Button · `Dismiss`
+- L375 Button · `Try again`
+- L385 Input · `Find a product · products-search`
+- L397 CameraScanButton · `dynamic`
+- L402 PhoneLinkButton · `products-phone-link`
+- L406 input · `show-discontinued`
+- L426 Button · `No match? Add product`
+- L566 item · `Edit product…`
+- L569 item · `Adjust stock`
+- L581 item · `Make an in-store barcode`
+- L587 item · `Print barcode sticker`
 
 #### [products/StockReviewPanel.tsx](../../apps/web/src/products/StockReviewPanel.tsx) · works · phase 5
 
@@ -1336,49 +1357,49 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [reports/ReportsView.tsx](../../apps/web/src/reports/ReportsView.tsx) · partly · phase 6
 
-- L70 item · `Today`
-- L71 item · `Yesterday`
-- L72 item · `Last 7 days`
-- L73 item · `Last 30 days`
-- L75 item · `Last 90 days`
-- L77 item · `This month`
-- L80 item · `Last month`
-- L84 item · `Last 12 months`
-- L89 button · `{rpt-preset-${p.id}}`
-- L139 h4 · `dynamic`
-- L207 button · `Show all rows`
-- L406 h2 · `Reports`
-- L418 button · `{rpt-pick-${r.kind}}`
-- L443 button · `Table`
-- L451 button · `Chart`
-- L467 select · `{salesMetric}`
-- L473 option · `{option}`
-- L483 select · `{trendStyle}`
-- L488 option · `Line`
-- L489 option · `Columns`
-- L497 input · `rpt-from`
-- L508 input · `rpt-to`
-- L529 input · `rpt-day`
-- L551 select · `rpt-groupby`
-- L557 option · `Day`
-- L558 option · `Product`
-- L559 option · `Category`
-- L560 option · `Staff member`
-- L561 option · `Channel`
-- L568 select · `rpt-channel`
-- L574 option · `Retail and wholesale`
-- L575 option · `Retail only`
-- L576 option · `Wholesale only`
-- L583 select · `rpt-valuation-group`
-- L589 option · `Category`
-- L590 option · `Product`
-- L597 select · `rpt-horizon`
-- L604 option · `months`
-- L615 button · `Pin to Dashboard`
-- L624 button · `Refresh · rpt-refresh`
-- L632 button · `rpt-export-xlsx`
-- L641 button · `rpt-export-pdf`
-- L679 h3 · `dynamic`
+- L73 item · `Today`
+- L74 item · `Yesterday`
+- L75 item · `Last 7 days`
+- L76 item · `Last 30 days`
+- L78 item · `Last 90 days`
+- L80 item · `This month`
+- L83 item · `Last month`
+- L87 item · `Last 12 months`
+- L92 button · `{rpt-preset-${p.id}}`
+- L142 h4 · `dynamic`
+- L210 button · `Show all rows`
+- L413 h2 · `Reports`
+- L425 button · `{rpt-pick-${r.kind}}`
+- L450 button · `Table`
+- L458 button · `Chart`
+- L474 select · `{salesMetric}`
+- L480 option · `{option}`
+- L490 select · `{trendStyle}`
+- L495 option · `Line`
+- L496 option · `Columns`
+- L504 input · `rpt-from`
+- L515 input · `rpt-to`
+- L536 input · `rpt-day`
+- L558 select · `rpt-groupby`
+- L564 option · `Day`
+- L565 option · `Product`
+- L566 option · `Category`
+- L567 option · `Staff member`
+- L568 option · `Channel`
+- L575 select · `rpt-channel`
+- L581 option · `Retail and wholesale`
+- L582 option · `Retail only`
+- L583 option · `Wholesale only`
+- L590 select · `rpt-valuation-group`
+- L596 option · `Category`
+- L597 option · `Product`
+- L604 select · `rpt-horizon`
+- L611 option · `months`
+- L622 button · `Pin to Dashboard`
+- L631 button · `Refresh · rpt-refresh`
+- L639 button · `rpt-export-xlsx`
+- L648 button · `rpt-export-pdf`
+- L695 h3 · `dynamic`
 
 #### [setup/SetupTemplatePanel.tsx](../../apps/web/src/setup/SetupTemplatePanel.tsx) · partly · phase 7
 
@@ -1617,11 +1638,11 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [ui/CameraScanner.tsx](../../apps/web/src/ui/CameraScanner.tsx) · partly · phase 3
 
-- L197 Modal · `{title} · camera-scanner`
-- L200 h3 · `dynamic`
-- L201 Button · `Close camera`
-- L233 input · `camera-file`
-- L276 Button · `{label} · {testId}`
+- L207 Modal · `{title} · camera-scanner`
+- L210 h3 · `dynamic`
+- L211 Button · `Close camera`
+- L243 input · `camera-file`
+- L286 Button · `{label} · {testId}`
 
 #### [ui/Icon.tsx](../../apps/web/src/ui/Icon.tsx) · works · phase 1
 
@@ -1690,11 +1711,11 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [wholesale/DocumentPreview.tsx](../../apps/web/src/wholesale/DocumentPreview.tsx) · partly · phase 4
 
-- L172 button · `Invoice · ws-doc-tab-invoice`
-- L180 button · `Delivery note · ws-doc-tab-delivery`
-- L192 button · `Print · ws-doc-print`
-- L201 button · `ws-doc-close`
-- L222 h3 · `dynamic`
+- L175 button · `Invoice · ws-doc-tab-invoice`
+- L183 button · `Delivery note · ws-doc-tab-delivery`
+- L203 button · `Print · ws-doc-print`
+- L212 button · `ws-doc-close`
+- L233 h3 · `dynamic`
 
 #### [wholesale/InvoiceBuilder.tsx](../../apps/web/src/wholesale/InvoiceBuilder.tsx) · works · phase 6
 

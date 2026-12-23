@@ -1,5 +1,23 @@
 # DawaTill on Android
 
+## Phase 4 in review
+
+**Printing.** On Sell, open **More actions**, then **Print setup**. **Find Bluetooth printers**
+lists the printers paired in the phone's own Bluetooth settings. For a Wi-Fi or cable printer choose
+**Network printer (Wi-Fi or cable)** and type its address. **Test receipt** and **Test label** never
+open the drawer. Receipts are 58 or 80 mm; labels are TSPL or ESC/POS, at 203 or 300 dpi.
+
+Each job is sent once. If the printer is off or stops, the sale stays as it is, the receipt shows on
+screen with the reason, and only **Reprint** prints it again: recorded, with the drawer shut. See
+[ADR-042](../adr/042-android-printing.md).
+
+**Print** and **Share as PDF** work for the scan book, wholesale documents and reports through
+Android's own screens. The recovery-key sheet has **Print** only.
+
+The emulator prints to a pretend network printer, breaks the connection half way, prints 37 stickers
+and a two-page scan book, and cancels and rotates the print screen. No real printer has been tested,
+and the emulator has no Bluetooth printer. Next is phase 5, receiving, products and stock.
+
 ## Phase 3 in review
 
 **Sell** keeps the shared register, stock checks, approvals and shift ledger. On Android,
@@ -10,7 +28,7 @@ and any tear-off slips to the Android chooser. **Reprint** records the existing 
 and reopens the same preview without a drawer command.
 
 Use practice sales only. Check camera focus and Bluetooth scanner timing on real hardware.
-Direct receipt and label printing remains phase 4. Voice Sale stays gated for phase 8.
+Voice Sale stays gated for phase 8.
 
 ## Phase 2 in review
 

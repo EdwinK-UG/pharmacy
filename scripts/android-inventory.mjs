@@ -92,7 +92,8 @@ function coverage(path) {
   if (['guided-sale', 'spikes'].includes(area)) return ['hidden', 10];
   if (/TestBuildBanner|SampleDataPanel/.test(path)) return ['partly', 0];
   if (/UsersView|AuditView|DutyControl/.test(path)) return ['works', 6];
-  if (/DocumentPreview|RecoveryKeySheet|PrintStatusBar/.test(path)) return ['partly', 4];
+  if (/DocumentPreview|RecoveryKeySheet|PrintStatusBar|PhonePaper|PhonePrinter/.test(path))
+    return ['partly', 4];
   if (/CameraScanner|ApprovalPrompt|SellPatientBar/.test(path)) return ['partly', 3];
   if (/FreeInvoiceReader/.test(path)) return ['hidden', 7];
   const partial =
