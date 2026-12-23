@@ -18,6 +18,35 @@ The emulator prints to a pretend network printer, breaks the connection half way
 and a two-page scan book, and cancels and rotates the print screen. No real printer has been tested,
 and the emulator has no Bluetooth printer. Next is phase 5, receiving, products and stock.
 
+## Older phones in review
+
+The app installs on Android 7 and later, on 64-bit and 32-bit phones. The page runs in the phone's
+**Android System WebView**, which the Play Store updates separately, so its version matters more
+than Android's:
+
+| Android System WebView | What the app does |
+|---|---|
+| 97 or later | Everything |
+| 83 to 96 | Sells. The camera cannot read barcodes, and the app says so when it opens |
+| Below 83 | Does not open. The app explains how to update WebView |
+
+Checked in the emulator on every pull request:
+
+| Android | WebView | Phone type | Check |
+|---|---|---|---|
+| 15 (API 35) | its own | 64-bit | The full run: sale, restart, rotation, pairing, sync |
+| 11 (API 30) | 83, its own | 32-bit ARM, the phone APK itself | Warning, sign in, sale, receipt, scanner |
+| 7 (API 24) | 52, its own | 32-bit | The "update" message |
+| 7 (API 24) | 101 | 32-bit | Sign in, sale, receipt, barcode photo, scanner |
+
+Android 8 to 10 and 12 to 14 are allowed but not checked. The Android 7 emulator is x86, so 32-bit ARM
+on Android 7 is not checked either. WebView stops at version 119 on Android 7 and at 138 on Android 8
+and 9. Below 98, reading PDF supplier files and offline photo reading are not checked.
+
+The page for the APK is built for Chrome 83: `scripts/lib/old-webview-css.mjs` rewrites the
+stylesheet and `apps/web/src/old-webview.ts` adds what the browser lacks. Other builds do not change.
+Raising the oldest version is Edwin's decision.
+
 ## Phase 3 in review
 
 **Sell** keeps the shared register, stock checks, approvals and shift ledger. On Android,
