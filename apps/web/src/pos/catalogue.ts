@@ -245,6 +245,13 @@ export async function loadWholeCatalogue(
 
   const productsById = new Map<string, PosProductRecord>();
   const searchable: IndexedProduct[] = [];
+  const strings = new Map<string, string>();
+  function intern(value: string) {
+    const existing = strings.get(value);
+    if (existing !== undefined) return existing;
+    strings.set(value, value);
+    return value;
+  }
   for (const p of products) {
     const gen = p.generic_id ? genericMap.get(p.generic_id) : undefined;
     const synonyms = gen ? (JSON.parse(gen.synonyms) as string[]) : [];
@@ -257,23 +264,24 @@ export async function loadWholeCatalogue(
       genericId: p.generic_id,
       genericName: gen?.inn_name ?? '',
       synonyms,
-      strengthValue: p.strength_value ?? '',
-      strengthUnit: p.strength_unit ?? '',
-      dosageForm: p.dosage_form ?? (isNonMedicine(p.kind) ? '' : 'tablet'),
+      strengthValue: intern(p.strength_value ?? ''),
+      strengthUnit: intern(p.strength_unit ?? ''),
+      dosageForm: intern(p.dosage_form ?? (isNonMedicine(p.kind) ? '' : 'tablet')),
       kind: p.kind,
       regClass: p.reg_class,
       units: unitsByProduct.get(p.id) ?? [],
       barcodes: pBarcodes,
       batches: pBatches,
       totalSellableBase,
+      sales90Days: sales.get(p.id) ?? 0,
     });
     searchable.push({
       id: p.id,
       brandName: p.brand_name,
       genericName: gen?.inn_name ?? p.brand_name,
       synonyms,
-      strength: p.strength_value ? `${p.strength_value}${p.strength_unit ?? ''}` : '',
-      dosageForm: p.dosage_form ?? (isNonMedicine(p.kind) ? '' : 'tablet'),
+      strength: intern(p.strength_value ? `${p.strength_value}${p.strength_unit ?? ''}` : ''),
+      dosageForm: intern(p.dosage_form ?? (isNonMedicine(p.kind) ? '' : 'tablet')),
       barcodes: pBarcodes,
       inStock: totalSellableBase > 0,
       salesFreq: salesFreqOf(sales.get(p.id) ?? 0),
@@ -572,7 +580,12 @@ export class PosCatalogueStore {
         const prod = next.get(id);
         if (!prod) continue;
         const b = batches.get(id) ?? [];
-        next.set(id, { ...prod, batches: b, totalSellableBase: sellableBase(b, today) });
+        next.set(id, {
+          ...prod,
+          batches: b,
+          totalSellableBase: sellableBase(b, today),
+          sales90Days: sales.get(id) ?? 0,
+        });
       }
       this.set({ ...this.current, productsById: next });
       await this.pushStock(next, ids, sales);

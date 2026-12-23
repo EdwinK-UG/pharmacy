@@ -1,3 +1,4 @@
+import { pack } from './pack.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -16,14 +17,14 @@ const mac = process.platform === 'darwin';
 const dest = mac
   ? join(homedir(), 'Library/Application Support/DawaTill Voice')
   : join(root, '../desktop/src-tauri/voice');
-const build = join(root, 'build');
+const build = join(root, 'build', 'optimized-small');
 const model = 'ggml-small.en-q5_0.bin';
 const hash = '785eb47dbbcdbaaeb7ccf4921477ca3b7efc509792ec50ee68e73b5a8af8dc70';
 const valid = (p) =>
   existsSync(p) && createHash('sha256').update(readFileSync(p)).digest('hex') === hash;
 const run = (cmd, args) => execFileSync(cmd, args, { stdio: 'inherit' });
 mkdirSync(dest, { recursive: true });
-const path = join(dest, model);
+const path = join(mac ? dest : build, model);
 const checkout = join(homedir(), 'dawatill-speech-test/whisper.cpp');
 const localSource =
   mac &&
@@ -36,7 +37,7 @@ run('cmake', [
   '-B',
   build,
   '-DCMAKE_BUILD_TYPE=Release',
-  ...(localSource ? ['-DFETCHCONTENT_SOURCE_DIR_WHISPER_SRC=' + checkout] : []),
+  ...(localSource ? ['-DWHISPER_REPO=' + checkout] : []),
 ]);
 run('cmake', [
   '--build',
@@ -85,7 +86,11 @@ if (!valid(path)) {
   if (!valid(path + '.part')) throw Error('Whisper Q5 model verification failed');
   renameSync(path + '.part', path);
 }
+if (!mac) pack(path, dest);
 run('cmake', ['--install', build, '--config', 'Release', '--prefix', dest, '--component', 'Voice']);
+if (process.platform === 'win32') {
+  execFileSync(join(dest, 'dawa-voice.exe'), ['--check-model'], { cwd: dest, stdio: 'inherit' });
+}
 if (mac) {
   const label = 'app.dawatill.voice';
   const agents = join(homedir(), 'Library/LaunchAgents');

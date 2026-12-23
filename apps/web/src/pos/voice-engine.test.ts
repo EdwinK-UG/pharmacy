@@ -46,3 +46,60 @@ it('checks the native helper and keeps audio on the loopback endpoint', async ()
     vi.unstubAllGlobals();
   }
 });
+
+it('reuses native samples only for a retry of the same recording', async () => {
+  const decode = vi.fn(async () => ({ getChannelData: () => new Float32Array(16000).fill(0.1) }));
+  const post = vi.fn(async (_url: string, _init: RequestInit) =>
+    Response.json({ text: 'Panadol' }),
+  );
+  vi.stubGlobal(
+    'OfflineAudioContext',
+    class {
+      decodeAudioData = decode;
+    },
+  );
+  vi.stubGlobal('fetch', post);
+  try {
+    const clip = new Blob(['first']);
+    await recognize(clip, true);
+    await recognize(clip, true, true);
+    expect(decode).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[1]?.[1].body).toBe(post.mock.calls[0]?.[1].body);
+    await recognize(new Blob(['second']), true, true);
+    expect(decode).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[2]?.[1].body).not.toBe(post.mock.calls[0]?.[1].body);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+import { recoverNative } from './voice-engine.js';
+it('preserves uncertain first readings without repeating the original request when retries fail', async () => {
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ text: 'Two tablets of unknown 500 mg' }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  vi.stubGlobal('fetch', post);
+  vi.stubGlobal(
+    'OfflineAudioContext',
+    class {
+      async decodeAudioData() {
+        return { getChannelData: () => new Float32Array(16000).fill(0.1) };
+      }
+    },
+  );
+  try {
+    const result = await recoverNative(new Blob(['test']), new Map(), () => true);
+    expect(result.recheckFailed).toBe(true);
+    expect(result.retry).toBe(true);
+    expect(result.lines[0]).toMatchObject({
+      qty: 2,
+      unit: 'tablet',
+      strength: '500 mg',
+      choices: [],
+    });
+    expect(post).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

@@ -3,10 +3,18 @@ import './voice-order.css';
 import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '../ui/components.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
-import { matchList, merge, needsRetry, unitFor, label } from './voice-match.js';
-import { nativeReady, installed, install, warm, recognize } from './voice-engine.js';
+import { matchesStrength } from './voice-strength.js';
+import { matchList, reviewByName } from './voice-recovery-match.js';
+import { unitFor, label } from './voice-match.js';
+import { nativeReady, installed, install, warm, recognize, recoverNative } from './voice-engine.js';
 export type PickLine = { id: string; qty: number; level: string };
-type Row = PickLine & { name: string; unit: string; choices: Product[] };
+type Row = PickLine & {
+  name: string;
+  unit: string;
+  choices: Product[];
+  strength?: string;
+  uncertain?: boolean;
+};
 type Props = {
   products: ReadonlyMap<string, Product>;
   close: () => void;
@@ -91,22 +99,20 @@ export function VoiceOrder({
         void loading
           .then(async () => {
             const blob = new Blob(parts, { type: rec.mimeType });
-            const result = await recognize(blob, native);
+            const readBrowser = async () => {
+              const transcript = await recognize(blob, false);
+              return {
+                lines: matchList(products, transcript),
+                transcript,
+                retry: false,
+                recheckFailed: false,
+              };
+            };
+            const { lines, transcript, retry, recheckFailed } = native
+              ? await recoverNative(blob, products, () => alive.current)
+              : await readBrowser();
             if (!alive.current) return;
-            let lines = matchList(products, result);
-            let transcript = result;
-            const retry = native && needsRetry(lines);
-            if (retry) {
-              try {
-                const second = await recognize(blob, true, true);
-                if (!alive.current) return;
-                lines = merge(lines, matchList(products, second));
-                transcript += ' / ' + second;
-              } catch {
-                if (!alive.current) return;
-                fail('Second pass unavailable. Check the first reading.');
-              }
-            }
+            if (recheckFailed) fail('Could not recheck. Verify the first reading.');
             heard(transcript);
             select(-1);
             search('');
@@ -119,6 +125,8 @@ export function VoiceOrder({
                 );
                 const match =
                   !retry &&
+                  !line.strength &&
+                  !line.uncertain &&
                   !line.inferred &&
                   !line.ambiguous &&
                   line.gap >= 0.075 &&
@@ -193,7 +201,11 @@ export function VoiceOrder({
           .slice(0, 30)
       : picking?.choices.length
         ? picking.choices
-        : recent.current;
+        : picking?.uncertain
+          ? []
+          : picking?.strength
+            ? reviewByName(products, picking.name, picking.strength, picking.unit)
+            : recent.current;
   const listening = phase === 'Listening';
   const idle = phase === 'Idle';
   function toggle() {
@@ -309,7 +321,7 @@ export function VoiceOrder({
             <p>
               {listening
                 ? 'Say all the items in one go.'
-                : '“Two strips of Panadol, ten tablets of metformin…”'}
+                : '“Two strips of Panadol, ten tablets of metformin 500 mg…”'}
             </p>
             <div className="voice-keys">
               <kbd>Space</kbd> or <kbd>F6</kbd> to {listening ? 'stop and review' : 'start'}
@@ -338,6 +350,15 @@ export function VoiceOrder({
               const p = products.get(r.id);
               return (
                 <div className="voice-item" key={i}>
+                  {(r.strength || r.uncertain) && (
+                    <small>
+                      {r.uncertain ? 'Verify the recording and strength' : 'Heard'} · {r.name}{' '}
+                      {r.strength}
+                      {p && r.strength && !matchesStrength(p, r.strength)
+                        ? ' · Manually changed'
+                        : ''}
+                    </small>
+                  )}
                   <div className="voice-line">
                     <input
                       className="w-16 rounded border p-2"
@@ -373,7 +394,15 @@ export function VoiceOrder({
                     >
                       <span>
                         {!p && (
-                          <small>{r.choices.length ? 'Confirm product' : 'Select product'}</small>
+                          <small>
+                            {r.choices.length
+                              ? r.unit && r.choices[0] && !unitFor(r.choices[0], r.unit)
+                                ? 'Check selling unit before choosing'
+                                : 'Confirm product and strength'
+                              : r.strength
+                                ? 'Check product, strength and unit'
+                                : 'Select product'}
+                          </small>
                         )}
                         {p
                           ? label(p)
@@ -409,7 +438,9 @@ export function VoiceOrder({
                           : r.choices.length
                             ? 'Possible matches for ' + r.name
                             : options.length
-                              ? 'Recently selected'
+                              ? r.strength
+                                ? 'Name matches · verify before choosing'
+                                : 'Recently selected'
                               : 'Type a name to search inventory'}
                       </small>
                       <div className="voice-options max-h-52 overflow-auto">
@@ -427,6 +458,16 @@ export function VoiceOrder({
                               select(-1);
                             }}
                           >
+                            {r.unit && !unitFor(o, r.unit) && (
+                              <strong className="block">
+                                No matching selling unit for {r.unit} · check quantity
+                              </strong>
+                            )}
+                            {r.strength && !matchesStrength(o, r.strength) && (
+                              <strong className="block">
+                                Different or unknown strength · manual correction
+                              </strong>
+                            )}
                             {label(o)} · {o.genericName} · {o.totalSellableBase} in stock
                           </button>
                         ))}

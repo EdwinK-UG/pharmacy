@@ -9,7 +9,11 @@ set(GGML_METAL OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 include(FetchContent)
-FetchContent_Declare(whisper_src GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git GIT_TAG 96ec4d9823e9d0211944172da35f9f29134af990)
+set(WHISPER_REPO "https://github.com/ggml-org/whisper.cpp.git" CACHE STRING "Pinned Whisper source repository")
+set(GGML_LLAMAFILE ON CACHE BOOL "" FORCE)
+FetchContent_Declare(whisper_src GIT_REPOSITORY "${WHISPER_REPO}"
+  GIT_TAG 96ec4d9823e9d0211944172da35f9f29134af990
+  PATCH_COMMAND "${CMAKE_COMMAND}" "-DVOICE_WINDOWS=${WIN32}" -P "${CMAKE_CURRENT_SOURCE_DIR}/apply-optimized.cmake")
 FetchContent_MakeAvailable(whisper_src)
 set_target_properties(whisper-quantize PROPERTIES RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/tools")
 add_executable(dawa-voice main.cpp)
