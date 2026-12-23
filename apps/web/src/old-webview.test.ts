@@ -57,6 +57,31 @@ describe('old-webview', () => {
     expect(Object.hasOwn({ a: 1 }, 'toString')).toBe(false);
   });
 
+  it('copies plain data without sharing it', () => {
+    without(globalThis, 'structuredClone');
+    addMissing();
+    const points = new Float32Array([1, 2, 3, 4]);
+    const from = {
+      list: [1, [2, null, undefined]],
+      when: new Date(5),
+      map: new Map([['a', { b: 1 }]]),
+      set: new Set([1]),
+      part: points.subarray(1, 3),
+      bytes: new DataView(points.buffer, 4, 8),
+      self: null as unknown,
+    };
+    from.self = from;
+    const copy = structuredClone(from);
+    expect(copy).toEqual(from);
+    expect(copy.self).toBe(copy);
+    expect(copy.map.get('a')).not.toBe(from.map.get('a'));
+    expect([...copy.part]).toEqual([2, 3]);
+    copy.part[0] = 9;
+    expect(points[1]).toBe(2);
+    expect(copy.bytes.byteLength).toBe(8);
+    expect(() => structuredClone(() => 1)).toThrow('cannot be cloned');
+  });
+
   it('makes version 4 ids and signals that time out', async () => {
     without(Object.getPrototypeOf(crypto) as object, 'randomUUID');
     without(AbortSignal, 'timeout');

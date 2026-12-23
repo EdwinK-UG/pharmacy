@@ -6,7 +6,7 @@
 #
 # With a WebView APK, the emulator's own one is first shown to be too old for DawaTill (the app must
 # say so in plain words), then replaced the way an update from the Play Store would on a real phone.
-set -euo pipefail
+set -Eeuo pipefail
 
 apk=$1
 abi=$2
@@ -14,6 +14,17 @@ webview=${3:-}
 wanted=${4:-}
 here=$(dirname "$0")
 pkg=$(apkanalyzer manifest application-id "$apk")
+
+# On any failure: the last screen, the open windows and why the app stopped, if it did.
+problem() {
+  trap - ERR
+  adb exec-out screencap -p >"android-old-$abi-problem.png" || true
+  screen | grep -oE 'text="[^"]+"' >&2 || true
+  adb logcat -d -b crash 2>/dev/null | tail -60 >&2 || true
+  adb logcat -d -s AndroidRuntime:E DEBUG:F libc:F RustStdoutStderr:V Tauri:V art:E 2>/dev/null |
+    tail -80 >&2 || true
+}
+trap problem ERR
 
 ready() {
   adb wait-for-device
@@ -45,8 +56,6 @@ expect_text() {
     sleep 2
   done
   echo "Not on the screen: $1" >&2
-  adb exec-out screencap -p >"android-old-$abi-problem.png" || true
-  screen | head -c 3000 >&2
   return 1
 }
 

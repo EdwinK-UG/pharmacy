@@ -43,7 +43,11 @@ function openPreview(
   scrim.setAttribute('aria-label', TITLES[kind]);
   Object.assign(scrim.style, {
     position: 'fixed',
-    inset: '0',
+    // Not `inset`: older phones' WebViews (before 87) do not know it.
+    top: '0',
+    right: '0',
+    bottom: '0',
+    left: '0',
     zIndex: '2147483000',
     display: 'flex',
     flexDirection: 'column',
