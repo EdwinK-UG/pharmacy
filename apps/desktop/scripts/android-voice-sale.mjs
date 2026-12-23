@@ -83,7 +83,7 @@ function askEngine(page, wav, product) {
   );
 }
 
-/** `wav` says "two strips of <product>". Without a `device` this runs in a browser (development). */
+/** `wav` says "Cedar Test, two tablets.". Without a `device` this runs in a browser (development). */
 export async function testVoice(page, { product, wav, device, pkg }) {
   const byId = (id) => page.getByTestId(id);
   const shell = async (command) => (await device.shell(command)).toString().trim();
@@ -103,7 +103,9 @@ export async function testVoice(page, { product, wav, device, pkg }) {
   const status = byId('phone-voice-status');
   await expect(status).toHaveText('Voice sale is off.');
   await byId('phone-voice-on').click();
-  await expect(status).toContainText('Voice sale is on.', { timeout: 300_000 });
+  const problem = byId('phone-voice-problem');
+  await expect(status.filter({ hasText: 'is on.' }).or(problem)).toBeVisible({ timeout: 300_000 });
+  if (await problem.isVisible()) throw new Error((await problem.textContent()) ?? '');
   console.log(await status.textContent());
   if (device) {
     await device.screenshot({ path: 'android-voice-on.png' });

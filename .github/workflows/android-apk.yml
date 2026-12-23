@@ -13,7 +13,8 @@ on:
     paths:
       - 'apps/desktop/src-tauri/**'
       - 'apps/desktop/lan-hub/**'
-      - 'apps/desktop/scripts/android-*.mjs'
+      - 'apps/desktop/scripts/android-*'
+      - 'apps/voice/**'
       - 'scripts/build-env.mjs'
       - 'scripts/lib/old-webview-css.mjs'
       - 'apps/web/**'
@@ -39,10 +40,13 @@ jobs:
           - name: Build the Android test APK
             targets: aarch64 armv7
             rust: aarch64-linux-android,armv7-linux-androideabi
+            # Voice sale's engine is for 64-bit phones only.
+            voice: arm64-v8a
           # For the emulators: 64-bit, and 32-bit for the Android 7 check.
           - name: Build the emulator APK
             targets: x86_64 i686
             rust: x86_64-linux-android,i686-linux-android
+            voice: x86_64
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -116,6 +120,18 @@ jobs:
           pnpm --filter @dawa/desktop exec tauri android init --ci
           node apps/desktop/scripts/android-manifest.mjs
           pnpm --filter @dawa/desktop exec tauri icon src-tauri/icons/icon.png
+
+      # The speech model is made from the published one and checked by its hash (android-voice.mjs).
+      - name: Keep the speech model between runs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: apps/voice/build/model
+          key: voice-model-785eb47dbbcdbaae
+
+      - name: Build Voice sale's engine
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          node apps/desktop/scripts/android-voice.mjs ${{ matrix.voice }}
 
       - name: Build the debug APK
         env:
@@ -248,6 +264,74 @@ jobs:
           name: Android-sale-screen
           path: android-*.png
           if-no-files-found: error
+          retention-days: 7
+
+  # Voice sale with computer speech, the network off, and the engine ended by Android on the way. Its
+  # own job: it needs a phone with 4 GB of memory, and the one above has 2 GB on purpose.
+  voice:
+    name: Voice sale on the Android emulator
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-emulator-apk
+          path: emulator
+
+      - name: Say the order
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flite
+          flite -voice slt -t "Cedar Test, two tablets." -o order.wav
+
+      - name: Allow the runner to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Sell by voice
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          APK: emulator/app.apk
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          cores: 4
+          ram-size: 4096M
+          disk-size: 6000M
+          disable-animations: true
+          enable-hw-keyboard: true
+          script: |
+            adb shell "grep -m1 flags /proc/cpuinfo; grep MemTotal /proc/meminfo"
+            adb install "$APK"
+            adb shell monkey -p "$(apkanalyzer manifest application-id "$APK")" -c android.intent.category.LAUNCHER 1
+            node apps/desktop/scripts/android-smoke.mjs "$(apkanalyzer manifest application-id "$APK")" voice order.wav
+
+      - name: Save the screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Android-voice-screens
+          path: android-*.png
+          if-no-files-found: ignore
           retention-days: 7
 
   # A short start-and-sell check on older phones. Most phones update Android System WebView (what the
