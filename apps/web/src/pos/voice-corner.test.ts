@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PosProductRecord } from './RetailPos.js';
 import { matchList, offered, typeFit } from './voice-recovery-match.js';
-import { ordersIn, readOrders, stockFamilies, withUnlisted } from './voice-reread.js';
+import { ordersIn, readOrders, stockFamilies, withPlus, withUnlisted } from './voice-reread.js';
 import { extractStrength, matchesStrength } from './voice-strength.js';
 import { formOf, unitName } from './voice-units.js';
 
@@ -362,10 +362,227 @@ describe('names that end in the name of another medicine', () => {
       'Flucloxacillin 250mg Caps',
     ]);
   });
+  it('does not ask about a brand that contains one of them', async () => {
+    const brand = {
+      ...product('Zentacloamp 500mg Caps', 'Capsule', 'Capsule'),
+      genericName: 'Ampicillin + Cloxacillin',
+    };
+    const { lines } = await readOrders(
+      new Map([...both, [brand.id, brand]]),
+      new Int16Array(64000),
+      {
+        read: () => Promise.resolve('Four capsules of Zentacloamp 500 mg.'),
+        end: () => Promise.reject(Error('Not needed')),
+        search: () => Promise.reject(Error('No recheck')),
+      },
+    );
+    expect(lines[0]).not.toHaveProperty('either');
+    expect(lines[0]?.choices[0]?.id).toBe(brand.id);
+  });
   it('does not ask when the start was heard', async () => {
     for (const name of ['Cloxacillin', 'Kloxacillin', 'Flucloxacillin', 'Vlucloxacillin'])
       expect(await read(`Eight capsules of ${name} 250 mg.`)).not.toHaveProperty('either');
     expect(await read('Eight capsules of Ameprazole 20 mg.')).not.toHaveProperty('either');
+  });
+});
+
+describe('names with a short ending', () => {
+  const both = shop(
+    product('Zentamol 8mg 100s'),
+    product('Zentamol P 8mg 100s'),
+    product('Zentamol 4mg 100s'),
+  );
+  const read = async (heard: string) => {
+    const { lines } = await readOrders(both, new Int16Array(16000 * 4), {
+      read: () => Promise.resolve(heard),
+      end: () => Promise.reject(Error('Not needed')),
+      search: () => Promise.reject(Error('No recheck')),
+    });
+    return lines[0];
+  };
+  it('asks which one when a word is left that the shorter name does not explain', async () => {
+    const line = await read('Zentamol day 8 mg, ten tablets.');
+    expect(line).toMatchObject({ unsure: true, either: ['Zentamol', 'Zentamol P'], qty: 10 });
+    expect(line?.choices.slice(0, 2).map((p) => p.id)).toEqual([
+      'Zentamol 8mg 100s',
+      'Zentamol P 8mg 100s',
+    ]);
+  });
+  it('does not ask when the name is clear, was cut in two or has no other in stock', async () => {
+    for (const [name, id] of [
+      ['Zentamol', 'Zentamol 8mg 100s'],
+      ['Zenta mol', 'Zentamol 8mg 100s'],
+      ['Zentamol please', 'Zentamol 8mg 100s'],
+      ['Zentamol P', 'Zentamol P 8mg 100s'],
+      ['Zentamol page', 'Zentamol P 8mg 100s'],
+    ] as const) {
+      const line = await read(`${name} 8 mg, ten tablets.`);
+      expect(line).not.toHaveProperty('either');
+      expect(line?.choices[0]?.id).toBe(id);
+    }
+    // There is no Zentamol P in this strength.
+    expect(await read('Zentamol day 4 mg, ten tablets.')).not.toHaveProperty('either');
+  });
+});
+
+describe('names that already have an ending', () => {
+  it('does not ask for a misheard XR', async () => {
+    const all = shop(
+      product('Glucozent 500mg 100s', 'Tablet'),
+      product('Glucozent XR 500mg 90s', 'Tablet'),
+      product('Glucozent N 500mg 30s', 'Tablet'),
+    );
+    const { lines } = await readOrders(all, new Int16Array(16000 * 4), {
+      read: () => Promise.resolve('Ten tablets of Glucozent ex are 500 mg.'),
+      end: () => Promise.reject(Error('Not needed')),
+      search: () => Promise.reject(Error('No recheck')),
+    });
+    expect(lines[0]).not.toHaveProperty('either');
+    expect(lines[0]?.choices[0]?.id).toBe('Glucozent XR 500mg 90s');
+  });
+});
+
+describe('Plus and other endings in stock', () => {
+  const all = shop(
+    product('Zentazan 150mg Tabs', 'Tablet'),
+    product('Zentazan Plus 150mg/12.5mg 30s', 'Tablet'),
+    product('Zentalox Syp 350ml', 'Suspension', 'Bottle'),
+    product('Zentalox Plus Susp 350ml', 'Suspension', 'Bottle'),
+    product('Zentomex 50s', 'Tablet', 'Tablet'),
+    product('Zentomex 5mg Tabs', 'Tablet', 'Tablet'),
+    product('Zentomex-D tabs 30s', 'Tablet'),
+  );
+  const read = async (heard: string) => {
+    const { lines } = await readOrders(all, new Int16Array(16000 * 4), {
+      read: () => Promise.resolve(heard),
+      end: () => Promise.reject(Error('Not needed')),
+      search: () => Promise.reject(Error('No recheck')),
+    });
+    return lines;
+  };
+  it('keeps the Plus of a name before a strength', async () => {
+    const [line] = await read('Four bottles of Zentalox Plus 350 ml.');
+    expect(line).toMatchObject({ name: 'Zentalox Plus', strength: '350 ml', qty: 4 });
+    expect(line?.choices[0]?.id).toBe('Zentalox Plus Susp 350ml');
+  });
+  it('asks when the Plus is only listed with a second strength', async () => {
+    const [line] = await read('Zentazan Plus 150 mg, four tablets.');
+    expect(line).toMatchObject({ unsure: true, either: ['Zentazan', 'Zentazan Plus'] });
+    expect(line?.choices[1]?.id).toBe('Zentazan Plus 150mg/12.5mg 30s');
+    expect((await read('Zentazan 150 mg, four tablets.'))[0]).not.toHaveProperty('either');
+  });
+  it('still joins two strengths', async () => {
+    const [line, more] = await read('Zentazan 150 mg plus 12.5 mg, four tablets.');
+    expect(line).toMatchObject({ name: 'Zentazan', strength: '150 mg + 12.5 mg', qty: 4 });
+    expect(line?.choices[0]?.id).toBe('Zentazan Plus 150mg/12.5mg 30s');
+    expect(more).toBeUndefined();
+    const all = await read('Four tablets of Zentazan 150 mg 12.5 mg.');
+    expect(all.map((l) => [l.qty, l.strength, l.choices[0]?.id])).toEqual([
+      [4, '150 mg + 12.5 mg', 'Zentazan Plus 150mg/12.5mg 30s'],
+    ]);
+  });
+  it('knows a Plus that was written as a sign', async () => {
+    const [line] = await read('Four bottles of Zentalux + 350 ml.');
+    expect(line).toMatchObject({ strength: '350 ml', qty: 4 });
+    expect(line?.choices[0]?.id).toBe('Zentalox Plus Susp 350ml');
+    for (const heard of ['Zentasan +150 mg, four tablets.', 'Zentazan + 150mg, four tablets.'])
+      expect((await read(heard))[0]).toMatchObject({
+        strength: '150 mg',
+        qty: 4,
+        either: ['Zentazan', 'Zentazan Plus'],
+      });
+  });
+  it('asks about a sign that is left after the name', async () => {
+    const near = shop(
+      product('Zentus (P) Linctus 50ml', 'Syrup', 'Bottle'),
+      product('Zentus Plus syp 50ml', 'Syrup', 'Bottle'),
+      product('Zantas 50ml', 'Syrup', 'Bottle'),
+      product('Zentadryl 50ml', 'Syrup', 'Bottle'),
+    );
+    const first = async (heard: string) =>
+      (
+        await readOrders(near, new Int16Array(16000 * 4), {
+          read: () => Promise.resolve(heard),
+          end: () => Promise.reject(Error('Not needed')),
+          search: () => Promise.reject(Error('No recheck')),
+        })
+      ).lines[0];
+    const line = await first('Zentus + 50 ml, one bottle.');
+    expect(line?.choices.slice(0, 2).map((p) => p.id)).toContain('Zentus Plus syp 50ml');
+    expect(await first('Zentadryl + 50 ml, one bottle.')).not.toHaveProperty('either');
+  });
+  it('leaves other signs alone', () => {
+    for (const heard of [
+      'Zentomex + 5 mg, four tablets.',
+      'Zentazan 150 mg + 12.5 mg, four tablets.',
+      'Zentazan 150 mg, two tablets + 350 ml Zentalox.',
+    ])
+      expect(withPlus(all, heard)).toBe(heard);
+  });
+  it('joins two strengths with a comma between them', async () => {
+    const rows = await read('Zentazan 150 mg, 12.5 mg, four tablets.');
+    expect(rows.map((l) => [l.qty, l.strength, l.choices[0]?.id])).toEqual([
+      [4, '150 mg + 12.5 mg', 'Zentazan Plus 150mg/12.5mg 30s'],
+    ]);
+    const two = await read('Zentomex 5 mg, 150 mg Zentazan, four tablets.');
+    expect(two.map((l) => l.strength)).toEqual(['5 mg', '150 mg']);
+  });
+  it('does not join two strengths that no tablet in stock has together', async () => {
+    const all = await read('Zentomex 5 mg 10 mg, four tablets.');
+    expect(all.map((l) => l.strength)).toEqual(['5 mg', '10 mg']);
+  });
+  it('puts the name as it is listed first, also when it is kept in another unit', async () => {
+    const [line] = await read('Four tablets of Zentomex D.');
+    expect(line?.choices[0]?.id).toBe('Zentomex-D tabs 30s');
+  });
+});
+
+describe('the size of a bottle or tube after the strength', () => {
+  const all = shop(
+    product('Zentoxil Syrup 125mg 100ml', 'Syrup', 'Bottle'),
+    product('Zentoxil Syrup 250mg 100ml', 'Syrup', 'Bottle'),
+    product('Zentocort Cream 15g 2%', 'Cream', 'Tube'),
+    product('Zentamol 500mg', 'Tablet', 'Tablet'),
+    product('Zentadryl Syp 100ml', 'Syrup', 'Bottle'),
+  );
+  const read = async (heard: string) => {
+    const { lines } = await readOrders(all, new Int16Array(16000 * 4), {
+      read: () => Promise.resolve(heard),
+      end: () => Promise.reject(Error('Not needed')),
+      search: () => Promise.reject(Error('No recheck')),
+    });
+    return lines.map((l) => [l.qty, l.unit, l.strength, l.choices[0]?.id]);
+  };
+  const syrup = [2, 'bottle', '125 mg + 100 ml', 'Zentoxil Syrup 125mg 100ml'];
+  it('stays in one order and keeps the count', async () => {
+    for (const heard of [
+      'Two bottles of Zentoxil 125 mg 100 ml.',
+      'Zentoxil 125 mg, 100 ml, two bottles.',
+      '125 mg Zentoxil 100 ml, two bottles.',
+    ])
+      expect(await read(heard)).toEqual([syrup]);
+    for (const [heard, strength] of [
+      ['2% 15 g', '2% + 15 g'],
+      ['15 g 2%', '15 g + 2%'],
+    ])
+      expect(await read(`One tube of Zentocort ${heard}.`)).toEqual([
+        [1, 'tube', strength, 'Zentocort Cream 15g 2%'],
+      ]);
+  });
+  it('does not take the size of the next order', async () => {
+    expect(
+      await read('Zentoxil 125 mg 100 ml, two bottles. Zentamol 500 mg, ten tablets.'),
+    ).toEqual([syrup, [10, 'tablet', '500 mg', 'Zentamol 500mg']]);
+    expect(await read('Ten tablets of Zentamol 500 mg. 100 ml Zentadryl, one bottle.')).toEqual([
+      [10, 'tablet', '500 mg', 'Zentamol 500mg'],
+      [1, 'bottle', '100 ml', 'Zentadryl Syp 100ml'],
+    ]);
+  });
+  it('offers no other size when that one is not listed', async () => {
+    const [row, more] = await read('Two bottles of Zentoxil 125 mg 60 ml.');
+    expect(row?.slice(0, 2)).toEqual([2, 'bottle']);
+    expect(row?.[3]).toBeUndefined();
+    expect(more).toBeUndefined();
   });
 });
 
@@ -407,6 +624,36 @@ describe('labels that hold more than the name', () => {
     expect(typeFit(ear, 'Gentamicin ear drops')).toBeGreaterThan(
       typeFit(eye, 'Gentamicin ear drops'),
     );
+  });
+});
+
+describe('two strengths written as one figure', () => {
+  const all = shop(
+    product('Zentavus tabs 50mg/500mg 60s', 'Tablet', 'Tablet'),
+    product('Zentavus 50mg 56s', 'Tablet', 'Tablet'),
+    product('Zentomen 5500mg sachet', 'Sachet', 'Sachet'),
+    product('Zentomen 50mg/500mg', 'Tablet', 'Tablet'),
+  );
+  const strengths = (heard: string) =>
+    ordersIn(all, heard).map((o) => o.items.find((x) => x.kind === 'M'));
+  it('reads 5500 mg as 50/500, to be checked', () => {
+    for (const figure of ['5500 mg', '50,500 mg', '50500 mg'])
+      expect(strengths(`Ten tablets of Zentavus ${figure}.`)).toEqual([
+        expect.objectContaining({ strength: '50 mg + 500 mg', doubt: true }),
+      ]);
+  });
+  it('reads a figure with a comma as one, also before the name', () => {
+    const one = shop(product('Zentykaa 1000mg Tabs', 'Tablet', 'Tablet'));
+    for (const heard of ['1,000 mg Zentykaa, two tablets.', 'Zentykaa 1,000 mg, two tablets.']) {
+      const [line] = matchList(one, heard);
+      const [m] = ordersIn(one, heard).map((o) => o.items.find((x) => x.kind === 'M'));
+      expect(heard.slice(m?.from, m?.to)).toBe('1,000 mg');
+      expect(line).toMatchObject({ qty: 2, strength: '1000 mg' });
+    }
+  });
+  it('keeps a strength that is listed as it was written', () => {
+    expect(strengths('Two sachets of Zentomen 5500 mg.')[0]?.strength).toBeUndefined();
+    expect(strengths('Ten tablets of Zentavus 1000 mg.')[0]?.strength).toBeUndefined();
   });
 });
 
