@@ -107,6 +107,20 @@ describe('attachHidScannerListener', () => {
     return { keys, end };
   }
 
+  it('protects Android actions from partial scans and dialog scans without swallowing standalone Enter', () => {
+    const onScan = vi.fn();
+    let active = true;
+    attachHidScannerListener({ onScan, guardButton: () => true, accept: () => active });
+    expect(scan('12', 100).end?.defaultPrevented).toBe(true);
+    expect(press('Enter', 118).defaultPrevented).toBe(true);
+    expect(press('Enter', 900).defaultPrevented).toBe(false);
+    expect(scan('1-23456', 1000).keys[1]?.defaultPrevented).toBe(true);
+    expect(onScan).toHaveBeenCalledOnce();
+    active = false;
+    expect(scan('6161100123456', 2000).end?.defaultPrevented).toBe(true);
+    expect(onScan).toHaveBeenCalledOnce();
+  });
+
   it('reads a whole scan on a slow page: the gaps are taken from the key time stamps (R3-M6)', () => {
     const onScan = vi.fn();
     attachHidScannerListener({ onScan });

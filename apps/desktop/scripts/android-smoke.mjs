@@ -3,6 +3,60 @@
 import { _android as android, expect } from '@playwright/test';
 import { randomBytes, randomInt } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+
+const barcode = '4006381333931';
+async function scanPhoto(page) {
+  const { encode } = createRequire(new URL('../../web/package.json', import.meta.url))('uqr');
+  const png = await page.evaluate((matrix) => {
+    const canvas = globalThis.document.createElement('canvas');
+    canvas.width = canvas.height = (matrix.length + 8) * 8;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'black';
+    matrix.forEach((row, y) =>
+      row.forEach((bit, x) => {
+        if (bit) ctx.fillRect(32 + x * 8, 32 + y * 8, 8, 8);
+      }),
+    );
+    return canvas.toDataURL().split(',')[1];
+  }, encode(barcode).data);
+  await page.getByTestId('scan-camera-btn').click();
+  const picker = page.getByTestId('camera-file');
+  await picker.waitFor({ state: 'attached' });
+  const live = await page.evaluateHandle(
+    () => globalThis.document.querySelector('[data-testid="camera-video"]')?.srcObject,
+  );
+  await picker.setInputFiles({
+    name: 'bad.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('invalid'),
+  });
+  await expect(page.getByTestId('camera-problem')).toBeVisible({ timeout: 30000 });
+  await expect
+    .poll(() =>
+      live.evaluate(
+        (stream) => !stream || stream.getTracks().every((track) => track.readyState === 'ended'),
+      ),
+    )
+    .toBe(true);
+  await live.dispose();
+  await page
+    .getByTestId('camera-file')
+    .setInputFiles({ name: 'pack.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+  await expect(page.getByTestId('camera-scanner')).toHaveCount(0, { timeout: 30000 });
+}
+
+// Simulate the key stream from a paired HID scanner without relying on emulator Bluetooth.
+async function scanKeys(page) {
+  await page.evaluate((code) => {
+    for (const key of [...code, 'Enter'])
+      globalThis.document.activeElement.dispatchEvent(
+        new globalThis.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      );
+  }, barcode);
+}
 
 export async function testSale(page, inShell, phone) {
   page.setDefaultTimeout(60_000);
@@ -36,6 +90,7 @@ export async function testSale(page, inShell, phone) {
   await byId('qa-generic').selectOption('gen-paracetamol');
   await byId('qa-strength').fill('500');
   await byId('qa-price').fill('2500');
+  await byId('qa-barcode').fill(barcode);
   await byId('qa-submit').click();
   const item = byId('catalogue-item').filter({ hasText: product });
   await item.getByTestId('item-more').click();
@@ -115,9 +170,69 @@ export async function testSale(page, inShell, phone) {
     );
     await expect(byId('print-status')).toContainText('preview only');
     await page.screenshot({ path: 'android-receipt.png' });
+    const original = await receipt.frameLocator('iframe').locator('pre.receipt').innerText();
+    await expect(byId('share-receipt')).toBeVisible();
+    if (phone?.checkShare) {
+      await byId('share-receipt').click();
+      await phone.checkShare();
+    }
+    await byId('on-screen-print-close').click();
+    await byId('print-reprint').click();
+    await expect(receipt.frameLocator('iframe').locator('pre.receipt')).toHaveText(original);
     await byId('on-screen-print-close').click();
   }
   await expect(byId('exact-cash-btn')).toBeDisabled();
+  if (phone) {
+    await scanKeys(page);
+    await expect(byId('pos-cart-lines')).toContainText(product);
+    await expect(byId('pos-search-input')).not.toBeFocused();
+    const first = await byId('cart-total').innerText();
+    await phone.allowCamera?.();
+    await scanPhoto(page);
+    await expect(byId('cart-total')).not.toHaveText(first);
+    const total = await byId('cart-total').innerText();
+    await byId('open-tender-btn').click();
+    const tender = page.getByRole('dialog', { name: 'Tender Payment' });
+    await tender.getByRole('button', { name: '+UGX 1,000', exact: true }).click();
+    await byId('momo-remaining').click();
+    const ref = tender.getByPlaceholder('TXN ID');
+    await expect(ref).toBeFocused();
+    await ref.fill('TESTPAY001');
+    await tender.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(byId('complete-sale-btn')).toBeEnabled();
+    await byId('complete-sale-btn').focus();
+    await scanKeys(page);
+    await expect(tender).toBeVisible();
+    await expect(byId('cart-total')).toHaveText(total);
+    await byId('complete-sale-btn').click();
+    await byId('on-screen-print-close').click();
+    await byId('shift-zreport-btn').click();
+    const report = page.getByRole('dialog', { name: 'Shift & Z-Report' });
+    await expect(report.getByTestId('sale-refund-btn')).toHaveCount(2);
+    for (const [action, count] of [
+      ['sale-refund-btn', 1],
+      ['sale-void-btn', 0],
+    ]) {
+      const button = report.getByTestId(action).first();
+      await button.scrollIntoViewIfNeeded();
+      await expect(button).toBeInViewport({ ratio: 0.95 });
+      await button.click();
+      await byId('approval-reason').fill(barcode);
+      await byId('approval-reason').press('Enter');
+      await expect(byId('approval-dialog')).toBeVisible();
+      await byId('approval-reason').fill('Practice return');
+      await byId('approval-submit').click();
+      await expect(byId('approval-dialog')).toHaveCount(0);
+      await expect(report.getByTestId('sale-void-btn')).toHaveCount(count, { timeout: 30000 });
+    }
+    await report.getByRole('spinbutton').fill('0');
+    await report.getByRole('button', { name: 'Close Shift', exact: true }).click();
+    await expect(report.getByRole('button', { name: 'Open Shift', exact: true })).toBeVisible({
+      timeout: 30000,
+    });
+    await report.getByRole('button', { name: 'Close', exact: true }).click();
+    console.log('Reprint, HID, barcode photo, split tender, refund and void passed');
+  }
   if (phone) {
     await byId('nav-receiving').click();
     await byId('grn-new-supplier-toggle').click();
@@ -150,6 +265,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const pkg = process.argv[2];
     if (!/^[a-zA-Z0-9_.]+$/.test(pkg)) throw new Error('Invalid application ID');
     await testSale(await view.page(), true, {
+      allowCamera: () => device.shell('pm grant ' + pkg + ' android.permission.CAMERA'),
+      checkShare: async () => {
+        // No recipient is selected. Check the native file and the Android chooser, then cancel.
+        await expect
+          .poll(async () => (await device.shell('dumpsys activity activities')).toString(), {
+            timeout: 30000,
+          })
+          .toMatch(/ChooserActivity|IntentResolver/i);
+        const files = (await device.shell('run-as ' + pkg + ' ls cache/receipts'))
+          .toString()
+          .trim();
+        expect(files).toMatch(/^DawaTill-[0-9]+\.pdf$/);
+        const header = await device.shell('run-as ' + pkg + ' head -c 5 cache/receipts/' + files);
+        expect(header.toString()).toBe('%PDF-');
+        await device.shell('input keyevent KEYCODE_BACK');
+        console.log('Verified native PDF and Android sharing chooser');
+      },
       back: () => device.shell('input keyevent KEYCODE_BACK'),
       rotate: (angle) => device.shell('wm user-rotation lock ' + String(angle)),
       restart: async () => {

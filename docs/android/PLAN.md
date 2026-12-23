@@ -1,5 +1,17 @@
 # DawaTill on Android
 
+## Phase 3 in review
+
+**Sell** keeps the shared register, stock checks, approvals and shift ledger. On Android,
+pair a keyboard-mode scanner in system settings, use **Scan with camera** or open **More
+actions** to use a photo or **Connect phone**. In **Pay**, **Use remaining for mobile money**
+fills the balance. Confirm approvals with the button. **Share as PDF** sends the receipt
+and any tear-off slips to the Android chooser. **Reprint** records the existing audit event
+and reopens the same preview without a drawer command.
+
+Use practice sales only. Check camera focus and Bluetooth scanner timing on real hardware.
+Direct receipt and label printing remains phase 4. Voice Sale stays gated for phase 8.
+
 ## Phase 2 in review
 
 The phone can join before the first catalogue or test licence is created. On a fresh phone,

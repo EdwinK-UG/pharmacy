@@ -93,6 +93,26 @@ fn save_account(
     Ok(())
 }
 
+// Accept only bounded text blocks from the rendered receipt, never HTML, paths or URIs.
+// Each subsequent block is a tear-off slip. Reject an oversized receipt in full.
+fn receipt_blocks(blocks: &[String]) -> Result<(), String> {
+    if blocks.is_empty()
+        || blocks.len() > 512
+        || blocks
+            .iter()
+            .any(|b| b.trim().is_empty() || b.contains('\0'))
+        || blocks.iter().map(String::len).sum::<usize>() > 256 * 1024
+        || blocks
+            .iter()
+            .map(|b| b.split(['\r', '\n']).count())
+            .sum::<usize>()
+            > 6000
+    {
+        return Err("Invalid or oversized receipt".into());
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "android")]
 pub mod native {
     use super::*;
@@ -112,6 +132,35 @@ pub mod native {
                 Ok(())
             })
             .build()
+    }
+
+    #[tauri::command(async)]
+    pub fn prepare_receipt_pdf(
+        store: State<'_, Phone>,
+        blocks: Vec<String>,
+    ) -> Result<String, String> {
+        receipt_blocks(&blocks)?;
+        #[derive(Deserialize)]
+        struct Ticket {
+            ticket: String,
+        }
+        store
+            .0
+            .run_mobile_plugin::<Ticket>("prepareReceipt", serde_json::json!({ "blocks": blocks }))
+            .map(|result| result.ticket)
+            .map_err(|_| "Could not prepare receipt".into())
+    }
+
+    #[tauri::command(async)]
+    pub fn share_receipt_pdf(store: State<'_, Phone>, ticket: String) -> Result<(), String> {
+        store
+            .0
+            .run_mobile_plugin::<serde_json::Value>(
+                "shareReceipt",
+                serde_json::json!({ "ticket": ticket }),
+            )
+            .map(|_| ())
+            .map_err(|_| "Could not share receipt".into())
     }
 
     impl Vault for Phone {
@@ -191,6 +240,23 @@ pub mod native {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn accepts_complete_receipts_and_rejects_invalid_blocks() {
+        assert!(receipt_blocks(&[
+            "TEST — NOT FOR SALE\nTotal 2,500".into(),
+            "Dose slip".into()
+        ])
+        .is_ok());
+        assert!(receipt_blocks(&[]).is_err());
+        assert!(receipt_blocks(&["  ".into()]).is_err());
+        assert!(receipt_blocks(&["x\0y".into()]).is_err());
+        assert!(receipt_blocks(&["x".repeat(256 * 1024 + 1)]).is_err());
+        assert!(receipt_blocks(&["x\n".repeat(6001)]).is_err());
+        assert!(receipt_blocks(&["x\r".repeat(6001)]).is_err());
+        assert!(receipt_blocks(&vec!["x".into(); 513]).is_err());
+    }
+
     #[derive(Default)]
     struct Fake(RefCell<HashMap<String, String>>);
     impl Vault for Fake {

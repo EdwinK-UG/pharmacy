@@ -1,4 +1,6 @@
 import { getCurrentUser, subscribeCurrentUser } from '../auth/session.js';
+import { getTauriInvoke } from '../db/client.js';
+import { isAndroidShell } from '../android-shell.js';
 import type { HtmlPrintKind } from '@dawa/print';
 
 /**
@@ -77,7 +79,11 @@ function openPreview(
   const title = document.createElement('strong');
   title.textContent = TITLES[kind];
   const note = document.createElement('div');
-  note.textContent = 'Printing is not available in the phone app yet.';
+  const canShare = kind === 'receipt' && isAndroidShell();
+  note.textContent = canShare
+    ? 'Check the recipient before sharing.'
+    : 'Printing is not available in the phone app yet.';
+  note.setAttribute('role', 'status');
   Object.assign(note.style, { fontSize: '12px', color: '#475569' });
   heading.append(title, note);
 
@@ -94,7 +100,40 @@ function openPreview(
     fontSize: '15px',
     fontWeight: '600',
   });
-  bar.append(heading, close);
+  bar.style.flexWrap = 'wrap';
+  bar.append(heading);
+  if (canShare) {
+    heading.style.flexBasis = '100%';
+    const share = document.createElement('button');
+    share.type = 'button';
+    share.textContent = 'Share as PDF';
+    share.setAttribute('data-testid', 'share-receipt');
+    Object.assign(share.style, {
+      minHeight: '44px',
+      flex: '1',
+      borderRadius: '8px',
+      background: '#075e54',
+      color: 'white',
+      fontWeight: '600',
+    });
+    share.addEventListener('click', () => {
+      if (share.disabled || !current()) return;
+      share.disabled = true;
+      note.textContent = 'Preparing PDF…';
+      void sharePdf()
+        .then(() => {
+          note.textContent = 'Check the recipient before sharing.';
+        })
+        .catch(() => {
+          note.textContent = 'Could not share the PDF. Your sale is saved. Try again.';
+        })
+        .finally(() => {
+          share.disabled = false;
+        });
+    });
+    bar.append(share);
+  }
+  bar.append(close);
 
   const frame = document.createElement('iframe');
   frame.title = TITLES[kind];
@@ -125,9 +164,24 @@ function openPreview(
     }
   }
 
+  let open = true;
+  const current = () => open && getCurrentUser() === session;
+  async function sharePdf() {
+    const invoke = getTauriInvoke();
+    if (!invoke || !doc?.querySelector('pre.receipt')) throw new Error('Receipt unavailable');
+    // The printed slips follow the body. Never rebuild prices or dose instructions from live data.
+    const blocks = Array.from(
+      doc.querySelectorAll('pre.receipt, pre.slip'),
+      (el) => el.textContent ?? '',
+    );
+    const ticket = await invoke<string>('prepare_receipt_pdf', { blocks });
+    if (current()) await invoke('share_receipt_pdf', { ticket });
+  }
+
   const previousFocus =
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const dismiss = (): void => {
+    open = false;
     unsubscribe();
     close.removeEventListener('click', dismiss);
     document.removeEventListener('keydown', onKey, true);

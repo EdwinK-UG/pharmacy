@@ -1,6 +1,13 @@
 package ug.dawa.pharmacy.pos
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.Intent
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
+import androidx.core.content.FileProvider
+import java.util.UUID
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -24,6 +31,16 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 @InvokeArg
+class ReceiptArgs {
+    lateinit var blocks: Array<String>
+}
+
+@InvokeArg
+class ShareArgs {
+    lateinit var ticket: String
+}
+
+@InvokeArg
 class StoreArgs {
     lateinit var name: String
     lateinit var action: String
@@ -36,7 +53,16 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
     private val worker = Executors.newSingleThreadExecutor()
     private val alias = "dawa.phone.v1"
 
+    private val receipts = File(host.cacheDir, "receipts")
+    // Only a ticket for this activity's most recent PDF can open the chooser, once.
+    private var pending: Pair<String, File>? = null
+    private fun purgeReceipts() {
+        val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
+        receipts.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
+    }
+
     override fun load(webView: WebView) {
+        worker.execute { purgeReceipts() }
         host.runOnUiThread {
             // Resize the actual WebView on edge-to-edge Android, including landscape cutouts.
             val content = host.findViewById<android.view.View>(android.R.id.content)
@@ -124,6 +150,98 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
             else -> error("Unknown store action")
         }
         return result
+    }
+
+    // Same columns as the receipt preview. Keep dose slips together when they fit a page.
+    private fun renderReceipt(blocks: Array<String>, file: File) {
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+        }
+        val rows = 40
+        val width = 324f
+        val pdf = PdfDocument()
+        try {
+            var number = 0
+            fun newPage() = pdf.startPage(PdfDocument.PageInfo.Builder(360, 640, ++number).create())
+            var page = newPage()
+            var row = 0
+            try {
+                for (block in blocks) {
+                    val lines = block.lines()
+                    if (row > 0) row = if (row + 1 + lines.size > rows) rows else row + 1
+                    for (line in lines) {
+                        if (row >= rows) {
+                            pdf.finishPage(page)
+                            page = newPage()
+                            row = 0
+                        }
+                        ink.textScaleX = 1f
+                        val length = ink.measureText(line)
+                        if (length > width) ink.textScaleX = width / length
+                        page.canvas.drawText(line, 18f, 31f + row * 15f, ink)
+                        row++
+                    }
+                }
+            } finally {
+                pdf.finishPage(page)
+            }
+            file.outputStream().use { pdf.writeTo(it) }
+        } finally {
+            pdf.close()
+        }
+    }
+
+    @Command
+    fun prepareReceipt(invoke: Invoke) {
+        worker.execute {
+            var output: File? = null
+            try {
+                val blocks = invoke.parseArgs(ReceiptArgs::class.java).blocks
+                pending?.second?.delete()
+                pending = null
+                purgeReceipts()
+                check(receipts.isDirectory || receipts.mkdirs())
+                output = File.createTempFile("DawaTill-", ".pdf", receipts)
+                renderReceipt(blocks, output)
+                val ticket = UUID.randomUUID().toString()
+                pending = ticket to output
+                invoke.resolve(JSObject().apply { put("ticket", ticket) })
+            } catch (_: Exception) {
+                output?.delete()
+                invoke.reject("Could not prepare receipt")
+            }
+        }
+    }
+
+    @Command
+    fun shareReceipt(invoke: Invoke) {
+        worker.execute {
+            try {
+                val ticket = invoke.parseArgs(ShareArgs::class.java).ticket
+                val file = checkNotNull(pending?.takeIf { it.first == ticket }?.second)
+                pending = null
+                val uri = FileProvider.getUriForFile(host, host.packageName + ".fileprovider", file)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/pdf"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newUri(host.contentResolver, "Receipt", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                host.runOnUiThread {
+                    try {
+                        check(host.hasWindowFocus() && !host.isFinishing && !host.isDestroyed)
+                        host.startActivity(Intent.createChooser(intent, "Share receipt"))
+                        invoke.resolve(JSObject())
+                    } catch (_: Exception) {
+                        file.delete()
+                        invoke.reject("Could not open sharing")
+                    }
+                }
+            } catch (_: Exception) {
+                invoke.reject("Could not share receipt")
+            }
+        }
     }
 
     @Command

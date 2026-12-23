@@ -1,4 +1,6 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { isAndroidShell } from '../android-shell.js';
+import { getCurrentUser } from '../auth/session.js';
 import { AuthContext } from '../auth/context.js';
 import { Banner, Button, Modal } from './components.js';
 import { Icon } from './Icon.js';
@@ -21,10 +23,36 @@ export function CameraScanner({
   onClose: () => void;
   title?: string;
 }) {
+  const videoPanel = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [starting, setStarting] = useState(true);
   const done = useRef(false);
+  const [session] = useState(getCurrentUser);
+  const photo = useRef<HTMLInputElement>(null);
+  const readingPhoto = useRef(false);
+  const [picking, setPicking] = useState(false);
+  const pauseForPhoto = useCallback((active: boolean) => {
+    if (!isAndroidShell()) return;
+    readingPhoto.current = active;
+    setPicking(active);
+  }, []);
+  const [paused, setPaused] = useState(false);
+  useEffect(() => {
+    if (!isAndroidShell()) return;
+    // Android's image picker also backgrounds the WebView. Keep the picker alive, but
+    // release the live camera and invalidate any pending frame when the app is hidden.
+    const visibility = () => setPaused(document.hidden);
+    const picker = photo.current;
+    const cancel = () => pauseForPhoto(false);
+    picker?.addEventListener('cancel', cancel);
+    document.addEventListener('visibilitychange', visibility);
+    visibility();
+    return () => {
+      picker?.removeEventListener('cancel', cancel);
+      document.removeEventListener('visibilitychange', visibility);
+    };
+  }, [pauseForPhoto]);
   // Callers pass inline functions that change on every render: keep them in refs so a parent
   // re-render never restarts the camera.
   const onDetectedRef = useRef(onDetected);
@@ -40,14 +68,24 @@ export function CameraScanner({
     if (locked) onCloseRef.current();
   }, [locked]);
 
-  const finish = useCallback((text: string) => {
-    if (done.current) return;
-    done.current = true;
-    onDetectedRef.current(text);
-    onCloseRef.current();
-  }, []);
+  const finish = useCallback(
+    (text: string) => {
+      if (
+        done.current ||
+        (isAndroidShell() &&
+          (session !== getCurrentUser() || document.hidden || !videoPanel.current))
+      )
+        return;
+      done.current = true;
+      onDetectedRef.current(text);
+      onCloseRef.current();
+    },
+    [session],
+  );
 
+  const cameraPaused = isAndroidShell() && (paused || locked || picking || !!problem);
   useEffect(() => {
+    if (cameraPaused || (isAndroidShell() && document.hidden)) return;
     let stream: MediaStream | null = null;
     let timer = 0;
     let stopped = false;
@@ -65,6 +103,7 @@ export function CameraScanner({
           audio: false,
         });
       } catch (err) {
+        if (stopped) return;
         const name = err instanceof DOMException ? err.name : '';
         setProblem(
           name === 'NotAllowedError'
@@ -79,9 +118,13 @@ export function CameraScanner({
         return;
       }
       const el = video.current;
-      if (!el) return;
+      if (!el) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       el.srcObject = stream;
       await el.play().catch(() => undefined);
+      if (stopped) return;
       setStarting(false);
       const { decodeBarcodeFromImageData } = await import('../pos/zxing-scanner.js');
       const tick = async () => {
@@ -97,6 +140,7 @@ export function CameraScanner({
               const text = await decodeBarcodeFromImageData(
                 ctx.getImageData(0, 0, canvas.width, canvas.height),
               );
+              if (stopped || readingPhoto.current) return;
               if (text) {
                 finish(text);
                 return;
@@ -116,7 +160,7 @@ export function CameraScanner({
       window.clearTimeout(timer);
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, [finish]);
+  }, [finish, cameraPaused]);
 
   useEffect(() => {
     // Capture phase: Escape closes only the camera, not the dialog behind it.
@@ -131,7 +175,11 @@ export function CameraScanner({
   }, [onClose]);
 
   async function fromFile(file: File | null) {
-    if (!file) return;
+    if (!file) {
+      pauseForPhoto(false);
+      return;
+    }
+    pauseForPhoto(true);
     try {
       const { decodeBarcodeFromBlob } = await import('../pos/zxing-scanner.js');
       const text = await decodeBarcodeFromBlob(file);
@@ -139,12 +187,14 @@ export function CameraScanner({
       else setProblem('No barcode found in that photo. Try again, closer and in good light.');
     } catch (err) {
       setProblem(err instanceof Error ? err.message : String(err));
+    } finally {
+      pauseForPhoto(false);
     }
   }
 
   return (
     <Modal label={title} size="sm" data-testid="camera-scanner">
-      <div className="space-y-4">
+      <div ref={videoPanel} className="space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xl font-bold">{title}</h3>
           <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close camera">
@@ -184,6 +234,8 @@ export function CameraScanner({
             accept="image/*"
             className="hidden"
             data-testid="camera-file"
+            ref={photo}
+            onClick={() => pauseForPhoto(true)}
             onChange={(e) => {
               void fromFile(e.target.files?.[0] ?? null);
               e.target.value = '';

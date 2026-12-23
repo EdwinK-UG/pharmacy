@@ -6,6 +6,7 @@ import {
   type SignInUser,
 } from '@dawa/core';
 import { useEffect, useRef, useState } from 'react';
+import { isAndroidShell } from '../android-shell.js';
 import { useRestoreFocus } from '../ui/use-restore-focus.js';
 import { useAuth } from './context.js';
 
@@ -161,7 +162,9 @@ export function ApprovalPrompt({
         ref={formRef}
         onSubmit={(e) => {
           e.preventDefault();
-          void submit();
+          // On Android a keyboard scanner may have filled the reason and sent Enter.
+          // Only the explicit approval button can confirm it.
+          if (!isAndroidShell()) void submit();
         }}
         className="w-full max-w-md space-y-3 rounded-xl bg-white p-6 shadow-xl"
       >
@@ -253,7 +256,8 @@ export function ApprovalPrompt({
             Cancel
           </button>
           <button
-            type="submit"
+            type={isAndroidShell() ? 'button' : 'submit'}
+            onClick={isAndroidShell() ? () => void submit() : undefined}
             data-testid="approval-submit"
             disabled={busy || (!selfHolds && approvers.length === 0)}
             className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"

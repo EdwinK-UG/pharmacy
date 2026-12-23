@@ -25,9 +25,10 @@ Paths are relative to `apps/web/src` unless prefixed with a repository directory
 | Add a phone or another computer, pairing, activation, conflicts, removal, key changes | partly | 2 | `sync/DevicesView.tsx`, `sync/SyncProvider.tsx`. The TEST phone joins through the existing relay. Exercise real-device rekey and conflict handling separately. |
 | Scan join code from first screen or Devices & sync | works | 2 | `main.tsx`, `sync/PhoneJoin.tsx`, `sync/phone-join.ts`. QR image or paste, confirmation, protected join, first download and phone PIN. Live camera needs physical testing. |
 | Host a local-network hub | hidden | 2 | `sync/lan/desktop-hub.ts`. PC hosts. After pairing, scan or paste its signed link in `sync/lan/LocalNetworkCard.tsx`. Physical Wi-Fi still needs a phone check. |
-| Search, strip selection, quantities, discounts, parked carts, tender, shift, approval, refund and void | works | 3 | `pos/RetailPos.tsx`, `pos/TenderDialog.tsx`, `auth/ApprovalPrompt.tsx`. Verify cash, mobile money, change, FEFO and no-stock approval. |
-| Scan a barcode photo, camera and keyboard scanners | partly | 3 | `pos/SellScanControl.tsx`, `pos/hid-scanner.ts`, `pos/zxing-scanner.ts`. Phone controls also check mobile user agent. Test permission denial, Bluetooth and pack quantities. |
-| Receipt, labels, stickers, scan book, reprint | partly | 4 | `print/queue.ts`, `print/on-screen.ts`, `pos/reprint.ts`. Preview only. Check lock, ordering and reprint audit. |
+| Search, strip selection, quantities, discounts, parked carts, tender, shift, approval, refund and void | works | 3 | `pos/RetailPos.tsx`, `pos/TenderDialog.tsx`, `auth/ApprovalPrompt.tsx`. Android adds a touch shortcut for the remaining mobile money amount, scrollable approval forms, explicit confirmation and wrapping reversal controls. |
+| Scan a barcode photo, camera and keyboard scanners | partly | 3 | `pos/SellScanControl.tsx`, `pos/hid-scanner.ts`, `pos/zxing-scanner.ts`. The Android shell uses the camera layout even on tablets. The emulator checks a photo and keyboard bursts. Test optical focus and a real paired Bluetooth scanner separately. |
+| Receipt, PDF sharing and reprint | works | 3 | `print/on-screen.ts`, `pos/reprint.ts`, `apps/desktop/src-tauri/android/PhonePlugin.kt`. Includes tear-off slips. Check lock during preparation and cancel the chooser. Reprint records an audit event without opening a drawer. |
+| Labels, stickers and scan book | partly | 4 | `print/queue.ts`, `print/on-screen.ts`. Preview only. |
 | Direct print setup, Test receipt, Test label, wholesale Print and recovery sheet Print | hidden | 4 | `print/DirectPrintSetup.tsx`, `wholesale/DocumentPreview.tsx`, `backup/RecoveryKeySheet.tsx`. No Windows spooler. |
 | Bluetooth and network printer writers, A4 print/share | missing | 4 | `packages/print/src/transports.ts`, `print/desktop-printing.ts`. Preserve formatting and drawer rules. Device fields in `print/print-settings.ts` cover label size, initials, receipt and label printers/models, language, DPI, columns, code page, cutter, drawer and footer. |
 | Receive, batch checks, merge, GRNs, invoice photo, PDF, spreadsheet, phone link | partly | 5 | `receiving/ReceivingView.tsx`, `receiving/table.worker.ts`, `phone-link/PhoneLinkApp.tsx`. Check file picker, local OCR, cloud and Max availability, and device reading override. |
@@ -255,14 +256,14 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [auth/ApprovalPrompt.tsx](../../apps/web/src/auth/ApprovalPrompt.tsx) · partly · phase 3
 
-- L168 h3 · `dynamic`
-- L193 select · `approval-approver`
-- L203 option · `( )`
-- L209 input · `Approver's PIN · approval-pin`
-- L224 input · `Discount amount (UGX) · approval-discount`
-- L237 input · `Reason (required) · approval-reason`
-- L247 button · `Cancel · approval-cancel`
-- L255 button · `approval-submit`
+- L171 h3 · `dynamic`
+- L196 select · `approval-approver`
+- L206 option · `( )`
+- L212 input · `Approver's PIN · approval-pin`
+- L227 input · `Discount amount (UGX) · approval-discount`
+- L240 input · `Reason (required) · approval-reason`
+- L250 button · `Cancel · approval-cancel`
+- L258 button · `approval-submit`
 
 #### [auth/AuditView.tsx](../../apps/web/src/auth/AuditView.tsx) · works · phase 6
 
@@ -1029,36 +1030,37 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [pos/RetailPos.tsx](../../apps/web/src/pos/RetailPos.tsx) · partly · phase 3
 
-- L2514 h2 · `Sell`
-- L2516 Button · `Voice sale`
-- L2578 Button · `shift-zreport-btn`
-- L2606 PopoverButton · `Keyboard shortcuts · pos-help-btn`
-- L2639 item · `Print setup`
-- L2645 item · `Customer (optional)`
-- L2652 item · `Scan a barcode photo`
-- L2659 input · `pos-scan-photo-input`
-- L2680 select · `print-label-size`
-- L2693 option · `None: print dose slips on the receipt`
-- L2695 option · `mm labels`
-- L2703 input · `blank = write-in line · print-initials`
-- L2787 Button · `Dismiss rescan reminder`
-- L2818 Button · `Sell from the next batch (FEFO) · unknown-batch-sell`
-- L2831 Button · `Cancel · unknown-batch-cancel`
-- L2852 Pill · `{parked-cart-${pc.id}}`
-- L2881 Input · `{ isAndroidShell() ? 'Search' : isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'…`
-- L2938 Button · `No match? Add product`
-- L2963 h3 · `Active Cart ( )`
-- L2964 Button · `Park · park-cart-btn`
-- L3038 Modal · `Shift & Z-Report`
-- L3041 h3 · `Shift &amp; Z-Report`
-- L3042 Button · `Close`
-- L3063 input · `{openingFloatStr}`
-- L3071 Button · `Open Shift`
-- L3108 input · `{countedCashStr}`
-- L3116 Button · `Close Shift`
-- L3131 h4 · `Recent Sales`
-- L3142 Button · `Refund · sale-refund-btn`
-- L3153 Button · `Void · sale-void-btn`
+- L2540 h2 · `Sell`
+- L2542 Button · `Voice sale`
+- L2604 Button · `shift-zreport-btn`
+- L2632 PopoverButton · `Keyboard shortcuts · pos-help-btn`
+- L2671 item · `Print setup`
+- L2677 item · `Customer (optional)`
+- L2684 item · `Scan a barcode photo`
+- L2692 item · `Connect phone`
+- L2701 input · `pos-scan-photo-input`
+- L2725 select · `print-label-size`
+- L2738 option · `None: print dose slips on the receipt`
+- L2740 option · `mm labels`
+- L2748 input · `blank = write-in line · print-initials`
+- L2832 Button · `Dismiss rescan reminder`
+- L2863 Button · `Sell from the next batch (FEFO) · unknown-batch-sell`
+- L2876 Button · `Cancel · unknown-batch-cancel`
+- L2897 Pill · `{parked-cart-${pc.id}}`
+- L2926 Input · `{ isAndroidShell() ? 'Search' : isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'…`
+- L2983 Button · `No match? Add product`
+- L3008 h3 · `Active Cart ( )`
+- L3009 Button · `Park · park-cart-btn`
+- L3083 Modal · `Shift & Z-Report`
+- L3090 h3 · `Shift &amp; Z-Report`
+- L3091 Button · `Close`
+- L3112 input · `{openingFloatStr}`
+- L3120 Button · `Open Shift`
+- L3157 input · `{countedCashStr}`
+- L3165 Button · `Close Shift`
+- L3180 h4 · `Recent Sales`
+- L3194 Button · `Refund · sale-refund-btn`
+- L3205 Button · `Void · sale-void-btn`
 
 #### [pos/SearchResultsList.tsx](../../apps/web/src/pos/SearchResultsList.tsx) · works · phase 3
 
@@ -1075,23 +1077,24 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [pos/TenderDialog.tsx](../../apps/web/src/pos/TenderDialog.tsx) · works · phase 3
 
-- L51 Modal · `Tender Payment`
-- L59 h3 · `Tender Payment`
-- L60 select · `Cash rounding step`
-- L66 option · `Rounding: None`
-- L67 option · `Round 50 UGX`
-- L68 option · `Round 100 UGX`
-- L69 option · `Round 500 UGX`
-- L106 Button · `+`
-- L117 select · `{p.momoMethod}`
-- L122 option · `MTN MoMo`
-- L123 option · `Airtel Money`
-- L128 input · `{p.momoAmountStr}`
-- L138 input · `TXN ID`
-- L148 Button · `Add`
-- L166 Button · `Remove payment`
-- L182 Button · `Cancel (Esc)`
-- L185 Button · `Complete Sale · complete-sale-btn`
+- L52 Modal · `Tender Payment`
+- L61 h3 · `Tender Payment`
+- L62 select · `Cash rounding step`
+- L68 option · `Rounding: None`
+- L69 option · `Round 50 UGX`
+- L70 option · `Round 100 UGX`
+- L71 option · `Round 500 UGX`
+- L108 Button · `+`
+- L116 Button · `Use remaining for mobile money · momo-remaining`
+- L133 select · `{p.momoMethod}`
+- L138 option · `MTN MoMo`
+- L139 option · `Airtel Money`
+- L144 input · `{p.momoAmountStr}`
+- L154 input · `TXN ID`
+- L164 Button · `Add`
+- L182 Button · `Remove payment`
+- L198 Button · `Cancel (Esc)`
+- L201 Button · `Complete Sale · complete-sale-btn`
 
 #### [pos/VoiceOrder.tsx](../../apps/web/src/pos/VoiceOrder.tsx) · hidden · phase 8
 
@@ -1614,11 +1617,11 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [ui/CameraScanner.tsx](../../apps/web/src/ui/CameraScanner.tsx) · partly · phase 3
 
-- L146 Modal · `{title} · camera-scanner`
-- L149 h3 · `dynamic`
-- L150 Button · `Close camera`
-- L182 input · `camera-file`
-- L223 Button · `{label} · {testId}`
+- L196 Modal · `{title} · camera-scanner`
+- L199 h3 · `dynamic`
+- L200 Button · `Close camera`
+- L232 input · `camera-file`
+- L275 Button · `{label} · {testId}`
 
 #### [ui/Icon.tsx](../../apps/web/src/ui/Icon.tsx) · works · phase 1
 

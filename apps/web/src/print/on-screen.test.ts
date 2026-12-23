@@ -12,6 +12,19 @@ const owner = {
   hasPassword: true,
 } as const;
 class ElementStub extends EventTarget {
+  contentWindow = {
+    document: {
+      open: vi.fn(),
+      write: vi.fn(),
+      close: vi.fn(),
+      body: { style: {} },
+      querySelector: () => ({}),
+      querySelectorAll: () => [
+        { style: {}, textContent: 'TEST — NOT FOR SALE\nTotal 2,500' },
+        { style: {}, textContent: 'Slip 1' },
+      ],
+    },
+  };
   style = {};
   attributes = new Map<string, string>();
   setAttribute(name: string, value: string) {
@@ -73,3 +86,56 @@ it.each([null, { ...owner, id: 'other' }])(
     expect(find('aria-label', 'Barcode stickers')).toBeDefined();
   },
 );
+
+function android(invoke: ReturnType<typeof vi.fn>) {
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke } });
+  vi.stubGlobal('navigator', { userAgent: 'Android' });
+}
+const share = () => find('data-testid', 'share-receipt')?.dispatchEvent(new Event('click'));
+
+it('shares one receipt and its slips in order, without preparing it twice or sending HTML', async () => {
+  const invoke = vi.fn().mockResolvedValueOnce('ticket');
+  android(invoke);
+  await showPrintOnScreen('rendered', 'receipt');
+  share();
+  share();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+  expect(invoke).toHaveBeenNthCalledWith(1, 'prepare_receipt_pdf', {
+    blocks: ['TEST — NOT FOR SALE\nTotal 2,500', 'Slip 1'],
+  });
+  expect(invoke).toHaveBeenNthCalledWith(2, 'share_receipt_pdf', { ticket: 'ticket' });
+});
+
+it.each(['lock', 'close'])('cancels pending PDF sharing on %s', async (action) => {
+  const invoke = vi.fn().mockResolvedValue('ticket');
+  android(invoke);
+  await showPrintOnScreen('rendered', 'receipt');
+  share();
+  if (action === 'lock') setCurrentUser(null);
+  else close();
+  await Promise.resolve();
+  expect(invoke).toHaveBeenCalledOnce();
+});
+
+it('does not offer a PDF of a label', async () => {
+  android(vi.fn());
+  await showPrintOnScreen('rendered', 'label');
+  expect(find('data-testid', 'share-receipt')).toBeUndefined();
+});
+
+it('allows retry when PDF creation fails', async () => {
+  const invoke = vi.fn().mockRejectedValueOnce(new Error('storage')).mockResolvedValue('ticket');
+  android(invoke);
+  await showPrintOnScreen('rendered', 'receipt');
+  share();
+  await vi.waitFor(() =>
+    expect(find('role', 'status')).toHaveProperty(
+      'textContent',
+      expect.stringContaining('Try again'),
+    ),
+  );
+  share();
+  await vi.waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith('share_receipt_pdf', { ticket: 'ticket' }),
+  );
+});

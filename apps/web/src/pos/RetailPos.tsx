@@ -74,6 +74,7 @@ import { NotInYourProducts } from './NotInYourProducts.js';
 import { DirectPrintSetup } from '../print/DirectPrintSetup.js';
 import { PrinterModelSetup } from '../print/PrinterModelSetup.js';
 import { Banner, Button, GlassPanel, Input, Kbd, Modal, Pill } from '../ui/components.js';
+import { PhoneScanLinkDialog } from '../phone-link/PhoneLinkButton.js';
 import { phoneHub } from '../phone-link/hub.js';
 import { isTauriRuntime } from '../pwa.js';
 import { isAndroidShell } from '../android-shell.js';
@@ -263,8 +264,9 @@ export function RetailPos({
   const phone = useMedia('(max-width: 639px)');
   // A narrow computer window still has the desktop scan controls. The Android phone app is a phone.
   const isPhone =
-    (!isTauriRuntime() || isAndroidShell()) &&
-    /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent);
+    isAndroidShell() ||
+    (!isTauriRuntime() && /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent));
+  const [linkScanner, setLinkScanner] = useState(false);
   // Voice sale needs the Windows speech engine (or a 175 MB model in Chrome): not on the phone app.
   const voiceSaleAvailable = !isAndroidShell();
   // Phone: the cart line whose options (unit, discount, dose) are open. Desktop shows them always.
@@ -1177,10 +1179,15 @@ export function RetailPos({
   useEffect(
     () =>
       attachHidScannerListener({
+        ...(isAndroidShell()
+          ? { guardButton: () => !isEditableField(document.activeElement) }
+          : {}),
         // A scan is read only for the Sell screen itself: never while the till is locked or a dialog
         // is open (Add product, a PIN, a prescription...), and never when another field has the focus:
         // that field gets the scan (review R3-S1).
         accept: () => {
+          if (isAndroidShell() && (document.hidden || document.querySelector('.ds-popover')))
+            return false;
           if (!getCurrentUser() || document.querySelector('[aria-modal="true"]')) return false;
           const el = document.activeElement;
           const search = searchInputRef.current;
@@ -1210,6 +1217,13 @@ export function RetailPos({
     () =>
       phoneHub.register({
         barcode: (raw) => {
+          if (
+            isAndroidShell() &&
+            (document.hidden || document.querySelector('[aria-modal="true"]'))
+          ) {
+            setRescanRequired(true);
+            return;
+          }
           setSafetyAlert(null);
           handleBarcodeOrGs1Scan(raw);
         },
@@ -1736,7 +1750,7 @@ export function RetailPos({
   // handler of the newest render: re-adding it on every keystroke cost work per key (R3-P2).
   const onPosKeyDown = (e: KeyboardEvent): void => {
     // A locked till takes no POS keys at all (the screen stays mounted behind the lock screen).
-    if (!getCurrentUser()) return;
+    if (!getCurrentUser() || (isAndroidShell() && e.defaultPrevented)) return;
     if (approvalOpen || shiftModalOpen) {
       if (e.key === 'Escape') {
         setShiftModalOpen(false);
@@ -1953,17 +1967,29 @@ export function RetailPos({
 
   const handleImageScan = async (file: File | null) => {
     if (!file) return;
+    const user = getCurrentUser();
+    const generation = cartGeneration.current;
+    const valid = () =>
+      !isAndroidShell() ||
+      (mounted.current &&
+        !!user &&
+        user === getCurrentUser() &&
+        generation === cartGeneration.current &&
+        !document.hidden &&
+        !document.querySelector('[aria-modal="true"]'));
     setSafetyAlert(null);
     try {
       // The barcode reader loads only when a photo is picked, not before sign-in (review R3-P7).
       const { decodeBarcodeFromBlob } = await import('./zxing-scanner.js');
       const decoded = await decodeBarcodeFromBlob(file);
+      if (!valid()) return;
       if (!decoded) {
         setSafetyAlert('No DataMatrix or barcode detected in image.');
         return;
       }
       handleBarcodeOrGs1Scan(decoded);
     } catch (err) {
+      if (!valid()) return;
       setSafetyAlert(err instanceof Error ? err.message : String(err));
     }
   };
@@ -2610,6 +2636,12 @@ export function RetailPos({
             panelTestId="pos-help-panel"
           >
             <div className="space-y-2 p-2 text-sm">
+              {isAndroidShell() && (
+                <p className="max-w-56">
+                  Pair a Bluetooth scanner in Android settings. Use keyboard mode with Enter after
+                  each barcode. Scan directly on Sell with other forms closed.
+                </p>
+              )}
               <div className="ds-field-label !mb-1">Keyboard shortcuts</div>
               {(
                 [
@@ -2654,6 +2686,16 @@ export function RetailPos({
                 testId: 'pos-scan-photo-btn',
                 onSelect: () => photoInputRef.current?.click(),
               },
+              ...(isAndroidShell()
+                ? [
+                    {
+                      label: 'Connect phone',
+                      icon: 'phone' as const,
+                      testId: 'pos-phone-link',
+                      onSelect: () => setLinkScanner(true),
+                    },
+                  ]
+                : []),
             ]}
           />
           <input
@@ -2670,6 +2712,9 @@ export function RetailPos({
         </div>
       </div>
 
+      {linkScanner && (
+        <PhoneScanLinkDialog label="Connect phone" onClose={() => setLinkScanner(false)} />
+      )}
       {printSetupOpen && (
         <GlassPanel
           data-testid="print-setup-panel"
@@ -3035,7 +3080,11 @@ export function RetailPos({
 
       {/* Shift & Z-Report + Recent Sales Void / Refund Modal */}
       {shiftModalOpen && (
-        <Modal label="Shift & Z-Report" data-pos-dialog="shift">
+        <Modal
+          label="Shift & Z-Report"
+          data-pos-dialog="shift"
+          data-phone-sell={isAndroidShell() || undefined}
+        >
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xl font-bold">Shift &amp; Z-Report</h3>
@@ -3131,7 +3180,10 @@ export function RetailPos({
                 <h4 className="ds-field-label">Recent Sales</h4>
                 <ul className="max-h-48 divide-y divide-hairline overflow-y-auto text-sm">
                   {recentSales.map((s) => (
-                    <li key={s.id} className="flex items-center justify-between gap-2 py-2">
+                    <li
+                      key={s.id}
+                      className="ds-recent-sale flex items-center justify-between gap-2 py-2"
+                    >
                       <span>
                         <span className="ds-num font-semibold">{s.number}</span> · {s.status}
                       </span>

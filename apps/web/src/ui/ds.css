@@ -2963,3 +2963,41 @@ button:hover:not(:disabled):is(
 .android-shell [data-testid='grn-new-supplier-name'] {
   min-width: 0;
 }
+
+/* Android Sell sheets: leave space for full amounts, receipt numbers and reversal actions. */
+@media (max-width: 639px) {
+  .android-shell [data-testid='pos-help-btn'] {
+    display: inline-flex !important;
+  }
+  [data-phone-sell] .flex {
+    flex-wrap: wrap;
+  }
+  [data-phone-sell] .flex-1,
+  [data-phone-sell] li > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  [data-phone-sell] .text-3xl {
+    font-size: 1.375rem;
+    overflow-wrap: anywhere;
+  }
+  [data-phone-sell] .ds-recent-sale > div {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  [data-phone-sell] .ds-recent-sale > div > span {
+    margin-right: auto;
+  }
+  [data-phone-sell] .ds-btn {
+    min-height: 44px;
+  }
+}
+
+.android-shell [data-testid='approval-dialog'] form {
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.android-shell [data-testid='approval-dialog'] :is(input, select, button) {
+  min-height: 44px;
+}

@@ -230,6 +230,8 @@ pub fn run() {
             db::db_rollback,
             db::db_pragma_status,
             db::db_close,
+            phone::native::prepare_receipt_pdf,
+            phone::native::share_receipt_pdf,
             phone::native::smtp_status,
             phone::native::smtp_save_config,
             phone::native::smtp_clear_config,
