@@ -40,7 +40,7 @@ Paths are relative to `apps/web/src` unless prefixed with a repository directory
 | Alert centre, rules, preferences, outbox | partly | 6 | `alerts/AlertsView.tsx`, `alerts/transport.ts`. Mail now uses the protected Android account. Verify delivery with a test server. |
 | Users, permissions, signing, audit | works | 6 | `auth/UsersView.tsx`, `auth/AuditView.tsx`. Test remote role changes against the same command bus. |
 | Backup, Drive, restore, speed check, start over, import, setup template, licence, data export | partly | 7 | `backup/BackupView.tsx`, `files/save-file.ts`, `licence/LicencePanel.tsx`. Verify Android Downloads, browser return, recovery and activation. |
-| Voice sale | hidden | 8 | `pos/RetailPos.tsx`, `pos/VoiceOrder.tsx`. Current shared code leaves ambiguous, inferred and close choices unselected. Await the shared product decision before changing matching. |
+| Voice sale | works | 8 | `pos/phone-voice.ts`, `pos/PhoneVoiceSetup.tsx`, `apps/voice/android`, ADR-043. Off until an owner turns it on for the phone. 64-bit phones with 3 GB of memory or more. The matching is the shared code, unchanged. Real speech on a real phone still needs a check. |
 | In-app updater and update checks | hidden | 9 | `updates/api.ts`, `licence/LicencePanel.tsx`, `App.tsx`. Manual debug APK only. Brand distribution undecided. |
 | Guided sale | hidden | 10 | `guided-sale/flag.ts`, `App.tsx`. The existing settings.manage gate also requires enabled settings or the remembered guided-sale experiment. No change to clinical behaviour. |
 | Spikes and automation helpers | hidden | 10 | `apps/web/vite.config.ts`, `main.tsx`. VITE_ENABLE_SPIKES stays off in the APK. DAWA_ENV=staging selects TEST. Demo and standalone sites are excluded. |
@@ -1025,6 +1025,14 @@ Each heading gives the source, Android status and verification phase. The list i
 
 - L48 Button · `Add product · pos-not-in-products-add`
 
+#### [pos/PhoneVoiceSetup.tsx](../../apps/web/src/pos/PhoneVoiceSetup.tsx) · works · phase 3
+
+- L49 Modal · `Voice sale on this phone · phone-voice-setup`
+- L51 h3 · `Voice sale on this phone`
+- L72 Button · `Turn off · phone-voice-off`
+- L76 Button · `Turn on · phone-voice-on`
+- L80 Button · `Close · phone-voice-close`
+
 #### [pos/PrintStatusBar.tsx](../../apps/web/src/pos/PrintStatusBar.tsx) · partly · phase 4
 
 - L55 Button · `Show receipt · print-show`
@@ -1032,37 +1040,38 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [pos/RetailPos.tsx](../../apps/web/src/pos/RetailPos.tsx) · partly · phase 3
 
-- L2544 h2 · `Sell`
-- L2546 Button · `Voice sale`
-- L2608 Button · `shift-zreport-btn`
-- L2636 PopoverButton · `Keyboard shortcuts · pos-help-btn`
-- L2675 item · `Print setup`
-- L2681 item · `Customer (optional)`
-- L2688 item · `Scan a barcode photo`
-- L2696 item · `Connect phone`
-- L2705 input · `pos-scan-photo-input`
-- L2729 select · `print-label-size`
-- L2742 option · `None: print dose slips on the receipt`
-- L2744 option · `mm labels`
-- L2752 input · `blank = write-in line · print-initials`
-- L2846 Button · `Dismiss rescan reminder`
-- L2877 Button · `Sell from the next batch (FEFO) · unknown-batch-sell`
-- L2890 Button · `Cancel · unknown-batch-cancel`
-- L2911 Pill · `{parked-cart-${pc.id}}`
-- L2940 Input · `{ isAndroidShell() ? 'Search' : isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'…`
-- L2998 Button · `No match? Add product`
-- L3023 h3 · `Active Cart ( )`
-- L3024 Button · `Park · park-cart-btn`
-- L3098 Modal · `Shift & Z-Report`
-- L3105 h3 · `Shift &amp; Z-Report`
-- L3106 Button · `Close`
-- L3127 input · `{openingFloatStr}`
-- L3135 Button · `Open Shift`
-- L3172 input · `{countedCashStr}`
-- L3180 Button · `Close Shift`
-- L3195 h4 · `Recent Sales`
-- L3209 Button · `Refund · sale-refund-btn`
-- L3220 Button · `Void · sale-void-btn`
+- L2556 h2 · `Sell`
+- L2558 Button · `Voice sale`
+- L2620 Button · `shift-zreport-btn`
+- L2648 PopoverButton · `Keyboard shortcuts · pos-help-btn`
+- L2687 item · `Print setup`
+- L2693 item · `Customer (optional)`
+- L2700 item · `Scan a barcode photo`
+- L2708 item · `Connect phone`
+- L2718 item · `Voice sale on this phone`
+- L2727 input · `pos-scan-photo-input`
+- L2761 select · `print-label-size`
+- L2774 option · `None: print dose slips on the receipt`
+- L2776 option · `mm labels`
+- L2784 input · `blank = write-in line · print-initials`
+- L2878 Button · `Dismiss rescan reminder`
+- L2909 Button · `Sell from the next batch (FEFO) · unknown-batch-sell`
+- L2922 Button · `Cancel · unknown-batch-cancel`
+- L2943 Pill · `{parked-cart-${pc.id}}`
+- L2972 Input · `{ isAndroidShell() ? 'Search' : isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'…`
+- L3030 Button · `No match? Add product`
+- L3055 h3 · `Active Cart ( )`
+- L3056 Button · `Park · park-cart-btn`
+- L3130 Modal · `Shift & Z-Report`
+- L3137 h3 · `Shift &amp; Z-Report`
+- L3138 Button · `Close`
+- L3159 input · `{openingFloatStr}`
+- L3167 Button · `Open Shift`
+- L3204 input · `{countedCashStr}`
+- L3212 Button · `Close Shift`
+- L3227 h4 · `Recent Sales`
+- L3241 Button · `Refund · sale-refund-btn`
+- L3252 Button · `Void · sale-void-btn`
 
 #### [pos/SearchResultsList.tsx](../../apps/web/src/pos/SearchResultsList.tsx) · works · phase 3
 
@@ -1098,7 +1107,7 @@ Each heading gives the source, Android status and verification phase. The list i
 - L198 Button · `Cancel (Esc)`
 - L201 Button · `Complete Sale · complete-sale-btn`
 
-#### [pos/VoiceOrder.tsx](../../apps/web/src/pos/VoiceOrder.tsx) · hidden · phase 8
+#### [pos/VoiceOrder.tsx](../../apps/web/src/pos/VoiceOrder.tsx) · works · phase 8
 
 - L266 Modal · `Voice sale`
 - L301 Button · `Exit voice`

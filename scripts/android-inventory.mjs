@@ -87,7 +87,7 @@ for (const key of SETTING_KEYS) {
 
 function coverage(path) {
   const area = path.split('/')[0];
-  if (/VoiceOrder/.test(path)) return ['hidden', 8];
+  if (/VoiceOrder/.test(path)) return ['works', 8];
   if (/UpdatePanel|DirectPrintSetup/.test(path)) return ['hidden', phaseByArea[area]];
   if (['guided-sale', 'spikes'].includes(area)) return ['hidden', 10];
   if (/TestBuildBanner|SampleDataPanel/.test(path)) return ['partly', 0];

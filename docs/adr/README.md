@@ -47,3 +47,4 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [040](040-cloud-reading-max.md) | Cloud reading Max: read, check, then match lines to the pharmacy's products | Proposed | IR |
 | [041](041-android-app.md) | Android TEST shell and checkout verification | Proposed | Android 0 |
 | [042](042-android-printing.md) | Printing from the Android app: Bluetooth and network printers, each job sent once, A4 through Android's print screen | Proposed | Android 4 |
+| [043](043-android-voice-sale.md) | Voice sale inside the Android app: the same engine in its own process, off until the owner turns it on | Proposed | Android 8 |

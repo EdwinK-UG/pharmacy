@@ -1,5 +1,20 @@
 # DawaTill on Android
 
+## Voice sale in review
+
+Phase 8, moved forward at Edwin's request. On Sell, open **More actions**, then **Voice sale on this
+phone** and **Turn on**. The app tries the engine first and says how long a short order takes. After
+that **Voice sale** shows on Sell as on the computer. It is off until an owner turns it on, and each
+phone has its own switch.
+
+It is the same engine as on Windows, built into the app, with the same checks against stock. It works
+offline and keeps no recordings. It needs a 64-bit phone with at least 3 GB of memory; other phones
+say why not. See [ADR-043](../adr/043-android-voice-sale.md).
+
+The emulator turns it on with the network off, refuses and then allows the microphone, sells by a
+computer-spoken order, and ends the engine in the middle to see that the till goes on. The emulator
+has no microphone, so real speech, and the time an order takes on a real phone, are not measured.
+
 ## Phase 4 in review
 
 **Printing.** On Sell, open **More actions**, then **Print setup**. **Find Bluetooth printers**
