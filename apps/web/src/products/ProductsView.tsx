@@ -491,18 +491,21 @@ export function ProductsView({
                       Count
                     </Button>
                   )}
-                  <ItemMenu
-                    item={item}
-                    onMake={() => void giveOne(item)}
-                    onPrint={() => void printOne(item)}
-                    onEdit={() => setEditing(item.id)}
-                    onRemove={() => setEditing(item.id)}
-                    canEdit={canEdit}
-                    canRemove={canRemove}
-                    {...(canAdjust && item.lifecycle === 'active'
-                      ? { onAdjust: () => setAdjusting(item.id) }
-                      : {})}
-                  />
+                  {/* Keep the right-aligned menu on screen when the actions wrap. */}
+                  <div className="ml-auto">
+                    <ItemMenu
+                      item={item}
+                      onMake={() => void giveOne(item)}
+                      onPrint={() => void printOne(item)}
+                      onEdit={() => setEditing(item.id)}
+                      onRemove={() => setEditing(item.id)}
+                      canEdit={canEdit}
+                      canRemove={canRemove}
+                      {...(canAdjust && item.lifecycle === 'active'
+                        ? { onAdjust: () => setAdjusting(item.id) }
+                        : {})}
+                    />
+                  </div>
                 </div>
               </li>
             ))}
