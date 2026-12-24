@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { testBluetooth } from './android-bluetooth.mjs';
 import { testUsb } from './android-usb.mjs';
-import { leave, testPrinting } from './android-print.mjs';
+import { closeFrozen, leave, testPrinting } from './android-print.mjs';
 import { testNoVoice, testPhoneEngine, testVoice } from './android-voice-sale.mjs';
 
 const barcode = '4006381333931';
@@ -431,7 +431,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           await leave(device, '(Chooser|IntentResolver|intentresolver)');
           console.log('Verified native PDF and Android sharing chooser');
         },
-        back: () => device.shell('input keyevent KEYCODE_BACK'),
+        back: async () => {
+          await closeFrozen(device);
+          await device.shell('input keyevent KEYCODE_BACK');
+        },
         picture: (path) => device.screenshot({ path }),
         rotate: (angle) => device.shell('wm user-rotation lock ' + String(angle)),
         restart: async () => {
