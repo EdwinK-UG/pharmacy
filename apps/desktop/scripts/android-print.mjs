@@ -165,7 +165,7 @@ export function desk(page, product) {
   async function stock() {
     await byId('nav-products').click();
     const item = byId('catalogue-item').filter({ hasText: product });
-    await expect(item).toContainText('on hand');
+    await expect(item).toContainText('on hand', { timeout: 30_000 });
     const count = Number(/(\d+) on hand/.exec(await item.innerText())?.[1]);
     await byId('nav-retail-pos').click();
     return count;

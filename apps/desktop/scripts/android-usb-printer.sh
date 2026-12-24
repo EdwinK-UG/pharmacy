@@ -14,7 +14,10 @@ case $1 in
 host)
   # Emulators do not say that they have a USB port, and Android then leaves its USB part out.
   mkdir -p $dir/permissions
-  cp /vendor/etc/permissions/* $dir/permissions/
+  # Some of these are links that lead nowhere, which cp stops at.
+  for file in /vendor/etc/permissions/*; do
+    if [ -f "$file" ]; then cat "$file" >"$dir/permissions/${file##*/}"; fi
+  done
   echo '<permissions><feature name="android.hardware.usb.host" /></permissions>' \
     >$dir/permissions/android.hardware.usb.host.xml
   chmod 755 $dir $dir/permissions
@@ -47,20 +50,23 @@ make)
   } | tr -d ' \n' | xxd -r -p >$dir/shape
   { echo 02000000 1a000000 01000000 01000000 0904 5072696e74657200; } |
     tr -d ' \n' | xxd -r -p >$dir/names
-  # Whoever holds this file open is the printer.
+  # Whoever holds this file open is the printer. It lets go of adb first, or adb would wait for it.
   (
+    exec </dev/null >/dev/null 2>&1
     exec 3<>$points/ep0
     cat $dir/shape >&3
     cat $dir/names >&3
     touch $dir/made
     while true; do sleep 1000; done
-  ) </dev/null >/dev/null 2>&1 &
+  ) &
   while [ ! -e $dir/made ]; do sleep 1; done
   : >$dir/paper
   ;;
 plug) echo dummy_udc.0 >$gadget/UDC ;;
 unplug) echo '' >$gadget/UDC ;;
 read)
+  # It goes on after this command, also when its terminal closes.
+  trap '' HUP
   cat $points/ep1 </dev/null >>$dir/paper 2>/dev/null &
   echo $! >$dir/reader
   ;;
