@@ -68,6 +68,9 @@ paper runs out. A job that stops half way must not print, charge or open the dra
   now named directly, to ask how much of a job a printer confirmed.
 - On Android 16, **Back** in the moment that Android's own print screen opens makes that screen crash,
   and Android then closes DawaTill with it. The sale is already saved. The app cannot prevent this.
+  The recovery-key sheet is the exception: its 24 words are shown once, on any device, so an app that
+  closes there loses them. The passphrase still opens the backups. Offering a new recovery key until
+  the first one is confirmed is a follow-up for every platform.
 - Android's print screen offers **Save as PDF**. The recovery-key sheet can be saved that way by the
   person who holds the phone.
 - A printer that accepts data and then fails (paper out after the last byte) still counts as sent.
