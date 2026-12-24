@@ -8,6 +8,7 @@ import { matchList, missingType, reviewByName, unclearName } from './voice-recov
 import { unitFor, label } from './voice-match.js';
 import { heardText, withoutLookalikes, withUnlisted } from './voice-reread.js';
 import { nativeReady, installed, install, warm, recognize, readAhead } from './voice-engine.js';
+import { openMicrophone } from './voice-microphone.js';
 import { onPauses } from './voice-pause.js';
 export type PickLine = { id: string; qty: number; level: string };
 type Row = PickLine & {
@@ -114,9 +115,7 @@ export function VoiceOrder({
         return;
       }
       const loading = native ? Promise.resolve() : warm().catch(() => undefined);
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, noiseSuppression: true },
-      });
+      stream = await openMicrophone();
       if (!alive.current || document.hidden) {
         if (alive.current) set(rows.length ? 'Ready' : 'Idle');
         stream.getTracks().forEach((t) => t.stop());

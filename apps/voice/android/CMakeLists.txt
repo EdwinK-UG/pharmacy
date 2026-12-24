@@ -8,8 +8,6 @@ set(VOICE_LIBRARY "dawa_voice" CACHE STRING "Name of the library for this proces
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/.. voice EXCLUDE_FROM_ALL)
 include(FetchContent)
 FetchContent_GetProperties(whisper_src SOURCE_DIR whisper)
-# A reading that is no longer needed ends at once (engine.cpp).
-target_compile_definitions(whisper PRIVATE ggml_backend_sched_graph_compute=dawa_voice_compute)
 if(ANDROID)
   add_library(phone SHARED engine.cpp jni.cpp)
   set_target_properties(phone PROPERTIES OUTPUT_NAME ${VOICE_LIBRARY})

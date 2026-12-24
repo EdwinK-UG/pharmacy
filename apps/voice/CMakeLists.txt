@@ -28,6 +28,9 @@ FetchContent_Declare(whisper_src GIT_REPOSITORY "${WHISPER_REPO}"
   PATCH_COMMAND "${CMAKE_COMMAND}" "-DVOICE_WINDOWS=${WIN32}" -P "${CMAKE_CURRENT_SOURCE_DIR}/apply-optimized.cmake")
 FetchContent_MakeAvailable(whisper_src)
 target_include_directories(whisper PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# A reading that is no longer wanted ends at once (drop.cpp).
+target_sources(whisper PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/drop.cpp)
+target_compile_definitions(whisper PRIVATE ggml_backend_sched_graph_compute=dawa_voice_compute)
 set_target_properties(whisper-quantize PROPERTIES RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/tools")
 add_executable(dawa-voice main.cpp)
 target_include_directories(dawa-voice PRIVATE ${whisper_src_SOURCE_DIR}/examples/server ${whisper_src_SOURCE_DIR}/examples)
