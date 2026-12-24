@@ -114,6 +114,23 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/prepare-ocr-assets.mjs
 
+      # Maven Central now and then refuses GitHub's machines for a while (429, too many requests).
+      # What was fetched before is not asked for again. For the rest Gradle tries 8 times instead of
+      # 3, waiting twice as long each time: about two minutes in all instead of three seconds.
+      - name: Keep the Android libraries between runs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            !~/.gradle/caches/modules-2/*.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          key: android-libraries-v1-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/package.json', 'apps/desktop/scripts/android-manifest.mjs') }}
+          restore-keys: android-libraries-v1-
+      - name: Let Gradle wait for a busy download site
+        run: |
+          mkdir -p ~/.gradle
+          echo 'systemProp.org.gradle.internal.repository.max.tentatives=8' >> ~/.gradle/gradle.properties
+
       # The Android project is generated (src-tauri/gen is git-ignored), then given the camera
       # permission and no cloud backup (apps/desktop/scripts/android-manifest.mjs).
       - name: Generate the Android project
