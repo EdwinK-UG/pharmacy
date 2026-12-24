@@ -487,6 +487,28 @@ describe('rechecking orders against stock', () => {
     expect(result.failed).toBe(false);
     expect(result.lines[0]?.choices[0]?.id).toBe('Sildenafil 50 mg');
   });
+  it('does not settle a doubtful name by its spelling when the sound cannot be checked', async () => {
+    const stock = shop(
+      product('Hydralazine', '25 mg'),
+      product('Prednisolone', '5 mg'),
+      product('Metformin', '500 mg'),
+    );
+    const written =
+      'Ten tablets of hydroxazine 25 mg. One tablet of Pridnesone 5 mg. Two tablets of Metformin 500 mg.';
+    const { lines, failed } = await readOrders(
+      stock,
+      new Int16Array(second * 9),
+      take(written, () => Promise.reject(Error('Another recording was read'))),
+    );
+    expect(failed).toBe(true);
+    expect(lines.map((l) => [l.qty, !!l.unsure])).toEqual([
+      [10, true],
+      [1, true],
+      [2, false],
+    ]);
+    expect(lines[0]?.choices.map((p) => p.brandName)).toContain('Hydralazine 25 mg');
+    expect(lines[2]?.choices[0]?.brandName).toBe('Metformin 500 mg');
+  });
   it('keeps every order and the first reading when a recheck fails', async () => {
     const stock = shop(product('Sildenafil', '50 mg'), product('Losartan', '50 mg'));
     const result = await readOrders(

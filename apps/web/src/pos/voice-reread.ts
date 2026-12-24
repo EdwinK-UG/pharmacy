@@ -1155,6 +1155,8 @@ export const settings = {
   // Closeness of a name and its lead over the next medicine that need no recheck. On
   // separate recordings these were never wrong when the medicine was in stock, and rarely
   // suggested anything when it was not.
+  /** Spelling from which a name is clear without its sound. */
+  written: 0.85,
   certain: [
     [1, 0],
     [0.8, 0.1],
@@ -2065,7 +2067,7 @@ export async function readOrders(
       const second = settled.unsure && !settled.either ? result?.second : undefined;
       if (result && second && orders.length > 1 && inStock(second) && result.odds >= settings.again)
         open.push({ at: lines.length, line, order, result, second, key });
-      add(settled);
+      add(result ? settled : byTextAlone(products, settled));
     }
     open.sort((a, b) => b.result.odds - a.result.odds).splice(settings.most);
     const ask = open.filter((u) => !confirmed.has(u.key));
@@ -2513,12 +2515,31 @@ const soundsAs = (a: string, b: string) =>
   byEar(a) === byEar(b) &&
   !(medicineNames.has(a) && medicineNames.has(b));
 // A complete order whose name is close to one medicine and clearly apart from the next.
-const certain = (line: Line) =>
+const clearName = (line: Line) =>
   line.choices.length > 0 &&
-  !!line.qty &&
-  !!line.unit &&
   !line.uncertain &&
   settings.certain.some(([near, lead]) => line.confidence >= near && line.gap >= lead);
+const certain = (line: Line) => clearName(line) && !!line.qty && !!line.unit;
+/**
+ * For an order whose sound could not be checked. Only a name that is clear as it was written then
+ * counts, and only if no medicine that stock does not have is written about as closely.
+ */
+function byTextAlone(products: ReadonlyMap<string, Product>, line: Line): Line {
+  const [best] = line.choices;
+  if (line.unsure || !best) return line;
+  const written = speller(letters(line.name));
+  const own = Math.max(
+    0,
+    ...stockFamilies(products)
+      .filter((f) => f.items.includes(best))
+      .map((f) => written(f.key)),
+  );
+  const clear = own >= settings.written || (own >= settings.other && clearName(line));
+  const least = Math.max(settings.other, own - 0.05);
+  return clear && !notStocked(products, written, least, line.strength).length
+    ? line
+    : { ...line, unsure: true };
+}
 // Every figure in the name that was heard is also in this product's name or strength.
 function sameFigures(p: Product, said: string) {
   const own = [p.brandName, p.strengthValue].join(' ').match(/\d+(?:\.\d+)?/g) ?? [];
