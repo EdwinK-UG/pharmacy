@@ -823,6 +823,12 @@ describe('a medicine that stock also has in mixtures', () => {
       expect(line.ids?.[0]).toBe(id);
       expect(line.mixed).toBeUndefined();
     }
+    // Heard badly, or with the strength of the mixture, it is still the brand.
+    const brand = { ...kit, strengthValue: '80mg + 480mg' };
+    for (const text of ['Ten tablets of Zykid.', 'Ten tablets of Zykit 80/480 mg.'])
+      expect((await read(shop(brand), text)).mixed).toBeUndefined();
+    const strong = await read(shop(brand), 'Ten tablets of Zentazole 80/480 mg.');
+    expect(strong.mixed).toBeUndefined();
     for (const name of ['Zentazole and Mirtamycin', 'Zentazole Mirtamycin'])
       expect((await read(shop(kit), `Ten tablets of ${name}.`)).mixed).toBeUndefined();
   });

@@ -2344,16 +2344,17 @@ function aloneFirst(products: ReadonlyMap<string, Product>, line: Line): Line {
   const [best] = line.choices;
   if (!best || line.unsure) return line;
   const [first = '', ...others] = ingredients(best),
-    name = letters(line.name),
-    like = speller(name),
-    key = letters(first);
-  if (!others.length) return line;
+    like = speller(letters(line.name)),
+    plain = [first, ...otherLabels(first)].map(letters),
+    alike = Math.max(...plain.map(like));
+  // "80/480 mg" is the strength of a mixture, and a misheard brand is no name of what is in it.
+  if (!others.length || line.strength.includes(' + ') || alike < settings.other) return line;
   // It was asked for by its own name, or by more than the first medicine in it.
   const own = [best.brandName, ...best.synonyms].flatMap((n) => [
     familyLabel(n),
     ...otherLabels(n),
   ]);
-  if (own.some((label) => like(letters(label)) >= like(key))) return line;
+  if (own.some((label) => like(letters(label)) >= alike)) return line;
   if (/[+&/]|\b(?:and|with|plus)\b/i.test(line.name)) return line;
   const words = line.name.toLowerCase().match(/[a-z]{4,}/g) ?? [];
   if (
@@ -2362,7 +2363,6 @@ function aloneFirst(products: ReadonlyMap<string, Product>, line: Line): Line {
       .some((w) => others.some((o) => o.split(' ').some((x) => spelling(w, x) >= settings.other)))
   )
     return line;
-  const plain = [first, ...otherLabels(first)].map(letters);
   const named = stockFamilies(products).filter((f) => plain.includes(f.key));
   const all = [...new Set(named.flatMap((f) => f.items))].filter(
     (p) => !ingredients(p).length && (!line.unit || offered(p, line.unit, true)),
