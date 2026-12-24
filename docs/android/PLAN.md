@@ -38,22 +38,20 @@ Checked in the emulator on every pull request that touches the app:
 |---|---|---|---|
 | 16 (API 36) | 162, as new as the Play Store's | 64-bit Intel | Sign in, sale, receipt, printer, A4 page, barcode photo, typed barcode, supplier PDF |
 | 15 (API 35) | its own | 64-bit Intel | The full run: sale, restart, rotation, supplier PDF, pairing, sync |
-| 11 (API 30) | 83, its own | 32-bit ARM, the phone APK itself | Warning, sign in, sale, receipt, typed barcode, supplier PDF |
+| 11 (API 30) | 83, its own | ARM, 32-bit and 64-bit: the phone APK itself | Warning, sign in, sale, receipt, typed barcode, supplier PDF |
 | 7 (API 24) | 52, its own | 32-bit Intel | The "update" message |
 | 7 (API 24) | 101 | 32-bit Intel | Sign in, sale, receipt, barcode photo, typed barcode, supplier PDF |
 
-"Typed barcode" is the key presses a paired scanner sends, not a real scanner. Android 8 to 10 and 12
-to 14 are allowed but not checked. **No emulator runs the 64-bit ARM half of the phone APK, which is
-what most phones use**: it is built, and only a real phone tries it. 32-bit ARM on Android 7 is not
-checked either. WebView stops at version 119 on Android 7 and at 138 on Android 8 and 9. Reading an
-invoice photo offline is not checked on an older phone. The oldest versions look more cramped, because
-they ignore some of the spacing.
+"Typed barcode" is the key presses a paired scanner sends, not a real scanner. Android 8 to 10 and
+12 to 14 are allowed but not checked. The ARM code runs in an emulator that translates it, not on a
+real ARM processor. ARM on Android 7 is not checked. WebView stops at version 119 on Android 7 and
+at 138 on Android 8 and 9. Reading an invoice photo offline is not checked on an older phone. The
+oldest versions look more cramped, because they ignore some of the spacing.
 
 The page for the APK is built for Chrome 83: `scripts/lib/old-webview-css.mjs` rewrites the
 stylesheet and `apps/web/src/old-webview.ts` adds what the browser lacks. The PDF reader's ordinary
 build needs a newer browser than most phones have, so the APK holds its build for older ones. Other
-builds do not change.
-Raising the oldest version is Edwin's decision.
+builds do not change. Raising the oldest version is Edwin's decision.
 
 ## Phase 3 in review
 

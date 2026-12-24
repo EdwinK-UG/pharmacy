@@ -1,24 +1,13 @@
 import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
-import { isAndroidShell } from '../ui/is-android-shell.js';
+import { oldPhoneProblem } from '../ui/old-phone.js';
 
 let zxingPrepared = false;
 
-/**
- * A phone whose Android System WebView is older than 97 does not know the content rule that lets the
- * reader (WebAssembly) run, so it refuses every reader. The smallest valid module shows it at once,
- * without loading the reader. Null when barcodes can be read. `untilThen` is what works without it.
- */
+/** Why this phone cannot read barcodes, or null when it can. */
 export function barcodeReaderProblem(
   untilThen = 'type the name or use a barcode scanner',
 ): string | null {
-  if (!isAndroidShell()) return null;
-  try {
-    new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
-    return null;
-  } catch {
-    // Android 7 to 9 use Chrome for this, later ones Android System WebView.
-    return `This phone cannot read barcodes with its camera yet. Update Android System WebView and Chrome in the Play Store, then open the app again. Until then, ${untilThen}.`;
-  }
+  return oldPhoneProblem('read barcodes with its camera', untilThen);
 }
 
 /**
