@@ -2,6 +2,7 @@
 #include "json.hpp"
 #include <whisper.h>
 #include "voice-search.h"
+#include "drop.h"
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -176,13 +177,14 @@ int main(int argc,char**argv){
   p.initial_prompt=hint.c_str();
  }
  whisper_voice_drop();kept=false;++take;
- int failed=whisper_full(ctx,p,x.data(),int(x.size()));
+ int failed=read_unless_dropped(ctx,p,x,dropped);
  if(dropped){s.status=409;return;}
  // Read the same recording on the processor, and stay there, if the graphics chip gives up.
  if(failed&&gpu.exchange(false)){
   {std::lock_guard<std::mutex> loaded(loading);whisper_free(ctx);ctx=nullptr;}
   if(!load()){s.status=503;return;}
-  failed=whisper_full(ctx,p,x.data(),int(x.size()));
+  failed=read_unless_dropped(ctx,p,x,dropped);
+  if(dropped){s.status=409;return;}
  }
  if(failed){s.status=500;return;}
  kept=r.path=="/orders"&&x.size()<=16000*30&&whisper_voice_keep(ctx,vocabulary);
