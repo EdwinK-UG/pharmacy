@@ -54,9 +54,22 @@ screen() {
   adb shell uiautomator dump /sdcard/dawa.xml >/dev/null 2>&1 || true
   adb shell cat /sdcard/dawa.xml 2>/dev/null || true
 }
+# Taps the middle of the element with this text.
+tap_text() {
+  local at left top right bottom
+  at=$(screen | grep -oiE "text=\"$1\"[^>]*bounds=\"[^\"]*\"" | grep -oE '[0-9]+' | tail -4) || return 1
+  read -r left top right bottom <<<"$(tr '\n' ' ' <<<"$at")"
+  adb shell input tap $(((left + right) / 2)) $(((top + bottom) / 2))
+}
 expect_text() {
+  local seen
   for _ in $(seq 1 30); do
-    if grep -q "$1" <<<"$(screen)"; then return 0; fi
+    seen=$(screen)
+    if grep -q "$1" <<<"$seen"; then return 0; fi
+    # A slow emulator's own home screen sometimes freezes, and its window lies over the app.
+    if grep -oiE 'text="[^"]* responding[^"]*"' <<<"$seen" | grep -qvi dawa; then
+      tap_text Wait || true
+    fi
     sleep 2
   done
   echo "Not on the screen: $1" >&2
@@ -140,10 +153,8 @@ if [ -z "$webview" ]; then
   # Too old for the camera reader, new enough to sell.
   expect_text 'cannot read barcodes with this phone'
   adb exec-out screencap -p >android-warning.png
-  # The window's second button, by its text: a tap in the middle of its bounds.
-  bounds=$(screen | grep -oiE 'text="continue"[^>]*bounds="[^"]*"' | grep -oE '[0-9]+' | tail -4)
-  read -r left top right bottom <<<"$(echo "$bounds" | tr '\n' ' ')"
-  adb shell input tap $(((left + right) / 2)) $(((top + bottom) / 2))
+  # The window's second button.
+  tap_text continue
 fi
 timeout --foreground 480 node "$here/android-smoke.mjs" "$pkg" quick
 adb exec-out screencap -p >"android-old-$abi.png"
