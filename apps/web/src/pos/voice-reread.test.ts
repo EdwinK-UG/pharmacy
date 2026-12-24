@@ -1081,6 +1081,17 @@ describe('two medicines with other names that fit about equally well', () => {
       expect(line?.choices[0]?.id).toBe('Domivar 10 mg');
     }
   });
+  it('need no question when they are two spellings of one name', async () => {
+    // Stock lists it both ways, and the second one without its generic name.
+    const both = shop(product('Loratadine', '10 mg'), product('Loratidine', '10 mg'), ...others);
+    for (const heard of ['Loratedine', 'Lorratodine']) {
+      const said = `Three tablets of ${heard} 10 mg.`;
+      const line = await ask(both, said, said, 1);
+      expect(line?.either).toBeUndefined();
+      expect(line?.unsure).toBeFalsy();
+      expect(line?.choices[0]?.brandName).toMatch(/^Lorat[ai]dine/);
+    }
+  });
   it('need no question when they are brands of the same medicine', async () => {
     const brand = (name: string) => ({ ...product(name, '10 mg'), genericName: 'Pelotrexin' });
     const same = shop(brand('Domivar'), brand('Tomivel'), ...others);

@@ -2568,6 +2568,8 @@ function settle(
               o.strength === best.strength &&
               best.total - o.total < settings.tie &&
               best.spell - o.spell < settings.apart &&
+              // Names this alike can be two spellings of one medicine. `twins` decides about those.
+              spelling(best.family.key, o.family.key) < 0.8 &&
               soundKey(best.family.key) !== soundKey(o.family.key) &&
               !sameMedicine(best.family, o.family) &&
               stock(o).length,
