@@ -86,7 +86,9 @@ export async function tapNative(device, text, timeout = 30_000) {
         const xml = (await device.shell('cat /sdcard/dawa.xml')).toString();
         at = find(xml, text);
         // A slow emulator's own home screen sometimes freezes, and its window lies over everything.
-        const wait = at || !/responding/.test(xml) ? null : find(xml, /^Wait$/);
+        const frozen = / text="([^"]* responding[^"]*)"/.exec(xml)?.[1];
+        if (frozen && /dawa/i.test(frozen)) throw new Error('The app froze: ' + frozen);
+        const wait = at || !frozen ? null : find(xml, /^Wait$/);
         if (wait) await tap(wait);
         return at !== null;
       },

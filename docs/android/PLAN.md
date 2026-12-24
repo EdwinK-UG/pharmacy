@@ -42,8 +42,8 @@ Checked in the emulator on every pull request that touches the app:
 | 7 (API 24) | 52, its own | 32-bit Intel | The "update" message |
 | 7 (API 24) | 101 | 32-bit Intel | Sign in, sale, receipt, barcode photo, typed barcode, supplier PDF |
 
-"Typed barcode" is the key presses a paired scanner sends, not a real scanner. Android 8 to 10 and
-12 to 14 are allowed but not checked. The ARM code runs in an emulator that translates it, not on a
+"Typed barcode" is the key presses a paired scanner sends, not a real scanner. Android 8 to 10,
+12 to 14 and 17 are allowed but not checked. The ARM code runs in an emulator that translates it, not on a
 real ARM processor. ARM on Android 7 is not checked. WebView stops at version 119 on Android 7 and
 at 138 on Android 8 and 9. Reading an invoice photo offline is not checked on an older phone. The
 oldest versions look more cramped, because they ignore some of the spacing.
