@@ -133,6 +133,12 @@ export async function testBluetooth(page, { product, device, pkg }) {
     await page.waitForTimeout(5000);
     expect(printer.jobs).toHaveLength(0);
     await device.shell('cmd bluetooth_manager disable');
+    // The command returns before Android is done. Until then the app rightly blames the printer.
+    await expect
+      .poll(async () => (await device.shell('dumpsys bluetooth_manager')).toString(), {
+        timeout: 30_000,
+      })
+      .toMatch(/Bluetooth Status\s+enabled: false/);
     await sell();
     await expect(preview()).toContainText('Bluetooth is off', { timeout: 40_000 });
     await byId('on-screen-print-close').click();
