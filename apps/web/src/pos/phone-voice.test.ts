@@ -176,5 +176,8 @@ describe('the switch for this phone', () => {
     const closed = await phone(answers());
     await expect(closed.checkPhoneVoice(() => false)).rejects.toThrow('Closed');
     expect(closed.calls.filter((c) => c.command === 'phone_voice')).toHaveLength(1);
+    vi.resetModules();
+    const busy = await phone(answers({ phone_voice: { status: 429, body: '' } }));
+    await expect(busy.checkPhoneVoice()).rejects.toThrow('still finishing');
   });
 });

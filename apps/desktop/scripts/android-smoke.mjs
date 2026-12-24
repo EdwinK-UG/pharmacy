@@ -425,6 +425,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await page.getByTestId('nav-retail-pos').click();
       await openShift(page);
       // This emulator has 2.5 GB of memory.
+      console.log((await device.shell('head -n 1 /proc/meminfo')).toString().trim());
       await testNoVoice(page, 'needs a phone with at least 3 GB of memory');
       await testPrinting(page, { product, device, pkg, phone: { ...phone, restart } });
     }

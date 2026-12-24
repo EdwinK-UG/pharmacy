@@ -164,6 +164,8 @@ export async function checkPhoneVoice(
   if (reason) throw new Error(words(reason));
   const read = async () => {
     const answer = await engine('/orders', { body: new Int16Array(SHORT_ORDER) });
+    if (answer.status === 429)
+      throw new Error('The last check is still finishing. Try again in a minute.');
     if (!answer.ok) throw new Error(words('stopped'));
   };
   // The first one also loads the model, which later happens while the person is speaking.

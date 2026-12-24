@@ -89,7 +89,9 @@ function startReading(page, wav) {
     const { fetch, OfflineAudioContext, AbortSignal } = globalThis;
     const bytes = Uint8Array.from(globalThis.atob(encoded), (c) => c.charCodeAt(0));
     const sound = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(bytes.buffer);
-    const body = Int16Array.from(sound.getChannelData(0), (v) => v * 32767);
+    // Filled up with silence to the length the app uses, so it takes as long as a real order.
+    const body = new Int16Array(139_520);
+    body.set(Int16Array.from(sound.getChannelData(0), (v) => v * 32767).slice(0, body.length));
     return fetch('http://127.0.0.1:18796/orders', {
       method: 'POST',
       body,

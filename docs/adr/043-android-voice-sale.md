@@ -27,7 +27,8 @@ the till must never stop because of it.
    phone only, `pos/phone-voice.ts` answers calls to that one address through the shell. The shell
    accepts the engine's seven calls and nothing else, each with a size limit.
 4. **Off until the owner turns it on, on each phone.** Sell → **More actions** → **Voice sale on
-   this phone**, for people who may change settings. Turning it on runs the engine once on silence.
+   this phone**, for people who may change settings. Turning it on runs the engine on silence, once
+   to load the model and once to time it.
    A phone that needs more than 20 seconds for a short order is told so, and it stays off.
 5. **Which phones.** A 64-bit processor and about 3 GB of memory or more. Other phones get a
    sentence with the reason. A phone that is short of memory at the moment is told to close other

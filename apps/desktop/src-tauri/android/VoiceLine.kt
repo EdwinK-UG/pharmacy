@@ -26,11 +26,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** The till's end of [VoiceService]: whether this phone can run it, and one call at a time to it. */
 class VoiceLine(private val context: Context) {
-    private var door: CompletableFuture<IBinder>? = null
+    private var link: Link? = null
     private var calls = 0
     private var away = false
     private val clock = Handler(Looper.getMainLooper())
-    private val leave = Runnable { synchronized(this) { if (away && calls == 0) hangUp(door) } }
+    private val leave = Runnable { synchronized(this) { if (away && calls == 0) hangUp(link) } }
     private val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     /** Until then the engine still holds the model, so it already has the memory it needs. */
     @Volatile private var warmUntil = 0L
@@ -38,14 +38,17 @@ class VoiceLine(private val context: Context) {
     /** The engine did not answer in time. */
     class TooSlow : IOException("slow")
 
-    private val connection = object : ServiceConnection {
+    /** One started engine. Late news of an old one cannot touch a newer one. */
+    private inner class Link : ServiceConnection {
+        val door = CompletableFuture<IBinder>()
+
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
-            synchronized(this@VoiceLine) { door?.complete(service) }
+            door.complete(service)
         }
 
         // Android ended it, or it failed. The next call starts a new one.
-        override fun onServiceDisconnected(name: ComponentName) = hangUp(door)
-        override fun onBindingDied(name: ComponentName) = hangUp(door)
+        override fun onServiceDisconnected(name: ComponentName) = hangUp(this)
+        override fun onBindingDied(name: ComponentName) = hangUp(this)
     }
 
     /** Why Voice Sale cannot run here, as one of the words in pos/phone-voice.ts, or null. */
@@ -66,13 +69,13 @@ class VoiceLine(private val context: Context) {
 
     /** Ends the engine that [used] leads to. A newer one, started meanwhile, is left alone. */
     @Synchronized
-    private fun hangUp(used: CompletableFuture<IBinder>?) {
-        if (used == null || door !== used) return
-        door = null
+    private fun hangUp(used: Link?) {
+        if (used == null || link !== used) return
+        link = null
         warmUntil = 0L
-        used.completeExceptionally(IOException("stopped"))
+        used.door.completeExceptionally(IOException("stopped"))
         try {
-            context.unbindService(connection)
+            context.unbindService(used)
         } catch (_: IllegalArgumentException) {
             // Already gone.
         }
@@ -83,14 +86,14 @@ class VoiceLine(private val context: Context) {
     }
 
     @Synchronized
-    private fun connect(): CompletableFuture<IBinder> {
+    private fun connect(): Link {
         calls++
-        door?.let { return it }
-        val next = CompletableFuture<IBinder>()
-        door = next
+        link?.let { return it }
+        val next = Link()
+        link = next
         // Android rates the engine just below the till: it runs at normal speed and goes first.
-        if (!context.bindService(Intent(context, VoiceService::class.java), connection,
-                Context.BIND_AUTO_CREATE)) next.completeExceptionally(IOException("not started"))
+        if (!context.bindService(Intent(context, VoiceService::class.java), next,
+                Context.BIND_AUTO_CREATE)) next.door.completeExceptionally(IOException("not started"))
         return next
     }
 
@@ -120,12 +123,12 @@ class VoiceLine(private val context: Context) {
 
     /** Not on the main thread. Throws when the engine could not start or stopped half way. */
     fun ask(path: String, hint: String, body: ByteArray): ByteArray {
-        var used: CompletableFuture<IBinder>? = null
+        var used: Link? = null
         val late = AtomicBoolean()
         var giveUp: Runnable? = null
         try {
             used = connect()
-            val service = used.get(START_SECONDS, TimeUnit.SECONDS)
+            val service = used.door.get(START_SECONDS, TimeUnit.SECONDS)
             val (mine, theirs) = ParcelFileDescriptor.createReliableSocketPair()
             mine.use {
                 // Shutting the line ends a read that is waiting. Closing it from here would not.
@@ -156,7 +159,9 @@ class VoiceLine(private val context: Context) {
                 val size = input.readInt()
                 if (size !in 3..LONGEST_ANSWER) throw IOException("not an answer")
                 val answer = ByteArray(size).also { input.readFully(it) }
-                if (path != "/ready") warmUntil = SystemClock.elapsedRealtime() + WARM_MS
+                // Answered 200 to anything about an order: the model is loaded.
+                if (path != "/ready" && answer[0].toInt() == 0 && answer[1].toInt() and 255 == 200)
+                    warmUntil = SystemClock.elapsedRealtime() + WARM_MS
                 return answer
             }
         } catch (error: Throwable) {
