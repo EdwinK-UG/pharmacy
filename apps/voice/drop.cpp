@@ -7,6 +7,7 @@
 #include "ggml-backend.h"
 
 static std::atomic<bool>*unwanted=nullptr;
+static bool is_unwanted(void*){return unwanted->load();}
 
 extern "C" enum ggml_status dawa_voice_compute(ggml_backend_sched_t sched,ggml_cgraph*graph){
  for(int i=0;i<ggml_backend_sched_get_n_backends(sched);++i){
@@ -15,7 +16,7 @@ extern "C" enum ggml_status dawa_voice_compute(ggml_backend_sched_t sched,ggml_c
   const auto set=!device?nullptr:reinterpret_cast<ggml_backend_set_abort_callback_t>(
    ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device),"ggml_backend_set_abort_callback"));
   // Rechecks compute here too, and nothing may drop those.
-  if(set)set(backend,unwanted?[](void*d){return static_cast<std::atomic<bool>*>(d)->load();}:nullptr,unwanted);
+  if(set)set(backend,unwanted?is_unwanted:nullptr,nullptr);
  }
  return ggml_backend_sched_graph_compute(sched,graph);
 }
