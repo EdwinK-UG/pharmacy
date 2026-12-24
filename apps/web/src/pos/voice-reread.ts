@@ -2427,6 +2427,15 @@ function twins(line: Line, look: Reread | undefined): Line {
   }
   return line;
 }
+// "Oa" is spoken as one vowel, and the vowel before a last n, m, l or r is hardly heard at all.
+const byEar = (key: string) =>
+  soundKey(key.replace(/oa/g, 'o')).replace(/[aeiou]+(?=[nmlr]$)/, '@');
+/** Two brands that cannot be told apart by ear, such as "Zoartem" and "Zortum". */
+const soundsAs = (a: string, b: string) =>
+  a.length >= 5 &&
+  b.length >= 5 &&
+  byEar(a) === byEar(b) &&
+  !(medicineNames.has(a) && medicineNames.has(b));
 // A complete order whose name is close to one medicine and clearly apart from the next.
 const certain = (line: Line) =>
   line.choices.length > 0 &&
@@ -2567,6 +2576,20 @@ function settle(
     .sort((a, b) => b.total - a.total)
     .slice(0, 4)
     .flatMap((o) => stock(o).slice(0, 3));
+  // Said without a strength, the absent name can be one in stock that sounds the same.
+  const echoes = absent
+    ? stockFamilies(products)
+        .filter((f) => soundsAs(f.key, found.family.key))
+        .map((family) => ({
+          family,
+          items: family.items.filter(
+            (p) =>
+              matchesStrength(p, spoken) &&
+              offered(p, found.unit || q?.unit || n?.unit || '', true),
+          ),
+        }))
+        .filter((x) => x.items.length)
+    : [];
   // The recording clearly fits a medicine that stock only has in other strengths. Say which.
   const elsewhere = (second ?? first)?.options[0];
   const only =
@@ -2585,6 +2608,7 @@ function settle(
     inferred: false,
     choices: [
       ...new Set([
+        ...echoes.flatMap((x) => x.items.slice(0, 4)),
         ...(only ? (elsewhere?.family.items.slice(0, 4) ?? []) : []),
         ...possible,
         ...(line?.choices ?? []),
@@ -2594,7 +2618,10 @@ function settle(
     gap: 0,
     ambiguous: true,
     unsure: true,
-    ...(absent ? { absent, known: title(found.family.label) } : {}),
+    ...(absent && !echoes.length ? { absent, known: title(found.family.label) } : {}),
+    ...(absent && echoes[0]
+      ? { either: [echoes[0].family.label, found.family.label].map(title) }
+      : {}),
     ...(only ? { listed: only } : {}),
   };
 }

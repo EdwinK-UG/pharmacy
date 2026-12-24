@@ -1131,6 +1131,29 @@ describe('medicines in the national register', () => {
     const [line] = await read(stock, 'Ten tablets of Rofast 5 mg.', 'Ten tablets of Rofast 5 mg.');
     expect(line).toMatchObject({ absent: true, known: 'Rofast' });
   });
+  it('asks when a stocked name sounds the same as a registered one', async () => {
+    await loadRegisteredNames();
+    // Both are registered, only Coartem is in this stock, and without a strength they sound alike.
+    const stock = shop(product('Coartem', '80/480 mg'), product('Warfarin', '5 mg'));
+    const said = 'Ten tablets of Cortum.';
+    const [line] = await read(stock, said, said);
+    expect(line).toMatchObject({ qty: 10, unsure: true, either: ['Coartem', 'Cortum'] });
+    expect(line?.absent).toBeUndefined();
+    expect(line?.choices[0]?.brandName).toMatch(/^Coartem/);
+    // Cortum is made with 500 mg and Coartem is not, so there is nothing to ask.
+    const strong = 'Ten tablets of Cortum 500 mg.';
+    const [other] = await read(stock, strong, strong);
+    expect(other).toMatchObject({ unsure: true, absent: true, known: 'Cortum' });
+    expect(other?.either).toBeUndefined();
+  });
+  it('does not ask about a name that only looks similar', async () => {
+    await loadRegisteredNames();
+    const stock = shop(product('Rovas', '10 mg'), product('Warfarin', '5 mg'));
+    const said = 'Ten tablets of Rofast.';
+    const [line] = await read(stock, said, said);
+    expect(line).toMatchObject({ unsure: true, absent: true, known: 'Rofast' });
+    expect(line?.either).toBeUndefined();
+  });
   it('does not take the end of a longer name for a stocked medicine', async () => {
     await loadRegisteredNames();
     // Presartan is registered. Only a name that ends in these letters is in stock.
