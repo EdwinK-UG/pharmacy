@@ -425,10 +425,8 @@ export type Order = {
   /** Where a correction of this order ends that has been dealt with. */
   until?: number;
 };
-/** Split a reading into orders with every piece assigned once and in the order spoken. */
-export function segment(text: string): Order[] {
-  const talk = asides(text),
-    all = items(text, talk);
+// The cheapest way to read the pieces as orders: for each end, its cost and where its order starts.
+function plan(text: string, all: Item[]) {
   const best: { cost: number; from: number }[] = [{ cost: 0, from: 0 }];
   for (let end = 1; end <= all.length; end++) {
     for (let from = Math.max(0, end - 3); from < end; from++) {
@@ -449,6 +447,42 @@ export function segment(text: string): Order[] {
       if (!old || cost < old.cost) best[end] = { cost, from };
     }
   }
+  return best;
+}
+// Where one name can end and another start: a mark, "and", or the form of the first one.
+const partings =
+  /[.,;!?]\s+(?:and\s+)?|\s+and\s+|(?<=\b(?:cream|gel|ointment|lotion|syrup|suspension|drops))\s+/gi;
+// In "two tubes of clotrimazole cream. Hydralazine 25 mg, thirty tablets" no count or strength
+// stands between the two names. They are parted only if the other pieces then fit clearly better.
+function parted(text: string, all: Item[]): Item[] {
+  const cost = (x: Item[]) => plan(text, x).at(-1)?.cost ?? 0;
+  let out = all,
+    least = cost(all);
+  for (const n of all) {
+    if (n.kind !== 'N' || n.tail) continue;
+    let rest = n;
+    for (const m of text.slice(n.from, n.to).matchAll(partings)) {
+      const end = n.from + m.index,
+        next = end + m[0].length;
+      const spelled = (from: number, to: number) => letters(text.slice(from, to)).length > 3;
+      if (!spelled(rest.from, end) || !spelled(next, n.to)) continue;
+      const first: Item = { ...rest, to: end, wide: text.slice(rest.from, end) },
+        second: Item = { ...rest, from: next, wide: rest.wide?.slice(next - rest.from) ?? '' };
+      const tried = out.flatMap((x) => (x === rest ? [first, second] : [x]));
+      const now = cost(tried);
+      if (now + 0.5 > least) continue;
+      out = tried;
+      least = now;
+      rest = second;
+    }
+  }
+  return out;
+}
+/** Split a reading into orders with every piece assigned once and in the order spoken. */
+export function segment(text: string): Order[] {
+  const talk = asides(text),
+    all = parted(text, items(text, talk)),
+    best = plan(text, all);
   const out: Order[] = [];
   for (let end = all.length; end > 0; end = best[end]?.from ?? 0) {
     const part = all.slice(best[end]?.from ?? 0, end);
@@ -1025,13 +1059,14 @@ export function ordersIn(products: ReadonlyMap<string, Product>, text: string): 
 }
 
 /**
- * "Zentamol Plus 150 mg" is written "Zentamol +150 mg". Only for a name that stock has with Plus:
+ * "Zentamol Plus 150 mg" is written "Zentamol +150 mg", and "two bottles of Zentamol Plus" ends
+ * in the sign. Only for a name that stock has with Plus:
  * between two medicines or two strengths it stays a sign.
  */
 export function withPlus(products: ReadonlyMap<string, Product>, text: string) {
   return text.replace(
-    /([a-z]{4,})\s*\+\s*(?=\d[\d.,/]*\s*(?:m?c?g|ml|%|milli|micro|gram))/gi,
-    (all, word: string) => {
+    /([a-z]{4,})\s*\+\s*(?=\d[\d.,/]*\s*(?:m?c?g|ml|%|milli|micro|gram)|([.,;!?]|$))/gi,
+    (all, word: string, end?: string) => {
       const heard = word.toLowerCase();
       // "Two strips + 10 mg amlodipine" are two orders.
       if (formWord.test(heard)) return all;
@@ -1043,7 +1078,7 @@ export function withPlus(products: ReadonlyMap<string, Product>, text: string) {
         if (/ plus$/i.test(label)) plus = Math.max(plus, like(letters(label.slice(0, -5))));
         else other = Math.max(other, like(key));
       const listed = plus >= 0.6 && plus >= other;
-      return listed ? `${word} Plus ` : all;
+      return listed ? `${word} Plus${end === undefined ? ' ' : ''}` : all;
     },
   );
 }
@@ -1946,7 +1981,10 @@ export async function readOrders(
     texts.push(text.slice(again ? orders[again]?.from : 0, orders[kept]?.from));
     const open: Unclear[] = [];
     const asked = (order: Order, line: Line) =>
-      lookAlike(products, withSign(products, text.slice(order.from, order.to), line));
+      lookAlike(
+        products,
+        withSign(products, text.slice(order.from, order.to), formFirst(products, line)),
+      );
     for (const [j, order] of orders.slice(0, kept).entries()) {
       if (again && j < again) continue;
       const add = (line: Line) => lines.push(completed(order, line));
@@ -2180,6 +2218,29 @@ function rhyming(products: ReadonlyMap<string, Product>, line: Line): Line {
 const formWord = new RegExp(
   `^(?:${unitWords}|syrup|mixture|cream|gel|ointment|lotion|drop|suspension|solution|spray|powder)(?:es|s)?$`,
 );
+/**
+ * "Zentadine cream" is listed as Zentadine Antiseptic Cream, next to Zentadine Oint. The one in the
+ * form that was said comes first, if it is the same brand.
+ */
+function formFirst(products: ReadonlyMap<string, Product>, line: Line): Line {
+  const [best] = line.choices,
+    said = /^(.+?)\s+(cream|gel|ointment|lotion|drop)s?\b/i.exec(line.name.toLowerCase());
+  if (!best || !said || line.unsure) return line;
+  const [, heard = '', form = ''] = said,
+    label = familyLabel(best.brandName);
+  const has = (p: Product) => [p.brandName, p.dosageForm].join(' ').toLowerCase().includes(form);
+  const brand = label.startsWith(heard + ' ') ? heard : label;
+  if (!brand || has(best) || !`${heard} `.startsWith(brand + ' ')) return line;
+  const others = [...products.values()].filter(
+    (p) =>
+      has(p) &&
+      `${familyLabel(p.brandName)} `.startsWith(brand + ' ') &&
+      matchesStrength(p, line.strength) &&
+      offered(p, line.unit, true),
+  );
+  if (!others.length) return line;
+  return { ...line, choices: [...new Set([...others.slice(0, 3), ...line.choices])].slice(0, 16) };
+}
 /** A sign after the name that is left, as in "Kentamol + 50 ml", can be the Plus of another product. */
 function withSign(products: ReadonlyMap<string, Product>, said: string, line: Line): Line {
   const [best] = line.choices;
