@@ -68,26 +68,35 @@ class Printer {
 
 /** Taps a button of Android's own windows by the start of its text. */
 export async function tapNative(device, text, timeout = 30_000) {
+  const find = (xml, wanted) => {
+    const node = (xml.match(/<node [^>]*>/g) ?? []).find((n) =>
+      wanted.test(/ text="([^"]*)"/.exec(n)?.[1] ?? ''),
+    );
+    return node ? /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node) : null;
+  };
+  const tap = ([, left, top, right, bottom]) =>
+    device.shell(
+      `input tap ${String((Number(left) + Number(right)) / 2)} ${String((Number(top) + Number(bottom)) / 2)}`,
+    );
   let at = null;
   await expect
     .poll(
       async () => {
         await device.shell('uiautomator dump /sdcard/dawa.xml');
         const xml = (await device.shell('cat /sdcard/dawa.xml')).toString();
-        const node = (xml.match(/<node [^>]*>/g) ?? []).find((n) =>
-          text.test(/ text="([^"]*)"/.exec(n)?.[1] ?? ''),
-        );
-        at = node ? /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node) : null;
+        at = find(xml, text);
+        // A slow emulator's own home screen sometimes freezes, and its window lies over everything.
+        const wait = at || !/responding/.test(xml) ? null : find(xml, /^Wait$/);
+        if (wait) await tap(wait);
         return at !== null;
       },
       { timeout },
     )
     .toBe(true);
-  const [, left, top, right, bottom] = at.map(Number);
-  await device.shell(`input tap ${String((left + right) / 2)} ${String((top + bottom) / 2)}`);
+  await tap(at);
 }
 
-/** The text of each page of a PDF. */
+/** The text of each page of a PDF, and where the first page's text begins, in mm from the left. */
 async function pdfPages(bytes) {
   const web = createRequire(new URL('../../web/package.json', import.meta.url));
   const { getDocument } = await import(
@@ -95,11 +104,15 @@ async function pdfPages(bytes) {
   );
   const pdf = await getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
   const pages = [];
+  let left = Infinity;
   for (let n = 1; n <= pdf.numPages; n++) {
     const { items } = await (await pdf.getPage(n)).getTextContent();
     pages.push(items.map((item) => item.str).join(' '));
+    if (n === 1)
+      for (const item of items)
+        if (item.str.trim()) left = Math.min(left, (item.transform[4] / 72) * 25.4);
   }
-  return pages;
+  return { pages, left };
 }
 
 const inFront = async (device) => (await device.shell('dumpsys activity activities')).toString();
@@ -391,10 +404,13 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
       await leave(device, '(Chooser|IntentResolver|intentresolver)');
       return pdfPages(Buffer.from(pdf, 'base64'));
     };
-    const pages = await share('share-document');
+    const { pages, left } = await share('share-document');
+    console.log(`Scan book: ${String(pages.length)} pages, ${left.toFixed(1)} mm from the left`);
     expect(pages).toHaveLength(2);
     expect(pages[0]).toContain('page 1 of 2');
     expect(pages[1]).toContain('page 2 of 2');
+    expect(left).toBeGreaterThan(7);
+    expect(left).toBeLessThan(10);
     // The document only: nothing of the app's own screen behind it.
     expect(pages.join(' ')).not.toMatch(/Print setup|Products known|Receive/);
     await byId('on-screen-print-close').click();
@@ -415,7 +431,7 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
     expect(number).toMatch(/^INV-/);
     await byId('ws-doc-print').click();
     await printScreen(device);
-    const invoice = (await share('ws-doc-share')).join(' ');
+    const invoice = (await share('ws-doc-share')).pages.join(' ');
     expect(invoice).toContain(number);
     expect(invoice).toContain(product);
     expect(invoice).not.toMatch(/Share as PDF|Receivables/);
@@ -423,7 +439,7 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
     await open('nav-reports');
     await byId('rpt-doc').waitFor();
     await byId('rpt-export-pdf').click();
-    expect((await share('rpt-pdf-share')).join(' ')).toContain('Day close (Z-report)');
+    expect((await share('rpt-pdf-share')).pages.join(' ')).toContain('Day close (Z-report)');
     console.log('A wholesale invoice printed and shared, and a report shared');
 
     // Back to no printer: the screen again.
