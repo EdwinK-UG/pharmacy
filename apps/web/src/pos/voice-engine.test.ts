@@ -382,6 +382,84 @@ describe('reading a long recording ahead', () => {
     expect(calls.slice(1)).toEqual(['/orders', '/orders/time', '/orders']);
     expect(lines.map((l) => l.choices[0]?.id)).toEqual(names);
   });
+  describe('in a pause', () => {
+    // As above, but the text has one order for every ten seconds that were sent.
+    const setUpPauses = async (stoppable = true) => {
+      await setUp();
+      const calls: string[] = [];
+      const held: (() => void)[] = [];
+      let hold = false;
+      vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+        const path = url.split('18796')[1] ?? '';
+        if (path === '/ready')
+          return new Response('dawa-native-1', {
+            headers: { 'X-Dawa-Search': '1', ...(stoppable ? { 'X-Dawa-Stop': '1' } : {}) },
+          });
+        calls.push(path);
+        if (path === '/orders/stop') {
+          held.splice(0).forEach((go) => go());
+          return new Response(null, { status: 204 });
+        }
+        if (hold) {
+          hold = false;
+          await new Promise<void>((go) => held.push(go));
+          return new Response('', { status: 409 });
+        }
+        const orders = Math.round((init?.body as Int16Array).length / second / 10);
+        return Response.json({
+          take: calls.length,
+          text: names
+            .slice(0, orders)
+            .map((n) => `Two tablets of ${n} 50 mg.`)
+            .join(' '),
+        });
+      });
+      expect(await nativeReady()).toBe(true);
+      return { calls, holdNext: () => (hold = true) };
+    };
+    it('has the list ready at Stop when nothing more was said', async () => {
+      const { calls } = await setUpPauses();
+      const ahead = readAhead(products, () => true);
+      ahead.heard(recorded(20), 20, true);
+      await settled();
+      expect(calls).toEqual(['/orders']);
+      const { lines } = await ahead.finish(recorded(20));
+      expect(calls).toEqual(['/orders']);
+      expect(lines.map((l) => l.choices[0]?.id)).toEqual(names.slice(0, 2));
+    });
+    it('reads everything again when more was said, with each order once', async () => {
+      const { calls } = await setUpPauses();
+      const ahead = readAhead(products, () => true);
+      ahead.heard(recorded(10), 10, true);
+      await settled();
+      ahead.heard(recorded(20), 20, true);
+      await settled();
+      const { lines } = await ahead.finish(recorded(28));
+      expect(calls).toEqual(['/orders', '/orders', '/orders']);
+      expect(lines.map((l) => l.choices[0]?.id)).toEqual(names.slice(0, 3));
+    });
+    it('does not wait for a reading that is no longer needed', async () => {
+      const { calls, holdNext } = await setUpPauses();
+      const ahead = readAhead(products, () => true);
+      holdNext();
+      ahead.heard(recorded(10), 10, true);
+      await settled();
+      const { lines, recheckFailed } = await ahead.finish(recorded(20));
+      expect(calls).toEqual(['/orders', '/orders/stop', '/orders']);
+      expect(lines.map((l) => l.choices[0]?.id)).toEqual(names.slice(0, 2));
+      expect(recheckFailed).toBe(false);
+    });
+    it('waits for Stop with a helper that cannot drop a reading', async () => {
+      const { calls } = await setUpPauses(false);
+      const ahead = readAhead(products, () => true);
+      ahead.heard(recorded(10), 10, true);
+      await settled();
+      expect(calls).toEqual([]);
+      const { lines } = await ahead.finish(recorded(10));
+      expect(calls).toEqual(['/orders']);
+      expect(lines).toHaveLength(1);
+    });
+  });
   it('sends nothing more once the take was cancelled', async () => {
     const calls = await setUp();
     let active = true;

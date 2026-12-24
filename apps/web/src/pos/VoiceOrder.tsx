@@ -8,6 +8,7 @@ import { matchList, missingType, reviewByName, unclearName } from './voice-recov
 import { unitFor, label } from './voice-match.js';
 import { heardText, withoutLookalikes, withUnlisted } from './voice-reread.js';
 import { nativeReady, installed, install, warm, recognize, readAhead } from './voice-engine.js';
+import { onPauses } from './voice-pause.js';
 export type PickLine = { id: string; qty: number; level: string };
 type Row = PickLine & {
   name: string;
@@ -130,14 +131,28 @@ export function VoiceOrder({
       const ahead = native
         ? readAhead(products, () => alive.current && (stopped || recorder.current === rec))
         : undefined;
+      let paused = false;
       rec.ondataavailable = (e) => {
         parts.push(e.data);
         if (rec.state === 'recording')
-          ahead?.heard(new Blob(parts, { type: rec.mimeType }), (performance.now() - began) / 1000);
+          ahead?.heard(
+            new Blob(parts, { type: rec.mimeType }),
+            (performance.now() - began) / 1000,
+            paused,
+          );
+        paused = false;
       };
+      const ignorePauses = ahead
+        ? onPauses(stream, () => {
+            if (rec.state !== 'recording') return;
+            paused = true;
+            rec.requestData();
+          })
+        : undefined;
       rec.onstop = () => {
         stopped = true;
         clearTimeout(limit);
+        ignorePauses?.();
         rec.stream.getTracks().forEach((t) => t.stop());
         recorder.current = null;
         if (!alive.current) return;
