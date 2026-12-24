@@ -1052,6 +1052,42 @@ describe('two brands with nearly the same name', () => {
   });
 });
 
+describe('two medicines with other names that fit about equally well', () => {
+  const others = ['Pelorin', 'Corvadin', 'Mirtaxen'].map((n) => product(n, '10 mg'));
+  const stock = shop(product('Domivar', '10 mg'), product('Tomivel', '10 mg'), ...others);
+  const ask = async (products: typeof stock, heard: string, said: string, each: number) => {
+    const reader = take(heard, sound(said, each));
+    return (await readOrders(products, new Int16Array(second * 5), reader)).lines[0];
+  };
+  // Two letters from either name, both as it was written and as it sounds.
+  const between = 'Three tablets of Somiver 10 mg.';
+  it('are put as a question, and neither is chosen', async () => {
+    const line = await ask(stock, between, between, 1);
+    expect(line).toMatchObject({ qty: 3, unsure: true });
+    expect([...(line?.either ?? [])].sort()).toEqual(['Domivar', 'Tomivel']);
+    expect(
+      line?.choices
+        .slice(0, 2)
+        .map((p) => p.id)
+        .sort(),
+    ).toEqual(['Domivar 10 mg', 'Tomivel 10 mg']);
+  });
+  it('need no question when one of them was written or heard clearly', async () => {
+    const said = 'Three tablets of Domivar 10 mg.';
+    for (const heard of [said, 'Three tablets of Domiver 10 mg.']) {
+      const line = await ask(stock, heard, said, 2.5);
+      expect(line?.either).toBeUndefined();
+      expect(line?.unsure).toBeFalsy();
+      expect(line?.choices[0]?.id).toBe('Domivar 10 mg');
+    }
+  });
+  it('need no question when they are brands of the same medicine', async () => {
+    const brand = (name: string) => ({ ...product(name, '10 mg'), genericName: 'Pelotrexin' });
+    const same = shop(brand('Domivar'), brand('Tomivel'), ...others);
+    expect((await ask(same, between, between, 1))?.either).toBeUndefined();
+  });
+});
+
 describe('an order that is hard to hear between others', () => {
   const names = ['Zentamol', 'Corvadin', 'Pelorin', 'Mirtavol', 'Dexolan', 'Fenoril', 'Sulprex'];
   const stock = shop(...names.map((name) => product(name, '10 mg')));

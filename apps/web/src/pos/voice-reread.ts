@@ -1175,6 +1175,11 @@ export const settings = {
   behind: 2,
   // Two nearly identical names in stock are asked about when the sound favours neither by more.
   twin: 2.5,
+  // The same for two medicines with other names, if what was written is not clearly one of them
+  // and not closer to the first by more than this.
+  tie: 2.5,
+  clear: 0.9,
+  apart: 0.12,
   window: 29,
 };
 const title = (s: string) => s.replace(/\b[a-z]/g, (c) => c.toUpperCase());
@@ -2553,6 +2558,21 @@ function settle(
     const rival = answer.options.find(
       (o) => o.family !== best.family || o.strength !== best.strength,
     );
+    // Two different medicines that fit about equally well are for the dispenser to choose from.
+    const even =
+      best.spell < settings.clear
+        ? answer.options.find(
+            (o) =>
+              o.family.items.length &&
+              !o.changed &&
+              o.strength === best.strength &&
+              best.total - o.total < settings.tie &&
+              best.spell - o.spell < settings.apart &&
+              soundKey(best.family.key) !== soundKey(o.family.key) &&
+              !sameMedicine(best.family, o.family) &&
+              stock(o).length,
+          )
+        : undefined;
     return {
       name: said,
       qty: best.qty,
@@ -2564,10 +2584,13 @@ function settle(
       ...(m && (spoken !== best.strength || m.doubt)
         ? { heard: m.doubt ? text.slice(m.from, m.to) : spoken || 'unclear' }
         : {}),
-      choices,
+      choices: even
+        ? [...new Set([...own.slice(0, 3), ...stock(even).slice(0, 3), ...choices])].slice(0, 16)
+        : choices,
       confidence: 1 / (1 + Math.exp(-(result?.odds ?? 0))),
       gap: rival ? best.total - rival.total : 1,
       ambiguous: true,
+      ...(even ? { unsure: true, either: [best.family.label, even.family.label].map(title) } : {}),
     };
   }
   // Nothing in stock fits well enough. Keep the order and offer possible matches only.
