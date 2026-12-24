@@ -89,6 +89,12 @@ if (!valid(path)) {
 if (!mac) pack(path, dest);
 run('cmake', ['--install', build, '--config', 'Release', '--prefix', dest, '--component', 'Voice']);
 if (process.platform === 'win32') {
+  // The build machine has the Visual C++ runtime. A pharmacy's computer may not, and then the helper
+  // would not start there and nothing would say so.
+  const needs = readFileSync(join(dest, 'dawa-voice.exe'), 'latin1').match(
+    /\b(?:msvcp|vcruntime|concrt|vcomp)\d+\w*\.dll/gi,
+  );
+  if (needs) throw Error('The voice helper needs ' + [...new Set(needs)].join(', '));
   execFileSync(join(dest, 'dawa-voice.exe'), ['--check-model'], { cwd: dest, stdio: 'inherit' });
 }
 if (mac) {

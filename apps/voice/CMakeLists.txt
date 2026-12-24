@@ -1,4 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
+# Windows does not always have the Visual C++ runtime, so the helper carries it. The default policy
+# makes whisper.cpp, which asks for an older CMake, follow the same choice.
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 project(DawaVoice LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
