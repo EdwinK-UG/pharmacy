@@ -14,7 +14,10 @@ case $1 in
 host)
   # Emulators do not say that they have a USB port, and Android then leaves its USB part out.
   mkdir -p $dir/permissions
-  cp /vendor/etc/permissions/* $dir/permissions/
+  # Some of these are links that lead nowhere, which cp stops at.
+  for file in /vendor/etc/permissions/*; do
+    if [ -f "$file" ]; then cat "$file" >"$dir/permissions/${file##*/}"; fi
+  done
   echo '<permissions><feature name="android.hardware.usb.host" /></permissions>' \
     >$dir/permissions/android.hardware.usb.host.xml
   chmod 755 $dir $dir/permissions
