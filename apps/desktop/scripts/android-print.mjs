@@ -133,16 +133,28 @@ async function pdfPages(bytes) {
 
 const inFront = async (device) => (await device.shell('dumpsys activity activities')).toString();
 
-/** Goes back from one of Android's own screens. It misses the key while it is still opening. */
-export async function leave(device, screen) {
-  await expect(async () => {
-    await device.shell('input keyevent KEYCODE_BACK');
-    await expect
-      .poll(async () => new RegExp('ResumedActivity.*' + screen).test(await inFront(device)), {
-        timeout: 5000,
-      })
-      .toBe(false);
-  }).toPass({ timeout: 40_000 });
+/**
+ * Goes back from one of Android's own screens. Android gives the key to the window that has the focus:
+ * pressed while the screen still opens it is lost, and pressed once too often it goes back in the app.
+ */
+export async function leave(device, screen, patience = 10_000) {
+  let pressed = 0;
+  await expect
+    .poll(
+      async () => {
+        const shown = new RegExp('ResumedActivity.*' + screen).test(await inFront(device));
+        if (pressed && !shown) return 'gone';
+        const focus = (await device.shell('dumpsys window | grep mCurrentFocus')).toString();
+        if (/Not Responding/i.test(focus)) await closeFrozen(device);
+        else if (new RegExp(screen).test(focus) && Date.now() - pressed > patience) {
+          await device.shell('input keyevent KEYCODE_BACK');
+          pressed = Date.now();
+        }
+        return pressed ? 'closing' : 'opening';
+      },
+      { timeout: 60_000 },
+    )
+    .toBe('gone');
 }
 
 /**
