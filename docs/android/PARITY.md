@@ -1050,28 +1050,28 @@ Each heading gives the source, Android status and verification phase. The list i
 - L2712 item · `Connect phone`
 - L2722 item · `Voice sale on this phone`
 - L2731 input · `pos-scan-photo-input`
-- L2765 select · `print-label-size`
-- L2778 option · `None: print dose slips on the receipt`
-- L2780 option · `mm labels`
-- L2788 input · `blank = write-in line · print-initials`
-- L2882 Button · `Dismiss rescan reminder`
-- L2913 Button · `Sell from the next batch (FEFO) · unknown-batch-sell`
-- L2926 Button · `Cancel · unknown-batch-cancel`
-- L2947 Pill · `{parked-cart-${pc.id}}`
-- L2976 Input · `{ isAndroidShell() ? 'Search' : isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'…`
-- L3034 Button · `No match? Add product`
-- L3059 h3 · `Active Cart ( )`
-- L3060 Button · `Park · park-cart-btn`
-- L3134 Modal · `Shift & Z-Report`
-- L3141 h3 · `Shift &amp; Z-Report`
-- L3142 Button · `Close`
-- L3163 input · `{openingFloatStr}`
-- L3171 Button · `Open Shift`
-- L3208 input · `{countedCashStr}`
-- L3216 Button · `Close Shift`
-- L3231 h4 · `Recent Sales`
-- L3245 Button · `Refund · sale-refund-btn`
-- L3256 Button · `Void · sale-void-btn`
+- L2774 select · `print-label-size`
+- L2787 option · `None: print dose slips on the receipt`
+- L2789 option · `mm labels`
+- L2797 input · `blank = write-in line · print-initials`
+- L2899 Button · `Dismiss rescan reminder`
+- L2930 Button · `Sell from the next batch (FEFO) · unknown-batch-sell`
+- L2943 Button · `Cancel · unknown-batch-cancel`
+- L2964 Pill · `{parked-cart-${pc.id}}`
+- L2993 Input · `{ isAndroidShell() ? 'Search' : isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'…`
+- L3051 Button · `No match? Add product`
+- L3076 h3 · `Active Cart ( )`
+- L3077 Button · `Park · park-cart-btn`
+- L3151 Modal · `Shift & Z-Report`
+- L3158 h3 · `Shift &amp; Z-Report`
+- L3159 Button · `Close`
+- L3180 input · `{openingFloatStr}`
+- L3188 Button · `Open Shift`
+- L3225 input · `{countedCashStr}`
+- L3233 Button · `Close Shift`
+- L3248 h4 · `Recent Sales`
+- L3262 Button · `Refund · sale-refund-btn`
+- L3273 Button · `Void · sale-void-btn`
 
 #### [pos/SearchResultsList.tsx](../../apps/web/src/pos/SearchResultsList.tsx) · works · phase 3
 
@@ -1152,29 +1152,29 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [print/PhonePrinterSetup.tsx](../../apps/web/src/print/PhonePrinterSetup.tsx) · partly · phase 4
 
-- L57 select · `{${testId}-by}`
-- L67 option · `Not connected: show it on screen`
-- L68 option · `Bluetooth`
-- L69 option · `Wi-Fi or network cable`
-- L70 option · `USB cable`
-- L75 button · `{${testId}-find}`
-- L86 select · `{testId}`
-- L92 option · `Choose your printer…`
-- L94 option · `{savePhonePrinter(p)}`
-- L105 input · `192.168.1.50 · {${testId}-address}`
-- L202 h3 · `Receipt printer`
-- L205 select · `print-receipt-model`
-- L211 option · `Choose your printer…`
-- L215 option · `{m.ids[0]}`
-- L223 select · `print-paper-width`
-- L229 option · `58 mm (narrow roll)`
-- L230 option · `80 mm (wide roll)`
-- L246 button · `Test receipt · print-test-receipt`
-- L257 h3 · `Label printer, if you have one`
-- L268 select · `print-label-language`
-- L274 option · `TSPL (Xprinter XP-365B, TSC, most label printers)`
-- L275 option · `ESC/POS`
-- L278 button · `Test label · print-test-label`
+- L59 select · `{${testId}-by}`
+- L69 option · `Not connected: show it on screen`
+- L70 option · `Bluetooth`
+- L71 option · `Wi-Fi or network cable`
+- L72 option · `USB cable`
+- L77 button · `{${testId}-find}`
+- L88 select · `{testId}`
+- L94 option · `Choose your printer…`
+- L96 option · `{savePhonePrinter(p)}`
+- L107 input · `192.168.1.50 · {${testId}-address}`
+- L221 h3 · `Receipt printer`
+- L226 select · `print-receipt-model`
+- L236 option · `Choose your printer…`
+- L240 option · `{m.ids[0]}`
+- L248 select · `print-paper-width`
+- L254 option · `58 mm (narrow roll)`
+- L255 option · `80 mm (wide roll)`
+- L271 button · `Test receipt · print-test-receipt`
+- L284 h3 · `Label printer, if you have one`
+- L297 select · `print-label-language`
+- L305 option · `TSPL (Xprinter XP-365B, TSC, most label printers)`
+- L306 option · `ESC/POS`
+- L309 button · `Test label · print-test-label`
 
 #### [print/PrinterModelSetup.tsx](../../apps/web/src/print/PrinterModelSetup.tsx) · partly · phase 4
 

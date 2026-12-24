@@ -33,6 +33,9 @@ class UsbPrinters(private val host: Activity) {
     private class Port(val device: UsbDevice, val face: UsbInterface, val out: UsbEndpoint) {
         /** Android's own name for a device changes each time it is plugged in. These numbers do not. */
         val address = String.format(Locale.ROOT, "%04x:%04x", device.vendorId, device.productId)
+        /** What the printer calls itself, in the form the page keeps it. */
+        val name = device.productName.orEmpty().filterNot(Char::isISOControl).trim().take(60).trim()
+            .ifEmpty { "USB printer" }
     }
 
     private fun manager(): UsbManager {
@@ -57,7 +60,7 @@ class UsbPrinters(private val host: Activity) {
         val printers = JSArray()
         ports(manager()).forEach { port ->
             printers.put(JSObject().apply {
-                put("name", port.device.productName?.trim().orEmpty().ifEmpty { "USB printer" })
+                put("name", port.name)
                 put("address", port.address)
             })
         }
@@ -91,18 +94,21 @@ class UsbPrinters(private val host: Activity) {
         return manager.hasPermission(device)
     }
 
-    fun send(address: String, bytes: ByteArray): JSObject {
-        val (manager, port) = try {
+    fun send(address: String, name: String, bytes: ByteArray): JSObject {
+        val (line, port) = try {
             val manager = manager()
-            val same = ports(manager).filter { it.address.equals(address, ignoreCase = true) }
+            val same = ports(manager)
+                .filter { it.address.equals(address, ignoreCase = true) && it.name == name }
             if (same.size > 1) throw Trouble("usbTwins")
             val port = same.firstOrNull() ?: throw Trouble("usbGone")
             if (!allowed(manager, port.device)) throw Trouble("usbPermission")
-            manager to port
+            (manager.openDevice(port.device) ?: throw Trouble("usbGone")) to port
         } catch (trouble: Trouble) {
             return report("notSent", trouble.reason)
+        } catch (_: Exception) {
+            // Pulled out in this very moment. No byte has left the phone yet.
+            return report("notSent", "usbGone")
         }
-        val line = manager.openDevice(port.device) ?: return report("notSent", "usbGone")
         try {
             if (!line.claimInterface(port.face, true)) return report("notSent", "busy")
             if (port.face.alternateSetting != 0) line.setInterface(port.face)

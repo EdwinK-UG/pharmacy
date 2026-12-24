@@ -27,6 +27,7 @@ real phone has run it yet**, and real speech and the time an order takes there a
 2. **Paper width**: 58 or 80 mm.
 3. **How is it connected?** Bluetooth lists the printers paired in the phone's own settings. For Wi-Fi
    or a network cable, type the printer's address. For a USB cable, plug it in with an OTG adapter.
+   Android then asks at the first print, and again each time the printer was switched off or unplugged.
 
 **Test receipt** and **Test label** never open the drawer. Characters per line, cutter, drawer, footer
 and label settings are under **More printer settings**. Labels are TSPL or ESC/POS, at 203 or 300 dpi.

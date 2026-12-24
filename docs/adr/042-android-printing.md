@@ -31,9 +31,12 @@ paper runs out. A job that stops half way must not print, charge or open the dra
 4. **USB printers** (added 24 December 2026, asked for by the owner) are written to through Android's
    own USB host support. Only devices that call themselves printers are listed. Android itself asks
    about each printer after it is plugged in, when the first job goes to it, and a question nobody
-   answers ends after a minute with nothing printed. The app does not register to be opened when a
-   printer is plugged in, so Android asks again after each time the cable was out. A printer is known
-   by its maker's and model's numbers. Two of the same are refused, because nothing tells them apart.
+   answers ends after a minute with nothing printed. Android forgets the answer whenever the printer
+   disappears: when the cable is pulled, and normally also when the printer is switched off. So a shop
+   that switches its printer off at night is asked at the first receipt each morning. Android can
+   remember a yes for an app that also opens by itself when the printer appears. That is left out for
+   now. A printer is known by its maker's and model's numbers and its name. Two of the same are
+   refused, because nothing tells them apart.
 5. **A job is sent once.** The shell answers `sent`, `notSent` or `uncertain`, with a fixed reason
    word. `notSent` means no byte left the phone. Anything after the first byte is `uncertain`. No
    layer sends a job again. The document shows on screen with the reason, and printing it again is

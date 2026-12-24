@@ -23,8 +23,9 @@ const PORT: u16 = 9100;
 pub enum Target {
     Bluetooth { address: String },
     Network { address: String },
-    /// The maker's and the model's number, like `04b8:0e28`.
-    Usb { address: String },
+    /// The maker's and the model's number, like `04b8:0e28`, and the name it gives itself: cheap
+    /// printers of different kinds can share the numbers.
+    Usb { address: String, name: String },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -91,7 +92,7 @@ pub fn check(target: &Target, bytes: &[u8]) -> Result<(), String> {
     match target {
         Target::Network { address } => network_address(address).map(|_| ()),
         Target::Bluetooth { address } => hex_parts(address, 6, 2),
-        Target::Usb { address } => hex_parts(address, 2, 4),
+        Target::Usb { address, .. } => hex_parts(address, 2, 4),
     }
 }
 
@@ -126,9 +127,8 @@ pub struct Turn<'a>(&'a Busy, String);
 impl Busy {
     pub fn take(&self, target: &Target) -> Option<Turn<'_>> {
         let key = match target {
-            Target::Bluetooth { address } | Target::Usb { address } => {
-                address.to_ascii_uppercase()
-            }
+            Target::Bluetooth { address } => address.to_ascii_uppercase(),
+            Target::Usb { address, name } => format!("{} {name}", address.to_ascii_uppercase()),
             Target::Network { address } => address.clone(),
         };
         let mut jobs = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -436,7 +436,10 @@ mod tests {
         for bad in ["66:32:0A:B1:C2", "66:32:0A:B1:C2:ZZ", "6632.0AB1.C2D3", ""] {
             assert!(check(&bt(bad), b"x").is_err(), "{bad}");
         }
-        let usb = |a: &str| Target::Usb { address: a.into() };
+        let usb = |a: &str| Target::Usb {
+            address: a.into(),
+            name: "TM-T20III".into(),
+        };
         assert!(check(&usb("04b8:0E28"), b"x").is_ok());
         for bad in ["04b8", "04b8:0e2", "04b8:0e28:1", "/dev/bus/usb/001/002", ""] {
             assert!(check(&usb(bad), b"x").is_err(), "{bad}");
@@ -477,11 +480,13 @@ mod tests {
             }
         );
         let cable: Target =
-            serde_json::from_str(r#"{"kind":"usb","address":"04b8:0e28"}"#).unwrap();
+            serde_json::from_str(r#"{"kind":"usb","address":"04b8:0e28","name":"TM-T20III"}"#)
+                .unwrap();
         assert_eq!(
             cable,
             Target::Usb {
-                address: "04b8:0e28".into()
+                address: "04b8:0e28".into(),
+                name: "TM-T20III".into()
             }
         );
         assert!(serde_json::from_str::<Target>(r#"{"kind":"serial","address":"1"}"#).is_err());
