@@ -68,34 +68,48 @@ class Printer {
 
 /** Taps a button of Android's own windows by the start of its text. */
 export async function tapNative(device, text, timeout = 30_000) {
-  const find = (xml, wanted) => {
-    const node = (xml.match(/<node [^>]*>/g) ?? []).find((n) =>
-      wanted.test(/ text="([^"]*)"/.exec(n)?.[1] ?? ''),
-    );
-    return node ? /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node) : null;
-  };
-  const tap = ([, left, top, right, bottom]) =>
-    device.shell(
-      `input tap ${String((Number(left) + Number(right)) / 2)} ${String((Number(top) + Number(bottom)) / 2)}`,
-    );
   let at = null;
   await expect
     .poll(
       async () => {
-        await device.shell('uiautomator dump /sdcard/dawa.xml');
-        const xml = (await device.shell('cat /sdcard/dawa.xml')).toString();
-        at = find(xml, text);
-        // A slow emulator's own home screen sometimes freezes, and its window lies over everything.
-        const frozen = / text="([^"]* responding[^"]*)"/.exec(xml)?.[1];
-        if (frozen && /dawa/i.test(frozen)) throw new Error('The app froze: ' + frozen);
-        const wait = at || !frozen ? null : find(xml, /^Wait$/);
-        if (wait) await tap(wait);
+        const xml = await nativeScreen(device);
+        at = findNative(xml, text);
+        if (!at) await closeFrozen(device, xml);
         return at !== null;
       },
       { timeout },
     )
     .toBe(true);
-  await tap(at);
+  await tapAt(device, at);
+}
+
+/** What Android itself has on the screen, its own windows included. */
+async function nativeScreen(device) {
+  await device.shell('uiautomator dump /sdcard/dawa.xml');
+  return (await device.shell('cat /sdcard/dawa.xml')).toString();
+}
+function findNative(xml, wanted) {
+  const node = (xml.match(/<node [^>]*>/g) ?? []).find((n) =>
+    wanted.test(/ text="([^"]*)"/.exec(n)?.[1] ?? ''),
+  );
+  return node ? /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node) : null;
+}
+const tapAt = (device, [, left, top, right, bottom]) =>
+  device.shell(
+    `input tap ${String((Number(left) + Number(right)) / 2)} ${String((Number(top) + Number(bottom)) / 2)}`,
+  );
+
+/**
+ * A slow emulator's own home screen sometimes freezes, and Android's window about it lies over
+ * everything and takes every tap and key. This presses its Wait. If the app itself froze, it fails.
+ */
+export async function closeFrozen(device, xml) {
+  xml ??= await nativeScreen(device);
+  const frozen = / text="([^"]* responding[^"]*)"/.exec(xml)?.[1];
+  if (!frozen) return;
+  if (/dawa/i.test(frozen)) throw new Error('The app froze: ' + frozen);
+  const wait = findNative(xml, /^Wait$/);
+  if (wait) await tapAt(device, wait);
 }
 
 /** The text of each page of a PDF, and where the first page's text begins, in mm from the left. */

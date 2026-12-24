@@ -15,8 +15,18 @@ const PAPER = '/data/local/tmp/usb-printer/paper';
 /** Gives the emulator a USB port and the printer, not plugged in yet. Before the app is started. */
 async function ready() {
   const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', timeout: 60_000 }).trim();
-  adb('root');
-  adb('wait-for-device');
+  // An emulator that has only just started may refuse this once or twice.
+  for (let tries = 1; ; tries++) {
+    try {
+      adb('root');
+      adb('wait-for-device');
+      if (adb('shell', 'id -u') === '0') break;
+      throw new Error('adb is not root on this emulator');
+    } catch (error) {
+      if (tries === 10) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
   adb('push', fileURLToPath(new URL('android-usb-printer.sh', import.meta.url)), SCRIPT);
   adb('shell', `sh ${SCRIPT} host`);
   for (let tries = 0; adb('shell', 'getprop sys.boot_completed') !== '1'; tries++) {
