@@ -371,9 +371,20 @@ jobs:
           retention-days: 7
 
   # Voice sale with computer speech, the network off, and the engine ended by Android on the way. Its
-  # own job: it needs a phone with 4 GB of memory, and the one above has 2 GB on purpose.
+  # own job: it needs a phone with 3 GB of memory or more, and the one above has 2 GB on purpose. With
+  # 4 GB the engine keeps its speech model in a larger and faster form (apps/voice/android/wide.h).
   voice:
-    name: Voice sale on the Android emulator
+    name: Voice sale on ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: the Android emulator
+            memory: 4096M
+            screens: Android-voice-screens
+          - name: an Android emulator with 3 GB
+            memory: 3072M
+            screens: Android-voice-3gb-screens
     needs: apk
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -419,7 +430,7 @@ jobs:
           target: google_apis
           profile: pixel_5
           cores: 4
-          ram-size: 4096M
+          ram-size: ${{ matrix.memory }}
           disk-size: 6000M
           disable-animations: true
           enable-hw-keyboard: true
@@ -434,7 +445,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Android-voice-screens
+          name: ${{ matrix.screens }}
           path: android-*.png
           if-no-files-found: ignore
           retention-days: 7

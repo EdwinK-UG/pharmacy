@@ -45,6 +45,26 @@ beforeEach(() => vi.resetModules());
 afterEach(() => vi.unstubAllGlobals());
 
 describe('the engine in the phone app', () => {
+  it('looks at the phone for how large the speech model may be, unless support says so', async () => {
+    const { connectPhoneVoice, calls } = await phone(answers());
+    connectPhoneVoice(() => undefined);
+    const say = async (value: string | null, path: string, headers: HeadersInit = {}) => {
+      if (value === null) localStorage.removeItem('dawa.voice.wide');
+      else localStorage.setItem('dawa.voice.wide', value);
+      await fetch('http://127.0.0.1:18796' + path, { method: 'POST', headers });
+      return calls.at(-1)?.args?.['hint'];
+    };
+    // Both of these can load the model.
+    for (const path of ['/ready', '/orders']) {
+      expect(await say(null, path)).toBe('');
+      expect(await say('off', path)).toBe('narrow');
+      expect(await say('on', path)).toBe('wide');
+      expect(await say('constructor', path)).toBe('');
+    }
+    // The words for a second reading stay what the shared code sends.
+    expect(await say('on', '/orders/hint', { 'X-Dawa-Hint': 'Panadol' })).toBe('Panadol');
+  });
+
   it('answers the shared voice code, which keeps asking its usual address', async () => {
     const { connectPhoneVoice, calls, network } = await phone(answers());
     connectPhoneVoice(() => undefined);

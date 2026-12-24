@@ -1,8 +1,13 @@
 // The same program as on a computer (../main.cpp), built into the phone app: every route, limit and
-// recheck is that file. Three things differ. Calls arrive through ./httplib.h instead of a local port,
-// the model is read straight from the installed APK, so no second copy of it is stored, and a reading
-// that is no longer needed ends at once.
+// recheck is that file. Four things differ. Calls arrive through ./httplib.h instead of a local port,
+// the model is read straight from the installed APK, so no second copy of it is stored, its numbers get
+// more room in memory where the phone has it (./wide.h), and a reading that is no longer needed ends at
+// once.
 #include "engine.h"
+#include "wide.h"
+#include <atomic>
+#include <fstream>
+#include <iterator>
 #include <unistd.h>
 #include <ggml-backend.h>
 #include <whisper.h>
@@ -11,31 +16,58 @@ namespace {
 struct Model {
     int file = -1;
     int64_t offset = 0, length = 0, at = 0;
+
+    size_t read(void * out, size_t size) {
+        size_t done = 0;
+        while (done < size && at < length) {
+            const auto want = std::min<int64_t>(int64_t(size - done), length - at);
+            const auto got = pread(file, static_cast<char *>(out) + done, size_t(want), off_t(offset + at));
+            if (got <= 0) break;
+            done += size_t(got);
+            at += got;
+        }
+        return done;
+    }
+    bool ended() const { return at >= length; }
 } model;
+
+template <typename From> whisper_context * load(From & from, whisper_context_params params) {
+    whisper_model_loader loader = {};
+    loader.context = &from;
+    loader.read = [](void * it, void * out, size_t size) { return static_cast<From *>(it)->read(out, size); };
+    loader.eof = [](void * it) { return static_cast<From *>(it)->ended(); };
+    loader.close = [](void *) {};
+    return whisper_init_with_params_no_state(&loader, params);
+}
+
+// What the page asked for with the last call that can load the model (voice_ask). Otherwise the phone's
+// memory decides, each time the model is loaded.
+enum class Room { ask, narrow, wide };
+std::atomic<Room> room{ Room::ask };
+std::atomic<bool> widened{ false };
+
+bool wide_now() {
+    if (room != Room::ask) return room == Room::wide;
+    std::ifstream in("/proc/meminfo");
+    return room_for_wide(std::string((std::istreambuf_iterator<char>(in)), {}));
+}
 
 whisper_context * model_in_apk(const char *, whisper_context_params params) {
     if (model.file < 0) return nullptr;
     model.at = 0;
-    whisper_model_loader loader = {};
-    loader.context = &model;
-    loader.read = [](void * from, void * out, size_t size) -> size_t {
-        auto & m = *static_cast<Model *>(from);
-        size_t done = 0;
-        while (done < size && m.at < m.length) {
-            const auto want = std::min<int64_t>(int64_t(size - done), m.length - m.at);
-            const auto got = pread(m.file, static_cast<char *>(out) + done, size_t(want), off_t(m.offset + m.at));
-            if (got <= 0) break;
-            done += size_t(got);
-            m.at += got;
+    widened = false;
+    if (wide_now()) {
+        WideModel wide([](void * out, size_t size) { return model.read(out, size); });
+        const auto ctx = load(wide, params);
+        if (ctx && wide.whole()) {
+            widened = true;
+            return ctx;
         }
-        return done;
-    };
-    loader.eof = [](void * from) {
-        const auto & m = *static_cast<Model *>(from);
-        return m.at >= m.length;
-    };
-    loader.close = [](void *) {};
-    return whisper_init_with_params_no_state(&loader, params);
+        // Never seen, and no reason to go without Voice Sale: as it is in the file, it works too.
+        whisper_free(ctx);
+        model.at = 0;
+    }
+    return load(model, params);
 }
 
 // Whether the reading that is going on is still wanted. Only one runs at a time (../main.cpp).
@@ -80,7 +112,11 @@ void voice_start(int file, int64_t offset, int64_t length) {
     }).detach();
 }
 
+bool voice_wide() { return widened; }
+
 VoiceAnswer voice_ask(const std::string & path, const std::string & hint, std::string body) {
+    if (path == "/ready" || path == "/orders")
+        room = hint == "wide" ? Room::wide : hint == "narrow" ? Room::narrow : Room::ask;
     Request request;
     request.method = path == "/ready" ? "GET" : "POST";
     request.path = path;

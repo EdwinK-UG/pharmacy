@@ -7,6 +7,21 @@ import { getTauriInvoke } from '../db/client.js';
  */
 const ENGINE = 'http://127.0.0.1:18796';
 const SWITCH = 'dawa.voice.phone';
+/**
+ * For support: 'off' keeps the speech model small in memory, which is slower, and 'on' makes it large.
+ * Without it the engine looks at the phone's memory (apps/voice/android/wide.h). The engine takes it
+ * over when it loads the model next.
+ */
+const WIDE = 'dawa.voice.wide';
+
+function room(): string {
+  try {
+    const wanted = localStorage.getItem(WIDE);
+    return wanted === 'on' ? 'wide' : wanted === 'off' ? 'narrow' : '';
+  } catch {
+    return '';
+  }
+}
 
 /** The owner's switch for this phone. Off until someone turns it on. */
 export function phoneVoiceOn(): boolean {
@@ -94,7 +109,7 @@ function givenUp(signal: AbortSignal): Promise<never> {
 async function engine(path: string, init: RequestInit = {}): Promise<Response> {
   const call = shell<Answer>('phone_voice', {
     path,
-    hint: new Headers(init.headers).get('X-Dawa-Hint') ?? '',
+    hint: new Headers(init.headers).get('X-Dawa-Hint') ?? room(),
     data: base64(init.body),
   });
   const answer = await (init.signal ? Promise.race([call, givenUp(init.signal)]) : call);

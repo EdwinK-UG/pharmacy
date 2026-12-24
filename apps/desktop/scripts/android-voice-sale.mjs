@@ -102,8 +102,10 @@ function askEngine(page, wav, product) {
             prior: false,
           }),
         });
+      const asked = globalThis.performance.now();
       const found = await search(take);
       const { paths } = await found.json();
+      const searched = Math.round(globalThis.performance.now() - asked);
       const best = paths.filter((p) => p.p === 0).sort((a, b) => b.t - a.t)[0];
       return {
         ready: await ready.text(),
@@ -112,6 +114,7 @@ function askEngine(page, wav, product) {
         text,
         take,
         best: [name, 'Paracetamol'][best.k[0]],
+        searched,
         old: (await search(take + 1)).status,
       };
     },
@@ -210,6 +213,51 @@ async function timeOrders(page, ahead) {
   await panel.getByRole('button', { name: 'Cancel' }).click();
 }
 
+/**
+ * The same order with the speech model as small as in the APK, with its numbers widened
+ * (apps/voice/android/wide.h), and as the engine chooses for this phone's memory. Each time in an engine
+ * that has just started, so the memory is its own.
+ */
+async function compareRoom(page, { wav, product, engine, memory, shell, phoneIsLarge }) {
+  const most = {};
+  for (const [name, value] of [
+    ['small', 'off'],
+    ['widened', 'on'],
+    ['chosen by the app', null],
+  ]) {
+    await page.evaluate((wanted) => {
+      const { localStorage } = globalThis;
+      if (wanted) localStorage.setItem('dawa.voice.wide', wanted);
+      else localStorage.removeItem('dawa.voice.wide');
+    }, value);
+    const before = await engine();
+    if (before) await shell(`su 0 kill -9 ${before}`);
+    await expect.poll(async () => (await engine()) !== before, { timeout: 30_000 }).toBe(true);
+    const times = [];
+    for (let i = 0; i < 4; i++) {
+      const began = Date.now();
+      expect(await startReading(page, wav)).toBe('read');
+      times.push((Date.now() - began) / 1000);
+    }
+    const heard = await askEngine(page, wav, product);
+    expect(heard.best).toBe(product);
+    expect(heard.text).toMatch(/\b(two|2|to)\b/i);
+    const { now, highest } = await memory();
+    most[name] = highest;
+    const free = /MemAvailable:\s+(\d+)/.exec(await shell('cat /proc/meminfo'))?.[1];
+    console.log(
+      `Speech model ${name}: a short order takes ${Math.min(...times.slice(1)).toFixed(1)} seconds ` +
+        `(${times.map((t) => t.toFixed(1)).join(', ')}, the first with loading), a stock check ` +
+        `${(heard.searched / 1000).toFixed(1)}. Engine memory ${now} MB now, ${highest} MB at most. ` +
+        `The phone has ${Math.round(Number(free) / 1024)} MB left. Heard:${heard.text}`,
+    );
+  }
+  expect(most.widened - most.small).toBeGreaterThan(50);
+  // The app took the one that fits this phone.
+  const expected = phoneIsLarge ? most.widened : most.small;
+  expect(Math.abs(most['chosen by the app'] - expected)).toBeLessThan(30);
+}
+
 /** `wav` says "Cedar Test, two tablets.". Without a `device` this runs in a browser (development). */
 export async function testVoice(page, { product, wav, device, pkg }) {
   const byId = (id) => page.getByTestId(id);
@@ -220,7 +268,11 @@ export async function testVoice(page, { product, wav, device, pkg }) {
     const status = await shell(`su 0 cat /proc/${pid}/status`);
     const mb = (key) =>
       Math.round(Number(new RegExp(key + ':\\s+(\\d+)').exec(status)?.[1]) / 1024);
-    return `${mb('VmRSS')} MB now, ${mb('VmHWM')} MB at most`;
+    return { now: mb('VmRSS'), highest: mb('VmHWM') };
+  };
+  const memoryWords = async () => {
+    const { now, highest } = await memory();
+    return `${now} MB now, ${highest} MB at most`;
   };
   if (device) await shell('cmd connectivity airplane-mode enable');
 
@@ -236,7 +288,7 @@ export async function testVoice(page, { product, wav, device, pkg }) {
   console.log(await status.textContent());
   if (device) {
     await device.screenshot({ path: 'android-voice-on.png' });
-    console.log('Engine memory after the check: ' + (await memory()));
+    console.log('Engine memory after the check: ' + (await memoryWords()));
   }
   await byId('phone-voice-close').click();
 
@@ -292,9 +344,13 @@ export async function testVoice(page, { product, wav, device, pkg }) {
   });
   expect(direct.text.length).toBeGreaterThan(5);
   if (!device) return;
-  console.log('Engine memory after two orders: ' + (await memory()));
+  console.log('Engine memory after two orders: ' + (await memoryWords()));
   await dropReading(page, wav);
   expect((await askEngine(page, wav, product)).best).toBe(product);
+
+  const total = /MemTotal:\s+(\d+)/.exec(await shell('cat /proc/meminfo'))?.[1];
+  const phoneIsLarge = Number(total) >= 3_300_000;
+  await compareRoom(page, { wav, product, engine, memory, shell, phoneIsLarge });
 
   await entry.click();
   await timeOrders(page, false);

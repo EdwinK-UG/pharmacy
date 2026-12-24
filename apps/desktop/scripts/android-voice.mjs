@@ -118,15 +118,21 @@ async function check(wav, name, after) {
   for (const [library, options] of Object.entries(LIBRARIES['arm64-v8a'])) {
     const folder = join(work, `check-${library}`);
     build(join(voice, 'android'), folder, 'phone', options);
-    const said = execFileSync(join(folder, 'voice-check'), [model, sound, after, name, ...others], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'inherit'],
-      timeout: 180_000,
-    });
-    console.log(`${library}: ${said.trim()}`);
-    const { best, text } = JSON.parse(said);
-    if (best !== name) throw new Error(`${library} found ${best} in stock, not ${name}`);
-    if (!/\b(two|2)\b/i.test(text)) throw new Error(`${library} did not hear the quantity`);
+    const ask = (...args) =>
+      execFileSync(join(folder, 'voice-check'), [model, ...args], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'inherit'],
+        timeout: 180_000,
+      }).trim();
+    console.log(`${library}, the numbers of the model: ${ask('numbers')}`);
+    // As in the file, and with more room in memory (android/wide.h). The phone's memory decides.
+    for (const room of ['narrow', 'wide']) {
+      const said = ask(room, sound, after, name, ...others);
+      console.log(`${library} ${room}: ${said}`);
+      const { best, text } = JSON.parse(said);
+      if (best !== name) throw new Error(`${library} found ${best} in stock, not ${name}`);
+      if (!/\b(two|2)\b/i.test(text)) throw new Error(`${library} did not hear the quantity`);
+    }
   }
 }
 
