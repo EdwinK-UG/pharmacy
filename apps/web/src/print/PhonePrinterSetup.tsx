@@ -14,6 +14,7 @@ import {
   listUsbPrinters,
   parsePhonePrinter,
   phonePrinterName,
+  samePhonePrinter,
   savePhonePrinter,
   sendPhoneTest,
   type PhonePrinter,
@@ -21,6 +22,7 @@ import {
 
 const field = 'ds-input !min-h-11 !text-base font-normal normal-case tracking-normal max-w-full';
 const label = 'ds-field-label !mb-0 flex w-full flex-col gap-1 sm:w-auto';
+const group = 'flex w-full flex-wrap items-end gap-4';
 const button = 'min-h-11 rounded border border-slate-300 px-3 py-1 font-medium disabled:opacity-40';
 
 /** The kinds of connection where the printer is chosen from a list. */
@@ -47,7 +49,7 @@ function ConnectionPicker({
   const [address, setAddress] = useState(printer?.kind === 'network' ? printer.address : '');
   const options = found.filter((p) => p.kind === by);
   // The chosen printer stays listed under its saved name, also before the list is read.
-  const known = options.find((p) => p.address === printer?.address);
+  const known = options.find((p) => samePhonePrinter(p, printer));
   if (printer && printer.kind !== 'network' && printer.kind === by && !known)
     options.unshift(printer);
   return (
@@ -91,7 +93,7 @@ function ConnectionPicker({
             >
               <option value="">Choose your printer…</option>
               {options.map((p) => (
-                <option key={p.address} value={savePhonePrinter(p)}>
+                <option key={savePhonePrinter(p)} value={savePhonePrinter(p)}>
                   {phonePrinterName(p)}
                 </option>
               ))}
@@ -173,6 +175,15 @@ export function PhonePrinterSetup({
       // Only printers are listed for USB, so a single one is the right one.
       const [only, second] = list.printers;
       if (kind === 'usb' && only && !second) {
+        const [other, job] =
+          which === 'receipt'
+            ? [settings.labelPrinter, 'labels']
+            : [settings.receiptPrinter, 'receipts'];
+        if (samePhonePrinter(only, parsePhonePrinter(other)))
+          return {
+            ok: false,
+            text: `Found only ${phonePrinterName(only)}, which already prints your ${job}. Plug in the other printer, or choose this one in the list if it does both.`,
+          };
         (which === 'receipt' ? pickReceipt : pickLabel)(savePhonePrinter(only));
         return { ok: true, text: `Found ${phonePrinterName(only)}. Now print a test.` };
       }
@@ -183,8 +194,15 @@ export function PhonePrinterSetup({
       await sendPhoneTest(which, settings);
       return { ok: true, text: `Sent a test ${which}. Check the paper.` };
     });
-  const pickReceipt = (receiptPrinter: string) => set({ receiptPrinter });
-  const pickLabel = (labelPrinter: string) => set({ labelPrinter });
+  // What was said about the printer before does not hold for the next one.
+  const pickReceipt = (receiptPrinter: string) => {
+    setMessage(null);
+    set({ receiptPrinter });
+  };
+  const pickLabel = (labelPrinter: string) => {
+    setMessage(null);
+    set({ labelPrinter });
+  };
   const kind = PHONE_MODELS.find((m) => m.ids.includes(settings.receiptModel));
   const model = receiptPresetById(settings.receiptModel);
   const result = (busy || message) && (
@@ -198,99 +216,113 @@ export function PhonePrinterSetup({
   );
 
   return (
-    <div data-testid="phone-print-setup" className="flex w-full flex-wrap items-end gap-4">
-      <h3 className="w-full text-base font-semibold">Receipt printer</h3>
-      <label className={label}>
-        Which printer do you have?
-        <select
-          data-testid="print-receipt-model"
-          value={kind?.ids[0] ?? ''}
-          onChange={(e) => onChange(applyReceiptPreset(settings, e.target.value))}
-          className={field}
-        >
-          <option value="" disabled>
-            Choose your printer…
-          </option>
-          {PHONE_MODELS.map((m) => (
-            <option key={m.ids[0]} value={m.ids[0]}>
-              {m.name}
+    <div data-testid="phone-print-setup" className="flex w-full flex-col gap-4">
+      <div role="group" aria-labelledby="phone-receipt-printer" className={group}>
+        <h3 id="phone-receipt-printer" className="w-full text-base font-semibold">
+          Receipt printer
+        </h3>
+        <label className={label}>
+          Which printer do you have?
+          <select
+            data-testid="print-receipt-model"
+            value={kind?.ids[0] ?? ''}
+            onChange={(e) => {
+              // Any other printer keeps the paper that was chosen.
+              const narrow = e.target.value === 'generic-80' && paperWidth(settings) === 58;
+              onChange(applyReceiptPreset(settings, narrow ? 'generic-58' : e.target.value));
+            }}
+            className={field}
+          >
+            <option value="" disabled>
+              Choose your printer…
             </option>
-          ))}
-        </select>
-      </label>
-      <label className={label}>
-        Paper width
-        <select
-          data-testid="print-paper-width"
-          value={paperWidth(settings)}
-          onChange={(e) => onChange(applyPaperWidth(settings, e.target.value === '58' ? 58 : 80))}
-          className={field}
+            {PHONE_MODELS.map((m) => (
+              <option key={m.ids[0]} value={m.ids[0]}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className={label}>
+          Paper width
+          <select
+            data-testid="print-paper-width"
+            value={paperWidth(settings)}
+            onChange={(e) => onChange(applyPaperWidth(settings, e.target.value === '58' ? 58 : 80))}
+            className={field}
+          >
+            <option value={58}>58 mm (narrow roll)</option>
+            <option value={80}>80 mm (wide roll)</option>
+          </select>
+        </label>
+        {model && (
+          <p data-testid="print-receipt-note" className="w-full max-w-2xl text-fg-3">
+            {model.note} Confirm with Test receipt.
+          </p>
+        )}
+        <ConnectionPicker
+          testId="print-receipt-printer"
+          saved={settings.receiptPrinter}
+          found={found}
+          busy={busy}
+          onFind={(by) => void find('receipt', by)}
+          onPick={pickReceipt}
+        />
+        <button
+          type="button"
+          data-testid="print-test-receipt"
+          disabled={busy || !parsePhonePrinter(settings.receiptPrinter)}
+          onClick={() => void test('receipt')}
+          className={button}
         >
-          <option value={58}>58 mm (narrow roll)</option>
-          <option value={80}>80 mm (wide roll)</option>
-        </select>
-      </label>
-      {model && (
-        <p data-testid="print-receipt-note" className="w-full max-w-2xl text-fg-3">
-          {model.note} Confirm with Test receipt.
-        </p>
-      )}
-      <ConnectionPicker
-        testId="print-receipt-printer"
-        saved={settings.receiptPrinter}
-        found={found}
-        busy={busy}
-        onFind={(by) => void find('receipt', by)}
-        onPick={pickReceipt}
-      />
-      <button
-        type="button"
-        data-testid="print-test-receipt"
-        disabled={busy || !parsePhonePrinter(settings.receiptPrinter)}
-        onClick={() => void test('receipt')}
-        className={button}
-      >
-        Test receipt
-      </button>
-      {about === 'receipt' && result}
+          Test receipt
+        </button>
+        {about === 'receipt' && result}
+      </div>
 
-      <h3 className="w-full text-base font-semibold">Label printer, if you have one</h3>
-      <ConnectionPicker
-        testId="print-label-printer"
-        saved={settings.labelPrinter}
-        found={found}
-        busy={busy}
-        onFind={(by) => void find('label', by)}
-        onPick={pickLabel}
-      />
-      <label className={label}>
-        Label printer speaks
-        <select
-          data-testid="print-label-language"
-          value={settings.labelLanguage}
-          onChange={(e) => set({ labelLanguage: e.target.value === 'escpos' ? 'escpos' : 'tspl' })}
-          className={field}
+      <div role="group" aria-labelledby="phone-label-printer" className={group}>
+        <h3 id="phone-label-printer" className="w-full text-base font-semibold">
+          Label printer, if you have one
+        </h3>
+        <ConnectionPicker
+          testId="print-label-printer"
+          saved={settings.labelPrinter}
+          found={found}
+          busy={busy}
+          onFind={(by) => void find('label', by)}
+          onPick={pickLabel}
+        />
+        <label className={label}>
+          Label printer speaks
+          <select
+            data-testid="print-label-language"
+            value={settings.labelLanguage}
+            onChange={(e) =>
+              set({ labelLanguage: e.target.value === 'escpos' ? 'escpos' : 'tspl' })
+            }
+            className={field}
+          >
+            <option value="tspl">TSPL (Xprinter XP-365B, TSC, most label printers)</option>
+            <option value="escpos">ESC/POS</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          data-testid="print-test-label"
+          disabled={busy || !parsePhonePrinter(settings.labelPrinter)}
+          onClick={() => void test('label')}
+          className={button}
         >
-          <option value="tspl">TSPL (Xprinter XP-365B, TSC, most label printers)</option>
-          <option value="escpos">ESC/POS</option>
-        </select>
-      </label>
-      <button
-        type="button"
-        data-testid="print-test-label"
-        disabled={busy || !parsePhonePrinter(settings.labelPrinter)}
-        onClick={() => void test('label')}
-        className={button}
-      >
-        Test label
-      </button>
-      {about === 'label' && result}
-      {settings.labelSize === 'off' && parsePhonePrinter(settings.labelPrinter) && (
-        <p data-testid="print-label-size-hint" className="w-full text-fg-3">
-          To print dose labels, also choose the size under “Label printer on this device”. Now they
-          print on the receipt.
-        </p>
-      )}
+          Test label
+        </button>
+        {about === 'label' && result}
+        {settings.labelSize === 'off' && parsePhonePrinter(settings.labelPrinter) && (
+          <p data-testid="print-label-size-hint" className="w-full text-fg-3">
+            To print dose labels, also choose the size under “Label printer on this device”. Now
+            they print on the receipt.
+          </p>
+        )}
+      </div>
     </div>
   );
 }

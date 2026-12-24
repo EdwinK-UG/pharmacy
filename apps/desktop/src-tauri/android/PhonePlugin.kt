@@ -79,6 +79,8 @@ class FileArgs {
 class PrintArgs {
     lateinit var address: String
     lateinit var data: String
+    /** USB only. */
+    var name: String = ""
 }
 
 @InvokeArg
@@ -562,7 +564,8 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
         printing.execute {
             try {
                 val args = invoke.parseArgs(PrintArgs::class.java)
-                invoke.resolve(usb.send(args.address, Base64.decode(args.data, Base64.DEFAULT)))
+                invoke.resolve(
+                    usb.send(args.address, args.name, Base64.decode(args.data, Base64.DEFAULT)))
             } catch (_: Exception) {
                 invoke.reject("Could not print")
             }

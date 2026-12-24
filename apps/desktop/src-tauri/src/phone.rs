@@ -285,12 +285,18 @@ pub mod native {
             let Some(_turn) = busy.take(&printer) else {
                 return Report::not_sent("busy");
             };
-            let (command, address) = match &printer {
+            let data = STANDARD.encode(&bytes);
+            let (command, job) = match &printer {
                 Target::Network { address } => return phone_print::send_network(address, &bytes),
-                Target::Bluetooth { address } => ("printBluetooth", address),
-                Target::Usb { address } => ("printUsb", address),
+                Target::Bluetooth { address } => (
+                    "printBluetooth",
+                    serde_json::json!({ "address": address, "data": data }),
+                ),
+                Target::Usb { address, name } => (
+                    "printUsb",
+                    serde_json::json!({ "address": address, "name": name, "data": data }),
+                ),
             };
-            let job = serde_json::json!({ "address": address, "data": STANDARD.encode(&bytes) });
             app.state::<Phone>()
                 .0
                 .run_mobile_plugin::<Report>(command, job)

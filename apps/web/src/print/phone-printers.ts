@@ -30,12 +30,16 @@ import { testLabelBytes, testReceiptBytes } from './test-prints.js';
 export type PhonePrinter =
   | { kind: 'bluetooth'; address: string; name: string }
   | { kind: 'network'; address: string }
-  /** The address is the maker's and the model's number. Android numbers the port anew each time. */
+  /**
+   * The address is the maker's and the model's number. Cheap printers of different kinds can share
+   * both, so the name counts too. Android's own number for the port is new each time.
+   */
   | { kind: 'usb'; address: string; name: string };
 
 /**
  * The choice "Which printer do you have?" on the phone: five kinds instead of the long list. Every
- * model of a kind has the same settings; the first one is saved.
+ * model of a kind has the same settings, and the first one is saved. The last entry is any other
+ * printer, where the paper width decides between the two.
  */
 export const PHONE_MODELS: readonly { name: string; ids: readonly [string, ...string[]] }[] = [
   { name: 'Small Bluetooth printer, 58 mm (P58E, PT-210)', ids: ['portable-58'] },
@@ -92,6 +96,11 @@ export function savePhonePrinter(printer: PhonePrinter): string {
 
 export function phonePrinterName(printer: PhonePrinter): string {
   return printer.kind === 'network' ? printer.address : printer.name;
+}
+
+export function samePhonePrinter(a: PhonePrinter | null, b: PhonePrinter | null): boolean {
+  if (!a || !b || a.kind !== b.kind || a.address !== b.address) return false;
+  return a.kind !== 'usb' || b.kind !== 'usb' || a.name === b.name;
 }
 
 /** The fixed words the shell answers with (phone_print.rs, BluetoothPrinters.kt, UsbPrinters.kt). */
@@ -156,12 +165,12 @@ export async function listUsbPrinters(): Promise<PrinterList> {
       printers: [],
       problem: REASONS[answer?.reason ?? 'noUsb'] ?? REASONS['noUsb'] ?? null,
     };
-  const { printers } = answer;
-  // The same maker and model twice: nothing tells the two apart.
-  if (new Set(printers.map((p) => p.address)).size < printers.length)
+  const printers = answer.printers.map((p): PhonePrinter => ({ kind: 'usb', ...p }));
+  // The same maker, model and name twice: nothing tells the two apart.
+  if (new Set(printers.map(savePhonePrinter)).size < printers.length)
     return { printers: [], problem: REASONS['usbTwins'] ?? null };
   return {
-    printers: printers.map((p) => ({ kind: 'usb', ...p })),
+    printers,
     problem:
       printers.length > 0
         ? null
@@ -189,7 +198,10 @@ export async function sendToPhonePrinter(printer: PhonePrinter, bytes: Uint8Arra
   let report: { outcome: string; reason?: string | null };
   try {
     report = await invoke('phone_print', {
-      printer: { kind: printer.kind, address: printer.address },
+      printer:
+        printer.kind === 'usb'
+          ? { kind: printer.kind, address: printer.address, name: printer.name }
+          : { kind: printer.kind, address: printer.address },
       bytes: Array.from(bytes),
     });
   } catch (err) {

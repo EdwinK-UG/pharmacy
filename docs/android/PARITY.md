@@ -1143,29 +1143,29 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [print/PhonePrinterSetup.tsx](../../apps/web/src/print/PhonePrinterSetup.tsx) · partly · phase 4
 
-- L57 select · `{${testId}-by}`
-- L67 option · `Not connected: show it on screen`
-- L68 option · `Bluetooth`
-- L69 option · `Wi-Fi or network cable`
-- L70 option · `USB cable`
-- L75 button · `{${testId}-find}`
-- L86 select · `{testId}`
-- L92 option · `Choose your printer…`
-- L94 option · `{savePhonePrinter(p)}`
-- L105 input · `192.168.1.50 · {${testId}-address}`
-- L202 h3 · `Receipt printer`
-- L205 select · `print-receipt-model`
-- L211 option · `Choose your printer…`
-- L215 option · `{m.ids[0]}`
-- L223 select · `print-paper-width`
-- L229 option · `58 mm (narrow roll)`
-- L230 option · `80 mm (wide roll)`
-- L246 button · `Test receipt · print-test-receipt`
-- L257 h3 · `Label printer, if you have one`
-- L268 select · `print-label-language`
-- L274 option · `TSPL (Xprinter XP-365B, TSC, most label printers)`
-- L275 option · `ESC/POS`
-- L278 button · `Test label · print-test-label`
+- L59 select · `{${testId}-by}`
+- L69 option · `Not connected: show it on screen`
+- L70 option · `Bluetooth`
+- L71 option · `Wi-Fi or network cable`
+- L72 option · `USB cable`
+- L77 button · `{${testId}-find}`
+- L88 select · `{testId}`
+- L94 option · `Choose your printer…`
+- L96 option · `{savePhonePrinter(p)}`
+- L107 input · `192.168.1.50 · {${testId}-address}`
+- L221 h3 · `Receipt printer`
+- L226 select · `print-receipt-model`
+- L236 option · `Choose your printer…`
+- L240 option · `{m.ids[0]}`
+- L248 select · `print-paper-width`
+- L254 option · `58 mm (narrow roll)`
+- L255 option · `80 mm (wide roll)`
+- L271 button · `Test receipt · print-test-receipt`
+- L284 h3 · `Label printer, if you have one`
+- L297 select · `print-label-language`
+- L305 option · `TSPL (Xprinter XP-365B, TSC, most label printers)`
+- L306 option · `ESC/POS`
+- L309 button · `Test label · print-test-label`
 
 #### [print/PrinterModelSetup.tsx](../../apps/web/src/print/PrinterModelSetup.tsx) · partly · phase 4
 

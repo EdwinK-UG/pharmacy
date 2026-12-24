@@ -58,7 +58,10 @@ export async function testUsb(page, { product, device }) {
       .toBe(true);
     await device.shell(`: >${PAPER}`);
     const bytes = Buffer.from(last, 'base64');
-    return { bytes, text: bytes.toString('latin1'), drawer: bytes.includes(DRAWER) };
+    const text = bytes.toString('latin1');
+    // Every job starts by resetting the printer (ESC @), so two resets are two copies.
+    expect(text.split('\x1b@')).toHaveLength(2);
+    return { text, pulses: text.split(DRAWER.toString('latin1')).length - 1 };
   };
   const nothing = async () => {
     await page.waitForTimeout(4000);
@@ -90,7 +93,22 @@ export async function testUsb(page, { product, device }) {
   const wide = await take();
   expect(wide.text).toContain('Test print');
   expect(wide.text).toContain('48 characters per line');
-  expect(wide.drawer).toBe(false);
+  expect(wide.pulses).toBe(0);
+
+  // The same printer is not taken for labels too by itself.
+  await byId('print-label-printer-by').selectOption('usb');
+  await byId('print-label-printer-find').click();
+  await expect(result()).toContainText(`Found only ${NAME}, which already prints your receipts.`);
+  await expect(byId('print-label-printer')).toHaveValue('');
+  await expect(byId('print-test-label')).toBeDisabled();
+  await byId('print-label-printer-by').selectOption('');
+
+  // Any other printer keeps the narrow roll.
+  await byId('print-paper-width').selectOption('58');
+  await byId('print-receipt-model').selectOption('generic-80');
+  await expect(byId('print-paper-width')).toHaveValue('58');
+  await byId('print-receipt-model').selectOption('xprinter-xp-80');
+  await expect(byId('print-paper-width')).toHaveValue('80');
 
   // The narrow roll in the same printer. Android does not ask again.
   await byId('print-paper-width').selectOption('58');
@@ -107,13 +125,13 @@ export async function testUsb(page, { product, device }) {
   await expect(byId('print-status')).toContainText('sent to the printer', { timeout: 40_000 });
   const receipt = await take();
   receiptText(receipt, first);
-  expect(receipt.drawer).toBe(true);
+  expect(receipt.pulses).toBe(1);
   const widest = Math.max(...receipt.text.split('\n').map((line) => line.length));
   expect(widest).toBeLessThanOrEqual(32 + 16); // the printer's own codes at the start of a line
   await byId('print-reprint').click();
   const again = await take();
   receiptText(again, first);
-  expect(again.drawer).toBe(false);
+  expect(again.pulses).toBe(0);
   await settled();
   console.log('A 58 mm sale receipt with one drawer pulse, reprint without');
 
@@ -141,7 +159,7 @@ export async function testUsb(page, { product, device }) {
   const late = await take();
   expect(late.text).toContain('Cedar Test Tablets');
   expect(late.text).not.toContain(second);
-  expect(late.drawer).toBe(false);
+  expect(late.pulses).toBe(0);
   await settled();
   await nothing();
   expect(before - (await stock())).toBe(30); // three sales of one strip of 10

@@ -22,6 +22,7 @@ import {
   parsePhonePrinter,
   phoneJobWords,
   phonePrintProblem,
+  samePhonePrinter,
   savePhonePrinter,
   sendPhoneTest,
   type PhonePrinter,
@@ -429,6 +430,15 @@ describe('the shell', () => {
       printers: [],
       problem: expect.stringContaining('Unplug one') as string,
     });
+    // The same numbers with another name: two kinds of printer from one maker.
+    const labels = { ...plugged, name: 'Label printer' };
+    shell(vi.fn().mockResolvedValue({ printers: [plugged, labels] }));
+    const both = (await listUsbPrinters()).printers;
+    expect(both).toHaveLength(2);
+    expect(samePhonePrinter(both[0] ?? null, both[1] ?? null)).toBe(false);
+    expect(samePhonePrinter(both[0] ?? null, parsePhonePrinter('usb:04b8:0e28 TM-T20III'))).toBe(
+      true,
+    );
     shell(vi.fn().mockResolvedValue({ printers: [] }));
     expect((await listUsbPrinters()).problem).toContain('No USB printer found');
     shell(vi.fn().mockResolvedValue({ reason: 'noUsb' }));
@@ -442,7 +452,7 @@ describe('the shell', () => {
     queue.enqueue(receipt, { dose: 'none' });
     await queue.idle();
     expect(invoke).toHaveBeenCalledExactlyOnceWith('phone_print', {
-      printer: { kind: 'usb', address: '04b8:0e28' },
+      printer: { kind: 'usb', address: '04b8:0e28', name: 'TM-T20III' },
       bytes: Array.from(formatEscPosReceipt(receipt, { dose: 'none' })),
     });
   });

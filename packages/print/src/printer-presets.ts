@@ -64,17 +64,6 @@ export const GENERIC_RECEIPT_80: ReceiptPreset = {
 
 export const RECEIPT_PRESETS: readonly ReceiptPreset[] = [
   {
-    id: 'portable-58',
-    brand: 'Small Bluetooth printer',
-    model: 'P58E, PT-210',
-    paperMm: 58,
-    cols: 32,
-    codePage: 'cp437',
-    cut: 'none',
-    drawer: 'off',
-    note: NO_CUTTER,
-  },
-  {
     id: 'xprinter-xp-58',
     brand: 'Xprinter',
     model: 'XP-58',
@@ -183,6 +172,17 @@ export const RECEIPT_PRESETS: readonly ReceiptPreset[] = [
     cut: 'partial',
     drawer: 'pin2',
     note: DRAWER_NOTE,
+  },
+  {
+    id: 'portable-58',
+    brand: 'Small Bluetooth printer',
+    model: 'P58E, PT-210',
+    paperMm: 58,
+    cols: 32,
+    codePage: 'cp437',
+    cut: 'none',
+    drawer: 'off',
+    note: NO_CUTTER,
   },
   GENERIC_RECEIPT_58,
   GENERIC_RECEIPT_80,
