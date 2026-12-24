@@ -368,7 +368,7 @@ jobs:
             abi: x86_64
             newer: 1781773
             version: 162.0.8236.0
-            zip-md5: 4ff2cd6734a1aecbec965ce623e2a930
+            sha256: 1e192982e911acf0dd095392831e85f0db24779dd61be752f22ce7b538ae158d
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -403,19 +403,17 @@ jobs:
         run: |
           curl -fsS --retry 4 --retry-all-errors "https://android.googlesource.com/platform/external/chromium-webview/+/refs/tags/${{ matrix.webview }}/prebuilt/x86/webview.apk?format=TEXT" | base64 -d > webview.apk
 
-      - name: Check it is that build
-        if: matrix.webview
-        run: echo "${{ matrix.sha256 }}  webview.apk" | sha256sum --check
-
       # The Chromium project's own build. Used in this emulator only.
       - name: Fetch the newer WebView
         if: matrix.newer
         run: |
           curl -fsS --retry 4 --retry-all-errors -o webview.zip "https://commondatastorage.googleapis.com/chromium-browser-snapshots/AndroidDesktop_x64/${{ matrix.newer }}/chrome-android-desktop.zip"
-          echo "${{ matrix.zip-md5 }}  webview.zip" | md5sum --check
           unzip -p webview.zip chrome-android-desktop/apks/SystemWebView.apk > webview.apk
           rm webview.zip
-          sha256sum webview.apk
+
+      - name: Check it is that build
+        if: matrix.sha256
+        run: echo "${{ matrix.sha256 }}  webview.apk" | sha256sum --check
 
       - name: Allow the runner to use KVM
         run: |

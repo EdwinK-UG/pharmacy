@@ -116,8 +116,11 @@ export async function leave(device, screen) {
   }).toPass({ timeout: 40_000 });
 }
 
-/** Waits for Android's own print screen, leaves it, and waits until it is gone. */
-async function printScreen(device, look = () => Promise.resolve()) {
+/**
+ * Waits for Android's own print screen, leaves it, and waits until it is gone. Back in the moment
+ * that it opens makes the one of Android 16 crash, and Android then closes the app below it too.
+ */
+async function printScreen(device, look = () => device.shell('sleep 4')) {
   await expect.poll(() => inFront(device), { timeout: 60000 }).toMatch(/PrintActivity/);
   await look();
   await leave(device, 'PrintActivity');
