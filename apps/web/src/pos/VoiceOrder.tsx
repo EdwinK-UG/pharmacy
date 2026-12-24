@@ -36,6 +36,8 @@ type Row = PickLine & {
   cancelled?: boolean;
   /** A kind of product was asked for, such as "cough syrup". */
   kind?: string;
+  /** Nothing that fits has only this medicine in it. The choices are mixtures. */
+  mixed?: string;
 };
 type Props = {
   products: ReadonlyMap<string, Product>;
@@ -54,6 +56,7 @@ function hint(r: Row) {
     return `${r.known ? r.known + ' is not in this stock' : 'Not in this stock by that name'} · choose or search`;
   if (r.either) return `${r.either.join(' or ')}? · choose`;
   if (r.kind) return 'Several in stock · choose one';
+  if (r.mixed) return `No plain ${r.mixed} that fits · choose or search`;
   if (r.listed)
     return `No ${r.listed.name} ${r.strength ?? ''} listed, only ${r.listed.strengths.join(', ')} · choose or search`;
   if (r.unsure) return 'No close match · choose or search';
