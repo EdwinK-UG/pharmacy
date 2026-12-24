@@ -46,7 +46,7 @@ the till must never stop because of it.
 
 ## Measured
 
-In GitHub's Android 15 emulator (Intel, 4 cores, 4 GB), three runs: 7 to 14 seconds from **Stop & review**
+In GitHub's Android 15 emulator (Intel, 4 cores, 4 GB), four runs: 7 to 14 seconds from **Stop & review**
 to the review of one short order. The engine's process uses 373 MB with the model loaded and 385 MB at
 most. A real phone will differ; the owner's check says how long it takes there.
 
