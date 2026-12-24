@@ -50,14 +50,15 @@ make)
   } | tr -d ' \n' | xxd -r -p >$dir/shape
   { echo 02000000 1a000000 01000000 01000000 0904 5072696e74657200; } |
     tr -d ' \n' | xxd -r -p >$dir/names
-  # Whoever holds this file open is the printer.
+  # Whoever holds this file open is the printer. It lets go of adb first, or adb would wait for it.
   (
+    exec </dev/null >/dev/null 2>&1
     exec 3<>$points/ep0
     cat $dir/shape >&3
     cat $dir/names >&3
     touch $dir/made
     while true; do sleep 1000; done
-  ) </dev/null >/dev/null 2>&1 &
+  ) &
   while [ ! -e $dir/made ]; do sleep 1; done
   : >$dir/paper
   ;;
