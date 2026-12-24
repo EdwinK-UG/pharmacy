@@ -107,6 +107,8 @@ async function main(abi) {
   }
   mkdirSync(join(app, 'assets/voice'), { recursive: true });
   copyFileSync(model, join(app, 'assets/voice', MODEL.file));
+  // The licences ask for their notice in every copy.
+  copyFileSync(join(voice, 'android/NOTICE.txt'), join(app, 'assets/voice/NOTICE.txt'));
   console.log(`Voice sale's engine and model are in the Android project (${abi})`);
 }
 

@@ -9,6 +9,8 @@ async function phone(shell: Shell) {
   const network = vi.fn(() => Promise.resolve(new Response('from the internet')));
   const store = new Map<string, string>();
   const win = {
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
     fetch: network as unknown as typeof fetch,
     __TAURI_INTERNALS__: {
       invoke: (command: string, args?: Record<string, unknown>) => {
@@ -101,6 +103,25 @@ describe('the engine in the phone app', () => {
     expect(problem).toHaveBeenCalledTimes(1);
   });
 
+  it('an engine that never answers does not hold the page', async () => {
+    const { connectPhoneVoice } = await phone(
+      answers({ phone_voice: new Promise(() => undefined) }),
+    );
+    connectPhoneVoice(() => undefined);
+    await expect(
+      fetch('http://127.0.0.1:18796/orders', { method: 'POST', signal: AbortSignal.timeout(10) }),
+    ).rejects.toThrow('This phone took too long to read that.');
+  });
+
+  it('an engine that is not ready is a problem of the phone, not a missing model file', async () => {
+    const { connectPhoneVoice } = await phone(answers({ phone_voice: { status: 503, body: '' } }));
+    const problem = vi.fn();
+    connectPhoneVoice(problem);
+    const { nativeReady } = await import('./voice-engine.js');
+    expect(await nativeReady()).toBe(false);
+    expect(problem).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Voice sale stopped'));
+  });
+
   it('an engine that stops while it reads gives a sentence, not a code', async () => {
     const { connectPhoneVoice } = await phone(answers({ phone_voice: { reason: 'stopped' } }));
     connectPhoneVoice(() => undefined);
@@ -127,7 +148,7 @@ describe('the switch for this phone', () => {
 
   it('tries the engine first, without the microphone, and says how long an order takes', async () => {
     const { checkPhoneVoice, calls } = await phone(answers());
-    expect(await checkPhoneVoice(clock(6))).toEqual({ seconds: 6 });
+    expect(await checkPhoneVoice(undefined, clock(6))).toEqual({ seconds: 6 });
     expect(calls.map((c) => c.command)).toEqual([
       'phone_voice_problem',
       'phone_voice',
@@ -142,9 +163,18 @@ describe('the switch for this phone', () => {
     await expect(small.checkPhoneVoice()).rejects.toThrow('at least 3 GB of memory');
     vi.resetModules();
     const slow = await phone(answers());
-    await expect(slow.checkPhoneVoice(clock(45))).rejects.toThrow('about 45 seconds');
+    await expect(slow.checkPhoneVoice(undefined, clock(45))).rejects.toThrow('about 45 seconds');
     vi.resetModules();
     const broken = await phone(answers({ phone_voice: { status: 503, body: '' } }));
     await expect(broken.checkPhoneVoice()).rejects.toThrow('Voice sale stopped');
+  });
+
+  it('stops waiting for a phone that is far too slow, and when nobody waits any more', async () => {
+    const stuck = await phone(answers({ phone_voice: new Promise(() => undefined) }));
+    await expect(stuck.checkPhoneVoice(undefined, undefined, 10)).rejects.toThrow('too slow');
+    vi.resetModules();
+    const closed = await phone(answers());
+    await expect(closed.checkPhoneVoice(() => false)).rejects.toThrow('Closed');
+    expect(closed.calls.filter((c) => c.command === 'phone_voice')).toHaveLength(1);
   });
 });

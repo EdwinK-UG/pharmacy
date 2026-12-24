@@ -31,6 +31,7 @@ const REASONS: Record<string, string> = {
   microphone: 'Allow the microphone for this app in the phone’s settings, then try again.',
   stopped:
     'Voice sale stopped. The phone may be short of memory. Close other apps, then try again.',
+  slow: 'This phone took too long to read that. Say fewer medicines at a time, or type them.',
 };
 const words = (reason: string) => REASONS[reason] ?? 'Voice sale could not start. Try again.';
 
@@ -80,12 +81,22 @@ function visible(): Promise<void> {
 
 let onProblem: ((problem: string) => void) | undefined;
 
+/** The shared code's own limit for one call. The shell has a shorter one, so this is the last resort. */
+function givenUp(signal: AbortSignal): Promise<never> {
+  return new Promise((_, no) => {
+    const stop = () => no(new Error(words('slow')));
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+  });
+}
+
 async function engine(path: string, init: RequestInit = {}): Promise<Response> {
-  const answer = await shell<Answer>('phone_voice', {
+  const call = shell<Answer>('phone_voice', {
     path,
     hint: new Headers(init.headers).get('X-Dawa-Hint') ?? '',
     data: base64(init.body),
   });
+  const answer = await (init.signal ? Promise.race([call, givenUp(init.signal)]) : call);
   if (answer.reason) throw new Error(words(answer.reason));
   return new Response(answer.body ?? '', {
     status: answer.status ?? 500,
@@ -101,7 +112,10 @@ async function start(): Promise<Response> {
       if (reason) throw new Error(words(reason));
     }
     await visible();
-    return await engine('/ready');
+    // Without the shared code's signal: its 4 seconds do not allow for the microphone question.
+    const ready = await engine('/ready');
+    if (!ready.ok) throw new Error(words('stopped'));
+    return ready;
   } catch (err) {
     // Without an engine the shared screen would ask for a model file, which is for computers.
     onProblem?.(err instanceof Error ? err.message : words(''));
@@ -133,9 +147,18 @@ const SHORT_ORDER = Math.round(8.72 * 16000);
 /** Above this, typing is quicker than waiting. */
 export const TOO_SLOW_SECONDS = 20;
 
-/** Runs the engine once on silence, to see that it works here and how long a short order takes. */
+/** Loading the model and the first order together. A phone that needs longer is far too slow. */
+const FIRST_LIMIT_MS = 60_000;
+
+/**
+ * Runs the engine twice on silence, to see that it works here and how long a short order takes at
+ * least: an order that must be checked against the stock takes longer. Stops when `active` says that
+ * nobody waits for the answer any more.
+ */
 export async function checkPhoneVoice(
+  active: () => boolean = () => true,
   now: () => number = () => performance.now(),
+  limit = FIRST_LIMIT_MS,
 ): Promise<{ seconds: number }> {
   const { reason } = await shell('phone_voice_problem');
   if (reason) throw new Error(words(reason));
@@ -144,7 +167,12 @@ export async function checkPhoneVoice(
     if (!answer.ok) throw new Error(words('stopped'));
   };
   // The first one also loads the model, which later happens while the person is speaking.
-  await read();
+  let timer = 0;
+  const tooLong = new Promise<never>((_, no) => {
+    timer = window.setTimeout(() => no(new Error('This phone is too slow for Voice sale.')), limit);
+  });
+  await Promise.race([read(), tooLong]).finally(() => window.clearTimeout(timer));
+  if (!active()) throw new Error('Closed');
   const began = now();
   await read();
   const seconds = Math.max(1, Math.round((now() - began) / 1000));

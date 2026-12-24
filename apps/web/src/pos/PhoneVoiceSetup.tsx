@@ -29,7 +29,7 @@ export function PhoneVoiceSetup({
     setChecking(true);
     setProblem(null);
     try {
-      const result = await checkPhoneVoice();
+      const result = await checkPhoneVoice(() => open.current);
       if (!open.current) return;
       setPhoneVoice(true);
       setSeconds(result.seconds);
@@ -64,7 +64,7 @@ export function PhoneVoiceSetup({
             : on
               ? seconds === null
                 ? 'Voice sale is on.'
-                : `Voice sale is on. A short order takes about ${String(seconds)} ${seconds === 1 ? 'second' : 'seconds'} to read on this phone.`
+                : `Voice sale is on. A short order takes about ${String(seconds)} ${seconds === 1 ? 'second' : 'seconds'} or more to read on this phone.`
               : 'Voice sale is off.'}
         </p>
         <div className="flex flex-wrap gap-2">

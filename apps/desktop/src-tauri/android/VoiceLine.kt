@@ -11,6 +11,10 @@ import android.os.Looper
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.FileInputStream
@@ -18,6 +22,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The till's end of [VoiceService]: whether this phone can run it, and one call at a time to it. */
 class VoiceLine(private val context: Context) {
@@ -25,9 +30,13 @@ class VoiceLine(private val context: Context) {
     private var calls = 0
     private var away = false
     private val clock = Handler(Looper.getMainLooper())
-    private val leave = Runnable { synchronized(this) { if (away && calls == 0) hangUp() } }
-    /** The engine answered since it started, so it already has the memory it needs. */
-    @Volatile private var warm = false
+    private val leave = Runnable { synchronized(this) { if (away && calls == 0) hangUp(door) } }
+    private val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    /** Until then the engine still holds the model, so it already has the memory it needs. */
+    @Volatile private var warmUntil = 0L
+
+    /** The engine did not answer in time. */
+    class TooSlow : IOException("slow")
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
@@ -35,8 +44,8 @@ class VoiceLine(private val context: Context) {
         }
 
         // Android ended it, or it failed. The next call starts a new one.
-        override fun onServiceDisconnected(name: ComponentName) = hangUp()
-        override fun onBindingDied(name: ComponentName) = hangUp()
+        override fun onServiceDisconnected(name: ComponentName) = hangUp(door)
+        override fun onBindingDied(name: ComponentName) = hangUp(door)
     }
 
     /** Why Voice Sale cannot run here, as one of the words in pos/phone-voice.ts, or null. */
@@ -48,23 +57,29 @@ class VoiceLine(private val context: Context) {
             return "missing"
         }
         val memory = ActivityManager.MemoryInfo()
-        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         manager.getMemoryInfo(memory)
         if (manager.isLowRamDevice || memory.totalMem < SMALLEST_PHONE) return "smallPhone"
+        val warm = SystemClock.elapsedRealtime() < warmUntil
         if (!warm && (memory.lowMemory || memory.availMem - memory.threshold < NEEDED)) return "busyPhone"
         return null
     }
 
+    /** Ends the engine that [used] leads to. A newer one, started meanwhile, is left alone. */
     @Synchronized
-    private fun hangUp() {
-        if (door == null) return
+    private fun hangUp(used: CompletableFuture<IBinder>?) {
+        if (used == null || door !== used) return
         door = null
-        warm = false
+        warmUntil = 0L
+        used.completeExceptionally(IOException("stopped"))
         try {
             context.unbindService(connection)
         } catch (_: IllegalArgumentException) {
             // Already gone.
         }
+        // It ends itself when it hears that nobody needs it. One that hangs does not hear it.
+        manager.runningAppProcesses
+            ?.filter { it.processName == context.packageName + ":voice" }
+            ?.forEach { Process.killProcess(it.pid) }
     }
 
     @Synchronized
@@ -105,10 +120,23 @@ class VoiceLine(private val context: Context) {
 
     /** Not on the main thread. Throws when the engine could not start or stopped half way. */
     fun ask(path: String, hint: String, body: ByteArray): ByteArray {
+        var used: CompletableFuture<IBinder>? = null
+        val late = AtomicBoolean()
+        var giveUp: Runnable? = null
         try {
-            val service = connect().get(START_SECONDS, TimeUnit.SECONDS)
+            used = connect()
+            val service = used.get(START_SECONDS, TimeUnit.SECONDS)
             val (mine, theirs) = ParcelFileDescriptor.createReliableSocketPair()
             mine.use {
+                // Shutting the line ends a read that is waiting. Closing it from here would not.
+                giveUp = Runnable {
+                    late.set(true)
+                    try {
+                        Os.shutdown(mine.fileDescriptor, OsConstants.SHUT_RDWR)
+                    } catch (_: ErrnoException) {
+                        // Just closed: the answer came at the last moment.
+                    }
+                }.also { clock.postDelayed(it, READ_MS) }
                 theirs.use {
                     val data = Parcel.obtain()
                     try {
@@ -125,21 +153,31 @@ class VoiceLine(private val context: Context) {
                 }
                 output.flush()
                 val input = DataInputStream(FileInputStream(mine.fileDescriptor).buffered())
-                return ByteArray(input.readInt()).also { input.readFully(it) }.also { warm = true }
+                val size = input.readInt()
+                if (size !in 3..LONGEST_ANSWER) throw IOException("not an answer")
+                val answer = ByteArray(size).also { input.readFully(it) }
+                if (path != "/ready") warmUntil = SystemClock.elapsedRealtime() + WARM_MS
+                return answer
             }
-        } catch (error: Exception) {
-            hangUp()
-            throw error
+        } catch (error: Throwable) {
+            hangUp(used)
+            throw if (late.get()) TooSlow() else error
         } finally {
+            giveUp?.let(clock::removeCallbacks)
             done()
         }
     }
 
     private companion object {
         /** A phone sold with 3 GB shows a little less. The engine was measured at about 350 MB. */
-        const val SMALLEST_PHONE = 2_500_000_000L
+        const val SMALLEST_PHONE = 2_650_000_000L
         const val NEEDED = 450_000_000L
         const val START_SECONDS = 20L
         const val LINGER_MS = 8_000L
+        /** For one piece of at most 30 seconds. The page itself gives up after 90. */
+        const val READ_MS = 85_000L
+        /** The engine drops the model after ten minutes without an order (apps/voice/main.cpp). */
+        const val WARM_MS = 9 * 60_000L
+        const val LONGEST_ANSWER = 4_000_000
     }
 }

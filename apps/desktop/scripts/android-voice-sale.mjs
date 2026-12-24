@@ -83,6 +83,24 @@ function askEngine(page, wav, product) {
   );
 }
 
+/** Sends an order and gives back a promise of what the page hears: 'read', or the reason why not. */
+function startReading(page, wav) {
+  return page.evaluate(async (encoded) => {
+    const { fetch, OfflineAudioContext, AbortSignal } = globalThis;
+    const bytes = Uint8Array.from(globalThis.atob(encoded), (c) => c.charCodeAt(0));
+    const sound = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(bytes.buffer);
+    const body = Int16Array.from(sound.getChannelData(0), (v) => v * 32767);
+    return fetch('http://127.0.0.1:18796/orders', {
+      method: 'POST',
+      body,
+      signal: AbortSignal.timeout(90_000),
+    }).then(
+      (answer) => (answer.ok ? 'read' : String(answer.status)),
+      (error) => error.message,
+    );
+  }, readFileSync(wav).toString('base64'));
+}
+
 /** `wav` says "Cedar Test, two tablets.". Without a `device` this runs in a browser (development). */
 export async function testVoice(page, { product, wav, device, pkg }) {
   const byId = (id) => page.getByTestId(id);
@@ -169,12 +187,36 @@ export async function testVoice(page, { product, wav, device, pkg }) {
   expect((await askEngine(page, wav, product)).best).toBe(product);
   console.log('The engine was ended by Android: the cart stayed and the next order was read');
 
+  // The same in the middle of an order. Two seconds in, the engine is still reading.
+  const cut = startReading(page, wav);
+  await page.waitForTimeout(2000);
+  await shell(`su 0 kill -9 ${await engine()}`);
+  expect(await cut).toContain('Voice sale stopped');
+  expect((await askEngine(page, wav, product)).best).toBe(product);
+  console.log('Ended while it was reading: said so, and the next order was read');
+
+  // An engine that hangs is given up, and does not block the next order.
+  const stuckOne = await engine();
+  await shell(`su 0 kill -STOP ${stuckOne}`);
+  const asked = Date.now();
+  expect(await startReading(page, wav)).toContain('took too long');
+  await expect(byId('pos-cart-lines')).toContainText(product);
+  expect((await askEngine(page, wav, product)).best).toBe(product);
+  expect(await engine()).not.toBe(stuckOne);
+  console.log(
+    `Hung: given up, and the next order read, in ${String(Math.round((Date.now() - asked) / 1000))} seconds`,
+  );
+
   // Behind another app it gives its memory back by itself.
   await shell('input keyevent KEYCODE_HOME');
   await expect.poll(engine, { timeout: 60_000 }).toBe('');
   await shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
   await expect(byId('pos-cart-lines')).toContainText(product);
   console.log('In the background: the engine stopped, the cart stayed');
+  // The order that was spoken is sold like any other.
+  await byId('exact-cash-btn').click();
+  await expect(byId('pos-status-banner')).toContainText(/Sale .+ completed/, { timeout: 60_000 });
+  console.log('The spoken order was sold');
   // Android's own "isn't responding" windows are hidden here, so ask for the app's.
   const stuck = (await shell('logcat -b events -d -s am_anr')).split('\n');
   expect(stuck.filter((line) => line.includes(pkg))).toEqual([]);

@@ -11,9 +11,11 @@ It is the same engine as on Windows, built into the app, with the same checks ag
 offline and keeps no recordings. It needs a 64-bit phone with at least 3 GB of memory; other phones
 say why not. See [ADR-043](../adr/043-android-voice-sale.md).
 
-The emulator turns it on with the network off, refuses and then allows the microphone, sells by a
-computer-spoken order, and ends the engine in the middle to see that the till goes on. The emulator
-has no microphone, so real speech, and the time an order takes on a real phone, are not measured.
+The emulator turns it on with the network off, refuses and then allows the microphone, and puts a
+computer-spoken order in the cart and sells it. It also ends the engine between two orders and in the
+middle of one, and makes it hang: the till goes on, says so, and reads the next order. The emulator
+has an Intel processor and no microphone. **The engine for real phones (ARM) is built but has not run
+anywhere yet**, and real speech and the time an order takes on a real phone are not measured.
 
 ## Phase 4 in review
 
@@ -43,25 +45,31 @@ than Android's:
 
 | Android System WebView | What the app does |
 |---|---|
-| 97 or later | Everything |
-| 83 to 96 | Sells. The camera cannot read barcodes, and the app says so when it opens |
+| 97 or later | Opens with no warning. All parts of the app can run |
+| 83 to 96 | Sells, and reads supplier PDFs. It cannot read barcodes with the camera (the app says so when it opens) or an invoice photo offline |
 | Below 83 | Does not open. The app explains how to update WebView |
 
-Checked in the emulator on every pull request:
+Checked in the emulator on every pull request that touches the app:
 
 | Android | WebView | Phone type | Check |
 |---|---|---|---|
-| 15 (API 35) | its own | 64-bit | The full run: sale, restart, rotation, pairing, sync |
-| 11 (API 30) | 83, its own | 32-bit ARM, the phone APK itself | Warning, sign in, sale, receipt, scanner |
-| 7 (API 24) | 52, its own | 32-bit | The "update" message |
-| 7 (API 24) | 101 | 32-bit | Sign in, sale, receipt, barcode photo, scanner |
+| 17 (API 37) | its own | 64-bit Intel | Sign in, sale, receipt, printer, A4 page, barcode photo, typed barcode, supplier PDF |
+| 15 (API 35) | its own | 64-bit Intel | The full run: sale, restart, rotation, supplier PDF, pairing, sync |
+| 11 (API 30) | 83, its own | 32-bit ARM, the phone APK itself | Warning, sign in, sale, receipt, typed barcode, supplier PDF |
+| 7 (API 24) | 52, its own | 32-bit Intel | The "update" message |
+| 7 (API 24) | 101 | 32-bit Intel | Sign in, sale, receipt, barcode photo, typed barcode, supplier PDF |
 
-Android 8 to 10 and 12 to 14 are allowed but not checked. The Android 7 emulator is x86, so 32-bit ARM
-on Android 7 is not checked either. WebView stops at version 119 on Android 7 and at 138 on Android 8
-and 9. Below 98, reading PDF supplier files and offline photo reading are not checked.
+"Typed barcode" is the key presses a paired scanner sends, not a real scanner. Android 8 to 10 and 12
+to 14 are allowed but not checked. **No emulator runs the 64-bit ARM half of the phone APK, which is
+what most phones use**: it is built, and only a real phone tries it. 32-bit ARM on Android 7 is not
+checked either. WebView stops at version 119 on Android 7 and at 138 on Android 8 and 9. Reading an
+invoice photo offline is not checked on an older phone. The oldest versions look more cramped, because
+they ignore some of the spacing.
 
 The page for the APK is built for Chrome 83: `scripts/lib/old-webview-css.mjs` rewrites the
-stylesheet and `apps/web/src/old-webview.ts` adds what the browser lacks. Other builds do not change.
+stylesheet and `apps/web/src/old-webview.ts` adds what the browser lacks. The PDF reader's ordinary
+build needs a newer browser than most phones have, so the APK holds its build for older ones. Other
+builds do not change.
 Raising the oldest version is Edwin's decision.
 
 ## Phase 3 in review

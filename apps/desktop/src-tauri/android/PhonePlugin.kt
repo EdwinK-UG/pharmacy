@@ -43,7 +43,9 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 import java.security.KeyStore
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
@@ -101,6 +103,8 @@ private const val BLOCKED = 83
 private const val COMPLETE = 97
 /** The longest a document may take to become a PDF. */
 private const val PREPARE_MS = 60_000L
+/** How long after the last byte of a PDF the WebView may take to say that it is done. */
+private const val DONE_S = 10L
 
 // Only the Rust shell has access to this plugin. The page has no plugin permissions for it.
 @TauriPlugin(permissions = [
@@ -398,7 +402,7 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
             val args = invoke.parseArgs(PageArgs::class.java)
             sheet.set(null)
             val (input, output) = ParcelFileDescriptor.createPipe()
-            val written = AtomicReference(false)
+            val written = CompletableFuture<Boolean>()
             val answered = AtomicBoolean()
             val stop = CancellationSignal()
             // A page the WebView never finishes must not leave the person without an answer.
@@ -411,7 +415,9 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
             printing.execute {
                 try {
                     val pdf = ParcelFileDescriptor.AutoCloseInputStream(input).use { it.readBytes() }
-                    check(written.get() && pdf.size > 5)
+                    // A WebView from 151 on closes the file itself, a moment before it says it is done.
+                    check(written.get(DONE_S, TimeUnit.SECONDS))
+                    check(pdf.size > 5 && String(pdf, 0, 5, Charsets.US_ASCII) == "%PDF-")
                     if (answered.compareAndSet(false, true))
                         hold(invoke, Sheet(args.name, pdf, !args.secret))
                 } catch (_: Exception) {
@@ -422,10 +428,11 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
             host.runOnUiThread {
                 try {
                     PagePdf(page.createPrintDocumentAdapter(args.name), a4).write(output, stop) { ok ->
-                        written.set(ok)
+                        written.complete(ok)
                         output.close()
                     }
                 } catch (_: Exception) {
+                    written.complete(false)
                     output.close()
                 }
             }
@@ -588,8 +595,9 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
                     put("search", answer[2].toInt() == 1)
                     put("body", String(answer, 3, answer.size - 3, Charsets.UTF_8))
                 })
-            } catch (_: Exception) {
-                invoke.resolve(reason(voice.problem() ?: "stopped"))
+            } catch (error: Throwable) {
+                // Whatever the engine did, the till goes on.
+                invoke.resolve(reason(if (error is VoiceLine.TooSlow) "slow" else voice.problem() ?: "stopped"))
             }
         }
     }

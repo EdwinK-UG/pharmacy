@@ -2,16 +2,19 @@
 # Runs in a fresh CI emulator only: a short start-and-sell check of one APK on an older Android.
 # Never run it against a phone: it clears the app's data and may replace a system app.
 #
-#   android-older-phone.sh <apk> <abi> [<webview.apk> <version>]
+#   android-older-phone.sh <apk> <abi> [<webview.apk> <version> | newest]
 #
 # With a WebView APK, the emulator's own one is first shown to be too old for DawaTill (the app must
 # say so in plain words), then replaced the way an update from the Play Store would on a real phone.
+# `newest` is the same check on the newest Android, where the app must open with no message.
 set -Eeuo pipefail
 
 apk=$1
 abi=$2
 webview=${3:-}
 wanted=${4:-}
+newest=
+if [ "$webview" = newest ]; then newest=1 webview=; fi
 here=$(dirname "$0")
 pkg=$(apkanalyzer manifest application-id "$apk")
 
@@ -54,16 +57,29 @@ screen() {
 }
 expect_text() {
   for _ in $(seq 1 30); do
-    if screen | grep -q "$1"; then return 0; fi
+    if grep -q "$1" <<<"$(screen)"; then return 0; fi
     sleep 2
   done
   echo "Not on the screen: $1" >&2
   return 1
 }
 
+# This old emulator's own installer sometimes stops for good. A second try then works.
+install() {
+  for _ in 1 2 3; do
+    if timeout --foreground 60 "$(type -P adb)" install -r --no-streaming --abi "$abi" "$apk"; then
+      return 0
+    fi
+    echo 'The install did not finish; trying again'
+    timeout --foreground 20 "$(type -P adb)" kill-server || true
+    ready
+  done
+  return 1
+}
+
 ready
 describe
-adb install --abi "$abi" "$apk"
+install
 adb shell dumpsys package "$pkg" | grep -E 'primaryCpuAbi|versionName' || true
 
 if [ -n "$webview" ]; then
@@ -95,13 +111,14 @@ if [ -n "$webview" ]; then
   adb shell start
   ready
   describe
-  adb shell dumpsys package com.android.webview | grep -m1 "versionName=$wanted"
+  grep "versionName=$wanted" <<<"$(adb shell dumpsys package com.android.webview)" | head -1
   adb shell pm clear "$pkg"
 fi
 
 adb shell pm grant "$pkg" android.permission.CAMERA
+if [ -n "$newest" ]; then adb shell pm grant "$pkg" android.permission.BLUETOOTH_CONNECT; fi
 open_app
-if [ -z "$webview" ]; then
+if [ -z "$webview" ] && [ -z "$newest" ]; then
   # Too old for the camera reader, new enough to sell.
   expect_text 'cannot read barcodes with this phone'
   adb exec-out screencap -p >android-warning.png
@@ -112,8 +129,9 @@ if [ -z "$webview" ]; then
 fi
 timeout --foreground 480 node "$here/android-smoke.mjs" "$pkg" quick
 adb exec-out screencap -p >"android-old-$abi.png"
-if adb logcat -d -b crash | grep -q "$pkg"; then
+crashes=$(adb logcat -d -b crash)
+if grep -q "$pkg" <<<"$crashes"; then
   echo 'The app crashed during the check' >&2
-  adb logcat -d -b crash >&2
+  echo "$crashes" >&2
   exit 1
 fi

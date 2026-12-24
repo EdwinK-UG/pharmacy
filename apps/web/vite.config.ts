@@ -106,6 +106,9 @@ function ocrChunkFileNames(chunk: { name: string; moduleIds: readonly string[] }
  * only then: the script is written for Chrome 80, src/old-webview.ts adds what else is missing before
  * the app and at the top of each worker, and the stylesheet is rewritten (old-webview-css.mjs). The
  * oldest version that may open is in PhonePlugin.kt. Every other build is unchanged.
+ *
+ * The ordinary build of the PDF reader needs a browser newer than most phones have, so the phone gets
+ * the package's own build for older ones, with its worker made like the app's other workers.
  */
 const androidBuild = process.env['TAURI_ENV_PLATFORM'] === 'android';
 const OLDEST_WEBVIEW = 83;
@@ -113,6 +116,7 @@ const OLDEST_WEBVIEW = 83;
 function oldWebviewPlugin(where: 'page' | 'worker'): Plugin {
   const patch = resolve(__dirname, 'src/old-webview.ts').replace(/\\/g, '/');
   const entries = new Set<string>();
+  let patched = false;
   return {
     name: 'dawa-old-webview',
     apply: 'build',
@@ -131,7 +135,12 @@ function oldWebviewPlugin(where: 'page' | 'worker'): Plugin {
     },
     transform(code, id) {
       if (!entries.has(id.replace(/[?#].*$/, ''))) return null;
+      patched = true;
       return { code: `import ${JSON.stringify(patch)};\n${code}`, map: null };
+    },
+    buildEnd(error) {
+      if (!error && where === 'worker' && !patched)
+        throw new Error(`dawa-old-webview: not in the worker ${[...entries].join(', ')}`);
     },
     transformIndexHtml: {
       order: 'post',
@@ -379,6 +388,17 @@ export default defineConfig({
     __DAWA_BUILD_LICENCE_ID__: JSON.stringify(process.env['DAWA_LICENCE_ID']?.trim() || null),
     __DAWA_ENABLE_SPIKES__: JSON.stringify(enableSpikes),
   },
+  ...(androidBuild && {
+    resolve: {
+      alias: [
+        { find: /^pdfjs-dist$/, replacement: 'pdfjs-dist/legacy/build/pdf.mjs' },
+        {
+          find: /^pdfjs-dist\/build\/pdf\.worker\.min\.mjs\?url$/,
+          replacement: 'pdfjs-dist/legacy/build/pdf.worker.mjs?worker&url',
+        },
+      ],
+    },
+  }),
   optimizeDeps: {
     exclude: ['@sqlite.org/sqlite-wasm'],
   },

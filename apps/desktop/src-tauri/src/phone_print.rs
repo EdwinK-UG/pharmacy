@@ -192,10 +192,11 @@ fn confirmed(stream: &TcpStream, started: Instant, waits: Waits) -> Result<(), &
         if !matches!(stream.take_error(), Ok(None)) {
             return Err("lost");
         }
-        let now = socket::unconfirmed(stream);
-        if now == 0 {
-            return Ok(());
-        }
+        let now = match socket::unconfirmed(stream) {
+            Some(0) => return Ok(()),
+            Some(bytes) => bytes,
+            None => return Err("lost"),
+        };
         if now < left {
             left = now;
             since = Instant::now();
@@ -215,15 +216,15 @@ mod socket {
     use std::net::TcpStream;
     use std::os::fd::AsRawFd;
 
-    /// Bytes the other side has not confirmed yet.
-    pub fn unconfirmed(stream: &TcpStream) -> usize {
+    /// Bytes the other side has not confirmed yet. `None` when Android does not say.
+    pub fn unconfirmed(stream: &TcpStream) -> Option<usize> {
         let mut bytes: libc::c_int = 0;
         // SAFETY: the socket is open, and this call writes one int.
         let failed = unsafe { libc::ioctl(stream.as_raw_fd(), libc::TIOCOUTQ, &mut bytes) } != 0;
         if failed {
-            0
+            None
         } else {
-            bytes.max(0) as usize
+            Some(bytes.max(0) as usize)
         }
     }
 
@@ -252,8 +253,8 @@ mod socket {
 mod socket {
     use std::net::{Shutdown, TcpStream};
 
-    pub fn unconfirmed(_: &TcpStream) -> usize {
-        0
+    pub fn unconfirmed(_: &TcpStream) -> Option<usize> {
+        Some(0)
     }
 
     pub fn abandon(stream: &TcpStream) {

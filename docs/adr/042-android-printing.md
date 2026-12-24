@@ -29,8 +29,9 @@ paper runs out. A job that stops half way must not print, charge or open the dra
    word. `notSent` means no byte left the phone. Anything after the first byte is `uncertain`. No
    layer sends a job again. The document shows on screen with the reason, and printing it again is
    the person's choice through **Reprint**, which is recorded and leaves the drawer shut (ADR-034).
-   Reprint waits until the printer is done with both the receipt and the labels, so nothing is
-   recorded that is not printed. The document opens only for the person whose job it was. From the
+   Reprint waits until the printer is done with that sale's own receipt and labels. It records the
+   reprint first, as on every platform, so a printer that is off or busy with another job can leave a
+   record without paper. The document opens only for the person whose job it was. From the
    screen a receipt goes to an A4 printer once, and not at all when some of it may be on paper.
    A printer that breaks the connection right after the last byte also counts as `uncertain`: it may
    have thrown the job away. The Android 11 and 15 emulators sometimes showed this with a pretend
@@ -49,7 +50,8 @@ paper runs out. A job that stops half way must not print, charge or open the dra
    printer takes no data), and the queue waits 15, so it never offers a job again while the printer
    is still working on it. A second job for a busy printer is refused, not queued behind the first:
    a receipt sold during a long sheet of stickers on the same printer shows on screen, with Reprint.
-   A page that does not become a PDF within a minute is given up.
+   A page that does not become a PDF within a minute is given up. If the WebView never answers, that
+   try keeps one thread and one pipe until the app closes.
 7. **A4 documents** become a PDF first, through the WebView's own print adapter, then open Android's
    print screen or the sharing screen. The PDF is held in memory under a one-time ticket that lapses
    after a minute, so what is printed cannot change if the till locks. Printing writes no file.
@@ -60,10 +62,14 @@ paper runs out. A job that stops half way must not print, charge or open the dra
 
 - No change to the schema, ops, sync or the Windows and browser printing paths. The new code is
   used only behind `isAndroidShell()`.
-- One new Android permission, `BLUETOOTH_CONNECT` (`BLUETOOTH` up to Android 11). No new library.
+- One new Android permission, `BLUETOOTH_CONNECT` (`BLUETOOTH` up to Android 11). No new library in
+  the app: `libc` 0.2.191 (MIT or Apache-2.0), which Rust's own network code already brought in, is
+  now named directly, to ask how much of a job a printer confirmed.
 - Android's print screen offers **Save as PDF**. The recovery-key sheet can be saved that way by the
   person who holds the phone.
 - A printer that accepts data and then fails (paper out after the last byte) still counts as sent.
+- Android 17 asks the person before an app may reach devices on the local network, but only for apps
+  built for Android 17. This one is built for Android 16. Raising that later needs the question added.
 - USB printers, Bluetooth Low Energy printers and AirPrint-style discovery of receipt printers are
   not covered.
 - Checked in CI against a pretend network printer and a pretend Bluetooth printer in the Android

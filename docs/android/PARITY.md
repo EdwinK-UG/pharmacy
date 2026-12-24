@@ -40,7 +40,7 @@ Paths are relative to `apps/web/src` unless prefixed with a repository directory
 | Alert centre, rules, preferences, outbox | partly | 6 | `alerts/AlertsView.tsx`, `alerts/transport.ts`. Mail now uses the protected Android account. Verify delivery with a test server. |
 | Users, permissions, signing, audit | works | 6 | `auth/UsersView.tsx`, `auth/AuditView.tsx`. Test remote role changes against the same command bus. |
 | Backup, Drive, restore, speed check, start over, import, setup template, licence, data export | partly | 7 | `backup/BackupView.tsx`, `files/save-file.ts`, `licence/LicencePanel.tsx`. Verify Android Downloads, browser return, recovery and activation. |
-| Voice sale | works | 8 | `pos/phone-voice.ts`, `pos/PhoneVoiceSetup.tsx`, `apps/voice/android`, ADR-043. Off until an owner turns it on for the phone. 64-bit phones with 3 GB of memory or more. The matching is the shared code, unchanged. Real speech on a real phone still needs a check. |
+| Voice sale | partly | 8 | `pos/phone-voice.ts`, `pos/PhoneVoiceSetup.tsx`, `apps/voice/android`, ADR-043. Off until an owner turns it on for the phone. 64-bit phones with 3 GB of memory or more. The matching is the shared code, unchanged. The emulator runs the Intel build of the engine. The ARM build, real speech and the speed of a real phone still need a check. |
 | In-app updater and update checks | hidden | 9 | `updates/api.ts`, `licence/LicencePanel.tsx`, `App.tsx`. Manual debug APK only. Brand distribution undecided. |
 | Guided sale | hidden | 10 | `guided-sale/flag.ts`, `App.tsx`. The existing settings.manage gate also requires enabled settings or the remembered guided-sale experiment. No change to clinical behaviour. |
 | Spikes and automation helpers | hidden | 10 | `apps/web/vite.config.ts`, `main.tsx`. VITE_ENABLE_SPIKES stays off in the APK. DAWA_ENV=staging selects TEST. Demo and standalone sites are excluded. |
@@ -1035,43 +1035,43 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [pos/PrintStatusBar.tsx](../../apps/web/src/pos/PrintStatusBar.tsx) · partly · phase 4
 
-- L55 Button · `Show receipt · print-show`
-- L59 Button · `Reprint · print-reprint`
+- L58 Button · `Show receipt · print-show`
+- L62 Button · `Reprint · print-reprint`
 
 #### [pos/RetailPos.tsx](../../apps/web/src/pos/RetailPos.tsx) · partly · phase 3
 
-- L2556 h2 · `Sell`
-- L2558 Button · `Voice sale`
-- L2620 Button · `shift-zreport-btn`
-- L2648 PopoverButton · `Keyboard shortcuts · pos-help-btn`
-- L2687 item · `Print setup`
-- L2693 item · `Customer (optional)`
-- L2700 item · `Scan a barcode photo`
-- L2708 item · `Connect phone`
-- L2718 item · `Voice sale on this phone`
-- L2727 input · `pos-scan-photo-input`
-- L2761 select · `print-label-size`
-- L2774 option · `None: print dose slips on the receipt`
-- L2776 option · `mm labels`
-- L2784 input · `blank = write-in line · print-initials`
-- L2878 Button · `Dismiss rescan reminder`
-- L2909 Button · `Sell from the next batch (FEFO) · unknown-batch-sell`
-- L2922 Button · `Cancel · unknown-batch-cancel`
-- L2943 Pill · `{parked-cart-${pc.id}}`
-- L2972 Input · `{ isAndroidShell() ? 'Search' : isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'…`
-- L3030 Button · `No match? Add product`
-- L3055 h3 · `Active Cart ( )`
-- L3056 Button · `Park · park-cart-btn`
-- L3130 Modal · `Shift & Z-Report`
-- L3137 h3 · `Shift &amp; Z-Report`
-- L3138 Button · `Close`
-- L3159 input · `{openingFloatStr}`
-- L3167 Button · `Open Shift`
-- L3204 input · `{countedCashStr}`
-- L3212 Button · `Close Shift`
-- L3227 h4 · `Recent Sales`
-- L3241 Button · `Refund · sale-refund-btn`
-- L3252 Button · `Void · sale-void-btn`
+- L2560 h2 · `Sell`
+- L2562 Button · `Voice sale`
+- L2624 Button · `shift-zreport-btn`
+- L2652 PopoverButton · `Keyboard shortcuts · pos-help-btn`
+- L2691 item · `Print setup`
+- L2697 item · `Customer (optional)`
+- L2704 item · `Scan a barcode photo`
+- L2712 item · `Connect phone`
+- L2722 item · `Voice sale on this phone`
+- L2731 input · `pos-scan-photo-input`
+- L2765 select · `print-label-size`
+- L2778 option · `None: print dose slips on the receipt`
+- L2780 option · `mm labels`
+- L2788 input · `blank = write-in line · print-initials`
+- L2882 Button · `Dismiss rescan reminder`
+- L2913 Button · `Sell from the next batch (FEFO) · unknown-batch-sell`
+- L2926 Button · `Cancel · unknown-batch-cancel`
+- L2947 Pill · `{parked-cart-${pc.id}}`
+- L2976 Input · `{ isAndroidShell() ? 'Search' : isPhone ? 'Scan or type a name…' : 'USB scanner or product name…'…`
+- L3034 Button · `No match? Add product`
+- L3059 h3 · `Active Cart ( )`
+- L3060 Button · `Park · park-cart-btn`
+- L3134 Modal · `Shift & Z-Report`
+- L3141 h3 · `Shift &amp; Z-Report`
+- L3142 Button · `Close`
+- L3163 input · `{openingFloatStr}`
+- L3171 Button · `Open Shift`
+- L3208 input · `{countedCashStr}`
+- L3216 Button · `Close Shift`
+- L3231 h4 · `Recent Sales`
+- L3245 Button · `Refund · sale-refund-btn`
+- L3256 Button · `Void · sale-void-btn`
 
 #### [pos/SearchResultsList.tsx](../../apps/web/src/pos/SearchResultsList.tsx) · works · phase 3
 
@@ -1648,11 +1648,11 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [ui/CameraScanner.tsx](../../apps/web/src/ui/CameraScanner.tsx) · partly · phase 3
 
-- L207 Modal · `{title} · camera-scanner`
-- L210 h3 · `dynamic`
-- L211 Button · `Close camera`
-- L243 input · `camera-file`
-- L286 Button · `{label} · {testId}`
+- L210 Modal · `{title} · camera-scanner`
+- L213 h3 · `dynamic`
+- L214 Button · `Close camera`
+- L246 input · `camera-file`
+- L289 Button · `{label} · {testId}`
 
 #### [ui/Icon.tsx](../../apps/web/src/ui/Icon.tsx) · works · phase 1
 
@@ -1721,11 +1721,11 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [wholesale/DocumentPreview.tsx](../../apps/web/src/wholesale/DocumentPreview.tsx) · partly · phase 4
 
-- L175 button · `Invoice · ws-doc-tab-invoice`
-- L183 button · `Delivery note · ws-doc-tab-delivery`
-- L203 button · `Print · ws-doc-print`
-- L212 button · `ws-doc-close`
-- L233 h3 · `dynamic`
+- L177 button · `Invoice · ws-doc-tab-invoice`
+- L185 button · `Delivery note · ws-doc-tab-delivery`
+- L205 button · `Print · ws-doc-print`
+- L214 button · `ws-doc-close`
+- L235 h3 · `dynamic`
 
 #### [wholesale/InvoiceBuilder.tsx](../../apps/web/src/wholesale/InvoiceBuilder.tsx) · works · phase 6
 
