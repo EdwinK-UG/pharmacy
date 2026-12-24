@@ -97,10 +97,11 @@ class UsbPrinters(private val host: Activity) {
     fun send(address: String, name: String, bytes: ByteArray): JSObject {
         val (line, port) = try {
             val manager = manager()
-            val same = ports(manager)
-                .filter { it.address.equals(address, ignoreCase = true) && it.name == name }
+            val alike = ports(manager).filter { it.address.equals(address, ignoreCase = true) }
+            val same = alike.filter { it.name == name }
             if (same.size > 1) throw Trouble("usbTwins")
-            val port = same.firstOrNull() ?: throw Trouble("usbGone")
+            val port = same.firstOrNull()
+                ?: throw Trouble(if (alike.isEmpty()) "usbGone" else "usbOther")
             if (!allowed(manager, port.device)) throw Trouble("usbPermission")
             (manager.openDevice(port.device) ?: throw Trouble("usbGone")) to port
         } catch (trouble: Trouble) {

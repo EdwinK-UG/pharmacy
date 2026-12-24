@@ -381,6 +381,7 @@ describe('the shell', () => {
     [{ outcome: 'notSent', reason: 'bluetoothOff' }, /Bluetooth is off/],
     [{ outcome: 'notSent', reason: 'notPaired' }, /not paired with this phone/],
     [{ outcome: 'notSent', reason: 'usbGone' }, /^Nothing was printed\. .+ not plugged in/],
+    [{ outcome: 'notSent', reason: 'usbOther' }, /different printer is plugged in/],
     [{ outcome: 'notSent', reason: 'usbPermission' }, /^Nothing was printed\. Tap OK/],
     [{ outcome: 'notSent', reason: 'something new' }, /^Nothing was printed\./],
     [{ outcome: 'uncertain', reason: 'lost' }, /some of it may be printed/],

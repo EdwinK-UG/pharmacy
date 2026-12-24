@@ -1153,19 +1153,19 @@ Each heading gives the source, Android status and verification phase. The list i
 - L94 option · `Choose your printer…`
 - L96 option · `{savePhonePrinter(p)}`
 - L107 input · `192.168.1.50 · {${testId}-address}`
-- L221 h3 · `Receipt printer`
-- L226 select · `print-receipt-model`
-- L236 option · `Choose your printer…`
-- L240 option · `{m.ids[0]}`
-- L248 select · `print-paper-width`
-- L254 option · `58 mm (narrow roll)`
-- L255 option · `80 mm (wide roll)`
-- L271 button · `Test receipt · print-test-receipt`
-- L284 h3 · `Label printer, if you have one`
-- L297 select · `print-label-language`
-- L305 option · `TSPL (Xprinter XP-365B, TSC, most label printers)`
-- L306 option · `ESC/POS`
-- L309 button · `Test label · print-test-label`
+- L223 h3 · `Receipt printer`
+- L228 select · `print-receipt-model`
+- L238 option · `Choose your printer…`
+- L242 option · `{m.ids[0]}`
+- L250 select · `print-paper-width`
+- L256 option · `58 mm (narrow roll)`
+- L257 option · `80 mm (wide roll)`
+- L273 button · `Test receipt · print-test-receipt`
+- L286 h3 · `Label printer, if you have one`
+- L299 select · `print-label-language`
+- L307 option · `TSPL (Xprinter XP-365B, TSC, most label printers)`
+- L308 option · `ESC/POS`
+- L311 button · `Test label · print-test-label`
 
 #### [print/PrinterModelSetup.tsx](../../apps/web/src/print/PrinterModelSetup.tsx) · partly · phase 4
 
