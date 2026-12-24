@@ -223,10 +223,11 @@ function setRoom(page, value) {
 
 /**
  * The same order with the speech model as the app chooses it for this phone's memory, as small as in the
- * APK, and with its numbers widened (apps/voice/android/wide.h). `end` ends the engine as Android does
- * when memory is short: after that the app must choose the small one on every phone.
+ * APK, and with its numbers widened (apps/voice/android/wide.h). `rest` puts the app behind another one
+ * for a while, which ends the engine and must not change what the app chooses. `end` ends it as Android
+ * does when memory is short: after that the app must choose the small one on every phone.
  */
-async function compareRoom(page, { wav, product, memory, shell, end, phoneIsLarge }) {
+async function compareRoom(page, { wav, product, memory, shell, rest, end, phoneIsLarge }) {
   const most = {};
   for (const [name, value] of [
     ['chosen by the app', null],
@@ -235,7 +236,7 @@ async function compareRoom(page, { wav, product, memory, shell, end, phoneIsLarg
     ['chosen after Android ended it', null],
   ]) {
     await setRoom(page, value);
-    if (name !== 'chosen by the app') await end();
+    await (name === 'chosen by the app' ? rest : end)();
     const times = [];
     for (let i = 0; i < 4; i++) {
       const began = Date.now();
@@ -355,11 +356,22 @@ export async function testVoice(page, { product, wav, device, pkg }) {
   const phoneIsLarge = Number(total) >= 3_300_000;
   const end = async () => {
     const before = await engine();
-    if (!before) return;
-    await shell(`su 0 kill -9 ${before}`);
-    await expect.poll(async () => (await engine()) !== before, { timeout: 30_000 }).toBe(true);
+    if (before) await shell(`su 0 kill -9 ${before}`);
+    await expect.poll(async () => (await engine()) !== before || !before).toBe(true);
+    // The till hears of it a moment later. "Stop" is the one call that never loads the model.
+    const stop = { path: '/orders/stop', hint: '', data: '' };
+    const answers = () =>
+      page.evaluate((call) => globalThis.__TAURI_INTERNALS__.invoke('phone_voice', call), stop);
+    await expect.poll(answers, { timeout: 30_000 }).toMatchObject({ status: 204 });
   };
-  await compareRoom(page, { wav, product, memory, shell, end, phoneIsLarge });
+  // Behind another app the engine gives its memory back by itself.
+  const rest = async () => {
+    await shell('input keyevent KEYCODE_HOME');
+    await expect.poll(engine, { timeout: 60_000 }).toBe('');
+    await shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+    await expect(byId('pos-cart-lines')).toContainText(product);
+  };
+  await compareRoom(page, { wav, product, memory, shell, rest, end, phoneIsLarge });
 
   // The wait after Stop, first with the small model that is loaded now, and then with the widened one.
   for (const slow of [true, false]) {
@@ -376,10 +388,8 @@ export async function testVoice(page, { product, wav, device, pkg }) {
   await setRoom(page, null);
 
   // Android takes the engine's memory back: the till stays as it is, and the next order works.
-  const before = await engine();
-  await shell(`su 0 kill -9 ${before}`);
+  await end();
   await expect(byId('pos-cart-lines')).toContainText(product);
-  await expect.poll(async () => (await engine()) !== before, { timeout: 30_000 }).toBe(true);
   expect((await askEngine(page, wav, product)).best).toBe(product);
   console.log('The engine was ended by Android: the cart stayed and the next order was read');
 
@@ -403,11 +413,7 @@ export async function testVoice(page, { product, wav, device, pkg }) {
     `Hung: given up, and the next order read, in ${String(Math.round((Date.now() - asked) / 1000))} seconds`,
   );
 
-  // Behind another app it gives its memory back by itself.
-  await shell('input keyevent KEYCODE_HOME');
-  await expect.poll(engine, { timeout: 60_000 }).toBe('');
-  await shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
-  await expect(byId('pos-cart-lines')).toContainText(product);
+  await rest();
   console.log('In the background: the engine stopped, the cart stayed');
   // The order that was spoken is sold like any other.
   await byId('exact-cash-btn').click();

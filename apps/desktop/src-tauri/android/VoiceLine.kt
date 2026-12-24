@@ -71,7 +71,7 @@ class VoiceLine(private val context: Context) {
         return null
     }
 
-    /** Android ended it, or it failed or hung. The next call starts a new one. */
+    /** Android ended it, or it failed. The next call starts a new one. */
     @Synchronized
     private fun lost(used: Link) {
         if (link === used && !away) careful = true
@@ -177,7 +177,8 @@ class VoiceLine(private val context: Context) {
                 return answer
             }
         } catch (error: Throwable) {
-            used?.let(::lost)
+            // Too slow is not short of memory: the small model would only be slower.
+            used?.let { if (late.get() || !it.door.isDone) hangUp(it) else lost(it) }
             throw if (late.get()) TooSlow() else error
         } finally {
             giveUp?.let(clock::removeCallbacks)

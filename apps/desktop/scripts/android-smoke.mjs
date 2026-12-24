@@ -169,6 +169,8 @@ export async function testSale(page, inShell, phone) {
   const item = byId('catalogue-item').filter({ hasText: product });
   // Android's keyboard may still be closing, and moves the button away under the tap.
   await item.waitFor({ timeout: 15_000 }).catch(async () => {
+    const refused = page.locator('form', { has: save }).getByRole('alert');
+    if (await refused.isVisible()) throw new Error((await refused.textContent()) ?? '');
     if (!(await save.isVisible()) || !(await save.isEnabled())) return;
     console.log('The first tap on Save Product was lost; pressing it again');
     await save.click();
