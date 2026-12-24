@@ -120,8 +120,80 @@ const plainWidths = (condition) =>
     .replace(/\(width<=(\w+)\)/g, '(max-width:$1)')
     .replace(/\(width>=(\w+)\)/g, '(min-width:$1)');
 
+const DVH = '(height:1dvh)';
 const supportsNot = (what, nodes) =>
   postcss.atRule({ name: 'supports', params: `not (${what})`, nodes });
+
+/** Splits a list at its commas, but not inside brackets or strings. */
+function splitList(text) {
+  const parts = [''];
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === ',' && depth === 0) {
+      parts.push('');
+      continue;
+    }
+    if (c === '(' || c === '[') depth++;
+    if (c === ')' || c === ']') depth--;
+    parts[parts.length - 1] += c === '\\' ? c + text[++i] : c;
+  }
+  return parts.map((p) => p.trim());
+}
+
+/**
+ * `:is(a, b)` and `:where(a, b)` need Chrome 88: an older WebView drops the whole rule. Written out
+ * as one selector for each choice. The weights may differ a little from the original, but only within
+ * one layer: the ids of `heavier` decide between layers.
+ */
+export function withoutChoices(selector) {
+  let depth = 0;
+  for (let i = 0; i < selector.length; i++) {
+    const c = selector[i];
+    if (c === '\\') i++;
+    else if (c === '(' || c === '[') depth++;
+    else if (c === ')' || c === ']') depth--;
+    else if (c === ':' && depth === 0) {
+      const name = /^:(?:is|where)\(/.exec(selector.slice(i))?.[0];
+      if (!name) continue;
+      let end = i + name.length;
+      for (let open = 1; open > 0; end++) {
+        if (selector[end] === '\\') end++;
+        else if (selector[end] === '(') open++;
+        else if (selector[end] === ')') open--;
+      }
+      const before = selector.slice(0, i);
+      const joined = before !== '' && !/[\s>+~]$/.test(before);
+      return splitList(selector.slice(i + name.length, end - 1)).flatMap((choice) => {
+        if (joined && (lastCompound(choice).start > 0 || /^[a-z*]/i.test(choice))) {
+          throw new Error(`Write this selector out for older WebViews: ${selector}`);
+        }
+        return withoutChoices(before + choice + selector.slice(end));
+      });
+    }
+  }
+  // `:has()` is newer still. It is in the rules for the browser's own print dialog, which a phone
+  // app does not have, so what stands next to it there does not matter.
+  if (/:(?:is|where)\(|:not\([^()]*,/.test(selector) && !selector.includes(':has(')) {
+    throw new Error(`Write this selector out for older WebViews: ${selector}`);
+  }
+  return [selector];
+}
+
+/** Chrome 86 and 105. One of these in a list makes an older WebView drop the others with it. */
+const NEWER = /:focus-visible|:has\(/;
+
+function plainSelectors(root) {
+  root.walkRules((rule) => {
+    if (rule.parent.type === 'atrule' && /keyframes$/.test(rule.parent.name)) return;
+    const all = rule.selectors.flatMap(withoutChoices);
+    const newer = all.filter((s) => NEWER.test(s));
+    if (newer.length > 0 && newer.length < all.length) {
+      rule.cloneBefore().selectors = all.filter((s) => !NEWER.test(s));
+      rule.selectors = newer;
+    } else rule.selectors = all;
+  });
+}
 
 function addFallbacks(root) {
   // A phone's screen is as wide as the row that asks, so the screen's width answers for it.
@@ -143,8 +215,16 @@ function addFallbacks(root) {
     d.parent.after(supportsNot(`${d.prop}:none`, [rule]));
   });
   root.walkDecls((d) => {
-    if (/\ddvh\b/.test(d.value)) {
-      d.cloneBefore({ value: d.value.replace(/(\d)dvh\b/g, '$1vh') });
+    if (/\ddvh\b/.test(d.value) && d.parent.parent?.params !== DVH) {
+      const vh = d.value.replace(/(\d)dvh\b/g, '$1vh');
+      // With a `var()` in it, an older WebView finds out too late that it cannot use the value, and
+      // has thrown the line before it away by then.
+      if (d.value.includes('var(')) {
+        const rule = d.parent.clone({ nodes: [] });
+        rule.append(d.clone());
+        d.parent.after(postcss.atRule({ name: 'supports', params: DVH, nodes: [rule] }));
+        d.value = vh;
+      } else d.cloneBefore({ value: vh });
     }
     if (Object.hasOwn(SIDES, d.prop)) {
       const sides = SIDES[d.prop];
@@ -164,11 +244,12 @@ export function oldWebviewCss(css, chrome) {
     code: Buffer.from(root.toString()),
     minify: true,
     targets: { chrome: chrome << 16 },
-    // `:-webkit-any()`, the older `:is()`, weighs differently. Only hover styles need it here.
+    // `:-webkit-any()`, the older `:is()`, weighs differently: `withoutChoices` writes it out.
     // Its version of the start and end sides tells languages apart; SIDES above does not need to.
     exclude: Features.IsSelector | Features.LogicalProperties,
   }).code.toString();
   const out = postcss.parse(lowered);
+  plainSelectors(out);
   addFallbacks(out);
   // `inert` (Chrome 102) keeps a locked till's screens out of reach. Where the WebView does not know
   // it, src/old-webview.ts sets this class and what is behind the lock screen is hidden instead.

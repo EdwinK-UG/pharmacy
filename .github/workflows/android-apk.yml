@@ -13,7 +13,7 @@ on:
     paths:
       - 'apps/desktop/src-tauri/**'
       - 'apps/desktop/lan-hub/**'
-      - 'apps/desktop/scripts/android-*.mjs'
+      - 'apps/desktop/scripts/android-*'
       - 'scripts/build-env.mjs'
       - 'scripts/lib/old-webview-css.mjs'
       - 'apps/web/**'
@@ -281,7 +281,7 @@ jobs:
       - name: Install the pretend printer's radio
         run: |
           python3 -m venv "$RUNNER_TEMP/radio"
-          "$RUNNER_TEMP/radio/bin/pip" install --quiet "bumble[android]==0.0.238"
+          "$RUNNER_TEMP/radio/bin/pip" install --quiet "bumble[android]==0.0.236"
           echo "$RUNNER_TEMP/radio/bin" >> "$GITHUB_PATH"
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -328,6 +328,8 @@ jobs:
   #   then with version 101, as after an update from the Play Store;
   # - Android 11 with the WebView it came with (83), running the phone APK itself as a 32-bit ARM
   #   phone does (this emulator image translates ARM code).
+  # Android 17 is here too: its WebView is close to the one in today's phones, and newer ones hand over
+  # an A4 document differently.
   older:
     name: ${{ matrix.name }}
     needs: apk
@@ -352,6 +354,14 @@ jobs:
             arch: x86_64
             artifact: DawaTill-android-test-apk
             abi: armeabi-v7a
+          - name: Sell on Android 17
+            api: 36
+            system: '37.2'
+            image: google_apis
+            arch: x86_64
+            artifact: android-emulator-apk
+            abi: x86_64
+            newest: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -400,19 +410,20 @@ jobs:
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: ${{ matrix.api }}
+          system-image-api-level: ${{ matrix.system || matrix.api }}
           arch: ${{ matrix.arch }}
           target: ${{ matrix.image }}
           profile: pixel_5
           ram-size: 2048M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -writable-system -no-snapshot
-          script: bash apps/desktop/scripts/android-older-phone.sh "$(find older -name '*.apk')" ${{ matrix.abi }} ${{ matrix.webview && 'webview.apk' }} ${{ matrix.version }}
+          script: bash apps/desktop/scripts/android-older-phone.sh "$(find older -name '*.apk')" ${{ matrix.abi }} ${{ matrix.newest && 'newest' }} ${{ matrix.webview && 'webview.apk' }} ${{ matrix.version }}
 
       - name: Save the screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Android-${{ matrix.api }}-screens
+          name: Android-${{ matrix.system || matrix.api }}-screens
           path: android-*.png
           if-no-files-found: ignore
           retention-days: 7

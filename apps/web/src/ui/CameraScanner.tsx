@@ -16,10 +16,13 @@ const MAX_SIDE = 960;
 export function CameraScanner({
   onDetected,
   onClose,
+  untilThen,
   title = 'Scan with camera',
 }: {
   onDetected: (text: string) => void;
   onClose: () => void;
+  /** What to do on a phone too old to read barcodes, when typing a name is not it. */
+  untilThen?: string;
   title?: string;
 }) {
   const videoPanel = useRef<HTMLDivElement>(null);
@@ -96,7 +99,7 @@ export function CameraScanner({
       if (isAndroidShell()) {
         const { barcodeReaderProblem } = await import('../pos/zxing-scanner.js');
         if (stopped) return;
-        const tooOld = barcodeReaderProblem();
+        const tooOld = barcodeReaderProblem(untilThen);
         if (tooOld) {
           setProblem(tooOld);
           setStarting(false);
@@ -171,7 +174,7 @@ export function CameraScanner({
       window.clearTimeout(timer);
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, [finish, cameraPaused]);
+  }, [finish, cameraPaused, untilThen]);
 
   useEffect(() => {
     // Capture phase: Escape closes only the camera, not the dialog behind it.
@@ -193,7 +196,7 @@ export function CameraScanner({
     pauseForPhoto(true);
     try {
       const { decodeBarcodeFromBlob } = await import('../pos/zxing-scanner.js');
-      const text = await decodeBarcodeFromBlob(file);
+      const text = await decodeBarcodeFromBlob(file, untilThen);
       if (text) finish(text);
       else setProblem('No barcode found in that photo. Try again, closer and in good light.');
     } catch (err) {

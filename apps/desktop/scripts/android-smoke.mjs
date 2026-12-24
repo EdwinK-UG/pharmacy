@@ -50,6 +50,60 @@ async function scanPhoto(page) {
   await expect(page.getByTestId('camera-scanner')).toHaveCount(0, { timeout: 30000 });
 }
 
+/** A supplier's invoice as a small PDF with real text in it. */
+function supplierPdf() {
+  const text = [
+    ['40 760', 'KAMPALA PHARMA DISTRIBUTORS LTD'],
+    ['40 740', 'INVOICE NO: INV-PDF-9001'],
+    ...['40 ITEM DESCRIPTION', '260 PACK', '330 BATCH', '410 EXPIRY', '480 QTY', '530 COST'].map(
+      (cell) => [cell.split(' ')[0] + ' 700', cell.replace(/^\d+ /, '')],
+    ),
+    ...[
+      '40 CEDAR TEST TABLETS',
+      '260 10x10',
+      '330 PDF-B1',
+      '410 09/2099',
+      '480 3',
+      '530 4,500',
+    ].map((cell) => [cell.split(' ')[0] + ' 676', cell.replace(/^\d+ /, '')]),
+    ['600 700', 'AMOUNT'],
+    ['600 676', '13,500'],
+  ]
+    .map(([at, words]) => `BT /F1 12 Tf ${at} Td (${words}) Tj ET`)
+    .join('\n');
+  const parts = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 700 800] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${String(text.length)} >> stream\n${text}\nendstream`,
+  ];
+  let pdf = '%PDF-1.4\n';
+  const starts = parts.map((part, i) => {
+    const start = pdf.length;
+    pdf += `${String(i + 1)} 0 obj ${part} endobj\n`;
+    return start;
+  });
+  const table = pdf.length;
+  pdf +=
+    'xref\n0 6\n0000000000 65535 f \n' +
+    starts.map((start) => String(start).padStart(10, '0') + ' 00000 n \n').join('') +
+    `trailer << /Size 6 /Root 1 0 R >>\nstartxref\n${String(table)}\n%%EOF\n`;
+  return Buffer.from(pdf, 'latin1');
+}
+
+/** On the Receive screen: the PDF reader and its worker run in this phone's WebView. */
+async function readSupplierPdf(page) {
+  await page
+    .getByTestId('grn-pdf-input')
+    .setInputFiles({ name: 'invoice.pdf', mimeType: 'application/pdf', buffer: supplierPdf() });
+  await expect(page.getByTestId('grn-status-banner')).toContainText(
+    'Extracted 1 line(s) from digital PDF',
+    { timeout: 60_000 },
+  );
+  console.log('Read a supplier invoice from a PDF');
+}
+
 // Simulate the key stream from a paired HID scanner without relying on emulator Bluetooth.
 async function scanKeys(page) {
   await page.evaluate((code) => {
@@ -269,6 +323,7 @@ export async function testSale(page, inShell, phone) {
         ),
       )
       .toBe(true);
+    await readSupplierPdf(page);
   }
   return { page, product, signIn };
 }
@@ -294,6 +349,8 @@ export async function quickSale(page, device) {
   // A scanner that types, as a paired Bluetooth one does, works with every version.
   await scanKeys(page);
   await expect(page.getByTestId('pos-cart-lines')).toContainText('Cedar Test Tablets');
+  await page.getByTestId('nav-receiving').click();
+  await readSupplierPdf(page);
   expect(errors).toEqual([]);
   console.log(
     'Started, signed in, sold, showed the receipt, ' +

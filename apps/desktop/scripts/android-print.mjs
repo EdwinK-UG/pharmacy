@@ -361,6 +361,7 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
         .toString()
         .split('\n')
         .map((line) => line.trim())
+        .map((line) => line.replace(/\\(.)/g, '$1')) // this shell writes a space as "\\ "
         .filter((line) => line.endsWith('.pdf') && !/^DawaTill-\d+\.pdf$/.test(line)); // not a receipt
     expect(await files()).toEqual([]); // printing leaves no file
 
@@ -373,7 +374,7 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
         .toMatch(/Chooser|IntentResolver/i);
       const added = (await files()).filter((name) => !old.includes(name));
       expect(added).toHaveLength(1);
-      // As text: this shell changes line ends, which breaks a PDF.
+      // As text, because the shell of an old Android changes line ends.
       const pdf = await device.shell(`run-as ${pkg} base64 'cache/receipts/${added[0]}'`);
       await leave(device, '(Chooser|IntentResolver|intentresolver)');
       return pdfPages(Buffer.from(pdf.toString(), 'base64'));

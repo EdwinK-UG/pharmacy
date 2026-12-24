@@ -7,7 +7,7 @@ import { Deflate, Inflate } from 'fflate';
  */
 type Obj = Record<string, unknown>;
 
-function add(target: object, name: string, value: unknown): void {
+function add(target: object, name: string | symbol, value: unknown): void {
   if (name in target) return;
   Object.defineProperty(target, name, { value, writable: true, configurable: true });
 }
@@ -55,6 +55,10 @@ function clone(value: unknown, seen = new Map<object, unknown>()): unknown {
     for (const v of value) copy.add(clone(v, seen));
     return copy;
   }
+  // A picture or a file has no fields to copy: an empty object in its place would go unnoticed.
+  const tag = Object.prototype.toString.call(value);
+  if (!['[object Object]', '[object Array]', '[object Error]'].includes(tag))
+    throw new DOMException(`${tag} cannot be cloned here`, 'DataCloneError');
   const copy = keep((Array.isArray(value) ? new Array(value.length) : {}) as Obj);
   for (const [k, v] of Object.entries(value)) copy[k] = clone(v, seen);
   return copy;
@@ -138,6 +142,42 @@ export function addMissing(): void {
       const stop = new AbortController();
       setTimeout(() => stop.abort(new DOMException('signal timed out', 'TimeoutError')), ms);
       return stop.signal;
+    });
+    // Chrome 116.
+    add(AbortSignal, 'any', (signals: Iterable<AbortSignal>) => {
+      const stop = new AbortController();
+      for (const signal of signals) {
+        if (signal.aborted) stop.abort(signal.reason);
+        else signal.addEventListener('abort', () => stop.abort(signal.reason), { once: true });
+      }
+      return stop.signal;
+    });
+  }
+
+  // Chrome 119 and 124, for the PDF reader. Its own build for older browsers brings the rest.
+  add(Promise, 'withResolvers', () => {
+    let resolve: unknown;
+    let reject: unknown;
+    const promise = new Promise((yes, no) => {
+      resolve = yes;
+      reject = no;
+    });
+    return { promise, resolve, reject };
+  });
+  if (typeof ReadableStream !== 'undefined') {
+    add(ReadableStream.prototype, Symbol.asyncIterator, async function* (this: ReadableStream) {
+      const reader = this.getReader() as ReadableStreamDefaultReader<unknown>;
+      let ended = false;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if ((ended = done)) return;
+          yield value;
+        }
+      } finally {
+        if (!ended) await reader.cancel();
+        reader.releaseLock();
+      }
     });
   }
 

@@ -3,7 +3,7 @@ import { addMissing } from './old-webview.js';
 
 /** Runs `check` with these built-ins missing, as on an older WebView, then puts them back. */
 const undo: (() => void)[] = [];
-function without(target: object, ...names: string[]): void {
+function without(target: object, ...names: (string | symbol)[]): void {
   for (const name of names) {
     const own = Object.getOwnPropertyDescriptor(target, name);
     if (!own) continue;
@@ -80,6 +80,7 @@ describe('old-webview', () => {
     expect(points[1]).toBe(2);
     expect(copy.bytes.byteLength).toBe(8);
     expect(() => structuredClone(() => 1)).toThrow('cannot be cloned');
+    expect(() => structuredClone({ photo: new Blob(['x']) })).toThrow('cannot be cloned');
   });
 
   it('makes version 4 ids and signals that time out', async () => {
@@ -93,6 +94,44 @@ describe('old-webview', () => {
     const signal = AbortSignal.timeout(5);
     expect(signal.aborted).toBe(false);
     await vi.waitFor(() => expect(signal.aborted).toBe(true));
+  });
+
+  it('has what the PDF reader needs: open promises, joined signals and streams in a loop', async () => {
+    without(Promise, 'withResolvers');
+    without(AbortSignal, 'any');
+    without(ReadableStream.prototype, Symbol.asyncIterator, 'values');
+    addMissing();
+
+    const good = Promise.withResolvers<number>();
+    good.resolve(4);
+    expect(await good.promise).toBe(4);
+    const bad = Promise.withResolvers<number>();
+    bad.reject(new Error('no'));
+    await expect(bad.promise).rejects.toThrow('no');
+
+    const one = new AbortController();
+    const joined = AbortSignal.any([new AbortController().signal, one.signal]);
+    expect(joined.aborted).toBe(false);
+    one.abort('stop');
+    expect([joined.aborted, joined.reason]).toEqual([true, 'stop']);
+    expect(AbortSignal.any([one.signal]).aborted).toBe(true);
+
+    const cancelled = vi.fn();
+    const numbers = () => {
+      let n = 0;
+      return new ReadableStream<number>({
+        pull: (out) => (n < 3 ? out.enqueue(n++) : out.close()),
+        cancel: cancelled,
+      });
+    };
+    const all: number[] = [];
+    for await (const n of numbers() as unknown as AsyncIterable<number>) all.push(n);
+    expect(all).toEqual([0, 1, 2]);
+    expect(cancelled).not.toHaveBeenCalled();
+    const stream = numbers();
+    for await (const n of stream as unknown as AsyncIterable<number>) if (n === 1) break;
+    expect(cancelled).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
   });
 
   it('packs sync data like a WebView that knows deflate-raw, and reads what it wrote', async () => {

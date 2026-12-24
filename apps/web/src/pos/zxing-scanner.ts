@@ -1,18 +1,23 @@
 import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
+import { isAndroidShell } from '../ui/is-android-shell.js';
 
 let zxingPrepared = false;
 
 /**
  * A phone whose Android System WebView is older than 97 does not know the content rule that lets the
  * reader (WebAssembly) run, so it refuses every reader. The smallest valid module shows it at once,
- * without loading the reader. Null when barcodes can be read.
+ * without loading the reader. Null when barcodes can be read. `untilThen` is what works without it.
  */
-export function barcodeReaderProblem(): string | null {
+export function barcodeReaderProblem(
+  untilThen = 'type the name or use a barcode scanner',
+): string | null {
+  if (!isAndroidShell()) return null;
   try {
     new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
     return null;
   } catch {
-    return 'This phone cannot read barcodes with its camera yet. Update Android System WebView in the Play Store, then open the app again. Until then, type the name or use a barcode scanner.';
+    // Android 7 to 9 use Chrome for this, later ones Android System WebView.
+    return `This phone cannot read barcodes with its camera yet. Update Android System WebView and Chrome in the Play Store, then open the app again. Until then, ${untilThen}.`;
   }
 }
 
@@ -48,8 +53,11 @@ export async function decodeBarcodeFromImageData(frame: ImageData): Promise<stri
   return results[0]?.text || null;
 }
 
-export async function decodeBarcodeFromBlob(blob: Blob): Promise<string | null> {
-  const problem = barcodeReaderProblem();
+export async function decodeBarcodeFromBlob(
+  blob: Blob,
+  untilThen?: string,
+): Promise<string | null> {
+  const problem = barcodeReaderProblem(untilThen);
   if (problem) throw new Error(problem);
   prepareOnce();
   const results = await readBarcodes(blob, {
