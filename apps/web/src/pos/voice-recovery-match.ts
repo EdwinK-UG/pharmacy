@@ -424,6 +424,32 @@ export const spellOut = (name: string) =>
   name
     .trim()
     .replace(/^[A-Z]{2,4}$/, (s) => [...s].map((c) => alphabet[c.charCodeAt(0) - 65]).join(''));
+const digits = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+/** How alike the heard name and the closest name of this product are, from 0 to 1. */
+export function nameFit(p: Product, heard: string) {
+  const said = heard.replace(new RegExp(`\\b(?:${units})(?:es|s)?\\b|\\bof\\b`, 'gi'), ' ').trim();
+  const bare = said.replace(new RegExp(`\\b(?:${types.join('|')})\\b`, 'gi'), ' ');
+  // "HCT" may be listed as written or stand for how its letters sound, and "a 10-olol" is a name.
+  const spoken = said.replace(/\d+/g, (n) => digits[Number(n)] ?? '');
+  const fits = [...new Set([said, bare, spoken, spellOut(said)].map(letters))]
+    .filter(Boolean)
+    .map((key) => speller(key.slice(0, 45)));
+  let best = 0;
+  for (const name of [p.brandName, p.genericName, ...p.synonyms]) {
+    const words = familyLabel(name).split(' ');
+    const parts = [1, 2, 3].map((n) => words.slice(0, n).join(''));
+    // "Ferrous + Folic acid" has its second medicine after the sign.
+    parts.push(letters(name.split(/\d/)[0] ?? ''));
+    for (const part of new Set(parts))
+      if (part.length > 2) best = Math.max(best, ...fits.map((fit) => fit(part.slice(0, 45))));
+  }
+  return best;
+}
+/**
+ * The recording can point to a product although the name was written very differently. That is
+ * often right, but it is also how a medicine that is not stocked brings up another one.
+ */
+export const unclearName = (p: Product, heard: string) => !!heard && nameFit(p, heard) < 0.5;
 /** Names with the same key are pronounced the same, such as Aciclovir and Acyclovir. */
 export const soundKey = (key: string) => phone(key);
 /** How alike a name must be before stock without a form is offered for a spoken unit. */
