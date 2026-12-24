@@ -387,6 +387,43 @@ async function appView(device, pkg) {
   return find();
 }
 
+/** Closes the app and opens it again. It is a new process then, with a new connection to its page. */
+async function reopen(device, pkg) {
+  const pid = Number.parseInt((await device.shell('pidof ' + pkg)).toString(), 10);
+  await device.shell('am force-stop ' + pkg);
+  await expect
+    .poll(() => device.webViews().some((v) => v.pid() === pid || ['', pkg].includes(v.pkg())), {
+      timeout: 20_000,
+    })
+    .toBe(false);
+  await device.shell('monkey -p ' + pkg + ' -c android.intent.category.LAUNCHER 1');
+}
+
+/**
+ * The page of the app that is open. Connecting while the page is still being built now and then
+ * waits for good, though the app itself is fine. Playwright has no time limit for it and keeps the
+ * stuck connection, so the app is then opened again. Each time is said, and the third one fails.
+ */
+export async function appPage(device, pkg, patience = 60_000) {
+  for (let tries = 1; ; tries++) {
+    const view = await appView(device, pkg);
+    const answer = view.page().then(async (page) => {
+      // An error is an answer too: the page moved on in that moment.
+      await page.evaluate(() => true).catch(() => undefined);
+      return page;
+    });
+    answer.catch(() => undefined); // It may still fail when the app is closed below.
+    let timer;
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, patience)));
+    const page = await Promise.race([answer, late]).finally(() => clearTimeout(timer));
+    if (page) return page;
+    const problem = 'The app is open, but its page did not answer (try ' + String(tries) + ')';
+    if (tries === 3) throw new Error(problem);
+    console.log(problem + '. Opening the app again');
+    await reopen(device, pkg);
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const devices = await android.devices({ omitDriverInstall: true });
   try {
@@ -395,13 +432,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const device = devices[0];
     const pkg = process.argv[2];
     if (!/^[a-zA-Z0-9_.]+$/.test(pkg)) throw new Error('Invalid application ID');
-    const view = await appView(device, pkg);
-    if (process.argv[3] === 'quick') await quickSale(await view.page(), device);
+    const opened = await appPage(device, pkg);
+    if (process.argv[3] === 'quick') await quickSale(opened, device);
     else if (process.argv[3] === 'bluetooth') {
-      const { page, product } = await testSale(await view.page(), true, null);
+      const { page, product } = await testSale(opened, true, null);
       await testBluetooth(page, { product, device, pkg });
     } else if (process.argv[3] === 'usb') {
-      const { page, product } = await testSale(await view.page(), true, null);
+      const { page, product } = await testSale(opened, true, null);
       await testUsb(page, { product, device });
     } else {
       const phone = {
@@ -429,14 +466,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         picture: (path) => device.screenshot({ path }),
         rotate: (angle) => device.shell('wm user-rotation lock ' + String(angle)),
         restart: async () => {
-          await device.shell('am force-stop ' + pkg);
-          await expect.poll(() => device.webViews().some((v) => v.pkg() === pkg)).toBe(false);
-          await device.shell('monkey -p ' + pkg + ' -c android.intent.category.LAUNCHER 1');
-          const next = await appView(device, pkg);
-          return next.page();
+          await reopen(device, pkg);
+          return appPage(device, pkg);
         },
       };
-      const { page, product, signIn } = await testSale(await view.page(), true, phone);
+      const { page, product, signIn } = await testSale(opened, true, phone);
       const restart = async () => {
         const next = await phone.restart();
         await signIn(next);
