@@ -239,6 +239,7 @@ pub fn run() {
             phone::native::print_pdf,
             phone::native::share_pdf,
             phone::native::phone_bluetooth_printers,
+            phone::native::phone_usb_printers,
             phone::native::phone_print,
             phone::native::phone_voice_problem,
             phone::native::phone_voice_microphone,

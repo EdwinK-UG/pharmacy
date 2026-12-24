@@ -117,6 +117,7 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
     private val printing = Executors.newCachedThreadPool()
     private val bluetooth = BluetoothPrinters(host.applicationContext)
     private val voice = VoiceLine(host.applicationContext)
+    private val usb = UsbPrinters(host)
     private lateinit var page: WebView
     private val alias = "dawa.phone.v1"
 
@@ -548,6 +549,29 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
             try {
                 val args = invoke.parseArgs(PrintArgs::class.java)
                 invoke.resolve(bluetooth.send(args.address, Base64.decode(args.data, Base64.DEFAULT)))
+            } catch (_: Exception) {
+                invoke.reject("Could not print")
+            }
+        }
+    }
+
+    @Command
+    fun usbPrinters(invoke: Invoke) {
+        printing.execute {
+            try {
+                invoke.resolve(usb.plugged())
+            } catch (_: Exception) {
+                invoke.reject("Could not list the USB printers")
+            }
+        }
+    }
+
+    @Command
+    fun printUsb(invoke: Invoke) {
+        printing.execute {
+            try {
+                val args = invoke.parseArgs(PrintArgs::class.java)
+                invoke.resolve(usb.send(args.address, Base64.decode(args.data, Base64.DEFAULT)))
             } catch (_: Exception) {
                 invoke.reject("Could not print")
             }

@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
  *   comes with the install. There is no scanning, so no location permission;
  * - may use the microphone for Voice sale (asked when the person presses the talk button), and runs
  *   its engine in a process of its own that no other app can reach (VoiceService.kt);
+ * - may use a printer on a USB cable, and still installs on a phone that cannot. This needs no
+ *   permission of the app: Android asks the user about each printer when it is plugged in and used;
  * - keeps the app's data out of Android's automatic cloud backup: the ledger and this device's
  *   keys live in the app's own storage, and a pharmacy's records must not go to a Google account
  *   by themselves.
@@ -33,6 +35,7 @@ const ADDITIONS = [
   '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
   '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
   '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
+  '<uses-feature android:name="android.hardware.usb.host" android:required="false" />',
 ];
 const VOICE =
   '<service android:name=".VoiceService" android:process=":voice" android:exported="false" />';
@@ -130,6 +133,7 @@ if (isMain) {
   for (const [file, folder] of [
     ['PhonePlugin.kt', 'java/ug/dawa/pharmacy/pos'],
     ['BluetoothPrinters.kt', 'java/ug/dawa/pharmacy/pos'],
+    ['UsbPrinters.kt', 'java/ug/dawa/pharmacy/pos'],
     ['PagePdf.kt', 'java/android/print'],
     ['VoiceLine.kt', 'java/ug/dawa/pharmacy/pos'],
     ['VoiceService.kt', 'java/ug/dawa/pharmacy/pos'],

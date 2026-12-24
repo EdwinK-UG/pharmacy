@@ -31,7 +31,7 @@ Paths are relative to `apps/web/src` unless prefixed with a repository directory
 | Receipt, PDF sharing and reprint | works | 3 | `print/on-screen.ts`, `pos/reprint.ts`, `apps/desktop/src-tauri/android/PhonePlugin.kt`. Includes tear-off slips. Check lock during preparation and cancel the chooser. Reprint records an audit event without opening a drawer. |
 | Labels, stickers and scan book | partly | 4 | `print/phone-printers.ts`, `print/phone-documents.ts`. Dose labels and stickers go to the label printer; the scan book opens Android's print screen or is shared as a PDF. Without a printer they show on screen. Check a real label printer: size, alignment and whether the barcodes scan. |
 | Print setup, Test receipt, Test label, wholesale Print and recovery sheet Print | partly | 4 | `print/PhonePrinterSetup.tsx`, `print/PhonePaperButtons.tsx`, `wholesale/DocumentPreview.tsx`, `backup/RecoveryKeySheet.tsx`. Replaces the Windows spooler list (`print/DirectPrintSetup.tsx`). The recovery sheet prints but is never shared. |
-| Bluetooth and network printer writers, A4 print/share | partly | 4 | `apps/desktop/src-tauri/src/phone_print.rs`, `apps/desktop/src-tauri/android/BluetoothPrinters.kt`, `android/PagePdf.kt`, `src/phone.rs`. Shared bytes from `packages/print`. A job is sent once ([ADR-042](../adr/042-android-printing.md)). The emulator checks a pretend network printer and a pretend Bluetooth printer. Real radio and paper need a physical check. No USB or Bluetooth Low Energy printers. |
+| Bluetooth, network and USB printer writers, A4 print/share | partly | 4 | `apps/desktop/src-tauri/src/phone_print.rs`, `apps/desktop/src-tauri/android/BluetoothPrinters.kt`, `android/UsbPrinters.kt`, `android/PagePdf.kt`, `src/phone.rs`. Shared bytes from `packages/print`. A job is sent once ([ADR-042](../adr/042-android-printing.md)). The emulator checks a pretend network, Bluetooth and USB printer. Real radio, cable and paper need a physical check. No Bluetooth Low Energy printers. |
 | Receive, batch checks, merge, GRNs, invoice photo, PDF, spreadsheet, phone link | partly | 5 | `receiving/ReceivingView.tsx`, `receiving/table.worker.ts`, `phone-link/PhoneLinkApp.tsx`. Check file picker, local OCR, cloud and Max availability, and device reading override. |
 | Quick Add, edit, classes, units, price, barcodes, lifecycle, opening count, adjustments, write-offs, release, review, expiry | works | 5 | `products/ProductsView.tsx`, `stock/OpeningCountView.tsx`, `expiry/ExpiryReview.tsx`. Check every mutation offline. Pack photo and phone-count files are partial. |
 | Patients, consent, contact, erasure | partly | 6 | `patients/ContactPanel.tsx`, `patients/PatientDetails.tsx`. SMS hidden by Tauri. Test external messaging on phone. Keep prescription reading disabled pending consent. |
@@ -1152,42 +1152,54 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [print/PhonePrinterSetup.tsx](../../apps/web/src/print/PhonePrinterSetup.tsx) · partly · phase 4
 
-- L52 select · `{testId}`
-- L62 option · `None: show it on screen`
-- L64 option · `{o.value}`
-- L68 option · `Network printer (Wi-Fi or cable)`
-- L74 input · `192.168.1.50 · {${testId}-address}`
-- L142 button · `Find Bluetooth printers · print-find-bluetooth`
-- L158 button · `Test receipt · print-test-receipt`
-- L176 select · `print-label-language`
-- L182 option · `TSPL (Xprinter XP-365B, TSC, most label printers)`
-- L183 option · `ESC/POS`
-- L186 button · `Test label · print-test-label`
+- L57 select · `{${testId}-by}`
+- L67 option · `Not connected: show it on screen`
+- L68 option · `Bluetooth`
+- L69 option · `Wi-Fi or network cable`
+- L70 option · `USB cable`
+- L75 button · `{${testId}-find}`
+- L86 select · `{testId}`
+- L92 option · `Choose your printer…`
+- L94 option · `{savePhonePrinter(p)}`
+- L105 input · `192.168.1.50 · {${testId}-address}`
+- L202 h3 · `Receipt printer`
+- L205 select · `print-receipt-model`
+- L211 option · `Choose your printer…`
+- L215 option · `{m.ids[0]}`
+- L223 select · `print-paper-width`
+- L229 option · `58 mm (narrow roll)`
+- L230 option · `80 mm (wide roll)`
+- L246 button · `Test receipt · print-test-receipt`
+- L257 h3 · `Label printer, if you have one`
+- L268 select · `print-label-language`
+- L274 option · `TSPL (Xprinter XP-365B, TSC, most label printers)`
+- L275 option · `ESC/POS`
+- L278 button · `Test label · print-test-label`
 
 #### [print/PrinterModelSetup.tsx](../../apps/web/src/print/PrinterModelSetup.tsx) · partly · phase 4
 
-- L58 select · `print-receipt-model`
-- L64 option · `Choose a model…`
-- L66 option · `( mm)`
-- L74 input · `print-receipt-cols`
-- L96 select · `print-receipt-codepage`
-- L105 option · `{c}`
-- L113 select · `print-receipt-cut`
-- L119 option · `Cut (partial)`
-- L120 option · `Cut (full)`
-- L121 option · `No cutter: tear off by hand`
-- L126 select · `print-cash-drawer`
-- L132 option · `None`
-- L133 option · `Open on a cash sale (pin 2, the usual)`
-- L134 option · `Open on a cash sale (pin 5)`
-- L139 input · `For example: Open Mon to Sat, 8 am to 8 pm · print-receipt-footer`
-- L157 select · `print-label-model`
-- L163 option · `Choose a model…`
-- L165 option · `{p.id}`
-- L170 option · `{unsupported:${l.id}}`
-- L178 select · `print-label-dpi`
-- L184 option · `203 dpi (most printers)`
-- L185 option · `300 dpi`
+- L62 select · `print-receipt-model`
+- L68 option · `Choose a model…`
+- L70 option · `( mm)`
+- L79 input · `print-receipt-cols`
+- L101 select · `print-receipt-codepage`
+- L110 option · `{c}`
+- L118 select · `print-receipt-cut`
+- L124 option · `Cut (partial)`
+- L125 option · `Cut (full)`
+- L126 option · `No cutter: tear off by hand`
+- L131 select · `print-cash-drawer`
+- L137 option · `None`
+- L138 option · `Open on a cash sale (pin 2, the usual)`
+- L139 option · `Open on a cash sale (pin 5)`
+- L144 input · `For example: Open Mon to Sat, 8 am to 8 pm · print-receipt-footer`
+- L162 select · `print-label-model`
+- L168 option · `Choose a model…`
+- L170 option · `{p.id}`
+- L175 option · `{unsupported:${l.id}}`
+- L183 select · `print-label-dpi`
+- L189 option · `203 dpi (most printers)`
+- L190 option · `300 dpi`
 
 #### [products/AdjustStockModal.tsx](../../apps/web/src/products/AdjustStockModal.tsx) · works · phase 5
 

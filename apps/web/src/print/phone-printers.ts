@@ -19,7 +19,8 @@ import { testLabelBytes, testReceiptBytes } from './test-prints.js';
 
 /**
  * Printing in the Android phone app: the same bytes as on the desktop (ESC/POS and TSPL), sent to a
- * paired Bluetooth printer or to a network printer on port 9100 (src-tauri/src/phone_print.rs).
+ * paired Bluetooth printer, to a network printer on port 9100, or to a printer on a USB cable
+ * (src-tauri/src/phone_print.rs).
  *
  * The shell sends a job once and says how it ended. A job that did not finish is never sent again by
  * itself: the document shows on screen with the reason, and printing it again is the person's choice
@@ -28,7 +29,28 @@ import { testLabelBytes, testReceiptBytes } from './test-prints.js';
 
 export type PhonePrinter =
   | { kind: 'bluetooth'; address: string; name: string }
-  | { kind: 'network'; address: string };
+  | { kind: 'network'; address: string }
+  /** The address is the maker's and the model's number. Android numbers the port anew each time. */
+  | { kind: 'usb'; address: string; name: string };
+
+/**
+ * The choice "Which printer do you have?" on the phone: five kinds instead of the long list. Every
+ * model of a kind has the same settings; the first one is saved.
+ */
+export const PHONE_MODELS: readonly { name: string; ids: readonly [string, ...string[]] }[] = [
+  { name: 'Small Bluetooth printer, 58 mm (P58E, PT-210)', ids: ['portable-58'] },
+  {
+    name: 'Xprinter, Rongta or Gprinter 58 mm (XP-58)',
+    ids: ['xprinter-xp-58', 'rongta-rp58', 'gprinter-gp-58'],
+  },
+  { name: 'Xprinter 80 mm (XP-80, XP-Q80)', ids: ['xprinter-xp-80', 'xprinter-xp-q80'] },
+  { name: 'Epson 80 mm (TM-T20, TM-T82)', ids: ['epson-tm-t20', 'epson-tm-t82'] },
+  {
+    name: 'Rongta or Gprinter 80 mm (RP80, GP-80)',
+    ids: ['rongta-rp80', 'gprinter-gp-80', 'hprt-tp805'],
+  },
+  { name: 'Another printer', ids: ['generic-80', 'generic-58'] },
+];
 
 /** An address on the pharmacy's own network, as the shell accepts it (phone_print.rs). */
 export function isPrinterAddress(text: string): boolean {
@@ -54,21 +76,25 @@ export function parsePhonePrinter(saved: string): PhonePrinter | null {
     const address = paired[1].toUpperCase();
     return { kind: 'bluetooth', address, name: paired[2] ?? address };
   }
+  const cable = /^usb:([0-9a-f]{4}:[0-9a-f]{4})(?: (.*))?$/i.exec(saved);
+  if (cable?.[1])
+    return { kind: 'usb', address: cable[1].toLowerCase(), name: cable[2] ?? 'USB printer' };
   const address = saved.startsWith('network:') ? saved.slice('network:'.length) : '';
   return isPrinterAddress(address) ? { kind: 'network', address } : null;
 }
 
 export function savePhonePrinter(printer: PhonePrinter): string {
+  if (printer.kind === 'network') return `network:${printer.address}`;
   return printer.kind === 'bluetooth'
     ? `bluetooth:${printer.address.toUpperCase()} ${printer.name}`
-    : `network:${printer.address}`;
+    : `usb:${printer.address} ${printer.name}`;
 }
 
 export function phonePrinterName(printer: PhonePrinter): string {
-  return printer.kind === 'bluetooth' ? printer.name : printer.address;
+  return printer.kind === 'network' ? printer.address : printer.name;
 }
 
-/** The fixed words the shell answers with (phone_print.rs, BluetoothPrinters.kt). */
+/** The fixed words the shell answers with (phone_print.rs, BluetoothPrinters.kt, UsbPrinters.kt). */
 const REASONS: Record<string, string> = {
   permission: 'Allow “Nearby devices” for this app in the phone’s settings, then try again.',
   noBluetooth: 'This phone has no Bluetooth.',
@@ -79,6 +105,10 @@ const REASONS: Record<string, string> = {
     'The printer did not answer. Check that it is on and near, or on the same Wi-Fi as this phone.',
   busy: 'The printer is still busy with another job. Try again in a moment.',
   address: 'Check the printer’s address in Print setup.',
+  noUsb: 'This phone cannot use a printer on a USB cable.',
+  usbGone: 'The printer is not plugged in. Check the cable and that the printer is on.',
+  usbPermission: 'Tap OK when the phone asks to let DawaTill use the printer.',
+  usbTwins: 'Two printers of the same kind are plugged in. Unplug one of them.',
 };
 
 export function phonePrintProblem(outcome: string, reason: string | null | undefined): string {
@@ -87,14 +117,14 @@ export function phonePrintProblem(outcome: string, reason: string | null | undef
   return 'The printer stopped part way, so some of it may be printed. Check the paper before you print again.';
 }
 
-interface PairedList {
+interface PrinterList {
   printers: PhonePrinter[];
   /** Why there is no list, in words for the screen. */
   problem: string | null;
 }
 
 /** The devices paired with this phone. Asks for Android's permission, so call it from Print setup only. */
-export async function listBluetoothPrinters(): Promise<PairedList> {
+export async function listBluetoothPrinters(): Promise<PrinterList> {
   const invoke = getTauriInvoke();
   if (!invoke) return { printers: [], problem: REASONS['noBluetooth'] ?? null };
   const answer = await invoke<{
@@ -112,6 +142,30 @@ export async function listBluetoothPrinters(): Promise<PairedList> {
       answer.printers.length > 0
         ? null
         : 'No paired printers. Pair the printer in the phone’s Bluetooth settings first, then come back.',
+  };
+}
+
+/** The printers plugged into this phone. Android asks about one only when a job goes to it. */
+export async function listUsbPrinters(): Promise<PrinterList> {
+  const answer = await getTauriInvoke()?.<{
+    printers?: { name: string; address: string }[];
+    reason?: string;
+  }>('phone_usb_printers');
+  if (!answer?.printers)
+    return {
+      printers: [],
+      problem: REASONS[answer?.reason ?? 'noUsb'] ?? REASONS['noUsb'] ?? null,
+    };
+  const { printers } = answer;
+  // The same maker and model twice: nothing tells the two apart.
+  if (new Set(printers.map((p) => p.address)).size < printers.length)
+    return { printers: [], problem: REASONS['usbTwins'] ?? null };
+  return {
+    printers: printers.map((p) => ({ kind: 'usb', ...p })),
+    problem:
+      printers.length > 0
+        ? null
+        : 'No USB printer found. Plug it into the phone with a USB (OTG) adapter, turn it on, then try again.',
   };
 }
 

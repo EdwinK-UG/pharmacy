@@ -5,6 +5,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { testBluetooth } from './android-bluetooth.mjs';
+import { testUsb } from './android-usb.mjs';
 import { leave, testPrinting } from './android-print.mjs';
 import { testNoVoice, testPhoneEngine, testVoice } from './android-voice-sale.mjs';
 
@@ -408,6 +409,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     } else if (process.argv[3] === 'voice') {
       const { page, product } = await testSale(await view.page(), true, null);
       await testVoice(page, { product, wav: process.argv[4], device, pkg });
+    } else if (process.argv[3] === 'usb') {
+      const { page, product } = await testSale(await view.page(), true, null);
+      await testUsb(page, { product, device });
     } else {
       const phone = {
         allowCamera: () => device.shell('pm grant ' + pkg + ' android.permission.CAMERA'),

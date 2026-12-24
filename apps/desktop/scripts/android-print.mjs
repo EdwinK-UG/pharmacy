@@ -155,6 +155,7 @@ export function desk(page, product) {
     await byId('pos-more-btn').click();
     await byId('print-setup-btn').click();
     await setup().waitFor();
+    await byId('print-more').click();
   }
   async function closeSetup() {
     await byId('pos-more-btn').click();
@@ -224,7 +225,8 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
     await byId('print-receipt-model').selectOption('epson-tm-t20');
     await expect(byId('print-cash-drawer')).toHaveValue('pin2');
     await expect(byId('print-test-receipt')).toBeDisabled();
-    await byId('print-receipt-printer').selectOption('network');
+    await expect(byId('print-paper-width')).toHaveValue('80');
+    await byId('print-receipt-printer-by').selectOption('network');
     await byId('print-receipt-printer-address').fill('8.8.8.8');
     await expect(byId('print-test-receipt')).toBeDisabled();
     await byId('print-receipt-printer-address').fill(PRINTER);
@@ -232,7 +234,15 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
     await expect(result()).toContainText('Sent a test receipt');
     const [test] = await printer.take(1);
     expect(test.text).toContain('Test print');
+    expect(test.text).toContain('48 characters per line');
     expect(test.drawer).toBe(false);
+    // The narrow roll, and back.
+    await byId('print-paper-width').selectOption('58');
+    await byId('print-test-receipt').click();
+    expect((await printer.take(1))[0].text).toContain('32 characters per line');
+    await expect(byId('print-test-receipt')).toBeEnabled();
+    await byId('print-paper-width').selectOption('80');
+    await expect(byId('print-receipt-cols')).toHaveValue('48');
     await page.screenshot({ path: 'android-print-setup.png' });
     await closeSetup();
 
@@ -276,14 +286,16 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
     console.log('Printer off: sale kept, reason shown, nothing resent, reprint works');
 
     await openSetup();
-    await byId('print-find-bluetooth').click();
+    await byId('print-label-printer-by').selectOption('bluetooth');
+    await byId('print-label-printer-find').click();
     if (!phone) {
       // Before Android 12 there is no question to answer. Most emulators have no Bluetooth.
       await expect(result()).toContainText(
         /no Bluetooth|Bluetooth is off|paired|choose your printer/i,
       );
       console.log('Bluetooth on this Android: ' + (await result().innerText()));
-      await byId('print-receipt-printer').selectOption('');
+      for (const id of ['print-receipt-printer-by', 'print-label-printer-by'])
+        await byId(id).selectOption('');
       await closeSetup();
       // Without a printer. The WebView makes the page, and older ones do it their own way.
       await sell();
@@ -300,7 +312,7 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
     await expect(result()).toContainText('Allow “Nearby devices”');
     await page.screenshot({ path: 'android-print-permission.png' });
     await device.shell(`pm grant ${pkg} android.permission.BLUETOOTH_CONNECT`);
-    await byId('print-find-bluetooth').click();
+    await byId('print-label-printer-find').click();
     await expect(result()).toContainText(
       /no Bluetooth|Bluetooth is off|paired|choose your printer/i,
     );
@@ -308,7 +320,7 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
 
     // Labels: both resolutions, and a sale with a dose prints its receipt and its label.
     await byId('print-label-size').selectOption('50x30');
-    await byId('print-label-printer').selectOption('network');
+    await byId('print-label-printer-by').selectOption('network');
     await byId('print-label-printer-address').fill(PRINTER);
     const testLabels = [];
     for (const dpi of ['203', '300']) {
@@ -446,7 +458,7 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
 
     // Back to no printer: the screen again.
     await openSetup();
-    for (const id of ['print-receipt-printer', 'print-label-printer'])
+    for (const id of ['print-receipt-printer-by', 'print-label-printer-by'])
       await byId(id).selectOption('');
     await byId('print-label-size').selectOption('off');
     await closeSetup();

@@ -20,10 +20,16 @@ real phone has run it yet**, and real speech and the time an order takes there a
 
 ## Phase 4 in review
 
-**Printing.** On Sell, open **More actions**, then **Print setup**. **Find Bluetooth printers**
-lists the printers paired in the phone's own Bluetooth settings. For a Wi-Fi or cable printer choose
-**Network printer (Wi-Fi or cable)** and type its address. **Test receipt** and **Test label** never
-open the drawer. Receipts are 58 or 80 mm; labels are TSPL or ESC/POS, at 203 or 300 dpi.
+**Printing.** On Sell, open **More actions**, then **Print setup**. It asks three things:
+
+1. **Which printer do you have?** A small Bluetooth printer, Xprinter 58 mm, Xprinter 80 mm, Epson
+   80 mm, Rongta or Gprinter 80 mm, or another printer.
+2. **Paper width**: 58 or 80 mm.
+3. **How is it connected?** Bluetooth lists the printers paired in the phone's own settings. For Wi-Fi
+   or a network cable, type the printer's address. For a USB cable, plug it in with an OTG adapter.
+
+**Test receipt** and **Test label** never open the drawer. Characters per line, cutter, drawer, footer
+and label settings are under **More printer settings**. Labels are TSPL or ESC/POS, at 203 or 300 dpi.
 
 Each job is sent once. If the printer is off or stops, the sale stays as it is, the receipt shows on
 screen with the reason, and only **Reprint** prints it again: recorded, with the drawer shut. See
@@ -32,8 +38,8 @@ screen with the reason, and only **Reprint** prints it again: recorded, with the
 **Print** and **Share as PDF** work for the scan book, wholesale documents and reports through
 Android's own screens. The recovery-key sheet has **Print** only.
 
-The emulator prints to a pretend network printer and a pretend Bluetooth printer, turns them off,
-breaks the connection after the first bytes, prints 37 stickers, and takes a two-page scan book, a
+The emulator prints to a pretend network, Bluetooth and USB printer, turns them off or pulls the
+cable, breaks the connection after the first bytes, prints 37 stickers, and takes a two-page scan book, a
 wholesale invoice and a report to Android's print or sharing screen. Printing the recovery-key sheet
 is covered by unit tests only. No real printer has been tested. Next is phase 5, receiving, products
 and stock.
@@ -144,7 +150,7 @@ restart, sync, performance and physical printing still need their own checks.
 3. **Selling on the phone.** Camera scanning in the app, Bluetooth barcode scanners, the whole Sell
    screen, tender, shifts, approvals, void and refund, receipts on screen with share as PDF, reprint
    that never opens the cash drawer.
-4. **Printing.** Bluetooth and network (port 9100) receipt and label printers through
+4. **Printing.** Bluetooth, network (port 9100) and USB receipt and label printers through
    `packages/print` (ESC/POS, TSPL 300 dpi), printer presets, **Test receipt** and **Test label**,
    barcode stickers, and PDF plus Android's print and share screens for A4 documents and the
    recovery-key sheet. Bring back every Print button #307 hid.

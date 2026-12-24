@@ -276,10 +276,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # A pretend Bluetooth printer on the emulator's virtual radio, paired in Android's own settings.
-  bluetooth:
-    name: Print over Bluetooth on the Android emulator
+  # A pretend Bluetooth printer on the emulator's virtual radio, paired in Android's own settings, and
+  # a pretend USB printer on the emulator's own test port.
+  printers:
+    name: ${{ matrix.name }}
     needs: apk
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Print over Bluetooth on the Android emulator
+            by: bluetooth
+          - name: Print over a USB cable on the Android emulator
+            by: usb
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -299,6 +308,7 @@ jobs:
 
       # For this check only, never in the app. Google's Bluetooth test stack, Apache-2.0.
       - name: Install the pretend printer's radio
+        if: matrix.by == 'bluetooth'
         run: |
           python3 -m venv "$RUNNER_TEMP/radio"
           "$RUNNER_TEMP/radio/bin/pip" install --quiet "bumble[android]==0.0.236"
@@ -315,7 +325,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Pair, print and lose the printer
+      - name: Connect, print and lose the printer
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           APK: emulator/app.apk
@@ -329,15 +339,16 @@ jobs:
           enable-hw-keyboard: true
           script: |
             adb shell settings put global hide_error_dialogs 1
+            if [ ${{ matrix.by }} = usb ]; then node apps/desktop/scripts/android-usb.mjs ready; fi
             adb install "$APK"
             adb shell monkey -p "$(apkanalyzer manifest application-id "$APK")" -c android.intent.category.LAUNCHER 1
-            node apps/desktop/scripts/android-smoke.mjs "$(apkanalyzer manifest application-id "$APK")" bluetooth
+            node apps/desktop/scripts/android-smoke.mjs "$(apkanalyzer manifest application-id "$APK")" ${{ matrix.by }}
 
       - name: Save the screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Android-bluetooth-screens
+          name: Android-${{ matrix.by }}-screens
           path: android-*.png
           if-no-files-found: ignore
           retention-days: 7
