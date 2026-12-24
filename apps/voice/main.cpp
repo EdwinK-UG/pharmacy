@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <set>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #ifdef _WIN32
 #include <windows.h>
@@ -47,19 +48,35 @@ static std::vector<whisper_voice_program> programs(const json&v){
  }
  return out;
 }
+// One second without speech. Also prepares everything that is otherwise done at the first order.
+int silent(whisper_context*ctx){
+ auto opt=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+ opt.n_threads=4;opt.audio_ctx=300;opt.language="en";opt.no_context=true;
+ opt.print_progress=false;opt.print_realtime=false;opt.print_timestamps=false;
+ opt.no_timestamps=true;opt.temperature_inc=0;opt.greedy.best_of=1;
+ const std::vector<float> silence(16000,0.0f);
+ return whisper_full(ctx,opt,silence.data(),int(silence.size()));
+}
+whisper_context*open_model(const char*path,bool gpu){
+ auto cp=whisper_context_default_params();cp.use_gpu=gpu;cp.flash_attn=true;
+ auto ctx=whisper_init_from_file_with_params_no_state(path,cp);
+ // A graphics chip that cannot be used shows here, before anyone has spoken.
+ if(ctx&&gpu&&silent(ctx)){whisper_free(ctx);ctx=nullptr;}
+ return ctx;
+}
 int main(int argc,char**argv){
+#ifdef DAWA_VOICE_GPU
+ // Support can go back to the processor without another build.
+ std::atomic<bool> gpu{std::getenv("DAWA_VOICE_CPU")==nullptr};
+#else
+ std::atomic<bool> gpu{false};
+#endif
 #ifdef _WIN32
  // Exercise the same mapped weights and CPU graph before packaging.
  if(argc==2 && std::string(argv[1])=="--check-model"){
-   auto cp=whisper_context_default_params();
-   cp.use_gpu=false;cp.flash_attn=true;
-   auto test=whisper_init_from_file_with_params_no_state("small.meta",cp);
+   auto test=open_model("small.meta",false);
    if(!test)return 2;
-   auto opt=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-   opt.n_threads=4;opt.audio_ctx=300;opt.language="en";
-   opt.no_timestamps=true;opt.temperature_inc=0;opt.greedy.best_of=1;
-   std::vector<float> silence(16000,0.0f);
-   int status=whisper_full(test,opt,silence.data(),int(silence.size()));
+   const int status=silent(test);
    whisper_free(test);
    return status==0?0:3;
  }
@@ -73,6 +90,16 @@ int main(int argc,char**argv){
    ExitProcess(0);
  }).detach();
 #else
+ // The first start on a Mac prepares the graphics code, which takes up to half a minute. macOS
+ // keeps the result, so the installer does it before anyone waits for an order.
+ if(argc==3&&std::string(argv[1])=="--check-model"){
+   auto test=open_model(argv[2],gpu);
+   if(!test&&gpu)test=open_model(argv[2],false);
+   if(!test)return 2;
+   const int status=silent(test);
+   whisper_free(test);
+   return status==0?0:3;
+ }
  if(argc!=2)return 1;
 #endif
  Server server;
@@ -85,8 +112,8 @@ int main(int argc,char**argv){
  auto load=[&]{
   std::lock_guard<std::mutex> lock(loading);
   if(ctx)return true;
-  auto cp=whisper_context_default_params();cp.use_gpu=false;cp.flash_attn=true;
-  ctx=whisper_init_from_file_with_params_no_state(argv[1],cp);
+  ctx=open_model(argv[1],gpu);
+  if(!ctx&&gpu.exchange(false))ctx=open_model(argv[1],false);
   return ctx!=nullptr;
  };
  const auto now=[]{return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();};
@@ -143,7 +170,14 @@ int main(int argc,char**argv){
   p.initial_prompt=hint.c_str();
  }
  whisper_voice_drop();kept=false;++take;
- if(whisper_full(ctx,p,x.data(),int(x.size()))){s.status=500;return;}
+ int failed=whisper_full(ctx,p,x.data(),int(x.size()));
+ // Read the same recording on the processor, and stay there, if the graphics chip gives up.
+ if(failed&&gpu.exchange(false)){
+  {std::lock_guard<std::mutex> loaded(loading);whisper_free(ctx);ctx=nullptr;}
+  if(!load()){s.status=503;return;}
+  failed=whisper_full(ctx,p,x.data(),int(x.size()));
+ }
+ if(failed){s.status=500;return;}
  kept=r.path=="/orders"&&x.size()<=16000*30&&whisper_voice_keep(ctx,vocabulary);
  std::string result;
  for(int i=0;i<whisper_full_n_segments(ctx);++i)result+=whisper_full_get_segment_text(ctx,i);

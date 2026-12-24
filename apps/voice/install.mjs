@@ -92,6 +92,7 @@ if (process.platform === 'win32') {
   execFileSync(join(dest, 'dawa-voice.exe'), ['--check-model'], { cwd: dest, stdio: 'inherit' });
 }
 if (mac) {
+  run(join(dest, 'dawa-voice'), ['--check-model', path]);
   const label = 'app.dawatill.voice';
   const agents = join(homedir(), 'Library/LaunchAgents');
   mkdirSync(agents, { recursive: true });
