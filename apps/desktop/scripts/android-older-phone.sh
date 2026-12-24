@@ -2,19 +2,19 @@
 # Runs in a fresh CI emulator only: a short start-and-sell check of one APK on an older Android.
 # Never run it against a phone: it clears the app's data and may replace a system app.
 #
-#   android-older-phone.sh <apk> <abi> [<webview.apk> <version> | newest]
+#   android-older-phone.sh <apk> <abi> [<webview.apk> <version> [newer]]
 #
 # With a WebView APK, the emulator's own one is first shown to be too old for DawaTill (the app must
 # say so in plain words), then replaced the way an update from the Play Store would on a real phone.
-# `newest` is the same check on the newest Android, where the app must open with no message.
+# CHECK names another check than the short one (see android-smoke.mjs).
+# `newer` puts in a newer one than the emulator has. There the app must open with no message.
 set -Eeuo pipefail
 
 apk=$1
 abi=$2
 webview=${3:-}
 wanted=${4:-}
-newest=
-if [ "$webview" = newest ]; then newest=1 webview=; fi
+newer=${5:-}
 here=$(dirname "$0")
 pkg=$(apkanalyzer manifest application-id "$apk")
 
@@ -82,7 +82,26 @@ describe
 install
 adb shell dumpsys package "$pkg" | grep -E 'primaryCpuAbi|versionName' || true
 
-if [ -n "$webview" ]; then
+if [ -n "$newer" ]; then
+  adb root
+  sleep 3
+  ready
+  folder=$(adb shell pm path com.android.webview | tr -d '\r' | sed 's/^package://; s#/[^/]*$##')
+  test -n "$folder"
+  # Laid over the emulator's own folder, which newer versions do not let anyone change.
+  adb shell mkdir -p /data/local/tmp/webview
+  adb push "$webview" "/data/local/tmp/webview/webview.apk" >/dev/null
+  adb shell "chmod 755 /data/local/tmp/webview && chmod 644 /data/local/tmp/webview/webview.apk"
+  adb shell chcon -R u:object_r:system_file:s0 /data/local/tmp/webview
+  adb shell setprop sys.boot_completed 0
+  adb shell stop
+  adb shell nsenter -t 1 -m -- mount -o bind /data/local/tmp/webview "$folder"
+  adb shell "rm -rf /data/system/package_cache/*"
+  adb shell start
+  ready
+  describe
+  grep "versionName=$wanted" <<<"$(adb shell dumpsys package com.android.webview)" | head -1
+elif [ -n "$webview" ]; then
   open_app
   expect_text 'cannot open on this phone yet'
   adb exec-out screencap -p >android-too-old.png
@@ -116,9 +135,9 @@ if [ -n "$webview" ]; then
 fi
 
 adb shell pm grant "$pkg" android.permission.CAMERA
-if [ -n "$newest" ]; then adb shell pm grant "$pkg" android.permission.BLUETOOTH_CONNECT; fi
+if [ -n "$newer" ]; then adb shell pm grant "$pkg" android.permission.BLUETOOTH_CONNECT; fi
 open_app
-if [ -z "$webview" ] && [ -z "$newest" ]; then
+if [ -z "$webview" ]; then
   # Too old for the camera reader, new enough to sell.
   expect_text 'cannot read barcodes with this phone'
   adb exec-out screencap -p >android-warning.png
@@ -127,7 +146,8 @@ if [ -z "$webview" ] && [ -z "$newest" ]; then
   read -r left top right bottom <<<"$(echo "$bounds" | tr '\n' ' ')"
   adb shell input tap $(((left + right) / 2)) $(((top + bottom) / 2))
 fi
-timeout --foreground 480 node "$here/android-smoke.mjs" "$pkg" quick
+# shellcheck disable=SC2086 -- CHECK may be two words: what to check, and the recording for it.
+timeout --foreground 900 node "$here/android-smoke.mjs" "$pkg" ${CHECK:-quick}
 adb exec-out screencap -p >"android-old-$abi.png"
 crashes=$(adb logcat -d -b crash)
 if grep -q "$pkg" <<<"$crashes"; then

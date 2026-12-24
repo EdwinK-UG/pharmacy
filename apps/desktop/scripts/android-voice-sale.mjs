@@ -15,9 +15,45 @@ export async function testNoVoice(page, why) {
   await expect(page.getByTestId('phone-voice-status')).toHaveText('Voice sale is off.');
   await page.getByTestId('phone-voice-on').click();
   await expect(page.getByTestId('phone-voice-problem')).toContainText(why, { timeout: 30_000 });
+  console.log(
+    'Voice sale stays off: ' + (await page.getByTestId('phone-voice-problem').textContent()),
+  );
   await page.getByTestId('phone-voice-close').click();
   await expect(page.getByRole('button', { name: 'Voice sale' })).toHaveCount(0);
-  console.log('Voice sale stays off here: ' + why);
+}
+
+/**
+ * The engine that is in the phone APK, in an emulator that translates its ARM code. That is many
+ * times slower than a phone, so this shows only that it runs and reads, not how fast.
+ */
+export async function testPhoneEngine(page, wav) {
+  await openSetup(page);
+  await page.getByTestId('phone-voice-on').click();
+  const said = page
+    .getByTestId('phone-voice-status')
+    .filter({ hasText: 'is on.' })
+    .or(page.getByTestId('phone-voice-problem'));
+  await expect(said).toBeVisible({ timeout: 300_000 });
+  console.log('The check in the app: ' + (await said.textContent()));
+  await expect(said).toContainText(/A short order takes|too slow for Voice sale/);
+
+  // Filled up with silence to the length the app uses. The sound starts after the word "data".
+  const file = readFileSync(wav);
+  const order = Buffer.alloc(139_520 * 2);
+  file.copy(order, 0, file.indexOf('data') + 8);
+  const read = () =>
+    page.evaluate(
+      (data) =>
+        globalThis.__TAURI_INTERNALS__.invoke('phone_voice', { path: '/orders', hint: '', data }),
+      order.toString('base64'),
+    );
+  // The check may have given up on an order that is still being read. Then the engine says "busy".
+  let answer;
+  await expect
+    .poll(async () => (answer = await read()).status, { timeout: 400_000, intervals: [5000] })
+    .toBe(200);
+  console.log('The phone engine heard: ' + answer.body);
+  expect(JSON.parse(answer.body).text).toMatch(/(two|2) tablets/i);
 }
 
 /** Plays the order instead of listening. Everything after that is the app's own path. */

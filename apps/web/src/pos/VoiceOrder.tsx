@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '../ui/components.js';
 import type { PosProductRecord as Product } from './RetailPos.js';
 import { matchesStrength } from './voice-strength.js';
-import { matchList, missingType, reviewByName } from './voice-recovery-match.js';
+import { matchList, missingType, reviewByName, unclearName } from './voice-recovery-match.js';
 import { unitFor, label } from './voice-match.js';
 import { heardText, withoutLookalikes, withUnlisted } from './voice-reread.js';
 import { nativeReady, installed, install, warm, recognize, readAhead } from './voice-engine.js';
@@ -423,6 +423,7 @@ export function VoiceOrder({
                     r.uncertain ? 'Verify the recording and strength' : 'Heard',
                     heardText(r.name, r.heard === 'unclear' ? '' : (r.heard ?? r.strength ?? '')),
                   ].join(' · '),
+                !p && shown && unclearName(shown, r.name) && 'Name was unclear, check it',
                 r.heard && 'Check strength ' + (r.strength ?? ''),
                 p &&
                   r.strength &&

@@ -233,6 +233,7 @@ export function LocalNetworkCard() {
       {scanning && (
         <CameraScanner
           title="Scan the code on the PC"
+          untilThen="use Paste local network link"
           onClose={() => setScanning(false)}
           onDetected={(text) => {
             setScanning(false);

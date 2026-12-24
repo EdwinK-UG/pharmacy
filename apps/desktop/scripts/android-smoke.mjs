@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { testBluetooth } from './android-bluetooth.mjs';
 import { leave, testPrinting } from './android-print.mjs';
-import { testNoVoice, testVoice } from './android-voice-sale.mjs';
+import { testNoVoice, testPhoneEngine, testVoice } from './android-voice-sale.mjs';
 
 const barcode = '4006381333931';
 async function scanPhoto(page) {
@@ -350,8 +350,8 @@ export async function quickSale(page, device) {
   // A scanner that types, as a paired Bluetooth one does, works with every version.
   await scanKeys(page);
   await expect(page.getByTestId('pos-cart-lines')).toContainText('Cedar Test Tablets');
-  // The older phones of this check are 32-bit. The newest one is not.
-  if (chrome <= 101) await testNoVoice(page, 'needs a phone with a 64-bit processor');
+  // These emulators are 32-bit, or have too little memory.
+  await testNoVoice(page, /needs a phone with (a 64-bit processor|at least 3 GB of memory)/);
   await page.getByTestId('nav-receiving').click();
   await readSupplierPdf(page);
   expect(errors).toEqual([]);
@@ -381,8 +381,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.argv[3] === 'quick') await quickSale(await view.page(), device);
     else if (process.argv[3] === 'bluetooth') {
       const { page, product } = await testSale(await view.page(), true, null);
-      await openShift(page);
       await testBluetooth(page, { product, device, pkg });
+    } else if (process.argv[3] === 'phone-engine') {
+      const { page } = await testSale(await view.page(), true, null);
+      await testPhoneEngine(page, process.argv[4]);
     } else if (process.argv[3] === 'voice') {
       const { page, product } = await testSale(await view.page(), true, null);
       await testVoice(page, { product, wav: process.argv[4], device, pkg });
@@ -396,7 +398,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
               timeout: 30000,
             })
             .toMatch(/ChooserActivity|IntentResolver/i);
-          const files = (await device.shell('run-as ' + pkg + ' ls cache/receipts'))
+          const files = (await device.shell('run-as ' + pkg + ' ls -1 cache/receipts'))
             .toString()
             .trim();
           expect(files).toMatch(/^DawaTill-[0-9]+\.pdf$/);

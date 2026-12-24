@@ -67,7 +67,7 @@ async function pair(device, pkg) {
 }
 
 export async function testBluetooth(page, { product, device, pkg }) {
-  const { byId, result, preview, openSetup, closeSetup, stock, sell, receiptText } = desk(
+  const { byId, result, preview, openSetup, closeSetup, stock, sell, settled, receiptText } = desk(
     () => page,
     product,
   );
@@ -100,6 +100,7 @@ export async function testBluetooth(page, { product, device, pkg }) {
     const again = await printer.take();
     receiptText(again, first);
     expect(again.drawer).toBe(false);
+    await settled();
     console.log('Bluetooth printer: test, sale receipt with one drawer pulse, reprint without');
 
     // The printer walks out of range after the first bytes.
@@ -117,6 +118,7 @@ export async function testBluetooth(page, { product, device, pkg }) {
     const whole = await printer.take();
     receiptText(whole, second);
     expect(whole.drawer).toBe(false);
+    await settled();
     console.log('Bluetooth lost part way: said so, nothing resent, reprint works');
 
     // The printer is off, then Bluetooth itself.

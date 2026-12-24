@@ -415,10 +415,10 @@ jobs:
   # page runs in) from the Play Store, whatever their Android version, so both ends are covered:
   # - Android 7 (32-bit) with the WebView it came with, which must give the "update" message, and
   #   then with version 101, as after an update from the Play Store;
-  # - Android 11 with the WebView it came with (83), running the phone APK itself as a 32-bit ARM
-  #   phone does (this emulator image translates ARM code).
-  # Android 17 is here too: its WebView is close to the one in today's phones, and newer ones hand over
-  # an A4 document differently.
+  # - Android 11 with the WebView it came with (83), running the phone APK itself as a 32-bit
+  #   and as a 64-bit ARM phone does (this emulator image translates ARM code).
+  # Android 16 is here too, with a WebView as new as the Play Store has. From version 151 it hands over
+  # an A4 document differently, and no emulator comes with one that new.
   older:
     name: ${{ matrix.name }}
     needs: apk
@@ -443,14 +443,31 @@ jobs:
             arch: x86_64
             artifact: DawaTill-android-test-apk
             abi: armeabi-v7a
-          - name: Sell on Android 17
-            api: 36
-            system: '37.2'
+          - name: Sell on Android 11 (64-bit ARM)
+            api: 30
             image: google_apis
+            arch: x86_64
+            artifact: DawaTill-android-test-apk
+            abi: arm64-v8a
+          # Voice sale's engine as phones get it. The voice job above uses the one for emulators.
+          - name: Run the phone's voice engine (64-bit ARM)
+            api: 30
+            image: google_apis
+            arch: x86_64
+            artifact: DawaTill-android-test-apk
+            abi: arm64-v8a
+            check: phone-engine order.wav
+            ram: 4096M
+            disk: 6000M
+          - name: Sell on Android 16 with a new WebView
+            api: 36
+            image: default
             arch: x86_64
             artifact: android-emulator-apk
             abi: x86_64
-            newest: true
+            newer: 1781773
+            version: 162.0.8236.0
+            zip-md5: 4ff2cd6734a1aecbec965ce623e2a930
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -489,30 +506,50 @@ jobs:
         if: matrix.webview
         run: echo "${{ matrix.sha256 }}  webview.apk" | sha256sum --check
 
+      # The Chromium project's own build. Used in this emulator only.
+      - name: Fetch the newer WebView
+        if: matrix.newer
+        run: |
+          curl -fsS --retry 4 --retry-all-errors -o webview.zip "https://commondatastorage.googleapis.com/chromium-browser-snapshots/AndroidDesktop_x64/${{ matrix.newer }}/chrome-android-desktop.zip"
+          echo "${{ matrix.zip-md5 }}  webview.zip" | md5sum --check
+          unzip -p webview.zip chrome-android-desktop/apks/SystemWebView.apk > webview.apk
+          rm webview.zip
+          sha256sum webview.apk
+
       - name: Allow the runner to use KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - name: Say an order
+        if: matrix.check
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flite
+          flite -voice slt -t "Cedar Test, two tablets." -o order.wav
+
       - name: Start and sell
+        env:
+          CHECK: ${{ matrix.check || 'quick' }}
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: ${{ matrix.api }}
-          system-image-api-level: ${{ matrix.system || matrix.api }}
           arch: ${{ matrix.arch }}
           target: ${{ matrix.image }}
           profile: pixel_5
-          ram-size: 2048M
+          ram-size: ${{ matrix.ram || '2048M' }}
+          disk-size: ${{ matrix.disk }}
+          cores: ${{ matrix.check && 4 || 2 }}
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -writable-system -no-snapshot
-          script: bash apps/desktop/scripts/android-older-phone.sh "$(find older -name '*.apk')" ${{ matrix.abi }} ${{ matrix.newest && 'newest' }} ${{ matrix.webview && 'webview.apk' }} ${{ matrix.version }}
+          script: bash apps/desktop/scripts/android-older-phone.sh "$(find older -name '*.apk')" ${{ matrix.abi }} ${{ matrix.version && 'webview.apk' }} ${{ matrix.version }} ${{ matrix.newer && 'newer' }}
 
       - name: Save the screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Android-${{ matrix.system || matrix.api }}-screens
+          name: Android-${{ matrix.api }}-${{ matrix.abi }}${{ matrix.check && '-voice' }}-screens
           path: android-*.png
           if-no-files-found: ignore
           retention-days: 7

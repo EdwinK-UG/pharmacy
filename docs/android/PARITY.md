@@ -1117,19 +1117,19 @@ Each heading gives the source, Android status and verification phase. The list i
 - L369 h2 · `dynamic`
 - L389 h2 · `Review order`
 - L407 Button · `Put back`
-- L441 input · `{'Quantity ' + String(i + 1)}`
-- L450 select · `{'Unit ' + String(i + 1)}`
-- L457 option · `dynamic`
-- L459 option · `{u.level}`
-- L464 Button · `{() => { select(edit === i ? -1 : i); search(''); }}`
-- L483 Button · `{'Remove line ' + String(i + 1)}`
-- L496 input · `Search products`
-- L516 button · `· · in stock`
-- L549 Button · `{() => void record()}`
-- L552 Button · `+ Item`
-- L562 Button · `Add to cart`
-- L565 Button · `Review payment`
-- L586 Button · `Review payment`
+- L442 input · `{'Quantity ' + String(i + 1)}`
+- L451 select · `{'Unit ' + String(i + 1)}`
+- L458 option · `dynamic`
+- L460 option · `{u.level}`
+- L465 Button · `{() => { select(edit === i ? -1 : i); search(''); }}`
+- L484 Button · `{'Remove line ' + String(i + 1)}`
+- L497 input · `Search products`
+- L517 button · `· · in stock`
+- L550 Button · `{() => void record()}`
+- L553 Button · `+ Item`
+- L563 Button · `Add to cart`
+- L566 Button · `Review payment`
+- L587 Button · `Review payment`
 
 #### [print/DirectPrintSetup.tsx](../../apps/web/src/print/DirectPrintSetup.tsx) · hidden · phase 4
 
