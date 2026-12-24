@@ -34,6 +34,11 @@ class VoiceLine(private val context: Context) {
     private val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     /** Until then the engine still holds the model, so it already has the memory it needs. */
     @Volatile private var warmUntil = 0L
+    /**
+     * The engine ended while the till was in use, most likely because the phone ran short of memory. From
+     * then on it keeps its speech model small, until the app starts again (apps/voice/android/wide.h).
+     */
+    @Volatile private var careful = false
 
     /** The engine did not answer in time. */
     class TooSlow : IOException("slow")
@@ -46,9 +51,8 @@ class VoiceLine(private val context: Context) {
             door.complete(service)
         }
 
-        // Android ended it, or it failed. The next call starts a new one.
-        override fun onServiceDisconnected(name: ComponentName) = hangUp(this)
-        override fun onBindingDied(name: ComponentName) = hangUp(this)
+        override fun onServiceDisconnected(name: ComponentName) = lost(this)
+        override fun onBindingDied(name: ComponentName) = lost(this)
     }
 
     /** Why Voice Sale cannot run here, as one of the words in pos/phone-voice.ts, or null. */
@@ -65,6 +69,13 @@ class VoiceLine(private val context: Context) {
         val warm = SystemClock.elapsedRealtime() < warmUntil
         if (!warm && (memory.lowMemory || memory.availMem - memory.threshold < NEEDED)) return "busyPhone"
         return null
+    }
+
+    /** Android ended it, or it failed or hung. The next call starts a new one. */
+    @Synchronized
+    private fun lost(used: Link) {
+        if (link === used && !away) careful = true
+        hangUp(used)
     }
 
     /** Ends the engine that [used] leads to. A newer one, started meanwhile, is left alone. */
@@ -150,7 +161,8 @@ class VoiceLine(private val context: Context) {
                     }
                 }
                 val output = DataOutputStream(FileOutputStream(mine.fileDescriptor).buffered())
-                for (part in listOf(path.toByteArray(), hint.toByteArray(), body)) {
+                val how = if (hint.isEmpty() && careful) "narrow" else hint
+                for (part in listOf(path.toByteArray(), how.toByteArray(), body)) {
                     output.writeInt(part.size)
                     output.write(part)
                 }
@@ -165,7 +177,7 @@ class VoiceLine(private val context: Context) {
                 return answer
             }
         } catch (error: Throwable) {
-            hangUp(used)
+            used?.let(::lost)
             throw if (late.get()) TooSlow() else error
         } finally {
             giveUp?.let(clock::removeCallbacks)

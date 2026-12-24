@@ -1,8 +1,9 @@
 #pragma once
-// The speech model keeps most of its numbers in 5 bits. Unpacking those takes most of the time of a
-// reading on a phone's processor, so they go into 8 bits while the model loads, as ../pack.mjs does
-// for Windows. Every number stays exactly the same (check.cpp compares them all). The app does not get
-// bigger, but the engine needs about 90 MB more memory.
+// The speech model keeps most of its numbers in 5 bits, which a phone's processor is slow to unpack. So
+// they go into 8 bits while the model loads, as ../pack.mjs does for Windows. Every number stays exactly
+// the same (check.cpp compares them all). The app does not get bigger, but the engine needs about 90 MB
+// more memory. On GitHub's ARM server a reading took 1.2 seconds instead of 1.7, and with the library for
+// newer processors, which also have quicker code for 8 bits, 0.4 instead of 1.2.
 #include <algorithm>
 #include <array>
 #include <cstdint>

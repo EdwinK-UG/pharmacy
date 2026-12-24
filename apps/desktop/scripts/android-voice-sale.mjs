@@ -157,7 +157,7 @@ async function dropReading(page, wav) {
   await expect
     .poll(() => ask('search', '{"before":"","take":-1}'), { intervals: [100], timeout: 30_000 })
     .toBe(429);
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(200);
   const asked = Date.now();
   expect(await ask('stop', '')).toBe(204);
   expect(await reading).toBe('409');
@@ -169,9 +169,9 @@ async function dropReading(page, wav) {
 /**
  * The order twice, with Stop two seconds after the last word. Gives the wait for the review. When the
  * page reads in the pauses, the engine reads the first one while the second is spoken: it must still
- * be heard.
+ * be heard. With the small speech model (`slow`) that reading is not finished by then, and is dropped.
  */
-async function timeOrders(page, ahead) {
+async function timeOrders(page, ahead, slow) {
   await page.evaluate((on) => {
     globalThis.sayTwice = true;
     if (!globalThis.asked) {
@@ -193,9 +193,8 @@ async function timeOrders(page, ahead) {
   await page.waitForTimeout(2000);
   const early = (await page.evaluate(() => globalThis.asked)).filter((path) => path !== '/ready');
   if (ahead) {
-    // The first order was being read when the second came, so the page dropped that reading.
     expect(early[0]).toBe('/orders');
-    expect(early).toContain('/orders/stop');
+    if (slow) expect(early).toContain('/orders/stop');
   } else expect(early).toEqual([]);
   await stop.click();
   const began = Date.now();
@@ -204,7 +203,7 @@ async function timeOrders(page, ahead) {
   });
   const seconds = (Date.now() - began) / 1000;
   console.log(
-    `Two orders, ${ahead ? 'read in the pauses' : 'read after Stop'}: ` +
+    `Two orders, ${slow ? 'small' : 'widened'} model, ${ahead ? 'read in the pauses' : 'read after Stop'}: ` +
       `${seconds.toFixed(1)} seconds. ${String(await panel.locator('details').textContent())}`,
   );
   await expect(panel.locator('.voice-item')).toHaveCount(2);
@@ -213,26 +212,30 @@ async function timeOrders(page, ahead) {
   await panel.getByRole('button', { name: 'Cancel' }).click();
 }
 
+/** 'on', 'off', or null to let the app choose how large the speech model is in memory. */
+function setRoom(page, value) {
+  return page.evaluate((wanted) => {
+    const { localStorage } = globalThis;
+    if (wanted) localStorage.setItem('dawa.voice.wide', wanted);
+    else localStorage.removeItem('dawa.voice.wide');
+  }, value);
+}
+
 /**
- * The same order with the speech model as small as in the APK, with its numbers widened
- * (apps/voice/android/wide.h), and as the engine chooses for this phone's memory. Each time in an engine
- * that has just started, so the memory is its own.
+ * The same order with the speech model as the app chooses it for this phone's memory, as small as in the
+ * APK, and with its numbers widened (apps/voice/android/wide.h). `end` ends the engine as Android does
+ * when memory is short: after that the app must choose the small one on every phone.
  */
-async function compareRoom(page, { wav, product, engine, memory, shell, phoneIsLarge }) {
+async function compareRoom(page, { wav, product, memory, shell, end, phoneIsLarge }) {
   const most = {};
   for (const [name, value] of [
+    ['chosen by the app', null],
     ['small', 'off'],
     ['widened', 'on'],
-    ['chosen by the app', null],
+    ['chosen after Android ended it', null],
   ]) {
-    await page.evaluate((wanted) => {
-      const { localStorage } = globalThis;
-      if (wanted) localStorage.setItem('dawa.voice.wide', wanted);
-      else localStorage.removeItem('dawa.voice.wide');
-    }, value);
-    const before = await engine();
-    if (before) await shell(`su 0 kill -9 ${before}`);
-    await expect.poll(async () => (await engine()) !== before, { timeout: 30_000 }).toBe(true);
+    await setRoom(page, value);
+    if (name !== 'chosen by the app') await end();
     const times = [];
     for (let i = 0; i < 4; i++) {
       const began = Date.now();
@@ -247,15 +250,15 @@ async function compareRoom(page, { wav, product, engine, memory, shell, phoneIsL
     const free = /MemAvailable:\s+(\d+)/.exec(await shell('cat /proc/meminfo'))?.[1];
     console.log(
       `Speech model ${name}: a short order takes ${Math.min(...times.slice(1)).toFixed(1)} seconds ` +
-        `(${times.map((t) => t.toFixed(1)).join(', ')}, the first with loading), a stock check ` +
+        `(${times.map((t) => t.toFixed(1)).join(', ')}), a stock check ` +
         `${(heard.searched / 1000).toFixed(1)}. Engine memory ${now} MB now, ${highest} MB at most. ` +
         `The phone has ${Math.round(Number(free) / 1024)} MB left. Heard:${heard.text}`,
     );
   }
   expect(most.widened - most.small).toBeGreaterThan(50);
-  // The app took the one that fits this phone.
-  const expected = phoneIsLarge ? most.widened : most.small;
-  expect(Math.abs(most['chosen by the app'] - expected)).toBeLessThan(30);
+  const near = (name, other) => expect(Math.abs(most[name] - most[other])).toBeLessThan(30);
+  near('chosen by the app', phoneIsLarge ? 'widened' : 'small');
+  near('chosen after Android ended it', 'small');
 }
 
 /** `wav` says "Cedar Test, two tablets.". Without a `device` this runs in a browser (development). */
@@ -350,12 +353,27 @@ export async function testVoice(page, { product, wav, device, pkg }) {
 
   const total = /MemTotal:\s+(\d+)/.exec(await shell('cat /proc/meminfo'))?.[1];
   const phoneIsLarge = Number(total) >= 3_300_000;
-  await compareRoom(page, { wav, product, engine, memory, shell, phoneIsLarge });
+  const end = async () => {
+    const before = await engine();
+    if (!before) return;
+    await shell(`su 0 kill -9 ${before}`);
+    await expect.poll(async () => (await engine()) !== before, { timeout: 30_000 }).toBe(true);
+  };
+  await compareRoom(page, { wav, product, memory, shell, end, phoneIsLarge });
 
-  await entry.click();
-  await timeOrders(page, false);
-  await timeOrders(page, true);
-  await page.getByRole('button', { name: 'Exit voice' }).click();
+  // The wait after Stop, first with the small model that is loaded now, and then with the widened one.
+  for (const slow of [true, false]) {
+    if (!slow) {
+      await setRoom(page, 'on');
+      await end();
+      expect(await startReading(page, wav)).toBe('read');
+    }
+    await entry.click();
+    await timeOrders(page, false, slow);
+    await timeOrders(page, true, slow);
+    await page.getByRole('button', { name: 'Exit voice' }).click();
+  }
+  await setRoom(page, null);
 
   // Android takes the engine's memory back: the till stays as it is, and the next order works.
   const before = await engine();

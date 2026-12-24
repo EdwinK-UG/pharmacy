@@ -36,6 +36,32 @@ static bool same(const std::vector<float> & a, const std::vector<float> & b) {
     return a.size() == b.size() && !memcmp(a.data(), b.data(), a.size() * sizeof(float));
 }
 
+// Reads a model in the pieces whisper.cpp asks for. Whether it was whole.
+static bool loads(WideModel & model) {
+    std::vector<char> bytes;
+    const auto take = [&](size_t size) {
+        bytes.resize(size);
+        return model.read(bytes.data(), size) == size;
+    };
+    const auto number = [&](size_t at = 0) {
+        int32_t value = 0;
+        if (bytes.size() >= at + 4) memcpy(&value, &bytes[at], 4);
+        return value;
+    };
+    take(48);
+    take(8);
+    take(size_t(number(0) * number(4) * 4));
+    take(4);
+    for (int words = number(); words > 0 && take(4) && take(size_t(number())); --words) {}
+    while (take(12)) {
+        const int dimensions = number(0), name = number(4), type = number(8);
+        int64_t count = 1;
+        for (int i = 0; i < dimensions && take(4); ++i) count *= number();
+        if (!take(size_t(name)) || !take(ggml_row_size(ggml_type(type), count))) break;
+    }
+    return model.whole();
+}
+
 static int compare(const char * path) {
     // Every value at every place, with scales of either sign.
     std::mt19937 random(1);
@@ -107,17 +133,20 @@ static int compare(const char * path) {
     }
     if (!model.whole() || !first.eof() || !widened) return problem("the model was not read to its end");
 
-    // A damaged file is noticed. The first 1,000,000 bytes end inside the words or the first part.
-    size_t left = 1000000;
-    std::ifstream third(path, std::ios::binary);
-    WideModel cut([&](void * out, size_t size) {
-        const auto got = from(third)(out, std::min(size, left));
-        left -= got;
-        return got;
-    });
-    std::vector<uint8_t> rest(WIDE_BLOCK * 100000);
-    while (!cut.ended() && cut.read(rest.data(), rest.size())) {}
-    if (!cut.ended() || cut.whole()) return problem("a damaged model was not noticed");
+    // A damaged file is noticed: cut off in the words, in the numbers, and one byte before its end.
+    first.clear();
+    first.seekg(0, std::ios::end);
+    const auto length = size_t(first.tellg());
+    for (const size_t cut : { size_t(300000), length / 2, length - 1, length }) {
+        std::ifstream part(path, std::ios::binary);
+        auto left = cut;
+        WideModel damaged([&, read = from(part)](void * out, size_t size) {
+            const auto got = read(out, std::min(size, left));
+            left -= got;
+            return got;
+        });
+        if (loads(damaged) != (cut == length)) return problem("a damaged model was not noticed");
+    }
 
     // Phones sold with 4 GB, 4 GB and busy, and 3 GB. Without an answer from Android: as in the file.
     if (!room_for_wide("MemTotal:        3737464 kB\nMemFree:  90000 kB\nMemAvailable:    1500000 kB\n") ||
@@ -138,7 +167,7 @@ static int check(int argc, char ** argv) {
     voice_start(file, 0, info.st_size);
     const auto ready = voice_ask("/ready", room, "");
     if (ready.status != 200 || ready.body != "dawa-native-1" || !ready.search || !ready.stop) return problem("not ready");
-    if (voice_ask("/elsewhere", "", "").status != 404) return problem("an unknown call was answered");
+    if (voice_ask("/elsewhere", room, "").status != 404) return problem("an unknown call was answered");
     if (voice_ask("/orders", room, "x").status != 400) return problem("a broken recording was taken");
 
     std::ifstream in(argv[3], std::ios::binary);

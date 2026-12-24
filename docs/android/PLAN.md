@@ -10,7 +10,8 @@ phone has its own switch.
 It is the same engine as on Windows, built into the app, with the same checks against stock. It reads in
 the pauses while the person still speaks, so less is left to do after **Stop & review**. It works
 offline and keeps no recordings. It needs a 64-bit phone with at least 3 GB of memory; other phones
-say why not. See [ADR-043](../adr/043-android-voice-sale.md).
+say why not. On phones with 4 GB or more it uses about 90 MB more memory and reads faster: 2.6 instead of
+10.3 seconds for a short order in the emulator. See [ADR-043](../adr/043-android-voice-sale.md).
 
 The emulator turns it on with the network off, refuses and then allows the microphone, and puts a
 computer-spoken order in the cart and sells it. It also ends the engine between two orders and in the

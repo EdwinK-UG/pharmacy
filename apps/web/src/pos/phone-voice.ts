@@ -9,8 +9,8 @@ const ENGINE = 'http://127.0.0.1:18796';
 const SWITCH = 'dawa.voice.phone';
 /**
  * For support: 'off' keeps the speech model small in memory, which is slower, and 'on' makes it large.
- * Without it the engine looks at the phone's memory (apps/voice/android/wide.h). The engine takes it
- * over when it loads the model next.
+ * Without it the engine looks at the phone's memory (apps/voice/android/wide.h), and stays small once
+ * Android had to end it (VoiceLine.kt). The engine takes it over when it loads the model next.
  */
 const WIDE = 'dawa.voice.wide';
 

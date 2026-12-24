@@ -164,8 +164,15 @@ export async function testSale(page, inShell, phone) {
   await byId('qa-strength').fill('500');
   await byId('qa-price').fill('2500');
   await byId('qa-barcode').fill(barcode);
-  await byId('qa-submit').click();
+  const save = byId('qa-submit');
+  await save.click();
   const item = byId('catalogue-item').filter({ hasText: product });
+  // Android's keyboard may still be closing, and moves the button away under the tap.
+  await item.waitFor({ timeout: 15_000 }).catch(async () => {
+    if (!(await save.isVisible()) || !(await save.isEnabled())) return;
+    console.log('The first tap on Save Product was lost; pressing it again');
+    await save.click();
+  });
   await item.getByTestId('item-more').click();
   await byId('item-adjust-stock').click();
   const form = byId('adjust-stock');

@@ -10,7 +10,7 @@ native engine in `apps/voice` can do that; the browser engine cannot. On Windows
 separate program with a small web server on this computer. Android does not let an app start such a
 program reliably, and any other app on the phone could reach a local port.
 
-The engine needs almost 400 MB while it works. Low-cost phones have 2 to 4 GB in all, and
+The engine needs almost 400 MB while it works, or almost 480 in its faster form. Low-cost phones have 2 to 4 GB in all, and
 the till must never stop because of it.
 
 ## Decision
@@ -44,37 +44,44 @@ the till must never stop because of it.
 8. **The speech model is inside the APK**, uncompressed, and read from there. The build makes it from
    the published model and checks its size and SHA-256. It is never committed.
 9. **It reads in the pauses, as on a computer** (#328), and a reading that is no longer needed ends at
-   once. whisper.cpp looks for that only between its stages, and the first stage is more than half of a
-   reading: seconds on a phone, in which the next reading waits. In the phone's build it calls the
-   processor through `dawa_voice_compute` (`apps/voice/android/engine.cpp`), which lets the processor
-   look between any two steps. A "stop" may overtake its recording on the way to the engine, so the
-   page repeats it until the reading has ended.
-10. **The model's numbers get more room where the phone has it.** The model is stored in 5 bits a number.
-   Unpacking them takes most of a reading on a phone's processor, so on phones sold with 4 GB or more,
-   with 800 MB free at that moment, the engine puts them into 8 bits while it loads the model
-   (`apps/voice/android/wide.h`), as the Windows build does when it is made. The numbers are exactly the
-   same, and the APK does not grow. The engine needs about 90 MB more. Other phones read the model as it
-   is in the APK, as before. `localStorage` `dawa.voice.wide` = `on` or `off` overrules this on one phone.
+   once (`apps/voice/drop.cpp`, shared with computers since #329). A "stop" may overtake its recording on
+   the way to the engine, so the page repeats it until the reading has ended.
+10. **The model's numbers get more room where the phone has it.** The model is stored in 5 bits a number,
+   which a phone's processor is slow to unpack. On phones sold with 4 GB or more, with 800 MB free at
+   that moment, the engine puts them into 8 bits while it loads the model (`apps/voice/android/wide.h`),
+   as the Windows build does when it is made. The numbers are exactly the same, and the APK does not
+   grow. The engine needs about 90 MB more. Other phones read the model as it is in the APK, as before.
+   So does every phone on which the engine ended while the till was in use, until the app starts again:
+   the phone may have been short of memory. `localStorage` `dawa.voice.wide` = `on` or `off` overrules
+   all this on one phone.
 
 ## Measured
 
-In GitHub's Android 15 emulator (Intel, 4 cores, 4 GB), four runs: 9 to 14 seconds from **Stop & review**
-to the review of one short order. The engine's process uses 373 MB with the model loaded and 385 MB at
-most. A real phone will differ; the owner's check says how long it takes there.
+Everything here comes from GitHub's computers and computer voices. A real phone will differ; the owner's
+check says how long it takes there.
 
-Reading in the pauses, in that emulator, with **Stop & review** four seconds after the last word: 8.9
-seconds instead of 13.0. A dropped reading ended in 41 ms. It saves the time between the last pause and
-**Stop & review**, so about half a second when someone taps at once, and more when they check the list
-first. It does not make the reading itself faster.
+One short order, with the model as it is in the APK and with its numbers widened:
 
-On a computer with the engine slowed down to about 7 to 11 seconds for a short order, and computer
-voices: three orders took 32 seconds instead of 40, one order with a strength 10 instead of 11. A
-third took 19 seconds instead of 11: that time the engine heard the name differently, so it checked the
-order against the stock, which costs more than the pauses save. That happens with and without them. The price is work for the processor: up to about three
-and a half times as much for a list of six orders with a pause after each, because each pause reads the
-list again from the start. For a short order it is about the same. Battery use was not measured.
+| | As in the APK | Widened |
+|---|---|---|
+| Android 15 emulator, 4 GB: reading | 10.3 s | 2.6 s |
+| The same: one stock check | 0.9 s | 0.3 s |
+| The same: memory of the engine at most | 388 MB | 474 MB |
+| Android 15 emulator, 3 GB: reading | 10.8 s | 3.1 s |
+| The same: memory of the engine at most | 369 MB | 454 MB |
+| ARM server, library for newer processors: reading | 1.2 s | 0.4 s |
+| ARM server, library for every processor: reading | 1.7 s | 1.2 s |
 
-The same sound read before and after a dropped reading gave the same words 36 times out of 36.
+In the emulator with 4 GB, **Stop & review** to the review took 3.9 seconds for one order and 8.9 for
+two. Before, that was 9 to 16 and 43. The emulators have an Intel processor, so the ARM server is the
+better guide to a phone.
+
+Reading in the pauses saves the time between the last pause and **Stop & review**. With the small model in
+the emulator and four seconds of silence before the tap, the wait was 8.9 seconds instead of 13.0. It does
+not make the reading itself faster, and it is more work for the processor: up to about three and a half
+times as much for a list of six orders with a pause after each, because each pause reads the list again
+from the start. For a short order it is about the same. A dropped reading ended in 30 to 149 ms, and the
+same sound read before and after one gave the same words 36 times out of 36. Battery use was not measured.
 
 ## Consequences
 
