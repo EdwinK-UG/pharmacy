@@ -21,6 +21,7 @@ describe('printer presets', () => {
     const ids = [...RECEIPT_PRESETS, ...LABEL_PRESETS].map((p) => p.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const id of [
+      'portable-58',
       'xprinter-xp-58',
       'xprinter-xp-80',
       'xprinter-xp-q80',

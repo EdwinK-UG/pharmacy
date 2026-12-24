@@ -1,6 +1,7 @@
 import {
   CODE_PAGES,
   GENERIC_LABEL,
+  GENERIC_RECEIPT_58,
   GENERIC_RECEIPT_80,
   LABEL_SIZES,
   clampCols,
@@ -93,6 +94,30 @@ export function applyReceiptPreset(settings: PrintSettings, id: string): PrintSe
     receiptCut: p.cut,
     cashDrawer: p.drawer,
   });
+}
+
+/** The roll the receipts are laid out for. 32 characters fit on 58 mm, 42 or 48 on 80 mm. */
+export function paperWidth(settings: PrintSettings): 58 | 80 {
+  return settings.receiptCols <= 36 ? 58 : 80;
+}
+
+/**
+ * Changing only the paper. Most 80 mm printers also take a 58 mm roll, so the model, cutter and
+ * drawer stay. A 58 mm printer cannot take the wide roll, so then it must be another printer.
+ */
+export function applyPaperWidth(settings: PrintSettings, mm: 58 | 80): PrintSettings {
+  if (paperWidth(settings) === mm) return settings;
+  const model = receiptPresetById(settings.receiptModel);
+  const known = model?.brand === 'Other' ? undefined : model;
+  if (known && (mm === 58 || known.paperMm === 80))
+    return { ...settings, receiptCols: mm === 58 ? GENERIC_RECEIPT_58.cols : known.cols };
+  const other = mm === 58 ? GENERIC_RECEIPT_58 : GENERIC_RECEIPT_80;
+  return {
+    ...settings,
+    receiptModel: other.id,
+    receiptCols: other.cols,
+    receiptCut: other.cut,
+  };
 }
 
 /** Picking a label printer model fills in its language, resolution and label size. */

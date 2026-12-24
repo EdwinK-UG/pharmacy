@@ -1,6 +1,7 @@
 //! Printing from the phone app: one bounded job to one printer the person picked in Print setup.
 //! A network printer takes the bytes on raw TCP port 9100 (here); a paired Bluetooth printer takes
-//! them over the serial port profile (`PhonePlugin.kt`).
+//! them over the serial port profile, and one on a USB cable over its printer interface
+//! (`BluetoothPrinters.kt`, `UsbPrinters.kt`).
 //!
 //! Nothing here ever sends a job twice. Every job ends in one of three ways, so the till can say
 //! what happened: all of it was sent, none of it was sent, or it stopped part way (some of it may
@@ -22,6 +23,8 @@ const PORT: u16 = 9100;
 pub enum Target {
     Bluetooth { address: String },
     Network { address: String },
+    /// The maker's and the model's number, like `04b8:0e28`.
+    Usb { address: String },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -78,7 +81,8 @@ pub const WAITS: Waits = Waits {
     finish: Duration::from_secs(2),
 };
 
-/// Refuses anything but a printer address on the pharmacy's own network, or a Bluetooth address.
+/// Refuses anything but a printer address on the pharmacy's own network, a Bluetooth address, or the
+/// two numbers of a USB printer.
 pub fn check(target: &Target, bytes: &[u8]) -> Result<(), String> {
     validate_job(bytes)?;
     if bytes.len() > MAX_PHONE_JOB {
@@ -86,18 +90,22 @@ pub fn check(target: &Target, bytes: &[u8]) -> Result<(), String> {
     }
     match target {
         Target::Network { address } => network_address(address).map(|_| ()),
-        Target::Bluetooth { address } => {
-            let parts: Vec<&str> = address.split(':').collect();
-            let ok = parts.len() == 6
-                && parts
-                    .iter()
-                    .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()));
-            if ok {
-                Ok(())
-            } else {
-                Err("Choose the printer again in Print setup.".into())
-            }
-        }
+        Target::Bluetooth { address } => hex_parts(address, 6, 2),
+        Target::Usb { address } => hex_parts(address, 2, 4),
+    }
+}
+
+/// `count` groups of `len` hexadecimal digits with colons between them.
+fn hex_parts(address: &str, count: usize, len: usize) -> Result<(), String> {
+    let parts: Vec<&str> = address.split(':').collect();
+    let ok = parts.len() == count
+        && parts
+            .iter()
+            .all(|p| p.len() == len && p.bytes().all(|b| b.is_ascii_hexdigit()));
+    if ok {
+        Ok(())
+    } else {
+        Err("Choose the printer again in Print setup.".into())
     }
 }
 
@@ -118,7 +126,9 @@ pub struct Turn<'a>(&'a Busy, String);
 impl Busy {
     pub fn take(&self, target: &Target) -> Option<Turn<'_>> {
         let key = match target {
-            Target::Bluetooth { address } => address.to_ascii_uppercase(),
+            Target::Bluetooth { address } | Target::Usb { address } => {
+                address.to_ascii_uppercase()
+            }
             Target::Network { address } => address.clone(),
         };
         let mut jobs = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -426,6 +436,11 @@ mod tests {
         for bad in ["66:32:0A:B1:C2", "66:32:0A:B1:C2:ZZ", "6632.0AB1.C2D3", ""] {
             assert!(check(&bt(bad), b"x").is_err(), "{bad}");
         }
+        let usb = |a: &str| Target::Usb { address: a.into() };
+        assert!(check(&usb("04b8:0E28"), b"x").is_ok());
+        for bad in ["04b8", "04b8:0e2", "04b8:0e28:1", "/dev/bus/usb/001/002", ""] {
+            assert!(check(&usb(bad), b"x").is_err(), "{bad}");
+        }
         assert_eq!(send_network("8.8.8.8", b"x"), Report::not_sent("address"));
         assert!(check(&net("10.0.0.5"), b"").is_err());
         assert!(check(&net("10.0.0.5"), &vec![1; MAX_PHONE_JOB]).is_ok());
@@ -461,7 +476,15 @@ mod tests {
                 address: "10.0.0.5".into()
             }
         );
-        assert!(serde_json::from_str::<Target>(r#"{"kind":"usb","address":"1"}"#).is_err());
+        let cable: Target =
+            serde_json::from_str(r#"{"kind":"usb","address":"04b8:0e28"}"#).unwrap();
+        assert_eq!(
+            cable,
+            Target::Usb {
+                address: "04b8:0e28".into()
+            }
+        );
+        assert!(serde_json::from_str::<Target>(r#"{"kind":"serial","address":"1"}"#).is_err());
         assert_eq!(
             serde_json::to_string(&Report::not_sent("busy")).unwrap(),
             r#"{"outcome":"notSent","reason":"busy"}"#

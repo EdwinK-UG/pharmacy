@@ -20,6 +20,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
+/** How a job ended, in the same three outcomes as src/phone_print.rs. */
+internal fun report(outcome: String, reason: String? = null) = JSObject().apply {
+    put("outcome", outcome)
+    reason?.let { put("reason", it) }
+}
+
 /**
  * Bluetooth printers the person has already paired in the phone's own settings. This never searches
  * for devices, so it needs no location or scanning permission.
@@ -63,11 +69,6 @@ class BluetoothPrinters(private val context: Context) {
         JSObject().apply { put("printers", printers) }
     } catch (trouble: Trouble) {
         JSObject().apply { put("reason", trouble.reason) }
-    }
-
-    private fun report(outcome: String, reason: String? = null) = JSObject().apply {
-        put("outcome", outcome)
-        reason?.let { put("reason", it) }
     }
 
     fun send(address: String, bytes: ByteArray): JSObject {

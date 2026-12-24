@@ -263,6 +263,15 @@ pub mod native {
             .map_err(|_| "Could not list the paired printers".into())
     }
 
+    /// The printers on a USB cable, or the reason there is no list.
+    #[tauri::command(async)]
+    pub fn phone_usb_printers(store: State<'_, Phone>) -> Result<serde_json::Value, String> {
+        store
+            .0
+            .run_mobile_plugin("usbPrinters", serde_json::json!({}))
+            .map_err(|_| "Could not list the USB printers".into())
+    }
+
     /// One print job. An error means the job was refused here and nothing was sent.
     #[tauri::command]
     pub async fn phone_print(
@@ -276,19 +285,17 @@ pub mod native {
             let Some(_turn) = busy.take(&printer) else {
                 return Report::not_sent("busy");
             };
-            let report = match &printer {
-                Target::Network { address } => phone_print::send_network(address, &bytes),
-                Target::Bluetooth { address } => app
-                    .state::<Phone>()
-                    .0
-                    .run_mobile_plugin::<Report>(
-                        "printBluetooth",
-                        serde_json::json!({ "address": address, "data": STANDARD.encode(&bytes) }),
-                    )
-                    // No answer from the phone: some of it may have been sent.
-                    .unwrap_or_else(|_| Report::uncertain("lost")),
+            let (command, address) = match &printer {
+                Target::Network { address } => return phone_print::send_network(address, &bytes),
+                Target::Bluetooth { address } => ("printBluetooth", address),
+                Target::Usb { address } => ("printUsb", address),
             };
-            report
+            let job = serde_json::json!({ "address": address, "data": STANDARD.encode(&bytes) });
+            app.state::<Phone>()
+                .0
+                .run_mobile_plugin::<Report>(command, job)
+                // No answer from the phone: some of it may have been sent.
+                .unwrap_or_else(|_| Report::uncertain("lost"))
         })
         .await
         .or_else(|_| Ok(Report::uncertain("lost")))

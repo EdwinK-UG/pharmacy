@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
  * - may talk to Bluetooth printers the person paired in the phone's settings. Android 12 and later
  *   ask the user (BLUETOOTH_CONNECT, asked in Print setup only); before that the older permission
  *   comes with the install. There is no scanning, so no location permission;
+ * - may use a printer on a USB cable, and still installs on a phone that cannot. This needs no
+ *   permission of the app: Android asks the user about each printer when it is plugged in and used;
  * - keeps the app's data out of Android's automatic cloud backup: the ledger and this device's
  *   keys live in the app's own storage, and a pharmacy's records must not go to a Google account
  *   by themselves.
@@ -27,6 +29,7 @@ const ADDITIONS = [
   '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
   '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
   '<uses-feature android:name="android.hardware.bluetooth" android:required="false" />',
+  '<uses-feature android:name="android.hardware.usb.host" android:required="false" />',
 ];
 
 /** Returns the manifest text with the additions; throws when the shape is not the one expected. */
@@ -103,6 +106,7 @@ if (isMain) {
   for (const [file, folder] of [
     ['PhonePlugin.kt', 'java/ug/dawa/pharmacy/pos'],
     ['BluetoothPrinters.kt', 'java/ug/dawa/pharmacy/pos'],
+    ['UsbPrinters.kt', 'java/ug/dawa/pharmacy/pos'],
     ['PagePdf.kt', 'java/android/print'],
     ['data_extraction_rules.xml', 'res/xml'],
   ]) {

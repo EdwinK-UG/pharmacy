@@ -78,7 +78,8 @@ export async function testBluetooth(page, { product, device, pkg }) {
 
     await openSetup();
     await byId('print-receipt-model').selectOption('epson-tm-t20');
-    await byId('print-find-bluetooth').click();
+    await byId('print-receipt-printer-by').selectOption('bluetooth');
+    await byId('print-receipt-printer-find').click();
     await tapNative(device, /^Allow$/i);
     await expect(result()).toContainText('Now choose your printer in the list.');
     await byId('print-receipt-printer').selectOption({ label: NAME });

@@ -1,8 +1,17 @@
+import { receiptPresetById } from '@dawa/print';
 import { useState } from 'react';
-import { sanitizePrintSettings, type PrintSettings } from './print-settings.js';
 import {
+  applyPaperWidth,
+  applyReceiptPreset,
+  paperWidth,
+  sanitizePrintSettings,
+  type PrintSettings,
+} from './print-settings.js';
+import {
+  PHONE_MODELS,
   isPrinterAddress,
   listBluetoothPrinters,
+  listUsbPrinters,
   parsePhonePrinter,
   phonePrinterName,
   savePhonePrinter,
@@ -10,65 +19,87 @@ import {
   type PhonePrinter,
 } from './phone-printers.js';
 
-const field = 'ds-input !min-h-11 !text-base font-normal normal-case tracking-normal';
-const label = 'ds-field-label !mb-0 flex flex-col gap-1';
+const field = 'ds-input !min-h-11 !text-base font-normal normal-case tracking-normal max-w-full';
+const label = 'ds-field-label !mb-0 flex w-full flex-col gap-1 sm:w-auto';
 const button = 'min-h-11 rounded border border-slate-300 px-3 py-1 font-medium disabled:opacity-40';
 
-/** One printer: none, a paired Bluetooth printer, or a network printer by its address. */
-function PrinterPicker({
-  title,
+/** The kinds of connection where the printer is chosen from a list. */
+type Listed = Exclude<PhonePrinter['kind'], 'network'>;
+
+/** How one printer is connected, and which one it is: from a list, or by its address. */
+function ConnectionPicker({
   testId,
   saved,
-  paired,
+  found,
+  busy,
+  onFind,
   onPick,
 }: {
-  title: string;
   testId: string;
   saved: string;
-  paired: readonly PhonePrinter[];
+  found: readonly PhonePrinter[];
+  busy: boolean;
+  onFind: (kind: Listed) => void;
   onPick: (saved: string) => void;
 }) {
   const printer = parsePhonePrinter(saved);
-  const [address, setAddress] = useState<string | null>(
-    printer?.kind === 'network' ? printer.address : null,
-  );
-  const options = paired.map((p) => ({ value: savePhonePrinter(p), name: phonePrinterName(p) }));
+  const [by, setBy] = useState<PhonePrinter['kind'] | ''>(printer?.kind ?? '');
+  const [address, setAddress] = useState(printer?.kind === 'network' ? printer.address : '');
+  const options = found.filter((p) => p.kind === by);
   // The chosen printer stays listed under its saved name, also before the list is read.
-  if (printer?.kind === 'bluetooth') {
-    const known = paired.some((p) => p.address === printer.address);
-    if (!known) options.unshift({ value: saved, name: phonePrinterName(printer) });
-  }
-  const chosen =
-    address !== null
-      ? 'network'
-      : printer?.kind === 'bluetooth'
-        ? (options.find((o) => parsePhonePrinter(o.value)?.address === printer.address)?.value ??
-          saved)
-        : '';
+  const known = options.find((p) => p.address === printer?.address);
+  if (printer && printer.kind !== 'network' && printer.kind === by && !known)
+    options.unshift(printer);
   return (
     <>
       <label className={label}>
-        {title}
+        How is it connected?
         <select
-          data-testid={testId}
-          value={chosen}
+          data-testid={`${testId}-by`}
+          value={by}
           onChange={(e) => {
-            const network = e.target.value === 'network';
-            setAddress(network ? '' : null);
-            onPick(network ? '' : e.target.value);
+            setBy(e.target.value as PhonePrinter['kind'] | '');
+            setAddress('');
+            onPick('');
           }}
           className={field}
         >
-          <option value="">None: show it on screen</option>
-          {options.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.name}
-            </option>
-          ))}
-          <option value="network">Network printer (Wi-Fi or cable)</option>
+          <option value="">Not connected: show it on screen</option>
+          <option value="bluetooth">Bluetooth</option>
+          <option value="network">Wi-Fi or network cable</option>
+          <option value="usb">USB cable</option>
         </select>
       </label>
-      {address !== null && (
+      {(by === 'bluetooth' || by === 'usb') && (
+        <>
+          <button
+            type="button"
+            data-testid={`${testId}-find`}
+            disabled={busy}
+            onClick={() => onFind(by)}
+            className={button}
+          >
+            {by === 'usb' ? 'Find USB printer' : 'Find Bluetooth printers'}
+          </button>
+          <label className={label}>
+            Printer
+            <select
+              data-testid={testId}
+              value={printer?.kind === by ? savePhonePrinter(known ?? printer) : ''}
+              onChange={(e) => onPick(e.target.value)}
+              className={field}
+            >
+              <option value="">Choose your printer…</option>
+              {options.map((p) => (
+                <option key={p.address} value={savePhonePrinter(p)}>
+                  {phonePrinterName(p)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </>
+      )}
+      {by === 'network' && (
         <label className={label}>
           Printer address
           <input
@@ -89,6 +120,10 @@ function PrinterPicker({
             }}
             className={field}
           />
+          <span className="font-normal normal-case tracking-normal text-fg-3">
+            Turn the printer off, hold its FEED button and turn it on. Its test page usually shows
+            the IP address.
+          </span>
         </label>
       )}
     </>
@@ -96,9 +131,10 @@ function PrinterPicker({
 }
 
 /**
- * Print setup in the Android phone app: which printer takes receipts and which takes labels. Only
- * printers already paired in the phone's Bluetooth settings are listed, and only when asked, because
- * that is when Android asks for the "Nearby devices" permission.
+ * Print setup in the Android phone app: which receipt printer, how wide its paper is and how it is
+ * connected; then the same connection choice for a label printer. Bluetooth lists only printers
+ * already paired in the phone's settings, and only when asked, because that is when Android asks for
+ * the "Nearby devices" permission.
  */
 export function PhonePrinterSetup({
   settings,
@@ -107,12 +143,18 @@ export function PhonePrinterSetup({
   settings: PrintSettings;
   onChange: (next: PrintSettings) => void;
 }) {
-  const [paired, setPaired] = useState<readonly PhonePrinter[]>([]);
+  const [found, setFound] = useState<readonly PhonePrinter[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  /** The words appear under the printer they are about. */
+  const [about, setAbout] = useState<'receipt' | 'label'>('receipt');
   const set = (patch: Partial<PrintSettings>) =>
     onChange(sanitizePrintSettings({ ...settings, ...patch }));
-  const run = async (work: () => Promise<{ ok: boolean; text: string }>) => {
+  const run = async (
+    which: 'receipt' | 'label',
+    work: () => Promise<{ ok: boolean; text: string }>,
+  ) => {
+    setAbout(which);
     setBusy(true);
     setMessage(null);
     try {
@@ -123,37 +165,83 @@ export function PhonePrinterSetup({
       setBusy(false);
     }
   };
-  const find = () =>
-    run(async () => {
-      const list = await listBluetoothPrinters();
-      setPaired(list.printers);
-      return list.problem
-        ? { ok: false, text: list.problem }
-        : { ok: true, text: 'Now choose your printer in the list.' };
+  const find = (which: 'receipt' | 'label', kind: Listed) =>
+    run(which, async () => {
+      const list = await (kind === 'usb' ? listUsbPrinters() : listBluetoothPrinters());
+      setFound((old) => [...old.filter((p) => p.kind !== kind), ...list.printers]);
+      if (list.problem) return { ok: false, text: list.problem };
+      // Only printers are listed for USB, so a single one is the right one.
+      const [only, second] = list.printers;
+      if (kind === 'usb' && only && !second) {
+        (which === 'receipt' ? pickReceipt : pickLabel)(savePhonePrinter(only));
+        return { ok: true, text: `Found ${phonePrinterName(only)}. Now print a test.` };
+      }
+      return { ok: true, text: 'Now choose your printer in the list.' };
     });
   const test = (which: 'receipt' | 'label') =>
-    run(async () => {
+    run(which, async () => {
       await sendPhoneTest(which, settings);
       return { ok: true, text: `Sent a test ${which}. Check the paper.` };
     });
+  const pickReceipt = (receiptPrinter: string) => set({ receiptPrinter });
+  const pickLabel = (labelPrinter: string) => set({ labelPrinter });
+  const kind = PHONE_MODELS.find((m) => m.ids.includes(settings.receiptModel));
+  const model = receiptPresetById(settings.receiptModel);
+  const result = (busy || message) && (
+    <p
+      role={message && !message.ok ? 'alert' : 'status'}
+      data-testid="print-test-result"
+      className={`w-full ${message && !message.ok ? 'text-red-700' : 'text-teal-800'}`}
+    >
+      {message?.text ?? 'Working…'}
+    </p>
+  );
 
   return (
     <div data-testid="phone-print-setup" className="flex w-full flex-wrap items-end gap-4">
-      <button
-        type="button"
-        data-testid="print-find-bluetooth"
-        disabled={busy}
-        onClick={() => void find()}
-        className={button}
-      >
-        Find Bluetooth printers
-      </button>
-      <PrinterPicker
-        title="Receipt printer"
+      <h3 className="w-full text-base font-semibold">Receipt printer</h3>
+      <label className={label}>
+        Which printer do you have?
+        <select
+          data-testid="print-receipt-model"
+          value={kind?.ids[0] ?? ''}
+          onChange={(e) => onChange(applyReceiptPreset(settings, e.target.value))}
+          className={field}
+        >
+          <option value="" disabled>
+            Choose your printer…
+          </option>
+          {PHONE_MODELS.map((m) => (
+            <option key={m.ids[0]} value={m.ids[0]}>
+              {m.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className={label}>
+        Paper width
+        <select
+          data-testid="print-paper-width"
+          value={paperWidth(settings)}
+          onChange={(e) => onChange(applyPaperWidth(settings, e.target.value === '58' ? 58 : 80))}
+          className={field}
+        >
+          <option value={58}>58 mm (narrow roll)</option>
+          <option value={80}>80 mm (wide roll)</option>
+        </select>
+      </label>
+      {model && (
+        <p data-testid="print-receipt-note" className="w-full max-w-2xl text-fg-3">
+          {model.note} Confirm with Test receipt.
+        </p>
+      )}
+      <ConnectionPicker
         testId="print-receipt-printer"
         saved={settings.receiptPrinter}
-        paired={paired}
-        onPick={(receiptPrinter) => set({ receiptPrinter })}
+        found={found}
+        busy={busy}
+        onFind={(by) => void find('receipt', by)}
+        onPick={pickReceipt}
       />
       <button
         type="button"
@@ -164,12 +252,16 @@ export function PhonePrinterSetup({
       >
         Test receipt
       </button>
-      <PrinterPicker
-        title="Label printer"
+      {about === 'receipt' && result}
+
+      <h3 className="w-full text-base font-semibold">Label printer, if you have one</h3>
+      <ConnectionPicker
         testId="print-label-printer"
         saved={settings.labelPrinter}
-        paired={paired}
-        onPick={(labelPrinter) => set({ labelPrinter })}
+        found={found}
+        busy={busy}
+        onFind={(by) => void find('label', by)}
+        onPick={pickLabel}
       />
       <label className={label}>
         Label printer speaks
@@ -192,19 +284,11 @@ export function PhonePrinterSetup({
       >
         Test label
       </button>
+      {about === 'label' && result}
       {settings.labelSize === 'off' && parsePhonePrinter(settings.labelPrinter) && (
         <p data-testid="print-label-size-hint" className="w-full text-fg-3">
-          To print dose labels, also choose the label size at the top. Now they print on the
-          receipt.
-        </p>
-      )}
-      {(busy || message) && (
-        <p
-          role={message && !message.ok ? 'alert' : 'status'}
-          data-testid="print-test-result"
-          className={`w-full ${message && !message.ok ? 'text-red-700' : 'text-teal-800'}`}
-        >
-          {message?.text ?? 'Working…'}
+          To print dose labels, also choose the size under “Label printer on this device”. Now they
+          print on the receipt.
         </p>
       )}
     </div>

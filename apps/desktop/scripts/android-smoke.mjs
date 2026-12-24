@@ -5,6 +5,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { testBluetooth } from './android-bluetooth.mjs';
+import { testUsb } from './android-usb.mjs';
 import { leave, testPrinting } from './android-print.mjs';
 
 const barcode = '4006381333931';
@@ -399,6 +400,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     else if (process.argv[3] === 'bluetooth') {
       const { page, product } = await testSale(await view.page(), true, null);
       await testBluetooth(page, { product, device, pkg });
+    } else if (process.argv[3] === 'usb') {
+      const { page, product } = await testSale(await view.page(), true, null);
+      await testUsb(page, { product, device });
     } else {
       const phone = {
         allowCamera: () => device.shell('pm grant ' + pkg + ' android.permission.CAMERA'),

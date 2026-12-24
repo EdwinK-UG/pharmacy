@@ -2728,6 +2728,15 @@ export function RetailPos({
           data-testid="print-setup-panel"
           className="flex flex-wrap items-end gap-4 px-4 py-3 text-xs"
         >
+          {isAndroidShell() && (
+            <PhonePrinterSetup
+              settings={printSettings}
+              onChange={(next) => {
+                setPrintSettings(next);
+                savePrintSettings(next);
+              }}
+            />
+          )}
           <label className="ds-field-label !mb-0 flex flex-col gap-1">
             Label printer on this device
             <select
@@ -2770,29 +2779,37 @@ export function RetailPos({
               className="ds-input !min-h-9 max-sm:!min-h-11 !w-40 !text-xs max-sm:!text-base font-normal normal-case tracking-normal"
             />
           </label>
-          <PrinterModelSetup
-            settings={printSettings}
-            onChange={(next) => {
-              setPrintSettings(next);
-              savePrintSettings(next);
-            }}
-          />
           {isAndroidShell() ? (
-            <PhonePrinterSetup
-              settings={printSettings}
-              onChange={(next) => {
-                setPrintSettings(next);
-                savePrintSettings(next);
-              }}
-            />
+            <details className="w-full">
+              <summary data-testid="print-more" className="cursor-pointer py-3 font-medium">
+                More printer settings
+              </summary>
+              <PrinterModelSetup
+                phone
+                settings={printSettings}
+                onChange={(next) => {
+                  setPrintSettings(next);
+                  savePrintSettings(next);
+                }}
+              />
+            </details>
           ) : (
-            <DirectPrintSetup
-              settings={printSettings}
-              onChange={(next) => {
-                setPrintSettings(next);
-                savePrintSettings(next);
-              }}
-            />
+            <>
+              <PrinterModelSetup
+                settings={printSettings}
+                onChange={(next) => {
+                  setPrintSettings(next);
+                  savePrintSettings(next);
+                }}
+              />
+              <DirectPrintSetup
+                settings={printSettings}
+                onChange={(next) => {
+                  setPrintSettings(next);
+                  savePrintSettings(next);
+                }}
+              />
+            </>
           )}
           <p className="max-w-md text-fg-3">
             Pharmacy name, address and TIN (if any) come from the licence. Instructions come from

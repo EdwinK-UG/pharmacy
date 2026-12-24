@@ -39,6 +39,12 @@ test('Bluetooth printers on old and new Android, with no scanning and no locatio
   assert.doesNotMatch(out, /BLUETOOTH_SCAN|BLUETOOTH_ADVERTISE|LOCATION/);
 });
 
+test('USB printers are optional and do not open the app by themselves', () => {
+  const out = patchManifest(GENERATED);
+  assert.match(out, /android\.hardware\.usb\.host" android:required="false"/);
+  assert.doesNotMatch(out, /USB_DEVICE_ATTACHED/);
+});
+
 test('running it twice changes nothing the second time', () => {
   const once = patchManifest(GENERATED);
   assert.equal(patchManifest(once), once);

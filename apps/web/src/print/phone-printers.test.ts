@@ -1,6 +1,7 @@
 import {
   BackgroundPrintQueue,
   GENERIC_RECEIPT_58,
+  RECEIPT_PRESETS,
   describeEscPos,
   formatEscPosReceipt,
   formatTsplBarcodeStickers,
@@ -13,9 +14,11 @@ import { setCurrentUser } from '../auth/session.js';
 import { receiptOptionsFor } from './documents.js';
 import {
   PHONE_JOB_MS,
+  PHONE_MODELS,
   PhonePrintTransport,
   isPrinterAddress,
   listBluetoothPrinters,
+  listUsbPrinters,
   parsePhonePrinter,
   phoneJobWords,
   phonePrintProblem,
@@ -128,6 +131,25 @@ describe('the chosen printer', () => {
       address: '192.168.1.50',
     });
     expect(again).toMatchObject({ receiptModel: 'xprinter-xp-58', receiptCols: 32, labelDpi: 300 });
+  });
+
+  it('a USB printer is known by its maker and model, whatever port it is in', () => {
+    const cable: PhonePrinter = { kind: 'usb', address: '04b8:0e28', name: 'TM-T20III' };
+    expect(savePhonePrinter(cable)).toBe('usb:04b8:0e28 TM-T20III');
+    expect(parsePhonePrinter(savePhonePrinter(cable))).toEqual(cable);
+    expect(parsePhonePrinter('usb:04B8:0E28')).toEqual({ ...cable, name: 'USB printer' });
+  });
+
+  it('every kind on the phone stands for models with the same settings, and none is left out', () => {
+    const settings = (id: string) => {
+      const { receiptModel: _, ...rest } = applyReceiptPreset(DEFAULT_PRINT_SETTINGS, id);
+      return rest;
+    };
+    for (const kind of PHONE_MODELS.slice(0, -1))
+      for (const id of kind.ids) expect(settings(id), id).toEqual(settings(kind.ids[0]));
+    expect(PHONE_MODELS.flatMap((kind) => kind.ids).sort()).toEqual(
+      RECEIPT_PRESETS.map((p) => p.id).sort(),
+    );
   });
 
   it.each(['', 'EPSON TM-T20', 'network:8.8.8.8', 'network:', 'bluetooth:nonsense', 'usb:1'])(
@@ -357,6 +379,8 @@ describe('the shell', () => {
     [{ outcome: 'notSent', reason: 'permission' }, /Nearby devices/],
     [{ outcome: 'notSent', reason: 'bluetoothOff' }, /Bluetooth is off/],
     [{ outcome: 'notSent', reason: 'notPaired' }, /not paired with this phone/],
+    [{ outcome: 'notSent', reason: 'usbGone' }, /^Nothing was printed\. .+ not plugged in/],
+    [{ outcome: 'notSent', reason: 'usbPermission' }, /^Nothing was printed\. Tap OK/],
     [{ outcome: 'notSent', reason: 'something new' }, /^Nothing was printed\./],
     [{ outcome: 'uncertain', reason: 'lost' }, /some of it may be printed/],
     [{}, /some of it may be printed/],
@@ -388,6 +412,39 @@ describe('the shell', () => {
     expect((await listBluetoothPrinters()).problem).toContain('Pair the printer');
     shell(vi.fn().mockResolvedValue({ reason: 'permission' }));
     expect((await listBluetoothPrinters()).problem).toContain('Nearby devices');
+  });
+
+  it('lists printers on a USB cable, or says why not', async () => {
+    const plugged = { name: 'TM-T20III', address: '04b8:0e28' };
+    const invoke = vi.fn().mockResolvedValue({ printers: [plugged] });
+    shell(invoke);
+    expect(await listUsbPrinters()).toEqual({
+      printers: [{ kind: 'usb', ...plugged }],
+      problem: null,
+    });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('phone_usb_printers');
+    // Two of the same: a receipt could come out of the wrong one.
+    shell(vi.fn().mockResolvedValue({ printers: [plugged, plugged] }));
+    expect(await listUsbPrinters()).toEqual({
+      printers: [],
+      problem: expect.stringContaining('Unplug one') as string,
+    });
+    shell(vi.fn().mockResolvedValue({ printers: [] }));
+    expect((await listUsbPrinters()).problem).toContain('No USB printer found');
+    shell(vi.fn().mockResolvedValue({ reason: 'noUsb' }));
+    expect((await listUsbPrinters()).problem).toContain('cannot use a printer on a USB cable');
+  });
+
+  it('sends a job to the printer on the cable', async () => {
+    const invoke = vi.fn().mockResolvedValue({ outcome: 'sent', reason: null });
+    shell(invoke, { receiptPrinter: 'usb:04b8:0e28 TM-T20III' });
+    const queue = createPrintQueue();
+    queue.enqueue(receipt, { dose: 'none' });
+    await queue.idle();
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('phone_print', {
+      printer: { kind: 'usb', address: '04b8:0e28' },
+      bytes: Array.from(formatEscPosReceipt(receipt, { dose: 'none' })),
+    });
   });
 });
 
