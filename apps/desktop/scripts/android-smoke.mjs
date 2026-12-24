@@ -350,6 +350,7 @@ export async function quickSale(page) {
   );
 }
 
+<<<<<<< ours
 /** Goes back from one of Android's own screens. It misses the key while it is still opening. */
 async function leave(device, screen) {
   await expect(async () => {
@@ -369,9 +370,32 @@ async function leave(device, screen) {
 }
 
 /** The app's page. Android 7 does not tell Playwright whose it is, and has no other one open. */
+=======
+/**
+ * The app's page, found by its process number. Playwright also gives a name, but that can be another
+ * process whose line in the process list has the same digits somewhere. Android 7 gives none.
+ */
+>>>>>>> theirs
 async function appView(device, pkg) {
-  const find = () => device.webViews().find((view) => view.pkg() === pkg || view.pkg() === '');
-  await expect.poll(() => find() !== undefined, { timeout: 90_000 }).toBe(true);
+  let pid;
+  const find = () =>
+    device.webViews().find((view) => view.pid() === pid || ['', pkg].includes(view.pkg()));
+  try {
+    await expect
+      .poll(
+        async () => {
+          pid = Number.parseInt((await device.shell('pidof ' + pkg)).toString(), 10);
+          return find() !== undefined;
+        },
+        { timeout: 90_000 },
+      )
+      .toBe(true);
+  } catch (error) {
+    const seen = device.webViews().map((view) => `${String(view.pid())} ${view.pkg()}`);
+    console.error(`The app is process ${String(pid)}. Pages: ${seen.join(', ') || 'none'}`);
+    console.error((await device.shell('grep -a devtools /proc/net/unix')).toString());
+    throw error;
+  }
   return find();
 }
 
