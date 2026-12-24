@@ -14,8 +14,9 @@ say why not. See [ADR-043](../adr/043-android-voice-sale.md).
 The emulator turns it on with the network off, refuses and then allows the microphone, and puts a
 computer-spoken order in the cart and sells it. It also ends the engine between two orders and in the
 middle of one, and makes it hang: the till goes on, says so, and reads the next order. The emulator
-has an Intel processor and no microphone. **The engine for real phones (ARM) is built but has not run
-anywhere yet**, and real speech and the time an order takes on a real phone are not measured.
+has an Intel processor and no microphone. The engine for phones (ARM) starts in the app in an emulator
+that translates it, and the same code with the same settings reads an order on an ARM server. **No
+real phone has run it yet**, and real speech and the time an order takes there are not measured.
 
 ## Phase 4 in review
 

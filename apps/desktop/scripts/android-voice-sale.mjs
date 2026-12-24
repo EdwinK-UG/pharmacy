@@ -23,37 +23,31 @@ export async function testNoVoice(page, why) {
 }
 
 /**
- * The engine that is in the phone APK, in an emulator that translates its ARM code. That is many
- * times slower than a phone, so this shows only that it runs and reads, not how fast.
+ * The engine that is in the phone APK, in an emulator that translates its ARM code. It must start and
+ * answer there. Reading takes minutes that way, so the app may only say that this phone is too slow.
+ * What it reads is checked on a real ARM processor (android-voice.mjs check).
  */
-export async function testPhoneEngine(page, wav) {
+export async function testPhoneEngine(page) {
   await openSetup(page);
+  const ready = () =>
+    page.evaluate(() =>
+      globalThis.__TAURI_INTERNALS__.invoke('phone_voice', { path: '/ready', hint: '', data: '' }),
+    );
+  await expect.poll(ready, { timeout: 60_000 }).toMatchObject({
+    status: 200,
+    body: 'dawa-native-1',
+    search: true,
+  });
   await page.getByTestId('phone-voice-on').click();
   const said = page
     .getByTestId('phone-voice-status')
     .filter({ hasText: 'is on.' })
     .or(page.getByTestId('phone-voice-problem'));
-  await expect(said).toBeVisible({ timeout: 300_000 });
-  console.log('The check in the app: ' + (await said.textContent()));
+  await expect(said).toBeVisible({ timeout: 120_000 });
+  console.log('The phone engine starts. The check in the app: ' + (await said.textContent()));
   await expect(said).toContainText(/A short order takes|too slow for Voice sale/);
-
-  // Filled up with silence to the length the app uses. The sound starts after the word "data".
-  const file = readFileSync(wav);
-  const order = Buffer.alloc(139_520 * 2);
-  file.copy(order, 0, file.indexOf('data') + 8);
-  const read = () =>
-    page.evaluate(
-      (data) =>
-        globalThis.__TAURI_INTERNALS__.invoke('phone_voice', { path: '/orders', hint: '', data }),
-      order.toString('base64'),
-    );
-  // The check may have given up on an order that is still being read. Then the engine says "busy".
-  let answer;
-  await expect
-    .poll(async () => (answer = await read()).status, { timeout: 400_000, intervals: [5000] })
-    .toBe(200);
-  console.log('The phone engine heard: ' + answer.body);
-  expect(JSON.parse(answer.body).text).toMatch(/(two|2) tablets/i);
+  await page.getByTestId('phone-voice-close').click();
+  await expect(page.getByTestId('pos-search-input')).toBeVisible();
 }
 
 /** Plays the order instead of listening. Everything after that is the app's own path. */

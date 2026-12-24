@@ -146,8 +146,7 @@ if [ -z "$webview" ]; then
   read -r left top right bottom <<<"$(echo "$bounds" | tr '\n' ' ')"
   adb shell input tap $(((left + right) / 2)) $(((top + bottom) / 2))
 fi
-# shellcheck disable=SC2086 -- CHECK may be two words: what to check, and the recording for it.
-timeout --foreground 900 node "$here/android-smoke.mjs" "$pkg" ${CHECK:-quick}
+timeout --foreground 900 node "$here/android-smoke.mjs" "$pkg" "${CHECK:-quick}"
 adb exec-out screencap -p >"android-old-$abi.png"
 crashes=$(adb logcat -d -b crash)
 if grep -q "$pkg" <<<"$crashes"; then

@@ -384,7 +384,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await testBluetooth(page, { product, device, pkg });
     } else if (process.argv[3] === 'phone-engine') {
       const { page } = await testSale(await view.page(), true, null);
-      await testPhoneEngine(page, process.argv[4]);
+      await testPhoneEngine(page);
     } else if (process.argv[3] === 'voice') {
       const { page, product } = await testSale(await view.page(), true, null);
       await testVoice(page, { product, wav: process.argv[4], device, pkg });

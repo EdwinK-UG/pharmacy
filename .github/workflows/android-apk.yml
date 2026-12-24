@@ -411,6 +411,40 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The engine that phones get, on a processor of their kind and with the same settings: the emulators
+  # above have an Intel one, for which other code is used. A server says nothing about a phone's speed.
+  voice-arm:
+    name: Read an order on a real ARM processor
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Keep the speech model between runs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: apps/voice/build/model
+          key: voice-model-785eb47dbbcdbaae
+
+      - name: Say the order
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flite
+          flite -voice slt -t "Cedar Test, two tablets." -o order.wav
+
+      # Clang, as for the phone.
+      - name: Build the engine and read the order
+        env:
+          CC: clang
+          CXX: clang++
+        run: node apps/desktop/scripts/android-voice.mjs check order.wav "Cedar Test" ", two tablets."
+
   # A short start-and-sell check on older phones. Most phones update Android System WebView (what the
   # page runs in) from the Play Store, whatever their Android version, so both ends are covered:
   # - Android 7 (32-bit) with the WebView it came with, which must give the "update" message, and
@@ -449,14 +483,15 @@ jobs:
             arch: x86_64
             artifact: DawaTill-android-test-apk
             abi: arm64-v8a
-          # Voice sale's engine as phones get it. The voice job above uses the one for emulators.
-          - name: Run the phone's voice engine (64-bit ARM)
+          # Voice sale's engine as phones get it starts in the installed app. It is far too slow to read
+          # an order here. The job below runs it on a real ARM processor.
+          - name: Start the phone's voice engine (64-bit ARM)
             api: 30
             image: google_apis
             arch: x86_64
             artifact: DawaTill-android-test-apk
             abi: arm64-v8a
-            check: phone-engine order.wav
+            check: phone-engine
             ram: 4096M
             disk: 6000M
           - name: Sell on Android 16 with a new WebView
@@ -519,13 +554,6 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-
-      - name: Say an order
-        if: matrix.check
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq flite
-          flite -voice slt -t "Cedar Test, two tablets." -o order.wav
 
       - name: Start and sell
         env:
