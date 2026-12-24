@@ -6,6 +6,8 @@ let runtime: typeof Whisper | undefined;
 const nativeHost = 'http://127.0.0.1:18796';
 // Set when the running helper can recheck orders. Older helpers keep the previous path.
 let searchable = false;
+// Set when it can also drop a reading that is no longer needed.
+let stoppable = false;
 /** Support can switch rechecks off on one computer without a new release. */
 export const rereadSwitch = 'dawa.voice.reread';
 const rereadAllowed = () => {
@@ -16,7 +18,7 @@ const rereadAllowed = () => {
   }
 };
 export async function nativeReady() {
-  searchable = false;
+  searchable = stoppable = false;
   try {
     const r = await fetch(nativeHost + '/ready', {
       cache: 'no-store',
@@ -26,6 +28,7 @@ export async function nativeReady() {
     });
     const ready = r.ok && (await r.text()) === 'dawa-native-1';
     searchable = ready && r.headers.get('X-Dawa-Search') === '1';
+    stoppable = searchable && r.headers.get('X-Dawa-Stop') === '1';
     return ready;
   } catch {
     return false;
@@ -174,8 +177,8 @@ export async function recognize(blob: Blob, native = false, retry = false) {
 import { recoverOrder } from './voice-recovery.js';
 import { matchList } from './voice-recovery-match.js';
 import { loadRegisteredNames } from './voice-names.js';
-import { readOrders, readTwice, settings, withoutLookalikes } from './voice-reread.js';
-import type { Feed, Line, Path } from './voice-reread.js';
+import { readOrders, readTwice, saidMore, settings, withoutLookalikes } from './voice-reread.js';
+import type { Feed, Heard, Line, Path } from './voice-reread.js';
 type Recovered = {
   lines: Line[];
   recheckFailed: boolean;
@@ -191,14 +194,20 @@ async function rereadNative(
   pcm: Int16Array<ArrayBuffer> | Feed,
   products: Parameters<typeof recoverOrder>[0],
   active: () => boolean,
+  turn?: Turn,
 ): Promise<Recovered> {
   await loadRegisteredNames();
   let take = 0,
     offset = 0;
   const post = async (path: string, body: Int16Array<ArrayBuffer> | string) => {
+    await turn?.stopping;
     if (!active()) throw Error('Recording cancelled');
+    if (turn?.over) throw Error('More was said');
     const type = typeof body === 'string' ? 'application/json' : 'application/octet-stream';
-    const r = await ask(path, { headers: { 'Content-Type': type }, body }, active);
+    if (turn) turn.reading = path === '/orders';
+    const r = await ask(path, { headers: { 'Content-Type': type }, body }, active).finally(() => {
+      if (turn) turn.reading = false;
+    });
     if (!r.ok)
       throw Error(
         r.status === 429
@@ -231,6 +240,8 @@ async function rereadNative(
   if (!transcript || !lines.length) throw Error('No orders heard. Try again.');
   return { lines, recheckFailed: failed, missed, result: transcript, transcript, retry: failed };
 }
+/** A reading that was started in a pause, and whether there is something newer to read. */
+type Turn = { over: boolean; reading: boolean; stopping?: Promise<unknown> };
 async function samplesOf(blob: Blob) {
   const raw = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await blob.arrayBuffer());
   const data = raw.getChannelData(0);
@@ -252,51 +263,86 @@ const aheadAllowed = () => {
   }
 };
 /**
- * Reads the start of a long recording while the rest is still being spoken, so that less is left
- * to do after Stop. Nothing is shown before then. Short recordings are read after Stop as before.
+ * Reads while the list is still being spoken, so that less is left to do after Stop: the start of
+ * a long recording, and in each pause everything so far. Nothing is shown before Stop. With a
+ * helper that cannot drop a reading, short recordings are read after Stop.
  */
 export function readAhead(
   products: Parameters<typeof recoverOrder>[0],
   active: () => boolean,
-): { heard: (soFar: Blob, seconds: number) => void; finish: (blob: Blob) => Promise<Recovered> } {
+): {
+  heard: (soFar: Blob, seconds: number, paused?: boolean) => void;
+  finish: (blob: Blob) => Promise<Recovered>;
+} {
   const whole = (blob: Blob) => recoverNative(blob, products, active);
   if (!searchable || !rereadAllowed() || !aheadAllowed())
     return { heard: () => undefined, finish: whole };
-  type Heard = Awaited<ReturnType<Feed>>;
-  let waiting: { samples: number; give: (heard: Heard) => void } | undefined,
+  let waiting: { samples: number; read: number; give: (heard: Heard) => void } | undefined,
     complete: Heard | undefined,
+    // The last pause, if something else was being read then.
+    pause: Heard | undefined,
+    // How much the reading that is going on has, if it was started in a pause.
+    guess = 0,
     reading: Promise<Recovered | undefined> | undefined,
     decoding = false;
-  const feed: Feed = (samples) =>
-    complete
-      ? Promise.resolve(complete)
-      : new Promise((give) => {
-          waiting = { samples, give };
-        });
+  const turn: Turn = { over: false, reading: false };
+  const take = (heard: Heard) => {
+    turn.over = false;
+    guess = heard.paused ? heard.pcm.length : 0;
+    return heard;
+  };
+  const feed: Feed = (samples, read) => {
+    guess = 0;
+    const next = complete ?? pause;
+    pause = undefined;
+    if (next && (next.ended || saidMore(next.pcm, read))) return Promise.resolve(take(next));
+    return new Promise((give) => {
+      waiting = { samples, read, give: (heard) => give(take(heard)) };
+    });
+  };
+  const offer = (heard: Heard) => {
+    if (waiting) {
+      if (!heard.ended && heard.pcm.length <= waiting.samples)
+        if (!heard.paused || !saidMore(heard.pcm, waiting.read)) return;
+      const { give } = waiting;
+      waiting = undefined;
+      give(heard);
+      return;
+    }
+    if (heard.paused) pause = heard;
+    if (!guess || !saidMore(heard.pcm, guess)) return;
+    turn.over = true;
+    if (turn.reading)
+      turn.stopping = fetch(nativeHost + '/orders/stop', {
+        method: 'POST',
+        credentials: 'omit',
+        redirect: 'error',
+        signal: AbortSignal.timeout(4000),
+      }).catch(() => undefined);
+  };
   return {
-    heard(soFar, seconds) {
-      // Without this many seconds there is nothing to split yet.
-      if (decoding || complete || seconds * 16000 < (waiting?.samples ?? firstPart)) return;
-      decoding = true;
+    heard(soFar, seconds, paused = false) {
+      const early = paused && stoppable;
+      // Without a pause or this many seconds there is nothing to read yet.
+      if (complete || (!early && (decoding || seconds * 16000 < (waiting?.samples ?? firstPart))))
+        return;
+      if (!early) decoding = true;
       // If anything fails here, the whole recording is read after Stop as usual.
-      reading ??= rereadNative(feed, products, active).catch(() => undefined);
+      reading ??= rereadNative(feed, products, active, turn).catch(() => undefined);
       void samplesOf(soFar)
         .then((pcm) => {
-          if (complete || !waiting || pcm.length <= waiting.samples) return;
-          const { give } = waiting;
-          waiting = undefined;
-          give({ pcm, ended: false });
+          if (!complete && (early || waiting)) offer({ pcm, ended: false, paused: early });
         })
         .catch(() => undefined)
         .finally(() => {
-          decoding = false;
+          if (!early) decoding = false;
         });
     },
     async finish(blob) {
       if (!reading) return whole(blob);
       const pcm = await samplesOf(blob);
       complete = { pcm, ended: true };
-      waiting?.give(complete);
+      offer(complete);
       return (await reading) ?? whole(blob);
     },
   };

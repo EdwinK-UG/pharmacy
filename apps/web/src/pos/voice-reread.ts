@@ -1155,6 +1155,8 @@ export const settings = {
   // Closeness of a name and its lead over the next medicine that need no recheck. On
   // separate recordings these were never wrong when the medicine was in stock, and rarely
   // suggested anything when it was not.
+  /** Spelling from which a name is clear without its sound. */
+  written: 0.85,
   certain: [
     [1, 0],
     [0.8, 0.1],
@@ -1175,6 +1177,11 @@ export const settings = {
   behind: 2,
   // Two nearly identical names in stock are asked about when the sound favours neither by more.
   twin: 2.5,
+  // The same for two medicines with other names, if what was written is not clearly one of them
+  // and not closer to the first by more than this.
+  tie: 2.5,
+  clear: 0.9,
+  apart: 0.12,
   window: 29,
 };
 const title = (s: string) => s.replace(/\b[a-z]/g, (c) => c.toUpperCase());
@@ -1505,17 +1512,40 @@ export async function readOrder(
 // always read again, whole, at the start of the next part.
 const rate = 16000,
   step = 320;
-function pauses(pcm: Int16Array<ArrayBuffer>, overNoise = false) {
+function levels(pcm: Int16Array<ArrayBuffer>) {
   const level: number[] = [];
   for (let i = 0; i + step <= pcm.length; i += step) {
     let v = 0;
     for (let j = i; j < i + step; j++) v += (pcm[j] ?? 0) ** 2;
     level.push(Math.sqrt(v / step));
   }
-  const sorted = level.slice().sort((a, b) => a - b),
-    at = (share: number) => sorted[Math.floor(sorted.length * share)] ?? 0;
+  return level;
+}
+const share = (level: number[], part: number) =>
+  level.slice().sort((a, b) => a - b)[Math.floor(level.length * part)] ?? 0;
+/**
+ * The level under which the speaker is silent. What is there all the time is a fan or the street,
+ * but it never counts as much louder than a quiet word.
+ */
+export const stillLevel = (level: number[], room = share(level, 0.1)) =>
+  Math.max(share(level, 0.9) * 0.05, Math.min(room * 2, share(level, 0.9) * 0.25));
+// The space bar that ends a recording is a click of up to a tenth of a second. A word is longer.
+const click = 6;
+/**
+ * Whether anything was said after the first `from` samples, which end in a pause. If in doubt it
+ * was: then the recording is only read once more, while a missed order would be lost.
+ */
+export function saidMore(pcm: Int16Array<ArrayBuffer>, from: number) {
+  const level = levels(pcm),
+    at = Math.floor(from / step);
+  if (!at) return true;
+  const still = stillLevel(level, share(level.slice(Math.max(0, at - 15), at), 0.5));
+  return level.slice(at).filter((v) => v >= still).length > click;
+}
+function pauses(pcm: Int16Array<ArrayBuffer>, overNoise = false) {
+  const level = levels(pcm);
   // Speech has quiet moments. What is there all the time is a fan or the street.
-  const quiet = Math.max(at(0.9) * 0.065, overNoise ? at(0.1) * 2 : 0);
+  const quiet = Math.max(share(level, 0.9) * 0.065, overNoise ? share(level, 0.1) * 2 : 0);
   const out: { at: number; length: number }[] = [];
   for (let i = 0; i < level.length; i++) {
     const from = i;
@@ -1875,14 +1905,22 @@ export async function recheck(
   };
 }
 
+export type Heard = {
+  pcm: Int16Array<ArrayBuffer>;
+  ended: boolean;
+  /** The speaker is silent for a moment. This may already be the whole list. */
+  paused?: boolean;
+};
 /**
  * A recording that may still be going on. Resolves with everything recorded so far once there are
- * more than `samples`, or with the complete recording when it has ended.
+ * more than `samples`, or in a pause if more was said than in the first `read` samples, or with
+ * the complete recording when it has ended.
  */
-export type Feed = (samples: number) => Promise<{ pcm: Int16Array<ArrayBuffer>; ended: boolean }>;
+export type Feed = (samples: number, read: number) => Promise<Heard>;
 /**
  * Read, split and recheck a recording. Never adds or drops a spoken order. The first 30 seconds of
- * a long one can be read while the rest is still being spoken.
+ * a long one can be read while the rest is still being spoken. In a pause everything so far is
+ * read as if it were all. That stands if nothing more is said, and is dropped otherwise.
  */
 export async function readOrders(
   products: ReadonlyMap<string, Product>,
@@ -1909,11 +1947,11 @@ export async function readOrders(
   // Orders already kept from the part before, and the one that the next part starts with.
   let done: string[] = [],
     awaited = '';
-  for (;;) {
-    const { pcm, ended } =
-      typeof recording === 'function'
-        ? await recording(start + limit)
-        : { pcm: recording, ended: true };
+  // Rechecks for the same words, from when they were read in a pause.
+  const checked = new Map<string, Awaited<ReturnType<typeof recheck>>>(),
+    confirmed = new Map<string, boolean>();
+  /** Read the next part. Resolves to true when that was the last one. */
+  const readPart = async ({ pcm, ended }: Heard) => {
     const rest = start ? pcm.subarray(start) : pcm;
     let long = rest.length > limit;
     const gaps = pauses(rest);
@@ -2015,9 +2053,12 @@ export async function readOrders(
         add(asked(order, unclear ? { ...line, guessed: true } : line));
         continue;
       }
-      const result = await attempt(() =>
-        recheck(products, text, order, orders[j + 1], reader.search),
-      );
+      const next = orders[j + 1];
+      const key = [start, order.from, order.to, text.slice(0, next?.to ?? order.to)].join('|');
+      const result =
+        checked.get(key) ??
+        (await attempt(() => recheck(products, text, order, next, reader.search)));
+      if (result) checked.set(key, result);
       trace?.({ raw: raw[j], line, ...result });
       const settled = twins(
         asked(order, settle(products, line, text, order, result)),
@@ -2025,12 +2066,14 @@ export async function readOrders(
       );
       const second = settled.unsure && !settled.either ? result?.second : undefined;
       if (result && second && orders.length > 1 && inStock(second) && result.odds >= settings.again)
-        open.push({ at: lines.length, line, order, result, second });
-      add(settled);
+        open.push({ at: lines.length, line, order, result, second, key });
+      add(result ? settled : byTextAlone(products, settled));
     }
     open.sort((a, b) => b.result.odds - a.result.odds).splice(settings.most);
-    for (const { at, ...unclear } of await hearAgain(products, part, text, open, reader, attempt)) {
-      const { line, order, result, second } = unclear;
+    const ask = open.filter((u) => !confirmed.has(u.key));
+    const agreed = await hearAgain(products, part, text, ask, reader, attempt);
+    if (!failed) for (const u of ask) confirmed.set(u.key, agreed.includes(u));
+    for (const { at, line, order, result, second } of open.filter((u) => confirmed.get(u.key))) {
       const settled = settle(products, line, text, order, { ...result, answer: second });
       lines[at] = completed(order, asked(order, settled));
     }
@@ -2039,15 +2082,50 @@ export async function readOrders(
       lines.push({ ...last });
       texts.push(text);
     }
-    if (!long) break;
+    if (!long) return true;
     done = raw.slice(again ?? 0, kept);
     awaited = raw[kept] ?? '';
     start += resume;
+    return false;
+  };
+  let early: { samples: number; undo: () => void } | undefined;
+  for (;;) {
+    const heard: Heard =
+      typeof recording === 'function'
+        ? await recording(start + limit, early?.samples ?? 0)
+        : { pcm: recording, ended: true };
+    if (early) {
+      if (heard.ended && !failed && !saidMore(heard.pcm, early.samples)) break;
+      early.undo();
+      early = undefined;
+    }
+    if (!heard.paused || heard.pcm.length - start > limit) {
+      if (await readPart(heard)) break;
+      continue;
+    }
+    const before = { lines: lines.length, texts: texts.length, failed, missed };
+    const from = { start, done, awaited };
+    early = {
+      samples: heard.pcm.length,
+      undo: () => {
+        lines.length = before.lines;
+        texts.length = before.texts;
+        ({ failed, missed } = before);
+        ({ start, done, awaited } = from);
+      },
+    };
+    try {
+      while (!(await readPart({ pcm: heard.pcm, ended: true })));
+    } catch {
+      // Overtaken by what was said next, or the helper failed. It is read again in any case.
+      failed = true;
+    }
   }
   return { lines, texts, failed, missed };
 }
 type Unclear = {
   at: number;
+  key: string;
   line: Line | undefined;
   order: Order;
   result: Awaited<ReturnType<typeof recheck>>;
@@ -2427,13 +2505,41 @@ function twins(line: Line, look: Reread | undefined): Line {
   }
   return line;
 }
+// "Oa" is spoken as one vowel, and the vowel before a last n, m, l or r is hardly heard at all.
+const byEar = (key: string) =>
+  soundKey(key.replace(/oa/g, 'o')).replace(/[aeiou]+(?=[nmlr]$)/, '@');
+/** Two brands that cannot be told apart by ear, such as "Zoartem" and "Zortum". */
+const soundsAs = (a: string, b: string) =>
+  a.length >= 5 &&
+  b.length >= 5 &&
+  byEar(a) === byEar(b) &&
+  !(medicineNames.has(a) && medicineNames.has(b));
 // A complete order whose name is close to one medicine and clearly apart from the next.
-const certain = (line: Line) =>
+const clearName = (line: Line) =>
   line.choices.length > 0 &&
-  !!line.qty &&
-  !!line.unit &&
   !line.uncertain &&
   settings.certain.some(([near, lead]) => line.confidence >= near && line.gap >= lead);
+const certain = (line: Line) => clearName(line) && !!line.qty && !!line.unit;
+/**
+ * For an order whose sound could not be checked. Only a name that is clear as it was written then
+ * counts, and only if no medicine that stock does not have is written about as closely.
+ */
+function byTextAlone(products: ReadonlyMap<string, Product>, line: Line): Line {
+  const [best] = line.choices;
+  if (line.unsure || !best) return line;
+  const written = speller(letters(line.name));
+  const own = Math.max(
+    0,
+    ...stockFamilies(products)
+      .filter((f) => f.items.includes(best))
+      .map((f) => written(f.key)),
+  );
+  const clear = own >= settings.written || (own >= settings.other && clearName(line));
+  const least = Math.max(settings.other, own - 0.05);
+  return clear && !notStocked(products, written, least, line.strength).length
+    ? line
+    : { ...line, unsure: true };
+}
 // Every figure in the name that was heard is also in this product's name or strength.
 function sameFigures(p: Product, said: string) {
   const own = [p.brandName, p.strengthValue].join(' ').match(/\d+(?:\.\d+)?/g) ?? [];
@@ -2544,6 +2650,23 @@ function settle(
     const rival = answer.options.find(
       (o) => o.family !== best.family || o.strength !== best.strength,
     );
+    // Two different medicines that fit about equally well are for the dispenser to choose from.
+    const even =
+      best.spell < settings.clear
+        ? answer.options.find(
+            (o) =>
+              o.family.items.length &&
+              !o.changed &&
+              o.strength === best.strength &&
+              best.total - o.total < settings.tie &&
+              best.spell - o.spell < settings.apart &&
+              // Names this alike can be two spellings of one medicine. `twins` decides about those.
+              spelling(best.family.key, o.family.key) < 0.8 &&
+              soundKey(best.family.key) !== soundKey(o.family.key) &&
+              !sameMedicine(best.family, o.family) &&
+              stock(o).length,
+          )
+        : undefined;
     return {
       name: said,
       qty: best.qty,
@@ -2555,10 +2678,13 @@ function settle(
       ...(m && (spoken !== best.strength || m.doubt)
         ? { heard: m.doubt ? text.slice(m.from, m.to) : spoken || 'unclear' }
         : {}),
-      choices,
+      choices: even
+        ? [...new Set([...own.slice(0, 3), ...stock(even).slice(0, 3), ...choices])].slice(0, 16)
+        : choices,
       confidence: 1 / (1 + Math.exp(-(result?.odds ?? 0))),
       gap: rival ? best.total - rival.total : 1,
       ambiguous: true,
+      ...(even ? { unsure: true, either: [best.family.label, even.family.label].map(title) } : {}),
     };
   }
   // Nothing in stock fits well enough. Keep the order and offer possible matches only.
@@ -2567,6 +2693,20 @@ function settle(
     .sort((a, b) => b.total - a.total)
     .slice(0, 4)
     .flatMap((o) => stock(o).slice(0, 3));
+  // Said without a strength, the absent name can be one in stock that sounds the same.
+  const echoes = absent
+    ? stockFamilies(products)
+        .filter((f) => soundsAs(f.key, found.family.key))
+        .map((family) => ({
+          family,
+          items: family.items.filter(
+            (p) =>
+              matchesStrength(p, spoken) &&
+              offered(p, found.unit || q?.unit || n?.unit || '', true),
+          ),
+        }))
+        .filter((x) => x.items.length)
+    : [];
   // The recording clearly fits a medicine that stock only has in other strengths. Say which.
   const elsewhere = (second ?? first)?.options[0];
   const only =
@@ -2585,6 +2725,7 @@ function settle(
     inferred: false,
     choices: [
       ...new Set([
+        ...echoes.flatMap((x) => x.items.slice(0, 4)),
         ...(only ? (elsewhere?.family.items.slice(0, 4) ?? []) : []),
         ...possible,
         ...(line?.choices ?? []),
@@ -2594,7 +2735,10 @@ function settle(
     gap: 0,
     ambiguous: true,
     unsure: true,
-    ...(absent ? { absent, known: title(found.family.label) } : {}),
+    ...(absent && !echoes.length ? { absent, known: title(found.family.label) } : {}),
+    ...(absent && echoes[0]
+      ? { either: [echoes[0].family.label, found.family.label].map(title) }
+      : {}),
     ...(only ? { listed: only } : {}),
   };
 }

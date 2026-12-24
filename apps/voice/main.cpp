@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <set>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #ifdef _WIN32
 #include <windows.h>
@@ -47,19 +48,35 @@ static std::vector<whisper_voice_program> programs(const json&v){
  }
  return out;
 }
+// One second without speech. Also prepares everything that is otherwise done at the first order.
+int silent(whisper_context*ctx){
+ auto opt=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+ opt.n_threads=4;opt.audio_ctx=300;opt.language="en";opt.no_context=true;
+ opt.print_progress=false;opt.print_realtime=false;opt.print_timestamps=false;
+ opt.no_timestamps=true;opt.temperature_inc=0;opt.greedy.best_of=1;
+ const std::vector<float> silence(16000,0.0f);
+ return whisper_full(ctx,opt,silence.data(),int(silence.size()));
+}
+whisper_context*open_model(const char*path,bool gpu){
+ auto cp=whisper_context_default_params();cp.use_gpu=gpu;cp.flash_attn=true;
+ auto ctx=whisper_init_from_file_with_params_no_state(path,cp);
+ // A graphics chip that cannot be used shows here, before anyone has spoken.
+ if(ctx&&gpu&&silent(ctx)){whisper_free(ctx);ctx=nullptr;}
+ return ctx;
+}
 int main(int argc,char**argv){
+#ifdef DAWA_VOICE_GPU
+ // Support can go back to the processor without another build.
+ std::atomic<bool> gpu{std::getenv("DAWA_VOICE_CPU")==nullptr};
+#else
+ std::atomic<bool> gpu{false};
+#endif
 #ifdef _WIN32
  // Exercise the same mapped weights and CPU graph before packaging.
  if(argc==2 && std::string(argv[1])=="--check-model"){
-   auto cp=whisper_context_default_params();
-   cp.use_gpu=false;cp.flash_attn=true;
-   auto test=whisper_init_from_file_with_params_no_state("small.meta",cp);
+   auto test=open_model("small.meta",false);
    if(!test)return 2;
-   auto opt=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-   opt.n_threads=4;opt.audio_ctx=300;opt.language="en";
-   opt.no_timestamps=true;opt.temperature_inc=0;opt.greedy.best_of=1;
-   std::vector<float> silence(16000,0.0f);
-   int status=whisper_full(test,opt,silence.data(),int(silence.size()));
+   const int status=silent(test);
    whisper_free(test);
    return status==0?0:3;
  }
@@ -73,6 +90,16 @@ int main(int argc,char**argv){
    ExitProcess(0);
  }).detach();
 #else
+ // The first start on a Mac prepares the graphics code, which takes up to half a minute. macOS
+ // keeps the result, so the installer does it before anyone waits for an order.
+ if(argc==3&&std::string(argv[1])=="--check-model"){
+   auto test=open_model(argv[2],gpu);
+   if(!test&&gpu)test=open_model(argv[2],false);
+   if(!test)return 2;
+   const int status=silent(test);
+   whisper_free(test);
+   return status==0?0:3;
+ }
  if(argc!=2)return 1;
 #endif
  Server server;
@@ -85,8 +112,8 @@ int main(int argc,char**argv){
  auto load=[&]{
   std::lock_guard<std::mutex> lock(loading);
   if(ctx)return true;
-  auto cp=whisper_context_default_params();cp.use_gpu=false;cp.flash_attn=true;
-  ctx=whisper_init_from_file_with_params_no_state(argv[1],cp);
+  ctx=open_model(argv[1],gpu);
+  if(!ctx&&gpu.exchange(false))ctx=open_model(argv[1],false);
   return ctx!=nullptr;
  };
  const auto now=[]{return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();};
@@ -94,6 +121,8 @@ int main(int argc,char**argv){
  std::atomic<bool> warming{false};
  // Number of the recording that can be searched. A later recording replaces it.
  int take=0;bool kept=false;
+ // The page no longer needs the reading that is going on, because more was said after it.
+ std::atomic<bool> dropped{false};
  const std::set<std::string> origins={"https://app.dawatill.app","https://feature-voice-sale.pharmacy-64p.pages.dev","https://dev-phase-1.pharmacy-64p.pages.dev","https://experiment-voice-stock-accur.pharmacy-64p.pages.dev","https://staging.dawatill.app","http://tauri.localhost","https://tauri.localhost","http://127.0.0.1:4186","http://localhost:5173"};
  server.set_payload_max_length(16000*2*91);
  server.set_pre_routing_handler([&](const Request&r,Response&s){
@@ -114,14 +143,16 @@ int main(int argc,char**argv){
  // The page asks this when a recording starts. The model is then ready when it ends.
  if(!warming.exchange(true))std::thread([&]{load();warming=false;}).detach();
  // Older pages read only the text. Newer pages use the header to offer rechecks.
- s.set_header("Access-Control-Expose-Headers","X-Dawa-Search");
+ s.set_header("Access-Control-Expose-Headers","X-Dawa-Search, X-Dawa-Stop");
  s.set_header("X-Dawa-Search","1");
+ s.set_header("X-Dawa-Stop","1");
  s.set_content("dawa-native-1","text/plain");});
+ server.Post("/orders/stop",[&](const Request&,Response&s){dropped=true;s.status=204;});
  server.Post(R"(/orders(?:/plain|/strength|/hint)?)",[&](const Request&r,Response&s){
  if(r.get_header_value("Content-Type")!="application/octet-stream"||r.body.size()%2||r.body.size()<6400){s.status=400;return;}
  std::unique_lock<std::mutex> lock(gate,std::try_to_lock);
  if(!lock){s.status=429;return;}
- used=now();
+ used=now();dropped=false;
  if(!load()){s.status=503;return;}
  std::vector<float>x(r.body.size()/2);
  for(size_t i=0;i<x.size();i++){int16_t v;memcpy(&v,&r.body[i*2],2);x[i]=v/32768.f;}
@@ -129,6 +160,8 @@ int main(int argc,char**argv){
  p.n_threads=4;p.language="en";p.no_context=true;p.print_progress=false;p.print_realtime=false;p.print_timestamps=false;
  p.no_timestamps=true;p.greedy.best_of=1;p.temperature_inc=0;p.temperature=0;
  p.initial_prompt=vocabulary;
+ p.abort_callback=[](void*d){return static_cast<std::atomic<bool>*>(d)->load();};
+ p.abort_callback_user_data=&dropped;
  // Encoder windows use 50 frames per second. Retain context for quiet final syllables.
  p.audio_ctx=std::min(1500,std::max(300,int((x.size()+319)/320)+64));
  if(r.path=="/orders/plain")p.initial_prompt="";
@@ -143,7 +176,15 @@ int main(int argc,char**argv){
   p.initial_prompt=hint.c_str();
  }
  whisper_voice_drop();kept=false;++take;
- if(whisper_full(ctx,p,x.data(),int(x.size()))){s.status=500;return;}
+ int failed=whisper_full(ctx,p,x.data(),int(x.size()));
+ if(dropped){s.status=409;return;}
+ // Read the same recording on the processor, and stay there, if the graphics chip gives up.
+ if(failed&&gpu.exchange(false)){
+  {std::lock_guard<std::mutex> loaded(loading);whisper_free(ctx);ctx=nullptr;}
+  if(!load()){s.status=503;return;}
+  failed=whisper_full(ctx,p,x.data(),int(x.size()));
+ }
+ if(failed){s.status=500;return;}
  kept=r.path=="/orders"&&x.size()<=16000*30&&whisper_voice_keep(ctx,vocabulary);
  std::string result;
  for(int i=0;i<whisper_full_n_segments(ctx);++i)result+=whisper_full_get_segment_text(ctx,i);
