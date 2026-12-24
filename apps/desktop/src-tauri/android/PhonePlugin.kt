@@ -387,10 +387,12 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
         invoke.resolve(JSObject().apply { put("ticket", next.ticket) })
     }
 
-    // 8 mm, which every A4 printer can reach and the scan book is laid out for.
+    // 8 mm, which every A4 printer can reach and the scan book is laid out for. The WebView counts the
+    // margins in dots and then takes them for points (aw_pdf_exporter.cc), so at 300 dots an inch they
+    // came out four times too wide. At 72 both are the same. A PDF is just as sharp.
     private val a4 = PrintAttributes.Builder()
         .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
-        .setResolution(PrintAttributes.Resolution("pdf", "pdf", 300, 300))
+        .setResolution(PrintAttributes.Resolution("pdf", "pdf", 72, 72))
         .setMinMargins(PrintAttributes.Margins(315, 315, 315, 315))
         .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
         .build()
@@ -481,7 +483,8 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
                 val next = take(invoke)
                 check(inFront())
                 val manager = host.getSystemService(Context.PRINT_SERVICE) as PrintManager
-                manager.print(next.name, SheetAdapter(next), a4)
+                manager.print(next.name, SheetAdapter(next), PrintAttributes.Builder()
+                    .setMediaSize(PrintAttributes.MediaSize.ISO_A4).build())
                 invoke.resolve(JSObject())
             } catch (_: Exception) {
                 invoke.reject("Could not open printing")

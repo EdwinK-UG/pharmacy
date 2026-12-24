@@ -53,7 +53,8 @@ paper runs out. A job that stops half way must not print, charge or open the dra
    A page that does not become a PDF within a minute is given up. If the WebView never answers, that
    try keeps one thread and one pipe until the app closes.
 7. **A4 documents** become a PDF first, through the WebView's own print adapter, then open Android's
-   print screen or the sharing screen. The PDF is held in memory under a one-time ticket that lapses
+   print screen or the sharing screen. Pages are A4 with 8 mm margins, asked for at 72 dots an inch,
+   because the WebView mixes up two units at any other number. The PDF is held in memory under a one-time ticket that lapses
    after a minute, so what is printed cannot change if the till locks. Printing writes no file.
    Sharing follows the receipt PDF's rules (ADR-041, phase 3). The recovery-key sheet can be printed
    and never shared by the app.
@@ -65,6 +66,8 @@ paper runs out. A job that stops half way must not print, charge or open the dra
 - One new Android permission, `BLUETOOTH_CONNECT` (`BLUETOOTH` up to Android 11). No new library in
   the app: `libc` 0.2.191 (MIT or Apache-2.0), which Rust's own network code already brought in, is
   now named directly, to ask how much of a job a printer confirmed.
+- On Android 16, **Back** in the moment that Android's own print screen opens makes that screen crash,
+  and Android then closes DawaTill with it. The sale is already saved. The app cannot prevent this.
 - Android's print screen offers **Save as PDF**. The recovery-key sheet can be saved that way by the
   person who holds the phone.
 - A printer that accepts data and then fails (paper out after the last byte) still counts as sent.
