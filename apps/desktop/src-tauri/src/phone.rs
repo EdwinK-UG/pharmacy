@@ -147,7 +147,7 @@ fn check_pdf(bytes: &[u8]) -> Result<(), String> {
 /// Only the calls the voice engine answers (apps/voice/main.cpp), within its own limits: 91 seconds
 /// of recording, or a question of a million characters.
 fn check_voice(path: &str, hint: &str, data: &str) -> Result<(), String> {
-    const PATHS: [&str; 7] = [
+    const PATHS: [&str; 8] = [
         "/ready",
         "/orders",
         "/orders/plain",
@@ -155,6 +155,7 @@ fn check_voice(path: &str, hint: &str, data: &str) -> Result<(), String> {
         "/orders/hint",
         "/orders/time",
         "/orders/search",
+        "/orders/stop",
     ];
     if !PATHS.contains(&path) || hint.len() > 200 || data.len() > 16_000 * 2 * 91 * 4 / 3 + 4 {
         return Err("Voice sale could not read this".into());
@@ -483,6 +484,7 @@ mod tests {
         assert!(check_voice("/ready", "", "").is_ok());
         assert!(check_voice("/orders", "", &"A".repeat(1_280_000)).is_ok());
         assert!(check_voice("/orders/search", "", "e30=").is_ok());
+        assert!(check_voice("/orders/stop", "", "").is_ok());
         for path in ["", "/", "/orders/", "/orders/other", "http://127.0.0.1/ready"] {
             assert!(check_voice(path, "", "").is_err(), "{path}");
         }

@@ -39,6 +39,7 @@ interface Answer {
   reason?: string;
   status?: number;
   search?: boolean;
+  stop?: boolean;
   body?: string;
 }
 
@@ -98,9 +99,13 @@ async function engine(path: string, init: RequestInit = {}): Promise<Response> {
   });
   const answer = await (init.signal ? Promise.race([call, givenUp(init.signal)]) : call);
   if (answer.reason) throw new Error(words(answer.reason));
-  return new Response(answer.body ?? '', {
+  // The answer to "stop reading" has no text, and then the browser wants none at all.
+  return new Response(answer.body || null, {
     status: answer.status ?? 500,
-    headers: answer.search ? { 'X-Dawa-Search': '1' } : {},
+    headers: {
+      ...(answer.search && { 'X-Dawa-Search': '1' }),
+      ...(answer.stop && { 'X-Dawa-Stop': '1' }),
+    },
   });
 }
 

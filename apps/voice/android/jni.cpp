@@ -1,4 +1,4 @@
-// VoiceService.kt calls these. The answer is one status number, one flag and the text.
+// VoiceService.kt calls these. The answer is one status number, what the engine can do and the text.
 #include "engine.h"
 #include <jni.h>
 
@@ -19,7 +19,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_ug_dawa_pharmacy_pos_VoiceService_a
     std::string out;
     out += char(answer.status >> 8);
     out += char(answer.status & 255);
-    out += char(answer.search);
+    out += char((answer.search ? 1 : 0) | (answer.stop ? 2 : 0));
     out += answer.body;
     const auto result = env->NewByteArray(jsize(out.size()));
     if (result) env->SetByteArrayRegion(result, 0, jsize(out.size()), reinterpret_cast<const jbyte *>(out.data()));

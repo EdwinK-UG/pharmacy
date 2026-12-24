@@ -133,6 +133,48 @@ function startReading(page, wav) {
   }, readFileSync(wav).toString('base64'));
 }
 
+/** More was said while the engine reads: the page drops that reading, and the engine is free at once. */
+async function dropReading(page, wav) {
+  const reading = startReading(page, wav);
+  // Well inside a reading, which takes several seconds here.
+  await page.waitForTimeout(1500);
+  const asked = Date.now();
+  const stop = await page.evaluate(async () => {
+    const answer = await globalThis.fetch('http://127.0.0.1:18796/orders/stop', { method: 'POST' });
+    return answer.status;
+  });
+  expect(stop).toBe(204);
+  expect(await reading).toBe('409');
+  const ms = Date.now() - asked;
+  expect(ms).toBeLessThan(2000);
+  console.log(`Dropped in the middle of a reading, in ${String(ms)} ms`);
+}
+
+/** The order once more, with Stop a while after the last word. Gives the wait for the review. */
+async function timeOrder(page, ahead, pause) {
+  await page.evaluate((on) => {
+    if (on) globalThis.localStorage.removeItem('dawa.voice.ahead');
+    else globalThis.localStorage.setItem('dawa.voice.ahead', 'off');
+  }, ahead);
+  const panel = page.getByRole('dialog', { name: 'Voice sale' });
+  await panel.getByRole('button', { name: 'Start recording' }).click();
+  const stop = panel.getByRole('button', { name: 'Stop & review' });
+  await expect(stop).toBeVisible({ timeout: 30_000 });
+  await page.evaluate(() => globalThis.spoken);
+  await page.waitForTimeout(pause * 1000);
+  await stop.click();
+  const began = Date.now();
+  await expect(panel.getByRole('heading', { name: 'Review order' })).toBeVisible({
+    timeout: 180_000,
+  });
+  const seconds = (Date.now() - began) / 1000;
+  await expect(panel.locator('.voice-item')).toHaveCount(1);
+  await expect(panel.getByLabel('Quantity 1')).toHaveValue('2');
+  const heard = await panel.locator('details').textContent();
+  await panel.getByRole('button', { name: 'Cancel' }).click();
+  return { seconds, heard };
+}
+
 /** `wav` says "Cedar Test, two tablets.". Without a `device` this runs in a browser (development). */
 export async function testVoice(page, { product, wav, device, pkg }) {
   const byId = (id) => page.getByTestId(id);
@@ -210,6 +252,19 @@ export async function testVoice(page, { product, wav, device, pkg }) {
   expect(direct.text.length).toBeGreaterThan(5);
   if (!device) return;
   console.log('Engine memory after two orders: ' + (await memory()));
+  await dropReading(page, wav);
+  expect((await askEngine(page, wav, product)).best).toBe(product);
+
+  // The page reads in the pauses while the person still speaks. The same order, with and without it.
+  await entry.click();
+  const after = await timeOrder(page, false, 4);
+  const during = await timeOrder(page, true, 4);
+  await page.getByRole('button', { name: 'Exit voice' }).click();
+  console.log(
+    `Stop to review, 4 seconds after the last word: ${after.seconds.toFixed(1)} seconds, ` +
+      `and ${during.seconds.toFixed(1)} when it reads in the pauses\n` +
+      `Heard: ${after.heard}\nIn the pauses: ${during.heard}`,
+  );
 
   // Android takes the engine's memory back: the till stays as it is, and the next order works.
   const before = await engine();

@@ -67,6 +67,34 @@ describe('the engine in the phone app', () => {
     expect(network).not.toHaveBeenCalled();
   });
 
+  it('drops a reading while it is still going on, if the engine in the app can', async () => {
+    let end: (answer: unknown) => void = () => undefined;
+    const { connectPhoneVoice, calls } = await phone((command, args) => {
+      if (command !== 'phone_voice') return {};
+      if (args?.['path'] === '/orders') return new Promise((done) => (end = done));
+      if (args?.['path'] !== '/orders/stop')
+        return { status: 200, search: true, stop: true, body: 'dawa-native-1' };
+      end({ status: 409, body: '' });
+      return { status: 204, search: false, stop: false, body: '' };
+    });
+    connectPhoneVoice(() => undefined);
+    const ready = await fetch('http://127.0.0.1:18796/ready');
+    expect(ready.headers.get('X-Dawa-Stop')).toBe('1');
+    const reading = fetch('http://127.0.0.1:18796/orders', { method: 'POST' });
+    await vi.waitFor(() => expect(calls.at(-1)?.args?.['path']).toBe('/orders'));
+    const stop = await fetch('http://127.0.0.1:18796/orders/stop', { method: 'POST' });
+    expect(stop.status).toBe(204);
+    expect((await reading).status).toBe(409);
+  });
+
+  it('an app with an older engine reads after Stop, as before', async () => {
+    const { connectPhoneVoice } = await phone(answers());
+    connectPhoneVoice(() => undefined);
+    const ready = await fetch('http://127.0.0.1:18796/ready');
+    expect(ready.headers.get('X-Dawa-Search')).toBe('1');
+    expect(ready.headers.get('X-Dawa-Stop')).toBeNull();
+  });
+
   it('leaves every other address to the network', async () => {
     const { connectPhoneVoice, calls } = await phone(answers());
     connectPhoneVoice(() => undefined);

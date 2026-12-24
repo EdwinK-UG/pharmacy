@@ -622,7 +622,8 @@ class PhonePlugin(private val host: Activity) : Plugin(host) {
                 val answer = voice.ask(args.path, args.hint, Base64.decode(args.data, Base64.DEFAULT))
                 invoke.resolve(JSObject().apply {
                     put("status", (answer[0].toInt() and 255 shl 8) or (answer[1].toInt() and 255))
-                    put("search", answer[2].toInt() == 1)
+                    put("search", (answer[2].toInt() and 1) != 0)
+                    put("stop", (answer[2].toInt() and 2) != 0)
                     put("body", String(answer, 3, answer.size - 3, Charsets.UTF_8))
                 })
             } catch (error: Throwable) {
