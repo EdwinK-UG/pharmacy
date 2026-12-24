@@ -65,6 +65,8 @@ make)
 plug) echo dummy_udc.0 >$gadget/UDC ;;
 unplug) echo '' >$gadget/UDC ;;
 read)
+  # It goes on after this command, also when its terminal closes.
+  trap '' HUP
   cat $points/ep1 </dev/null >>$dir/paper 2>/dev/null &
   echo $! >$dir/reader
   ;;
