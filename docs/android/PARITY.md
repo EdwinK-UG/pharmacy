@@ -1619,11 +1619,11 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [ui/CameraScanner.tsx](../../apps/web/src/ui/CameraScanner.tsx) · partly · phase 3
 
-- L207 Modal · `{title} · camera-scanner`
-- L210 h3 · `dynamic`
-- L211 Button · `Close camera`
-- L243 input · `camera-file`
-- L286 Button · `{label} · {testId}`
+- L210 Modal · `{title} · camera-scanner`
+- L213 h3 · `dynamic`
+- L214 Button · `Close camera`
+- L246 input · `camera-file`
+- L289 Button · `{label} · {testId}`
 
 #### [ui/Icon.tsx](../../apps/web/src/ui/Icon.tsx) · works · phase 1
 
