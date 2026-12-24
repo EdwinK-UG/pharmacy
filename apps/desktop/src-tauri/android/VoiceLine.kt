@@ -174,7 +174,10 @@ class VoiceLine(private val context: Context) {
     }
 
     private companion object {
-        /** A phone sold with 3 GB shows a little less. The engine was measured at about 350 MB. */
+        /**
+         * A phone sold with 3 GB shows a little less. The engine was measured at about 350 MB. It takes
+         * some 90 MB more only where that is free (apps/voice/android/wide.h).
+         */
         const val SMALLEST_PHONE = 2_650_000_000L
         const val NEEDED = 450_000_000L
         const val START_SECONDS = 20L

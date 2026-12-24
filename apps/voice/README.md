@@ -14,11 +14,11 @@ With the helper running and Node 24, run `node apps/voice/benchmark.mjs ~/dawati
 
 ## In the Android app
 
-`android/` builds this same engine as a library for the phone app: `main.cpp`, the pinned source and the patches are unchanged. `android/httplib.h` stands in for the web server library and hands each call over directly, so a phone has no open port. `android/engine.cpp` also stands between whisper.cpp and the processor, so a reading that is no longer needed ends at once and not only after its longest stage. The app runs it in an Android process of its own (`VoiceService.kt`). `apps/desktop/scripts/android-voice.mjs` builds it for each processor and packs the verified model. See [ADR-043](../../docs/adr/043-android-voice-sale.md).
+`android/` builds this same engine as a library for the phone app: `main.cpp`, the pinned source and the patches are unchanged. `android/httplib.h` stands in for the web server library and hands each call over directly, so a phone has no open port. `android/engine.cpp` also stands between whisper.cpp and the processor, so a reading that is no longer needed ends at once and not only after its longest stage. `android/wide.h` puts the model's 5-bit numbers into 8 bits while it loads, as `pack.mjs` does for Windows: the numbers are the same, the reading is faster and the engine needs about 90 MB more memory. It does so on phones sold with 4 GB or more that have 800 MB free at that moment. Others read the model as it is in the APK. For support, `localStorage.setItem('dawa.voice.wide', 'off')` or `'on'` decides it for one phone, from the next time the engine loads the model. The app runs it in an Android process of its own (`VoiceService.kt`). `apps/desktop/scripts/android-voice.mjs` builds it for each processor and packs the verified model. See [ADR-043](../../docs/adr/043-android-voice-sale.md).
 
-On a computer with a 64-bit ARM processor, `node apps/desktop/scripts/android-voice.mjs check <wav> <name> <words after it>` builds both ARM kinds with the phone's settings and reads the recording.
+On a computer with a 64-bit ARM processor, `node apps/desktop/scripts/android-voice.mjs check <wav> <name> <words after it>` builds both ARM kinds with the phone's settings, compares every number of the model in both formats, and reads the recording with each.
 
-To try that library on another computer, configure `apps/voice/android` with CMake and run `voice-check <model> <samples> <words after the name> <name in stock>...`.
+To try that library on another computer, configure `apps/voice/android` with CMake and run `voice-check <model> numbers`, or `voice-check <model> <narrow or wide> <samples> <words after the name> <name in stock>...`.
 
 ## Rechecking orders against stock
 

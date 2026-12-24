@@ -49,6 +49,12 @@ the till must never stop because of it.
    processor through `dawa_voice_compute` (`apps/voice/android/engine.cpp`), which lets the processor
    look between any two steps. A "stop" may overtake its recording on the way to the engine, so the
    page repeats it until the reading has ended.
+10. **The model's numbers get more room where the phone has it.** The model is stored in 5 bits a number.
+   Unpacking them takes most of a reading on a phone's processor, so on phones sold with 4 GB or more,
+   with 800 MB free at that moment, the engine puts them into 8 bits while it loads the model
+   (`apps/voice/android/wide.h`), as the Windows build does when it is made. The numbers are exactly the
+   same, and the APK does not grow. The engine needs about 90 MB more. Other phones read the model as it
+   is in the APK, as before. `localStorage` `dawa.voice.wide` = `on` or `off` overrules this on one phone.
 
 ## Measured
 
