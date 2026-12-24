@@ -38,5 +38,14 @@ preserve the existing licence, backup, pairing, access and replay rules (ADRs 01
 023, 025–027, 032–035). Distribution, signing and updates need a separate decision
 (ADR-021 covers Windows). No change to schema, ops, sync or production configuration.
 
+Older phones (added later). The page for the APK is built for Chrome 83, and only that page: a
+stylesheet converter, a file of missing browser functions, and the `legacy` build of the PDF reader
+that is already in the package. The converter uses two libraries that the build already contained and
+that do not go into the app: `lightningcss` 1.31.1 (MPL-2.0) and `postcss` 8.5.33 (MIT), pinned
+exactly. Tauri's Jackson library is held at 2.13.5 (Apache-2.0) for every phone, because later ones
+need Android 8. It reads only messages between the app's own page and its shell. The alternative,
+Android 10 or later only, would shut out phones that pharmacies still use; raising the oldest version
+stays Edwin's decision. To revert, remove `oldWebviewPlugin` from `vite.config.ts`.
+
 To revert the staging exception, omit the CLI override. The base policy then applies,
 and staging requests from the APK may fail. The browser and Windows build paths are independent.

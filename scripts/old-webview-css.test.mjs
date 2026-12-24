@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { heavier, oldWebviewCss } from './lib/old-webview-css.mjs';
+import { heavier, oldWebviewCss, withoutChoices } from './lib/old-webview-css.mjs';
 
 const css = (text) => oldWebviewCss(text, 83);
 const N = ':not(#\\#)';
@@ -51,6 +51,37 @@ test('newer values get an older one in front of them', () => {
   assert.match(
     out,
     /@supports not \(container-type:inline-size\)\{@media \(max-width:499px\)\{\.d[^{]*\{display:none\}\}\}/,
+  );
+});
+
+test('a height with a variable keeps its limit where dvh is not known', () => {
+  const out = css('.m { max-height: calc(100dvh - var(--strip)); overflow: auto }');
+  assert.match(out, /\.m[^{]*\{max-height:calc\(100vh - var\(--strip\)\);overflow:auto\}/);
+  assert.match(
+    out,
+    /@supports \(height:1dvh\)\{\.m[^{]*\{max-height:calc\(100dvh - var\(--strip\)\)\}\}/,
+  );
+});
+
+test('a choice of selectors is written out, because an older WebView drops the whole rule', () => {
+  assert.deepEqual(withoutChoices(':is(.a, .b li)[data-tier=x] i'), [
+    '.a[data-tier=x] i',
+    '.b li[data-tier=x] i',
+  ]);
+  assert.deepEqual(withoutChoices(':where(select:is([multiple],[size])) option'), [
+    'select[multiple] option',
+    'select[size] option',
+  ]);
+  assert.deepEqual(withoutChoices('.bg-\\[var\\(--x\\,1\\)\\]:hover'), [
+    '.bg-\\[var\\(--x\\,1\\)\\]:hover',
+  ]);
+  for (const hard of ['.a:is(b,.c)', '.a:is(.b .c)', '.a:not(:is(.b,.c))', '.a:not(.b,.c)'])
+    assert.throws(() => withoutChoices(hard), /Write this selector out/);
+  // One selector it does not know must not take the others with it.
+  const out = css('.v button:is(:hover, :focus-visible) { color: red }');
+  assert.match(
+    out,
+    /\.v button:hover[^,{]*\{color:red\}\s*\.v button:focus-visible[^,{]*\{color:red\}/,
   );
 });
 

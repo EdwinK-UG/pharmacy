@@ -281,7 +281,12 @@ export function PhoneJoin({ current }: { current?: Licence }) {
         </p>
       )}
       {scan && (
-        <CameraScanner title="Scan join code" onClose={() => setScan(false)} onDetected={inspect} />
+        <CameraScanner
+          title="Scan join code"
+          onClose={() => setScan(false)}
+          onDetected={inspect}
+          untilThen="use Paste join link"
+        />
       )}
     </div>
   );

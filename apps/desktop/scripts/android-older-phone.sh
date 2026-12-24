@@ -54,16 +54,29 @@ screen() {
 }
 expect_text() {
   for _ in $(seq 1 30); do
-    if screen | grep -q "$1"; then return 0; fi
+    if grep -q "$1" <<<"$(screen)"; then return 0; fi
     sleep 2
   done
   echo "Not on the screen: $1" >&2
   return 1
 }
 
+# This old emulator's own installer sometimes stops for good. A second try then works.
+install() {
+  for _ in 1 2 3; do
+    if timeout --foreground 60 "$(type -P adb)" install -r --no-streaming --abi "$abi" "$apk"; then
+      return 0
+    fi
+    echo 'The install did not finish; trying again'
+    timeout --foreground 20 "$(type -P adb)" kill-server || true
+    ready
+  done
+  return 1
+}
+
 ready
 describe
-adb install --abi "$abi" "$apk"
+install
 adb shell dumpsys package "$pkg" | grep -E 'primaryCpuAbi|versionName' || true
 
 if [ -n "$webview" ]; then
@@ -95,7 +108,7 @@ if [ -n "$webview" ]; then
   adb shell start
   ready
   describe
-  adb shell dumpsys package com.android.webview | grep -m1 "versionName=$wanted"
+  grep "versionName=$wanted" <<<"$(adb shell dumpsys package com.android.webview)" | head -1
   adb shell pm clear "$pkg"
 fi
 
@@ -112,8 +125,9 @@ if [ -z "$webview" ]; then
 fi
 timeout --foreground 480 node "$here/android-smoke.mjs" "$pkg" quick
 adb exec-out screencap -p >"android-old-$abi.png"
-if adb logcat -d -b crash | grep -q "$pkg"; then
+crashes=$(adb logcat -d -b crash)
+if grep -q "$pkg" <<<"$crashes"; then
   echo 'The app crashed during the check' >&2
-  adb logcat -d -b crash >&2
+  echo "$crashes" >&2
   exit 1
 fi
