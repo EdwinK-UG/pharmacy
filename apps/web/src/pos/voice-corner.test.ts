@@ -627,6 +627,63 @@ describe('labels that hold more than the name', () => {
   });
 });
 
+describe('an order without a strength before one that starts with its name', () => {
+  it.each([
+    'Two tubes of Diclofenac gel. Furosemide 40 mg, 10 tablets.',
+    'Two tubes of Diclofenac gel, Furosemide 40 mg, 10 tablets.',
+    'Two tubes of Diclofenac gel and Furosemide 40 mg, 10 tablets.',
+    'Two tubes of Diclofenac gel Furosemide 40 mg, 10 tablets.',
+  ])('keeps both names in "%s"', (text) => {
+    expect(split(text)).toEqual(['Diclofenac |  | 2 tube', 'Furosemide | 40 mg | 10 tablet']);
+  });
+  it('parts the names when neither order has a strength', () => {
+    expect(split('2 strips of Panadol. Flagyl, 10 tablets.')).toEqual([
+      'Panadol |  | 2 strip',
+      'Flagyl |  | 10 tablet',
+    ]);
+  });
+  it('parts them in the middle of a longer list', () => {
+    const text =
+      'Losartan 50 mg, 10 tablets. 2 strips of Panadol. Furosemide 40 mg, 5 tablets. 500 mg Metformin, 6 tablets.';
+    expect(split(text)).toEqual([
+      'Losartan | 50 mg | 10 tablet',
+      'Panadol |  | 2 strip',
+      'Furosemide | 40 mg | 5 tablet',
+      'Metformin | 500 mg | 6 tablet',
+    ]);
+  });
+  it('leaves a name with a mark or "and" in it whole when there is one order', () => {
+    expect(split('Ferrous and folic acid, 30 tablets.')).toHaveLength(1);
+    expect(split('30 tablets of ferrous, folic acid.')).toHaveLength(1);
+    expect(split('2 tablets of Furosemide. Forte 40 mg.')).toHaveLength(1);
+  });
+  it('knows a Plus that ends the order and was written as a sign', () => {
+    const all = shop(
+      product('Zentalox Susp 150ml', 'suspension', 'Bottle'),
+      product('Zentalox Plus Susp 350ml', 'suspension', 'Bottle'),
+      product('Kentamol 500mg', 'tablet'),
+    );
+    expect(withPlus(all, '2 bottles of Zentalox+. Kentamol 500 mg, 10 tablets.')).toBe(
+      '2 bottles of Zentalox Plus. Kentamol 500 mg, 10 tablets.',
+    );
+    expect(withPlus(all, 'Zentalox +, 2 bottles')).toBe('Zentalox Plus, 2 bottles');
+    // Without a Plus in stock it stays a sign.
+    expect(withPlus(all, '2 strips of Kentamol+.')).toBe('2 strips of Kentamol+.');
+  });
+  it('puts the form that was said first within one brand', async () => {
+    const all = shop(
+      product('Zentadine Oint', 'ointment', 'Tube'),
+      product('Zentadine Antiseptic Cream', 'cream', 'Tube'),
+    );
+    const first = async (text: string) => {
+      const reader = { read: async () => text, end: async () => 0, search: async () => null };
+      const { lines } = await readOrders(all, new Int16Array(16000), reader as never);
+      return lines[0]?.choices[0]?.id;
+    };
+    expect(await first('One tube of Zentadine cream.')).toBe('Zentadine Antiseptic Cream');
+    expect(await first('One tube of Zentadine ointment.')).toBe('Zentadine Oint');
+  });
+});
 describe('two strengths written as one figure', () => {
   const all = shop(
     product('Zentavus tabs 50mg/500mg 60s', 'Tablet', 'Tablet'),
