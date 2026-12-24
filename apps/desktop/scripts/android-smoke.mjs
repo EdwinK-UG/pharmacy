@@ -372,14 +372,21 @@ export async function quickSale(page, device) {
   );
 }
 
+/** Every page the phone has now, for the log. */
+const pagesOf = (device) =>
+  device
+    .webViews()
+    .map((view) => `${String(view.pid())} ${view.pkg()}`)
+    .join(', ') || 'none';
+
 /**
- * The app's page, found by its process number. Playwright also gives a name, but that can be another
- * process whose line in the process list has the same digits somewhere. Android 7 gives none.
+ * The app's page, found by its process number only. Playwright also gives a name, but that can be
+ * another process whose line in the process list has the same digits somewhere, and Android 7 gives
+ * none. Another app's page may never answer, and stays when DawaTill is closed.
  */
 async function appView(device, pkg) {
   let pid;
-  const find = () =>
-    device.webViews().find((view) => view.pid() === pid || ['', pkg].includes(view.pkg()));
+  const find = () => device.webViews().find((view) => view.pid() === pid);
   try {
     await expect
       .poll(
@@ -391,8 +398,7 @@ async function appView(device, pkg) {
       )
       .toBe(true);
   } catch (error) {
-    const seen = device.webViews().map((view) => `${String(view.pid())} ${view.pkg()}`);
-    console.error(`The app is process ${String(pid)}. Pages: ${seen.join(', ') || 'none'}`);
+    console.error(`The app is process ${String(pid)}. Pages: ${pagesOf(device)}`);
     console.error((await device.shell('grep -a devtools /proc/net/unix')).toString());
     throw error;
   }
@@ -404,9 +410,7 @@ async function reopen(device, pkg) {
   const pid = Number.parseInt((await device.shell('pidof ' + pkg)).toString(), 10);
   await device.shell('am force-stop ' + pkg);
   await expect
-    .poll(() => device.webViews().some((v) => v.pid() === pid || ['', pkg].includes(v.pkg())), {
-      timeout: 20_000,
-    })
+    .poll(() => device.webViews().some((view) => view.pid() === pid), { timeout: 20_000 })
     .toBe(false);
   await device.shell('monkey -p ' + pkg + ' -c android.intent.category.LAUNCHER 1');
 }
@@ -431,7 +435,8 @@ export async function appPage(device, pkg, patience = 60_000) {
     if (page) return page;
     const problem = 'The app is open, but its page did not answer (try ' + String(tries) + ')';
     if (tries === 3) throw new Error(problem);
-    console.log(problem + '. Opening the app again');
+    console.log(`${problem}. It is process ${String(view.pid())}. Pages: ${pagesOf(device)}`);
+    console.log('Opening the app again');
     await reopen(device, pkg);
   }
 }

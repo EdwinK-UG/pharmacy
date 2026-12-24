@@ -43,6 +43,17 @@ ready() {
   echo "The emulator did not come back" >&2
   return 1
 }
+# Android's side of the connection restarts for this, and may drop out for a moment before or after it.
+become_root() {
+  for _ in 1 2 3; do
+    adb root || true
+    sleep 3
+    ready
+    if [ "$(adb shell id -u 2>/dev/null | tr -d '\r')" = 0 ]; then return 0; fi
+    echo 'Not root yet; trying again'
+  done
+  return 1
+}
 describe() {
   echo "Android $(adb shell getprop ro.build.version.release | tr -d '\r')" \
     "(API $(adb shell getprop ro.build.version.sdk | tr -d '\r')," \
@@ -96,9 +107,7 @@ install
 adb shell dumpsys package "$pkg" | grep -E 'primaryCpuAbi|versionName' || true
 
 if [ -n "$newer" ]; then
-  adb root
-  sleep 3
-  ready
+  become_root
   folder=$(adb shell pm path com.android.webview | tr -d '\r' | sed 's/^package://; s#/[^/]*$##')
   test -n "$folder"
   # Laid over the emulator's own folder, which newer versions do not let anyone change.
@@ -121,9 +130,7 @@ elif [ -n "$webview" ]; then
   echo 'An outdated WebView gets a plain message, not a blank screen'
   adb shell am force-stop "$pkg"
 
-  adb root
-  sleep 3
-  ready
+  become_root
   adb remount
   # x86 images keep it in /system/app/webview; a stale compiled copy must go with it.
   folder=$(adb shell pm path com.android.webview | tr -d '\r' | sed 's/^package://; s#/[^/]*$##')
