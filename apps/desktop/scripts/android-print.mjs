@@ -175,12 +175,17 @@ export function desk(page, product) {
     await expect(byId('print-status')).toContainText(last);
     return last;
   }
+  /**
+   * The printer has the job, but the app still waits a moment for its last word. A printer that goes
+   * off in that moment makes it a job to check, and rightly so.
+   */
+  const settled = () => expect(byId('print-reprint')).toBeEnabled({ timeout: 30_000 });
   const receiptText = (job, number) => {
     expect(job.text).toContain(number);
     expect(job.text).toContain('Cedar Test Tablets');
     expect(job.text).toContain('NOT FOR SALE');
   };
-  return { byId, setup, result, preview, openSetup, closeSetup, stock, sell, receiptText };
+  return { byId, setup, result, preview, openSetup, closeSetup, stock, sell, settled, receiptText };
 }
 
 /**
@@ -189,7 +194,7 @@ export function desk(page, product) {
  */
 export async function testPrinting(page, { product, phone, device, pkg }) {
   // Asked for anew each time: the app is restarted half way, and gets a new page.
-  const { byId, result, preview, openSetup, closeSetup, stock, sell, receiptText } = desk(
+  const { byId, result, preview, openSetup, closeSetup, stock, sell, settled, receiptText } = desk(
     () => page,
     product,
   );
@@ -227,6 +232,7 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
     expect(again.drawer).toBe(false);
     // The same receipt, apart from the pulse.
     expect(again.bytes.length).toBe(receipt.bytes.length - 5);
+    await settled();
     console.log('Network printer: test, sale receipt with one drawer pulse, reprint without');
 
     // A printer that is off: the sale stands, the receipt shows on screen with the reason, and
@@ -357,7 +363,7 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
       await phone.picture('android-print-a4.png');
     });
     const files = async () =>
-      (await device.shell(`run-as ${pkg} ls cache/receipts`))
+      (await device.shell(`run-as ${pkg} ls -1 cache/receipts`))
         .toString()
         .split('\n')
         .map((line) => line.trim())
@@ -375,9 +381,12 @@ export async function testPrinting(page, { product, phone, device, pkg }) {
       const added = (await files()).filter((name) => !old.includes(name));
       expect(added).toHaveLength(1);
       // As text, because the shell of an old Android changes line ends.
-      const pdf = await device.shell(`run-as ${pkg} base64 'cache/receipts/${added[0]}'`);
+      const pdf = (
+        await device.shell(`run-as ${pkg} base64 'cache/receipts/${added[0]}'`)
+      ).toString();
+      expect(pdf.slice(0, 200), added[0]).toMatch(/^JVBERi0/); // "%PDF-"
       await leave(device, '(Chooser|IntentResolver|intentresolver)');
-      return pdfPages(Buffer.from(pdf.toString(), 'base64'));
+      return pdfPages(Buffer.from(pdf, 'base64'));
     };
     const pages = await share('share-document');
     expect(pages).toHaveLength(2);

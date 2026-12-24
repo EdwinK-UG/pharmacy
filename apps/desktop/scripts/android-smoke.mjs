@@ -378,7 +378,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.argv[3] === 'quick') await quickSale(await view.page(), device);
     else if (process.argv[3] === 'bluetooth') {
       const { page, product } = await testSale(await view.page(), true, null);
-      await openShift(page);
       await testBluetooth(page, { product, device, pkg });
     } else {
       const phone = {
@@ -390,7 +389,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
               timeout: 30000,
             })
             .toMatch(/ChooserActivity|IntentResolver/i);
-          const files = (await device.shell('run-as ' + pkg + ' ls cache/receipts'))
+          const files = (await device.shell('run-as ' + pkg + ' ls -1 cache/receipts'))
             .toString()
             .trim();
           expect(files).toMatch(/^DawaTill-[0-9]+\.pdf$/);

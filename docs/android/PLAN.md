@@ -36,7 +36,7 @@ Checked in the emulator on every pull request that touches the app:
 
 | Android | WebView | Phone type | Check |
 |---|---|---|---|
-| 17 (API 37) | its own | 64-bit Intel | Sign in, sale, receipt, printer, A4 page, barcode photo, typed barcode, supplier PDF |
+| 16 (API 36) | 162, as new as the Play Store's | 64-bit Intel | Sign in, sale, receipt, printer, A4 page, barcode photo, typed barcode, supplier PDF |
 | 15 (API 35) | its own | 64-bit Intel | The full run: sale, restart, rotation, supplier PDF, pairing, sync |
 | 11 (API 30) | 83, its own | 32-bit ARM, the phone APK itself | Warning, sign in, sale, receipt, typed barcode, supplier PDF |
 | 7 (API 24) | 52, its own | 32-bit Intel | The "update" message |
