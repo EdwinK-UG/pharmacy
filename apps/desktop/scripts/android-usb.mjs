@@ -95,12 +95,15 @@ export async function testUsb(page, { product, device }) {
   expect(wide.text).toContain('48 characters per line');
   expect(wide.pulses).toBe(0);
 
-  // The same printer is not taken for labels too by itself.
+  // The same printer is not taken for labels too by itself, only when the person chooses it.
   await byId('print-label-printer-by').selectOption('usb');
   await byId('print-label-printer-find').click();
   await expect(result()).toContainText(`Found only ${NAME}, which already prints your receipts.`);
   await expect(byId('print-label-printer')).toHaveValue('');
   await expect(byId('print-test-label')).toBeDisabled();
+  await byId('print-label-printer').selectOption({ label: NAME });
+  await byId('print-label-printer-find').click();
+  await expect(result()).toContainText(`Found ${NAME}.`);
   await byId('print-label-printer-by').selectOption('');
 
   // Any other printer keeps the narrow roll.

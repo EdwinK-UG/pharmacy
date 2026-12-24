@@ -116,6 +116,7 @@ const REASONS: Record<string, string> = {
   address: 'Check the printer’s address in Print setup.',
   noUsb: 'This phone cannot use a printer on a USB cable.',
   usbGone: 'The printer is not plugged in. Check the cable and that the printer is on.',
+  usbOther: 'A different printer is plugged in. Choose it again in Print setup.',
   usbPermission: 'Tap OK when the phone asks to let DawaTill use the printer.',
   usbTwins: 'Two printers of the same kind are plugged in. Unplug one of them.',
 };

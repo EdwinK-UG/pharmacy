@@ -175,11 +175,13 @@ export function PhonePrinterSetup({
       // Only printers are listed for USB, so a single one is the right one.
       const [only, second] = list.printers;
       if (kind === 'usb' && only && !second) {
-        const [other, job] =
+        const [own, other, job] =
           which === 'receipt'
-            ? [settings.labelPrinter, 'labels']
-            : [settings.receiptPrinter, 'receipts'];
-        if (samePhonePrinter(only, parsePhonePrinter(other)))
+            ? [settings.receiptPrinter, settings.labelPrinter, 'labels']
+            : [settings.labelPrinter, settings.receiptPrinter, 'receipts'];
+        // One printer for both is a choice the person makes in the list.
+        const taken = samePhonePrinter(only, parsePhonePrinter(other));
+        if (taken && !samePhonePrinter(only, parsePhonePrinter(own)))
           return {
             ok: false,
             text: `Found only ${phonePrinterName(only)}, which already prints your ${job}. Plug in the other printer, or choose this one in the list if it does both.`,
