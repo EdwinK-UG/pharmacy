@@ -121,6 +121,7 @@ async function check(wav, name, after) {
     const said = execFileSync(join(folder, 'voice-check'), [model, sound, after, name, ...others], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'inherit'],
+      timeout: 180_000,
     });
     console.log(`${library}: ${said.trim()}`);
     const { best, text } = JSON.parse(said);

@@ -24,8 +24,8 @@ export async function testNoVoice(page, why) {
 
 /**
  * The engine that is in the phone APK, in an emulator that translates its ARM code. It must start and
- * answer there. Reading takes minutes that way, so the app may only say that this phone is too slow.
- * What it reads is checked on a real ARM processor (android-voice.mjs check).
+ * answer there. It did not read an order within a minute that way, so the app may say that this phone
+ * is too slow. Reading is checked on a real ARM processor (android-voice.mjs check).
  */
 export async function testPhoneEngine(page) {
   await openSetup(page);

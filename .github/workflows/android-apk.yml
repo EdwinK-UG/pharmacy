@@ -411,7 +411,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The engine that phones get, on a processor of their kind and with the same settings: the emulators
+  # The same engine code with the phone's settings, on a processor of the phone's kind: the emulators
   # above have an Intel one, for which other code is used. A server says nothing about a phone's speed.
   voice-arm:
     name: Read an order on a real ARM processor
@@ -483,8 +483,8 @@ jobs:
             arch: x86_64
             artifact: DawaTill-android-test-apk
             abi: arm64-v8a
-          # Voice sale's engine as phones get it starts in the installed app. It is far too slow to read
-          # an order here. The job below runs it on a real ARM processor.
+          # Voice sale's engine as phones get it starts in the installed app. Translated, it does not
+          # read an order in a minute. The job above does that on a real ARM processor.
           - name: Start the phone's voice engine (64-bit ARM)
             api: 30
             image: google_apis

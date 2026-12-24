@@ -4,6 +4,7 @@
 #include "json.hpp"
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fcntl.h>
 #include <fstream>
 #include <iterator>
@@ -16,7 +17,7 @@ static int problem(const char * what) {
     return 1;
 }
 
-int main(int argc, char ** argv) {
+static int check(int argc, char ** argv) {
     if (argc < 5) return problem("usage: voice-check model samples words-after name...");
     const int file = open(argv[1], O_RDONLY);
     struct stat info {};
@@ -74,4 +75,12 @@ int main(int argc, char ** argv) {
         { "stockMs", ms(read, std::chrono::steady_clock::now()) }, { "peakMB", megabytes } };
     printf("%s\n", result.dump().c_str());
     return 0;
+}
+
+// The engine's own thread never ends, and on Linux an ordinary exit waits for it for ever. The app does
+// not end this way: Android ends the engine's process.
+int main(int argc, char ** argv) {
+    const int status = check(argc, argv);
+    fflush(stdout);
+    std::_Exit(status);
 }
