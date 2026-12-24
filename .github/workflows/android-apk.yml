@@ -259,8 +259,8 @@ jobs:
   # page runs in) from the Play Store, whatever their Android version, so both ends are covered:
   # - Android 7 (32-bit) with the WebView it came with, which must give the "update" message, and
   #   then with version 101, as after an update from the Play Store;
-  # - Android 11 with the WebView it came with (83), running the phone APK itself as a 32-bit ARM
-  #   phone does (this emulator image translates ARM code).
+  # - Android 11 with the WebView it came with (83), running the phone APK itself as a 32-bit
+  #   and as a 64-bit ARM phone does (this emulator image translates ARM code).
   older:
     name: ${{ matrix.name }}
     needs: apk
@@ -285,6 +285,12 @@ jobs:
             arch: x86_64
             artifact: DawaTill-android-test-apk
             abi: armeabi-v7a
+          - name: Sell on Android 11 (64-bit ARM)
+            api: 30
+            image: google_apis
+            arch: x86_64
+            artifact: DawaTill-android-test-apk
+            abi: arm64-v8a
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -345,7 +351,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Android-${{ matrix.api }}-screens
+          name: Android-${{ matrix.api }}-${{ matrix.abi }}-screens
           path: android-*.png
           if-no-files-found: ignore
           retention-days: 7
