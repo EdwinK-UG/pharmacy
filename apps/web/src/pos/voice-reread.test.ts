@@ -661,12 +661,126 @@ describe('rechecking orders against stock', () => {
       expect(starts).toEqual([0, 6]);
       expect(heard).toEqual(list);
     });
+    it('goes on from there after pauses in which the list was read as if it were all', async () => {
+      const said = list.map((name) => `${name} 50 mg, nine tablets.`);
+      const all = new Int16Array(second * 3 * list.length);
+      for (let i = 0; i < all.length; i++)
+        if (i % (second * 3) < second * 2.6) all[i] = i % 2 ? 3000 : -3000;
+      // After three orders, after the first part, after eleven orders and at the end.
+      const steps = [
+        { seconds: 9, paused: true },
+        { seconds: 30.5 },
+        { seconds: 33, paused: true },
+        { seconds: 36, ended: true },
+      ];
+      const starts: number[] = [];
+      const { lines, failed } = await readOrders(
+        shop(...names.map((name) => product(name, '50 mg'))),
+        () => {
+          const { seconds, ended = false, paused = false } = steps.shift() ?? { seconds: 36 };
+          return Promise.resolve({ pcm: all.slice(0, seconds * second), ended, paused });
+        },
+        {
+          read: (part) => {
+            const from = part.byteOffset / 2 / second;
+            starts.push(Math.round(from / 3));
+            const to = Math.ceil((from + part.length / second) / 3);
+            return Promise.resolve(said.slice(Math.round(from / 3), to).join(' '));
+          },
+          end: (words) =>
+            Promise.resolve(((words.match(/tablets/g) ?? []).length * 3 - 0.2) * second),
+          search: () => Promise.reject(Error('Exact names need no recheck')),
+        },
+      );
+      expect(steps).toEqual([]);
+      expect(starts).toEqual([0, 0, 7, 7]);
+      expect(lines.map((l) => l.choices[0]?.id.replace(' 50 mg', ''))).toEqual(list);
+      expect(failed).toBe(false);
+    });
     it('keeps a medicine that was really asked for twice', async () => {
       for (const at of [6, 7, 8, 9]) {
         const twice = list.with(at, list[at - 1] ?? '');
         expect((await split(twice, () => 0)).heard).toEqual(twice);
       }
     });
+  });
+});
+
+describe('a list that is read in the pauses while it is spoken', () => {
+  const stock = shop(
+    product('Losartan', '50 mg'),
+    product('Metformin', '500 mg'),
+    product('Amlodipine', '5 mg'),
+    product('Warfarin', '3 mg'),
+  );
+  const said = [
+    'Two tablets of Losartan 50 mg.',
+    'Three tablets of Metformin 500 mg.',
+    'Nine tablets of Amlodipine 5 mg.',
+  ];
+  const heard = [
+    'Two tablets of Law started 50 mg.',
+    'Three tablets of Mad farming 500 mg.',
+    'Nine tablets of Hamlet opening 5 mg.',
+  ];
+  // Every order takes three seconds and is followed by half a second of silence.
+  const spoken = (orders: number, silence = 0) => {
+    const pcm = new Int16Array(second * (3.5 * orders + silence));
+    for (let i = 0; i < second * 3.5 * orders; i++)
+      if (i % (second * 3.5) < second * 3) pcm[i] = i % 2 ? 3000 : -3000;
+    return pcm;
+  };
+  const listen = async (steps: { pcm: Int16Array<ArrayBuffer>; ended?: boolean }[]) => {
+    const looks: number[] = [];
+    let reads = 0,
+      searches = 0,
+      step = 0;
+    const search = sound(said.join(' '));
+    const result = await readOrders(
+      stock,
+      () => {
+        looks.push(searches);
+        const { pcm, ended = false } = steps[step++] ?? { pcm: spoken(0) };
+        return Promise.resolve({ pcm, ended, paused: !ended });
+      },
+      {
+        read: (part) => {
+          reads++;
+          return Promise.resolve(heard.slice(0, Math.round(part.length / second / 3.5)).join(' '));
+        },
+        end: () => Promise.reject(Error('Not needed')),
+        search: (request) => {
+          searches++;
+          return search(request);
+        },
+      },
+    );
+    return { ...result, reads, searches, looks };
+  };
+  const names = (lines: Awaited<ReturnType<typeof listen>>['lines']) =>
+    lines.map((l) => [l.qty, l.choices[0]?.brandName]);
+
+  it('is ready when nothing more is said', async () => {
+    const once = await listen([{ pcm: spoken(3), ended: true }]);
+    expect(once.searches).toBeGreaterThan(2);
+    const { lines, reads, searches } = await listen([
+      { pcm: spoken(3) },
+      { pcm: spoken(3, 0.8), ended: true },
+    ]);
+    expect(reads).toBe(1);
+    expect(searches).toBe(once.searches);
+    expect(names(lines)).toEqual(names(once.lines));
+  });
+  it('rechecks only what was not there in the pause', async () => {
+    const once = await listen([{ pcm: spoken(3), ended: true }]);
+    const { lines, texts, reads, searches, looks } = await listen([
+      { pcm: spoken(2) },
+      { pcm: spoken(3), ended: true },
+    ]);
+    expect(reads).toBe(2);
+    expect(searches - (looks[1] ?? 0)).toBeLessThan(once.searches);
+    expect(names(lines)).toEqual(names(once.lines));
+    expect(texts).toEqual(once.texts);
   });
 });
 

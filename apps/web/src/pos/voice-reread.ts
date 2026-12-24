@@ -1510,17 +1510,40 @@ export async function readOrder(
 // always read again, whole, at the start of the next part.
 const rate = 16000,
   step = 320;
-function pauses(pcm: Int16Array<ArrayBuffer>, overNoise = false) {
+function levels(pcm: Int16Array<ArrayBuffer>) {
   const level: number[] = [];
   for (let i = 0; i + step <= pcm.length; i += step) {
     let v = 0;
     for (let j = i; j < i + step; j++) v += (pcm[j] ?? 0) ** 2;
     level.push(Math.sqrt(v / step));
   }
-  const sorted = level.slice().sort((a, b) => a - b),
-    at = (share: number) => sorted[Math.floor(sorted.length * share)] ?? 0;
+  return level;
+}
+const share = (level: number[], part: number) =>
+  level.slice().sort((a, b) => a - b)[Math.floor(level.length * part)] ?? 0;
+/**
+ * The level under which the speaker is silent. What is there all the time is a fan or the street,
+ * but it never counts as much louder than a quiet word.
+ */
+export const stillLevel = (level: number[], room = share(level, 0.1)) =>
+  Math.max(share(level, 0.9) * 0.05, Math.min(room * 2, share(level, 0.9) * 0.25));
+// The space bar that ends a recording is a click of up to a tenth of a second. A word is longer.
+const click = 6;
+/**
+ * Whether anything was said after the first `from` samples, which end in a pause. If in doubt it
+ * was: then the recording is only read once more, while a missed order would be lost.
+ */
+export function saidMore(pcm: Int16Array<ArrayBuffer>, from: number) {
+  const level = levels(pcm),
+    at = Math.floor(from / step);
+  if (!at) return true;
+  const still = stillLevel(level, share(level.slice(Math.max(0, at - 15), at), 0.5));
+  return level.slice(at).filter((v) => v >= still).length > click;
+}
+function pauses(pcm: Int16Array<ArrayBuffer>, overNoise = false) {
+  const level = levels(pcm);
   // Speech has quiet moments. What is there all the time is a fan or the street.
-  const quiet = Math.max(at(0.9) * 0.065, overNoise ? at(0.1) * 2 : 0);
+  const quiet = Math.max(share(level, 0.9) * 0.065, overNoise ? share(level, 0.1) * 2 : 0);
   const out: { at: number; length: number }[] = [];
   for (let i = 0; i < level.length; i++) {
     const from = i;
@@ -1880,14 +1903,22 @@ export async function recheck(
   };
 }
 
+export type Heard = {
+  pcm: Int16Array<ArrayBuffer>;
+  ended: boolean;
+  /** The speaker is silent for a moment. This may already be the whole list. */
+  paused?: boolean;
+};
 /**
  * A recording that may still be going on. Resolves with everything recorded so far once there are
- * more than `samples`, or with the complete recording when it has ended.
+ * more than `samples`, or in a pause if more was said than in the first `read` samples, or with
+ * the complete recording when it has ended.
  */
-export type Feed = (samples: number) => Promise<{ pcm: Int16Array<ArrayBuffer>; ended: boolean }>;
+export type Feed = (samples: number, read: number) => Promise<Heard>;
 /**
  * Read, split and recheck a recording. Never adds or drops a spoken order. The first 30 seconds of
- * a long one can be read while the rest is still being spoken.
+ * a long one can be read while the rest is still being spoken. In a pause everything so far is
+ * read as if it were all. That stands if nothing more is said, and is dropped otherwise.
  */
 export async function readOrders(
   products: ReadonlyMap<string, Product>,
@@ -1914,11 +1945,11 @@ export async function readOrders(
   // Orders already kept from the part before, and the one that the next part starts with.
   let done: string[] = [],
     awaited = '';
-  for (;;) {
-    const { pcm, ended } =
-      typeof recording === 'function'
-        ? await recording(start + limit)
-        : { pcm: recording, ended: true };
+  // Rechecks for the same words, from when they were read in a pause.
+  const checked = new Map<string, Awaited<ReturnType<typeof recheck>>>(),
+    confirmed = new Map<string, boolean>();
+  /** Read the next part. Resolves to true when that was the last one. */
+  const readPart = async ({ pcm, ended }: Heard) => {
     const rest = start ? pcm.subarray(start) : pcm;
     let long = rest.length > limit;
     const gaps = pauses(rest);
@@ -2020,9 +2051,12 @@ export async function readOrders(
         add(asked(order, unclear ? { ...line, guessed: true } : line));
         continue;
       }
-      const result = await attempt(() =>
-        recheck(products, text, order, orders[j + 1], reader.search),
-      );
+      const next = orders[j + 1];
+      const key = [start, order.from, order.to, text.slice(0, next?.to ?? order.to)].join('|');
+      const result =
+        checked.get(key) ??
+        (await attempt(() => recheck(products, text, order, next, reader.search)));
+      if (result) checked.set(key, result);
       trace?.({ raw: raw[j], line, ...result });
       const settled = twins(
         asked(order, settle(products, line, text, order, result)),
@@ -2030,12 +2064,14 @@ export async function readOrders(
       );
       const second = settled.unsure && !settled.either ? result?.second : undefined;
       if (result && second && orders.length > 1 && inStock(second) && result.odds >= settings.again)
-        open.push({ at: lines.length, line, order, result, second });
+        open.push({ at: lines.length, line, order, result, second, key });
       add(settled);
     }
     open.sort((a, b) => b.result.odds - a.result.odds).splice(settings.most);
-    for (const { at, ...unclear } of await hearAgain(products, part, text, open, reader, attempt)) {
-      const { line, order, result, second } = unclear;
+    const ask = open.filter((u) => !confirmed.has(u.key));
+    const agreed = await hearAgain(products, part, text, ask, reader, attempt);
+    if (!failed) for (const u of ask) confirmed.set(u.key, agreed.includes(u));
+    for (const { at, line, order, result, second } of open.filter((u) => confirmed.get(u.key))) {
       const settled = settle(products, line, text, order, { ...result, answer: second });
       lines[at] = completed(order, asked(order, settled));
     }
@@ -2044,15 +2080,50 @@ export async function readOrders(
       lines.push({ ...last });
       texts.push(text);
     }
-    if (!long) break;
+    if (!long) return true;
     done = raw.slice(again ?? 0, kept);
     awaited = raw[kept] ?? '';
     start += resume;
+    return false;
+  };
+  let early: { samples: number; undo: () => void } | undefined;
+  for (;;) {
+    const heard: Heard =
+      typeof recording === 'function'
+        ? await recording(start + limit, early?.samples ?? 0)
+        : { pcm: recording, ended: true };
+    if (early) {
+      if (heard.ended && !failed && !saidMore(heard.pcm, early.samples)) break;
+      early.undo();
+      early = undefined;
+    }
+    if (!heard.paused || heard.pcm.length - start > limit) {
+      if (await readPart(heard)) break;
+      continue;
+    }
+    const before = { lines: lines.length, texts: texts.length, failed, missed };
+    const from = { start, done, awaited };
+    early = {
+      samples: heard.pcm.length,
+      undo: () => {
+        lines.length = before.lines;
+        texts.length = before.texts;
+        ({ failed, missed } = before);
+        ({ start, done, awaited } = from);
+      },
+    };
+    try {
+      while (!(await readPart({ pcm: heard.pcm, ended: true })));
+    } catch {
+      // Overtaken by what was said next, or the helper failed. It is read again in any case.
+      failed = true;
+    }
   }
   return { lines, texts, failed, missed };
 }
 type Unclear = {
   at: number;
+  key: string;
   line: Line | undefined;
   order: Order;
   result: Awaited<ReturnType<typeof recheck>>;

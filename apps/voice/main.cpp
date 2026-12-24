@@ -121,6 +121,8 @@ int main(int argc,char**argv){
  std::atomic<bool> warming{false};
  // Number of the recording that can be searched. A later recording replaces it.
  int take=0;bool kept=false;
+ // The page no longer needs the reading that is going on, because more was said after it.
+ std::atomic<bool> dropped{false};
  const std::set<std::string> origins={"https://app.dawatill.app","https://feature-voice-sale.pharmacy-64p.pages.dev","https://dev-phase-1.pharmacy-64p.pages.dev","https://experiment-voice-stock-accur.pharmacy-64p.pages.dev","https://staging.dawatill.app","http://tauri.localhost","https://tauri.localhost","http://127.0.0.1:4186","http://localhost:5173"};
  server.set_payload_max_length(16000*2*91);
  server.set_pre_routing_handler([&](const Request&r,Response&s){
@@ -141,14 +143,16 @@ int main(int argc,char**argv){
  // The page asks this when a recording starts. The model is then ready when it ends.
  if(!warming.exchange(true))std::thread([&]{load();warming=false;}).detach();
  // Older pages read only the text. Newer pages use the header to offer rechecks.
- s.set_header("Access-Control-Expose-Headers","X-Dawa-Search");
+ s.set_header("Access-Control-Expose-Headers","X-Dawa-Search, X-Dawa-Stop");
  s.set_header("X-Dawa-Search","1");
+ s.set_header("X-Dawa-Stop","1");
  s.set_content("dawa-native-1","text/plain");});
+ server.Post("/orders/stop",[&](const Request&,Response&s){dropped=true;s.status=204;});
  server.Post(R"(/orders(?:/plain|/strength|/hint)?)",[&](const Request&r,Response&s){
  if(r.get_header_value("Content-Type")!="application/octet-stream"||r.body.size()%2||r.body.size()<6400){s.status=400;return;}
  std::unique_lock<std::mutex> lock(gate,std::try_to_lock);
  if(!lock){s.status=429;return;}
- used=now();
+ used=now();dropped=false;
  if(!load()){s.status=503;return;}
  std::vector<float>x(r.body.size()/2);
  for(size_t i=0;i<x.size();i++){int16_t v;memcpy(&v,&r.body[i*2],2);x[i]=v/32768.f;}
@@ -156,6 +160,8 @@ int main(int argc,char**argv){
  p.n_threads=4;p.language="en";p.no_context=true;p.print_progress=false;p.print_realtime=false;p.print_timestamps=false;
  p.no_timestamps=true;p.greedy.best_of=1;p.temperature_inc=0;p.temperature=0;
  p.initial_prompt=vocabulary;
+ p.abort_callback=[](void*d){return static_cast<std::atomic<bool>*>(d)->load();};
+ p.abort_callback_user_data=&dropped;
  // Encoder windows use 50 frames per second. Retain context for quiet final syllables.
  p.audio_ctx=std::min(1500,std::max(300,int((x.size()+319)/320)+64));
  if(r.path=="/orders/plain")p.initial_prompt="";
@@ -171,6 +177,7 @@ int main(int argc,char**argv){
  }
  whisper_voice_drop();kept=false;++take;
  int failed=whisper_full(ctx,p,x.data(),int(x.size()));
+ if(dropped){s.status=409;return;}
  // Read the same recording on the processor, and stay there, if the graphics chip gives up.
  if(failed&&gpu.exchange(false)){
   {std::lock_guard<std::mutex> loaded(loading);whisper_free(ctx);ctx=nullptr;}
