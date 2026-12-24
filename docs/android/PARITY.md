@@ -1109,27 +1109,27 @@ Each heading gives the source, Android status and verification phase. The list i
 
 #### [pos/VoiceOrder.tsx](../../apps/web/src/pos/VoiceOrder.tsx) · works · phase 8
 
-- L266 Modal · `Voice sale`
-- L301 Button · `Exit voice`
-- L308 Button · `Cancel`
-- L321 input · `{(e) => { const file = e.target.files?.[0]; if (file) { set('Installing…'); void install(file) .t…`
-- L341 button · `{listening ? 'Stop & review' : 'Start recording'}`
-- L369 h2 · `dynamic`
-- L389 h2 · `Review order`
-- L407 Button · `Put back`
-- L442 input · `{'Quantity ' + String(i + 1)}`
-- L451 select · `{'Unit ' + String(i + 1)}`
-- L458 option · `dynamic`
-- L460 option · `{u.level}`
-- L465 Button · `{() => { select(edit === i ? -1 : i); search(''); }}`
-- L484 Button · `{'Remove line ' + String(i + 1)}`
-- L497 input · `Search products`
-- L517 button · `· · in stock`
-- L550 Button · `{() => void record()}`
-- L553 Button · `+ Item`
-- L563 Button · `Add to cart`
-- L566 Button · `Review payment`
-- L587 Button · `Review payment`
+- L281 Modal · `Voice sale`
+- L316 Button · `Exit voice`
+- L323 Button · `Cancel`
+- L336 input · `{(e) => { const file = e.target.files?.[0]; if (file) { set('Installing…'); void install(file) .t…`
+- L356 button · `{listening ? 'Stop & review' : 'Start recording'}`
+- L384 h2 · `dynamic`
+- L404 h2 · `Review order`
+- L422 Button · `Put back`
+- L457 input · `{'Quantity ' + String(i + 1)}`
+- L466 select · `{'Unit ' + String(i + 1)}`
+- L473 option · `dynamic`
+- L475 option · `{u.level}`
+- L480 Button · `{() => { select(edit === i ? -1 : i); search(''); }}`
+- L499 Button · `{'Remove line ' + String(i + 1)}`
+- L512 input · `Search products`
+- L532 button · `· · in stock`
+- L565 Button · `{() => void record()}`
+- L568 Button · `+ Item`
+- L578 Button · `Add to cart`
+- L581 Button · `Review payment`
+- L602 Button · `Review payment`
 
 #### [print/DirectPrintSetup.tsx](../../apps/web/src/print/DirectPrintSetup.tsx) · hidden · phase 4
 

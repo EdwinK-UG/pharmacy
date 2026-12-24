@@ -25,7 +25,7 @@ the till must never stop because of it.
    30 seconds, so this is the limit for one piece.
 3. **The shared voice code is unchanged.** It keeps calling its usual address with `fetch`. On the
    phone only, `pos/phone-voice.ts` answers calls to that one address through the shell. The shell
-   accepts the engine's seven calls and nothing else, each with a size limit.
+   accepts the engine's eight calls and nothing else, each with a size limit.
 4. **Off until the owner turns it on, on each phone.** Sell → **More actions** → **Voice sale on
    this phone**, for people who may change settings. Turning it on runs the engine on silence, once
    to load the model and once to time it.
@@ -43,12 +43,32 @@ the till must never stop because of it.
    order, as on Windows.
 8. **The speech model is inside the APK**, uncompressed, and read from there. The build makes it from
    the published model and checks its size and SHA-256. It is never committed.
+9. **It reads in the pauses, as on a computer** (#328), and a reading that is no longer needed ends at
+   once. whisper.cpp looks for that only between its stages, and the first stage is more than half of a
+   reading: seconds on a phone, in which the next reading waits. In the phone's build it calls the
+   processor through `dawa_voice_compute` (`apps/voice/android/engine.cpp`), which lets the processor
+   look between any two steps. A "stop" may overtake its recording on the way to the engine, so the
+   page repeats it until the reading has ended.
 
 ## Measured
 
 In GitHub's Android 15 emulator (Intel, 4 cores, 4 GB), four runs: 9 to 14 seconds from **Stop & review**
 to the review of one short order. The engine's process uses 373 MB with the model loaded and 385 MB at
 most. A real phone will differ; the owner's check says how long it takes there.
+
+Reading in the pauses, in that emulator, with **Stop & review** four seconds after the last word: 8.9
+seconds instead of 13.0. A dropped reading ended in 41 ms. It saves the time between the last pause and
+**Stop & review**, so about half a second when someone taps at once, and more when they check the list
+first. It does not make the reading itself faster.
+
+On a computer with the engine slowed down to about 7 to 11 seconds for a short order, and computer
+voices: three orders took 32 seconds instead of 40, one order with a strength 10 instead of 11. A
+third took 19 seconds instead of 11: that time the engine heard the name differently, so it checked the
+order against the stock, which costs more than the pauses save. That happens with and without them. The price is work for the processor: up to about three
+and a half times as much for a list of six orders with a pause after each, because each pause reads the
+list again from the start. For a short order it is about the same. Battery use was not measured.
+
+The same sound read before and after a dropped reading gave the same words 36 times out of 36.
 
 ## Consequences
 

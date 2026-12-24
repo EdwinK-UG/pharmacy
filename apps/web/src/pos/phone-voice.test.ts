@@ -87,6 +87,39 @@ describe('the engine in the phone app', () => {
     expect((await reading).status).toBe(409);
   });
 
+  it('says "stop" again when it overtook its recording on the way to the engine', async () => {
+    let end: ((answer: unknown) => void) | undefined;
+    let stops = 0;
+    const { connectPhoneVoice } = await phone((command, args) => {
+      if (command !== 'phone_voice') return {};
+      if (args?.['path'] === '/orders') return new Promise((done) => (end = done));
+      stops++;
+      // The first one finds no reading. The recording arrives after it.
+      if (stops > 1) end?.({ status: 409, body: '' });
+      return { status: 204, search: false, stop: false, body: '' };
+    });
+    connectPhoneVoice(() => undefined);
+    const reading = fetch('http://127.0.0.1:18796/orders', { method: 'POST' });
+    const stop = await fetch('http://127.0.0.1:18796/orders/stop', { method: 'POST' });
+    expect(stop.status).toBe(204);
+    expect((await reading).status).toBe(409);
+    expect(stops).toBe(2);
+    // Nothing is being read now: once is enough.
+    await fetch('http://127.0.0.1:18796/orders/stop', { method: 'POST' });
+    expect(stops).toBe(3);
+  });
+
+  it('gives up on a reading that does not stop when the shared code does', async () => {
+    const { connectPhoneVoice } = await phone((_, args) =>
+      args?.['path'] === '/orders' ? new Promise(() => undefined) : { status: 204, body: '' },
+    );
+    connectPhoneVoice(() => undefined);
+    void fetch('http://127.0.0.1:18796/orders', { method: 'POST' });
+    const signal = AbortSignal.timeout(300);
+    await fetch('http://127.0.0.1:18796/orders/stop', { method: 'POST', signal }).catch(() => 0);
+    expect(signal.aborted).toBe(true);
+  });
+
   it('an app with an older engine reads after Stop, as before', async () => {
     const { connectPhoneVoice } = await phone(answers());
     connectPhoneVoice(() => undefined);

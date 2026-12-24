@@ -14,7 +14,7 @@ With the helper running and Node 24, run `node apps/voice/benchmark.mjs ~/dawati
 
 ## In the Android app
 
-`android/` builds this same engine as a library for the phone app: `main.cpp`, the pinned source and the patches are unchanged. `android/httplib.h` stands in for the web server library and hands each call over directly, so a phone has no open port. The app runs it in an Android process of its own (`VoiceService.kt`). `apps/desktop/scripts/android-voice.mjs` builds it for each processor and packs the verified model. See [ADR-043](../../docs/adr/043-android-voice-sale.md).
+`android/` builds this same engine as a library for the phone app: `main.cpp`, the pinned source and the patches are unchanged. `android/httplib.h` stands in for the web server library and hands each call over directly, so a phone has no open port. `android/engine.cpp` also stands between whisper.cpp and the processor, so a reading that is no longer needed ends at once and not only after its longest stage. The app runs it in an Android process of its own (`VoiceService.kt`). `apps/desktop/scripts/android-voice.mjs` builds it for each processor and packs the verified model. See [ADR-043](../../docs/adr/043-android-voice-sale.md).
 
 On a computer with a 64-bit ARM processor, `node apps/desktop/scripts/android-voice.mjs check <wav> <name> <words after it>` builds both ARM kinds with the phone's settings and reads the recording.
 

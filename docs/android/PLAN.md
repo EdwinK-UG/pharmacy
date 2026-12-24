@@ -7,13 +7,15 @@ phone** and **Turn on**. The app tries the engine first and says how long a shor
 that **Voice sale** shows on Sell as on the computer. It is off until an owner turns it on, and each
 phone has its own switch.
 
-It is the same engine as on Windows, built into the app, with the same checks against stock. It works
+It is the same engine as on Windows, built into the app, with the same checks against stock. It reads in
+the pauses while the person still speaks, so less is left to do after **Stop & review**. It works
 offline and keeps no recordings. It needs a 64-bit phone with at least 3 GB of memory; other phones
 say why not. See [ADR-043](../adr/043-android-voice-sale.md).
 
 The emulator turns it on with the network off, refuses and then allows the microphone, and puts a
 computer-spoken order in the cart and sells it. It also ends the engine between two orders and in the
-middle of one, and makes it hang: the till goes on, says so, and reads the next order. The emulator
+middle of one, and makes it hang: the till goes on, says so, and reads the next order. A second order
+that is spoken while the engine reads the first one is heard too. The emulator
 has an Intel processor and no microphone. The engine for phones (ARM) starts in the app in an emulator
 that translates it, and the same code with the same settings reads an order on an ARM server. **No
 real phone has run it yet**, and real speech and the time an order takes there are not measured.

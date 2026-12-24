@@ -78,8 +78,9 @@ static int check(int argc, char ** argv) {
         const auto started = std::chrono::steady_clock::now();
         std::thread reading([&] { status = voice_ask("/orders", "", samples).status; });
         std::this_thread::sleep_for(std::chrono::milliseconds(whole / 10));
-        if (voice_ask("/orders/stop", "", "").status != 204) return problem("the engine cannot be told to stop");
+        const int stop = voice_ask("/orders/stop", "", "").status;
         reading.join();
+        if (stop != 204) return problem("the engine cannot be told to stop");
         if (status == 409) part = std::min(part, ms(started, std::chrono::steady_clock::now()));
         if (!same()) return problem("the reading after a dropped one was different");
     }

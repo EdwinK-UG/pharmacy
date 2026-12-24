@@ -109,6 +109,29 @@ async function engine(path: string, init: RequestInit = {}): Promise<Response> {
   });
 }
 
+/** Settles when the engine has answered the recording it was given last. */
+let reading: Promise<unknown> = Promise.resolve();
+
+function read(init?: RequestInit): Promise<Response> {
+  const answer = engine('/orders', init);
+  reading = answer.catch(() => undefined);
+  return answer;
+}
+
+/**
+ * Drops the reading that is going on. Each call finds its own way to the engine, and a recording is
+ * larger than this word. One that arrives before its recording does nothing, so it is said again
+ * until the reading has ended. The shared code sends the next recording after that.
+ */
+async function stopReading(init: RequestInit = {}): Promise<Response> {
+  const ended = reading.then(() => true);
+  for (;;) {
+    const answer = await engine('/orders/stop', init);
+    const soon = new Promise<false>((done) => window.setTimeout(() => done(false), 250));
+    if ((await Promise.race([ended, soon])) || init.signal?.aborted) return answer;
+  }
+}
+
 /** The talk button asks this first: the phone has room, and the microphone is allowed. */
 async function start(): Promise<Response> {
   try {
@@ -139,7 +162,9 @@ export function connectPhoneVoice(problem: (text: string) => void): () => void {
     window.fetch = (input, init) => {
       if (typeof input !== 'string' || !input.startsWith(`${ENGINE}/`)) return network(input, init);
       const path = input.slice(ENGINE.length);
-      return path === '/ready' ? start() : engine(path, init);
+      if (path === '/ready') return start();
+      if (path === '/orders') return read(init);
+      return path === '/orders/stop' ? stopReading(init) : engine(path, init);
     };
   }
   return () => {

@@ -24,7 +24,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** The till's end of [VoiceService]: whether this phone can run it, and one call at a time to it. */
+/** The till's end of [VoiceService]: whether this phone can run it, and the calls to it. */
 class VoiceLine(private val context: Context) {
     private var link: Link? = null
     private var calls = 0
