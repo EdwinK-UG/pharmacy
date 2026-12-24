@@ -10,7 +10,7 @@ native engine in `apps/voice` can do that; the browser engine cannot. On Windows
 separate program with a small web server on this computer. Android does not let an app start such a
 program reliably, and any other app on the phone could reach a local port.
 
-The engine needs a few hundred megabytes while it works. Low-cost phones have 2 to 4 GB in all, and
+The engine needs almost 400 MB while it works. Low-cost phones have 2 to 4 GB in all, and
 the till must never stop because of it.
 
 ## Decision
@@ -43,6 +43,12 @@ the till must never stop because of it.
    order, as on Windows.
 8. **The speech model is inside the APK**, uncompressed, and read from there. The build makes it from
    the published model and checks its size and SHA-256. It is never committed.
+
+## Measured
+
+In GitHub's Android 15 emulator (Intel, 4 cores, 4 GB), three runs: 7 to 14 seconds from **Stop & review**
+to the review of one short order. The engine's process uses 373 MB with the model loaded and 385 MB at
+most. A real phone will differ; the owner's check says how long it takes there.
 
 ## Consequences
 
