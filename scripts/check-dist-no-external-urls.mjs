@@ -17,6 +17,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /** Hosts that appear only as XML / JSON-schema namespaces or in comments and documentation links. */
 const NAMESPACE_AND_DOC_HOSTS = new Map([
+  [
+    'lan-hub.dawatill.invalid',
+    'Local Request identifier inside the count-only WebRTC channel. No DNS, HTTP or browser fetch.',
+  ],
   ['www.w3.org', 'XML / SVG / MathML namespaces'],
   ['schemas.openxmlformats.org', 'spreadsheet (xlsx) XML namespaces'],
   ['schemas.microsoft.com', 'spreadsheet (xlsx) XML namespaces'],

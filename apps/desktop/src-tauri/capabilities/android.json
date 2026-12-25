@@ -1,0 +1,22 @@
+{
+  "identifier": "android",
+  "description": "Phone links only. Device credentials and dialogs stay behind native commands.",
+  "windows": ["main"],
+  "permissions": [
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://accounts.google.com/*"
+        },
+        {
+          "url": "https://dawatill.app/*"
+        },
+        {
+          "url": "https://wa.me/*"
+        }
+      ]
+    }
+  ],
+  "platforms": ["android"]
+}

@@ -1,5 +1,5 @@
 import { EULA_DRAFT_MARKER, EULA_TEXT, EULA_VERSION } from '@dawa/licensing';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../auth/context.js';
 import { OwnerConfirm } from '../auth/OwnerConfirm.js';
 import { openExternalUrl } from '../backup/openExternal.js';
@@ -7,6 +7,9 @@ import { RestoreWizard } from '../backup/RestoreWizard.js';
 import { downloadAllData } from './export-data.js';
 import { useLicence } from './context.js';
 import { activationRequestUrl } from './request-link.js';
+import { isAndroidShell } from '../android-shell.js';
+import { flushDeviceSecrets } from '../sync/device-secrets.js';
+import { setAwaitingJoin } from '../sync/fresh-start.js';
 import { pendingJoin, setPendingJoin } from '../sync/sync-key.js';
 import { JoinRefusalBanner } from '../sync/JoinRefusal.js';
 
@@ -252,6 +255,8 @@ function JoinBanner({
   const { install, deviceId } = useLicence();
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const checking = useRef(false);
+  const phone = isAndroidShell();
   // The code works once and for 10 minutes: this device claims it as soon as it is opened, so a
   // photo of the same code is of no use to anyone else (#88). The vendor may add it later.
   useEffect(() => {
@@ -259,8 +264,9 @@ function JoinBanner({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the banner appears
   }, [deviceId]);
   async function getLicence(quiet = false) {
-    if (!deviceId) return;
-    if (!quiet) setBusy(true);
+    if (!deviceId || (phone && checking.current)) return;
+    checking.current = true;
+    if (phone || !quiet) setBusy(true);
     setNote(null);
     try {
       const join = pendingJoin();
@@ -277,6 +283,16 @@ function JoinBanner({
         pairingToken: join.pairing,
         syncKey: join.key,
       });
+      if (phone) {
+        const active = pendingJoin();
+        if (
+          !active ||
+          active.licenceId !== licenceId ||
+          active.pairing !== join.pairing ||
+          active.key !== join.key
+        )
+          return;
+      }
       if (!text) {
         if (!quiet) {
           setNote(
@@ -296,6 +312,7 @@ function JoinBanner({
             : 'Could not get the licence. Check the internet and try again.',
       );
     } finally {
+      checking.current = false;
       setBusy(false);
     }
   }
@@ -303,10 +320,20 @@ function JoinBanner({
     <div data-testid="join-banner" className="space-y-2">
       <h2 className="text-lg font-semibold">Add this device to {pharmacy || 'your pharmacy'}</h2>
       <p className="text-sm text-slate-700">
-        Send the activation request below: DawaTill adds this device to your licence (one seat).
-        Then press <strong>Get my licence</strong> (or paste the licence they send). This device
-        then downloads the pharmacy&rsquo;s products, stock, sales and users, and everyone signs in
-        with their usual PIN.
+        {phone && __DAWA_TEST_MODE__ ? (
+          <>
+            Leave the code open on the desktop. Once it shows the phone was added, tap{' '}
+            <strong>Get my licence</strong>. After the download, select your name and use your
+            password to set a PIN on this phone.
+          </>
+        ) : (
+          <>
+            Send the activation request below: DawaTill adds this device to your licence (one seat).
+            Then press <strong>Get my licence</strong> (or paste the licence they send). This device
+            then downloads the pharmacy&rsquo;s products, stock, sales and users, and everyone signs
+            in with their usual PIN.
+          </>
+        )}
       </p>
       <div className="flex flex-wrap items-center gap-3">
         <button
@@ -321,10 +348,15 @@ function JoinBanner({
         <button
           type="button"
           data-testid="cancel-join-activation"
-          onClick={onCancel}
+          disabled={phone && busy}
+          onClick={() => {
+            if (!phone || !checking.current) onCancel();
+          }}
           className="text-xs text-slate-500 underline"
         >
-          Not joining? Use this device on its own
+          {isAndroidShell()
+            ? 'Cancel and return to setup'
+            : 'Not joining? Use this device on its own'}
         </button>
       </div>
       {note && (
@@ -356,6 +388,17 @@ export function ActivationScreen({
   const [restoring, setRestoring] = useState(false);
   const [join, setJoinState] = useState(() => pendingJoin());
   const setJoin = (j: null) => {
+    if (isAndroidShell()) {
+      setAwaitingJoin(true);
+      setPendingJoin(null);
+      void flushDeviceSecrets().then(
+        () => window.location.reload(),
+        () => {
+          /* secure storage dialog */
+        },
+      );
+      return;
+    }
     setPendingJoin(j);
     setJoinState(j);
   };
@@ -404,8 +447,8 @@ export function ActivationScreen({
                 {status.message}
               </p>
             )}
-            <LicenceInstallForm />
-            {onOpenInvoiceReader && (
+            {!(isAndroidShell() && __DAWA_TEST_MODE__ && join) && <LicenceInstallForm />}
+            {onOpenInvoiceReader && !(isAndroidShell() && join) && (
               <div
                 data-testid="free-reader-offer"
                 className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-3"
@@ -437,16 +480,18 @@ export function ActivationScreen({
             Your data is yours: export works whatever the state of your licence.
           </p>
         </div>
-        <div className="border-t border-slate-100 pt-3">
-          <button
-            type="button"
-            data-testid="restore-from-backup-open"
-            onClick={() => setRestoring(true)}
-            className="text-sm font-medium text-teal-700 underline"
-          >
-            Already use this software? Restore from a backup
-          </button>
-        </div>
+        {!(join && isAndroidShell()) && (
+          <div className="border-t border-slate-100 pt-3">
+            <button
+              type="button"
+              data-testid="restore-from-backup-open"
+              onClick={() => setRestoring(true)}
+              className="text-sm font-medium text-teal-700 underline"
+            >
+              Already use this software? Restore from a backup
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

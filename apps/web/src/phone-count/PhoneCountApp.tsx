@@ -1,5 +1,12 @@
+import { SpeakLine } from '../label-capture/SpeakLine.js';
+import { lineValues, type StockReading } from '../label-capture/stock-speech.js';
+import { exchange, readTicket, type Ticket } from '@dawa/sync/count-link';
+import { batchOK } from '../label-capture/fields.js';
+import { LabelButton } from '../label-capture/LabelCapture.js';
 import {
+  batchNosEqual,
   buildCountFile,
+  buildCountPack,
   countFileName,
   generateUlid,
   isNonMedicine,
@@ -14,9 +21,14 @@ import { barcodeFromScan, packFieldsFromScan, type PackFields } from '../product
 import { loadNdaDictionary, searchNda } from '../reference/nda-client.js';
 import { useServiceWorker } from '../pwa.js';
 import { CountLineFields, type CountLineValues } from '../stock/CountLineFields.js';
-import { expiryLabel, readExpiry } from '../stock/opening-model.js';
+import {
+  confirmedCountFields,
+  editableExpiry,
+  expiryLabel,
+  readExpiry,
+} from '../stock/opening-model.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
-import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
+import { Banner, Button, GlassPanel, Input, Pill, Modal } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { buildLine, signatures, unsentLines, type DraftItem } from './line-model.js';
 import { buildPackIndex, packProductLabel, searchPack } from './pack-search.js';
@@ -47,7 +59,7 @@ interface Draft {
   item: DraftItem;
   title: string;
   subtitle: string;
-  units: ReadonlyArray<{ level: string; name: string }>;
+  units: ReadonlyArray<{ level: string; name: string; baseQty?: number }>;
   values: CountLineValues;
   countedAt: string;
   editingLineId: string | null;
@@ -64,10 +76,28 @@ function renameNewItem(draft: Draft, name: string): Draft {
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+function demoTablets(): CountPackProduct {
+  return {
+    id: 'demo-paracetamol-500',
+    name: 'Paracetamol',
+    strength: '500 mg',
+    form: 'tablet',
+    kind: 'medicine',
+    barcodes: [],
+    units: [
+      { level: 'piece', name: 'Tablet', baseQty: 1 },
+      { level: 'strip', name: 'Strip', baseQty: 10 },
+      { level: 'box', name: 'Box', baseQty: 100 },
+    ],
+  };
+}
 export function PhoneCountApp() {
   const [state, setState] = useState<PhoneState | null>(null);
   const [counting, setCounting] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [ticket, showTicket] = useState<Ticket | null>(null);
+  const transfer = useRef<AbortController | null>(null);
+  useEffect(() => () => transfer.current?.abort(), []);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -80,7 +110,7 @@ export function PhoneCountApp() {
   const today = toKampalaIsoDate(Date.now());
 
   // The page works offline once it has been opened once online: keep its service worker running.
-  useServiceWorker(draft === null);
+  useServiceWorker(draft === null && !ticket);
 
   useEffect(() => {
     let alive = true;
@@ -123,6 +153,12 @@ export function PhoneCountApp() {
     void saveState(next).then((ok) => setSaveFailed(!ok));
   }, []);
 
+  // Offer the example to returning demo users without replacing their saved counts.
+  const legacyDemo =
+    __DAWA_DEMO__ &&
+    state?.pack?.products.length === 1 &&
+    state.pack.products[0]?.id === 'sample-tabs-500' &&
+    state.pack.products[0]?.barcodes[0] === '2900000000018';
   const index = useMemo(() => buildPackIndex(state?.pack ?? null), [state?.pack]);
 
   // ---- searching ----------------------------------------------------------------------------
@@ -226,19 +262,28 @@ export function PhoneCountApp() {
   }
 
   // ---- lines --------------------------------------------------------------------------------
-  function saveLine() {
-    if (!draft || !state) return;
+  function saveLine(values = draft?.values, spoken?: string, source = draft) {
+    if (!source || !state || !values || stateRef.current !== state) return;
     const res = buildLine({
-      item: draft.item,
-      values: draft.values,
-      lineId: draft.editingLineId ?? generateUlid(),
-      countedAt: draft.countedAt,
+      item: source.item,
+      values,
+      lineId: source.editingLineId ?? generateUlid(),
+      countedAt: source.countedAt,
       todayIso: today,
     });
     if (!res.ok) return setError(res.error);
-    const others = state.lines.filter((l) => l.lineId !== draft.editingLineId);
+    const others = state.lines.filter((l) => l.lineId !== source.editingLineId);
     update({ ...state, lines: [...others, res.line] });
-    setNotice(`${draft.title}: ${res.line.unitQty} counted${res.expired ? ' (expired)' : ''}`);
+    setNotice(
+      spoken
+        ? [
+            source.title,
+            res.line.batchNo,
+            spoken,
+            'Added to this phone. Edit the line to correct it.',
+          ].join(' · ')
+        : `${source.title}: ${res.line.unitQty} counted${res.expired ? ' (expired)' : ''}`,
+    );
     setDraft(null);
     setError(null);
   }
@@ -259,8 +304,9 @@ export function PhoneCountApp() {
       units,
       values: {
         qty: String(line.unitQty),
+        quantityBoundToUnit: true,
         unitLevel: line.unitLevel,
-        expiry: line.expiry === '9999-12-31' ? '' : expiryLabel(line.expiry),
+        expiry: line.expiry === '9999-12-31' ? '' : editableExpiry(line.expiry),
         noExpiry: line.expiry === '9999-12-31',
         batch: line.batchNo,
         cost: line.costPerUnitUgx ? String(line.costPerUnitUgx) : '',
@@ -300,6 +346,7 @@ export function PhoneCountApp() {
     if (!state) return;
     if (!state.counter.trim()) return setError('Type your name first.');
     setError(null);
+    setNotice(null);
     update({ ...state, startedAt: state.startedAt ?? new Date().toISOString() });
     setCounting(true);
   }
@@ -311,10 +358,80 @@ export function PhoneCountApp() {
       unsent.length > 0
         ? `${String(unsent.length)} line${unsent.length === 1 ? ' has' : 's have'} not been sent (new, or changed since you sent). Start a new section anyway? They will be removed from this phone.`
         : 'Start a new section? The lines already sent are removed from this phone.';
+    if (
+      state.wifiReviewPending &&
+      !window.confirm(
+        'Has the owner confirmed that these lines were imported on the PC? Wi-Fi only delivered a copy for review. Cancel to keep this section.',
+      )
+    )
+      return;
     if (!window.confirm(msg)) return;
     update({ ...emptyState(generateUlid()), pack: state.pack, counter: state.counter });
     setCounting(false);
     setDraft(null);
+  }
+
+  function scanned(raw: string) {
+    const t = readTicket(raw, counting ? 'count' : 'pack');
+    if (!t) {
+      window.alert('Scan the one-time transfer code on the Windows computer for this step.');
+      return;
+    }
+    setError(null);
+    showTicket(t);
+  }
+
+  async function transferFile() {
+    if (!ticket || !state || busy || transfer.current) return;
+    const controller = new AbortController();
+    transfer.current = controller;
+    setBusy(true);
+    setError(null);
+    try {
+      const data = ticket.direction === 'count' ? JSON.stringify(await makeFile(state)) : null;
+      const reply = await exchange(ticket, data, controller.signal);
+      if (controller.signal.aborted || stateRef.current !== state) return;
+      if (ticket.direction === 'pack') {
+        const parsed = await parseCountPack(reply);
+        if (controller.signal.aborted || stateRef.current !== state) return;
+        if (!parsed.ok) throw new Error(parsed.error);
+        update({ ...state, pack: parsed.value });
+        setNotice(
+          'Count pack loaded over Wi-Fi · ' + String(parsed.value.products.length) + ' products.',
+        );
+      } else {
+        update({
+          ...state,
+          wifiReviewPending: true,
+          lastSentAt: new Date().toISOString(),
+          sent: signatures(state.lines),
+        });
+        setNotice('On the PC for review. Keep this section until the owner confirms import.');
+      }
+    } catch {
+      if (!controller.signal.aborted)
+        setError(
+          'Transfer unconfirmed. Keep this section. Check the PC, join the same Wi-Fi and scan a fresh code, or use a file.',
+        );
+    } finally {
+      transfer.current = null;
+      setBusy(false);
+      showTicket(null);
+      window.scrollTo(0, 0);
+    }
+  }
+
+  function makeFile(state: PhoneState) {
+    return buildCountFile({
+      fileId: state.fileId,
+      packId: state.pack?.packId ?? null,
+      packCreatedAt: state.pack?.createdAt ?? null,
+      counter: state.counter,
+      section: state.section,
+      startedAt: state.startedAt ?? new Date().toISOString(),
+      exportedAt: new Date().toISOString(),
+      lines: state.lines,
+    });
   }
 
   async function sendCount() {
@@ -322,16 +439,7 @@ export function PhoneCountApp() {
     setBusy(true);
     setError(null);
     try {
-      const file = await buildCountFile({
-        fileId: state.fileId,
-        packId: state.pack?.packId ?? null,
-        packCreatedAt: state.pack?.createdAt ?? null,
-        counter: state.counter,
-        section: state.section,
-        startedAt: state.startedAt ?? new Date().toISOString(),
-        exportedAt: new Date().toISOString(),
-        lines: state.lines,
-      });
+      const file = await makeFile(state);
       const name = countFileName(file);
       const outcome = await shareOrDownload(
         jsonFile(JSON.stringify(file), name),
@@ -370,6 +478,48 @@ export function PhoneCountApp() {
       )
     : [];
 
+  // Only a new, identified lot can be added directly to the local section.
+  // Corrections, possible duplicates, costs and expiry exceptions keep manual review.
+  function checkSpoken(reading: StockReading) {
+    if (reading.iso < today) return 'Expired stock. Check the printed date before counting.';
+    if (
+      state?.lines.some(
+        (l) => l.productId === reading.product.id && batchNosEqual(l.batchNo, reading.batch),
+      )
+    )
+      return 'A similar batch is already on this phone. Check the existing count first.';
+    return '';
+  }
+  function applySpoken(reading: StockReading) {
+    const p = index.byId.get(reading.product.id);
+    if (!p || p !== reading.product || !state || stateRef.current !== state || draft) return;
+    const values = lineValues(reading);
+    const line: Draft = {
+      item: { productId: p.id, barcode: '', mayHaveNoExpiry: isNonMedicine(p.kind) },
+      title: p.name,
+      subtitle: [p.strength, p.form].filter(Boolean).join(' · '),
+      units: p.units,
+      values,
+      countedAt: new Date().toISOString(),
+      editingLineId: null,
+    };
+    setQuery('');
+    setError(null);
+    if (checkSpoken(reading)) setDraft(line);
+    else saveLine(values, reading.count.calculation, line);
+  }
+  const quickAdd =
+    draft &&
+    draft.item.productId &&
+    !draft.editingLineId &&
+    !draft.values.qty &&
+    !draft.values.cost &&
+    !draft.values.noExpiry &&
+    !draft.values.packGuessed &&
+    expiry?.iso &&
+    !expiry.expired &&
+    batchOK(draft.values.batch.trim()) &&
+    !alreadyHere.some((line) => batchNosEqual(line.batchNo, draft.values.batch));
   return (
     <main className="mx-auto max-w-xl space-y-4 px-4 py-4" data-testid="phone-count">
       <header className="space-y-1">
@@ -380,6 +530,44 @@ export function PhoneCountApp() {
         </p>
       </header>
 
+      {ticket && (
+        <Modal label="Transfer on local Wi-Fi" size="sm">
+          <h2 className="font-bold">
+            {ticket.direction === 'count'
+              ? 'Send ' + String(state.lines.length) + ' lines for review?'
+              : 'Get the count pack?'}
+          </h2>
+          <p className="my-3">
+            Only continue if you scanned the Windows till in front of you.{' '}
+            {ticket.direction === 'count'
+              ? 'The file includes your name, section, counts and any costs you entered.'
+              : 'This replaces any earlier product list.'}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="primary"
+              data-testid="pc-wifi-confirm"
+              disabled={busy}
+              onClick={() => void transferFile()}
+            >
+              {busy
+                ? 'Transferring…'
+                : ticket.direction === 'count'
+                  ? 'Send to this PC'
+                  : 'Get pack'}
+            </Button>
+            <Button
+              onClick={() => {
+                transfer.current?.abort();
+                showTicket(null);
+                if (busy) setError('Transfer stopped. Check the computer before retrying.');
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </Modal>
+      )}
       {saveFailed && (
         <Banner tone="expired" role="alert" data-testid="pc-save-failed">
           This phone could not save your count. Send what you have now, and free some space.
@@ -407,6 +595,48 @@ export function PhoneCountApp() {
                 ? `Loaded: ${String(state.pack.products.length)} products (made ${state.pack.createdAt.slice(0, 10)}).`
                 : 'Not loaded. Without it every item is recorded as a new item.'}
             </p>
+            {__DAWA_DEMO__ && !state.pack && (
+              <Button
+                data-testid="pc-example-pack"
+                onClick={async () => {
+                  const pack = await buildCountPack({
+                    packId: generateUlid(),
+                    createdAt: new Date().toISOString(),
+                    products: [
+                      demoTablets(),
+                      {
+                        id: 'sample-tabs-500',
+                        name: 'Sample tablets',
+                        strength: '500 mg',
+                        form: 'tablet',
+                        kind: 'medicine',
+                        barcodes: ['2900000000018'],
+                        units: [
+                          { level: 'piece', name: 'Tablet', baseQty: 1 },
+                          { level: 'strip', name: 'Strip', baseQty: 10 },
+                          { level: 'box', name: 'Box', baseQty: 100 },
+                        ],
+                      },
+                    ],
+                  });
+                  if (stateRef.current === state) {
+                    update({ ...state, pack });
+                    setNotice(
+                      'Demo loaded. Start counting to speak a full line or search for Sample tablets.',
+                    );
+                  }
+                }}
+              >
+                Load demo catalogue · tablets
+              </Button>
+            )}
+            <div className="mb-2">
+              <CameraScanButton
+                testId="pc-wifi-pack"
+                onDetected={scanned}
+                label="Get pack over Wi-Fi"
+              />
+            </div>
             <label className="ds-btn cursor-pointer" data-variant="secondary" data-size="md">
               <Icon name="plus" size={16} />
               {state.pack ? 'Load a different count pack' : 'Open the count pack file'}
@@ -466,6 +696,37 @@ export function PhoneCountApp() {
 
             {!draft && (
               <div className="space-y-2">
+                {__DAWA_DEMO__ && legacyDemo && (
+                  <Button
+                    onClick={async () => {
+                      if (!state.pack) return;
+                      const pack = await buildCountPack({
+                        ...state.pack,
+                        packId: generateUlid(),
+                        createdAt: new Date().toISOString(),
+                        products: [...state.pack.products, demoTablets()],
+                      });
+                      if (stateRef.current === state) update({ ...state, pack });
+                    }}
+                  >
+                    Add Paracetamol demo
+                  </Button>
+                )}
+                {state.pack?.products.length ? (
+                  <SpeakLine
+                    setup
+                    products={state.pack.products}
+                    revision={state}
+                    example={state.pack.products.some((p) => p.id === 'demo-paracetamol-500')}
+                    action="Confirm & add"
+                    reviewReason={checkSpoken}
+                    onUse={applySpoken}
+                  />
+                ) : (
+                  <p className="text-sm text-fg-2">
+                    Load a count pack from the till to speak a complete line.
+                  </p>
+                )}
                 <div className="flex gap-2">
                   <div className="min-w-0 flex-1">
                     <Input
@@ -584,7 +845,28 @@ export function PhoneCountApp() {
                     Add this only if it is a different shelf, batch or expiry.
                   </Banner>
                 )}
+                <LabelButton
+                  product={
+                    [draft.title, draft.subtitle].filter(Boolean).join(' · ') || 'New count line'
+                  }
+                  revision={draft}
+                  existing={draft.values}
+                  onApply={(pair) =>
+                    setDraft((current) =>
+                      current === draft
+                        ? {
+                            ...current,
+                            values: { ...current.values, ...confirmedCountFields(pair) },
+                          }
+                        : current,
+                    )
+                  }
+                />
                 <CountLineFields
+                  {...(quickAdd ? { addSpoken: saveLine } : {})}
+                  product={[draft.item.newItem?.name || draft.title, draft.subtitle]
+                    .filter(Boolean)
+                    .join(' · ')}
                   values={draft.values}
                   onChange={(patch) =>
                     setDraft({ ...draft, values: { ...draft.values, ...patch } })
@@ -607,7 +889,7 @@ export function PhoneCountApp() {
             <h2 className="mb-2 text-sm font-semibold text-fg-2">Counted on this phone</h2>
             {state.lines.length === 0 ? (
               <p className="text-sm text-fg-3" data-testid="pc-empty">
-                Nothing counted yet. Scan the first item.
+                Speak a full line, scan a pack or search for the first item.
               </p>
             ) : (
               <ul className="divide-y divide-hairline text-sm" data-testid="pc-lines">
@@ -671,14 +953,28 @@ export function PhoneCountApp() {
               <Icon name="check" size={16} />
               Send count
             </Button>
+            {!busy && state.lines.length > 0 && (
+              <div>
+                <CameraScanButton
+                  testId="pc-wifi-count"
+                  onDetected={scanned}
+                  label="Send over Wi-Fi"
+                />
+              </div>
+            )}
             <p className="text-xs text-fg-3">
-              Makes one file with your lines and opens the share sheet (WhatsApp, Bluetooth, Drive)
-              or saves it to Downloads. Your count stays on this phone until you start a new
-              section.
+              For Wi-Fi, scan the one-time code under Import a phone count on the Windows PC. Send
+              count opens the share sheet (WhatsApp, Bluetooth, Drive) or saves it to Downloads.
+              Your count stays on this phone until you start a new section.
               {state.lastSentAt && ` Last sent ${new Date(state.lastSentAt).toLocaleString()}.`}
               {state.lines.length > 0 &&
                 ` ${String(unsentLines(state.lines, state.sent).length)} line(s) not sent yet.`}
             </p>
+            {state.wifiReviewPending && (
+              <p role="status" className="text-sm font-bold">
+                Wi-Fi copy sent for review. Keep this section until the owner confirms import.
+              </p>
+            )}
             <Button variant="ghost" data-testid="pc-new-section" onClick={newSection}>
               Start a new section
             </Button>

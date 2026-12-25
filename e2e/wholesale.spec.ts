@@ -1,5 +1,5 @@
 import { openWholesaleSettings } from './nav-helpers.js';
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { expect as playwrightExpect, test, type BrowserContext, type Page } from '@playwright/test';
 import {
   DISPENSER,
   openApp,
@@ -15,6 +15,12 @@ import {
 // trace is kept only when it fails, so the next failure shows what happened (CI uploads it in the
 // Playwright report). Set in the file, this also applies when `--trace off` is passed.
 test.use({ trace: 'retain-on-first-failure' });
+
+// These tests save many times in a row. When a CI machine was slow for a while, a save took 2 to 4 s
+// instead of 0.1 s, and the longest test, 18 s on a good day, ran out of its 30 s in the middle of
+// a save. More time for the test and for each wait; what they check stays the same.
+test.describe.configure({ timeout: 120_000 });
+const expect = playwrightExpect.configure({ timeout: 20_000 });
 
 async function guardExternalRequests(page: Page): Promise<string[]> {
   const external: string[] = [];

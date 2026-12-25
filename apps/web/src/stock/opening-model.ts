@@ -117,7 +117,31 @@ export function doubleCountWarning(
   return null;
 }
 
-/** Display of an expiry: `MM/YYYY`, or `No expiry`. */
+/** Show the day whenever dropping it could change the saved expiry. */
 export function expiryLabel(iso: string): string {
+  if (iso !== NO_EXPIRY_DATE && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+    const next = new Date(iso + 'T00:00:00Z');
+    next.setUTCDate(next.getUTCDate() + 1);
+    if (next.getUTCDate() !== 1) return editableExpiry(iso);
+  }
   return expiryText(iso);
+}
+
+// Storage holds ISO dates without a precision bit. An edit must retain every day.
+export function editableExpiry(iso: string) {
+  return iso.split('-').reverse().join('/');
+}
+
+/** One confirmed reading supersedes all previous barcode and photo suggestions. */
+export function confirmedCountFields({ batch, expiry }: { batch: string; expiry: string }) {
+  return {
+    batch,
+    expiry,
+    noExpiry: false,
+    batchFromPack: false,
+    expiryFromPack: false,
+    batchFromPhoto: false,
+    expiryFromPhoto: false,
+    packGuessed: false,
+  };
 }

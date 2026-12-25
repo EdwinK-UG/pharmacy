@@ -17,6 +17,16 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ALLOWED = [
   'phone-count/',
   'stock/CountLineFields.tsx',
+  'label-capture/LabelCapture.tsx',
+  'label-capture/fields.ts',
+  'label-capture/quantity.ts',
+  'label-capture/SpeakQuantity.tsx',
+  'label-capture/SpeakLine.tsx',
+  'label-capture/stock-speech.ts',
+  'label-capture/readers.ts',
+  'ocr/ocr-client.ts',
+  'packscan/pack-ocr.ts',
+  'packscan/pack-extract.ts',
   'stock/opening-model.ts',
   'products/scan-code.ts',
   'reference/', // the NDA name suggestions (local worker, local data)

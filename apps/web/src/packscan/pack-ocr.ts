@@ -16,7 +16,7 @@ interface PaddleItem {
   box?: Array<[number, number] | number[]>;
 }
 
-function toLines(items: readonly PaddleItem[]): OcrLine[] {
+export function toLines(items: readonly PaddleItem[]): OcrLine[] {
   const out: OcrLine[] = [];
   for (const item of items) {
     const text = (item.text ?? '').trim();

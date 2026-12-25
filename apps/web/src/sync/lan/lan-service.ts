@@ -1,3 +1,4 @@
+import { countDrop } from './count-drop.js';
 /**
  * Sync on the pharmacy's own network (ADR-027): a second engine next to the cloud one, on the same
  * ledger, with its own rounds (§3: the two never wait for each other; the database runs one
@@ -594,13 +595,14 @@ export class LanSyncService {
     });
     this.hub = hub;
     const handle = (r: Request, c: { challenge: string }) => hub.handle(r, c);
+    this.onStop(() => countDrop.cancel());
     this.peers = servePeers(
       handle,
       () => hub.newChallenge(),
       shell,
       (n) => this.publish({ devices: n }),
       // Channels that never make an authenticated request are closed (no slot for the code alone).
-      { channelState: (c) => hub.channelState(c) },
+      { fileDrop: countDrop, channelState: (c) => hub.channelState(c) },
     );
     // This PC syncs with its own relay through an in-memory channel.
     const [mine, hubSide] = channelPair();

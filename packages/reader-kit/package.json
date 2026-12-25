@@ -8,6 +8,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./ocr": {
+      "types": "./dist/ocr/ocr-client.d.ts",
+      "import": "./dist/ocr/ocr-client.js"
+    },
     "./resize": {
       "types": "./dist/reading/resize.d.ts",
       "import": "./dist/reading/resize.js"

@@ -1,3 +1,8 @@
+import { SpeakQuantity } from '../label-capture/SpeakQuantity.js';
+import { ReceivePack } from './ReceivePack.js';
+import { LabelButton } from '../label-capture/LabelCapture.js';
+import { isAndroidShell } from '../android-shell.js';
+import { practiceInvoice } from '../test-data/practice-invoice.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
 import { phoneHub } from '../phone-link/hub.js';
 import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
@@ -68,7 +73,13 @@ import {
   choiceKey,
   type StaffChoice,
 } from './batch-merge-plan.js';
-import { applyLineEdit } from './line-edit.js';
+import {
+  applyDeliveryLabel,
+  applyLineEdit,
+  productLabel,
+  emptyLabelAmounts,
+  labelUnitProblem,
+} from './line-edit.js';
 import { readInvoiceTable } from './read-table.js';
 import { appendPhotoPageLines, dropLineConfidences, newPageConfidences } from './photo-append.js';
 import { resolveReaderFlags } from './reader-flags.js';
@@ -308,11 +319,12 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [draft, setDraft] = useState<DraftInvoice>(emptyDraft);
   draftRef.current = draft;
   const [confidences, setConfidences] = useState<CellConfidence[]>([]);
-  const [acceptedSellPrices, setAcceptedSellPrices] = useState<Record<string, number | null>>({});
+  const [acceptedSellPrices, setAcceptedSellPrices] = useState<Record<string, string | null>>({});
   const [markupPct, setMarkupPct] = useState(25);
   const [captureSourceKind, setCaptureSourceKind] = useState<'invoice' | 'pack_photo'>('invoice');
 
   // CSV/XLSX mapping wizard state
+  const [sampleMapping, setSampleMapping] = useState(false);
   const [wizardRows, setWizardRows] = useState<string[][] | null>(null);
   const [wizardSourceTier, setWizardSourceTier] = useState<'T0_CSV' | 'T0_XLSX'>('T0_CSV');
   const [wizardMap, setWizardMap] = useState<CsvColumnMap>({
@@ -574,6 +586,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   applyAutoMatchingRef.current = applyAutoMatching;
 
   const asOfDateIso = toKampalaIsoDate(Date.now());
+  const unitProblem = useMemo(
+    () => labelUnitProblem(draft.lines, catalogue),
+    [draft.lines, catalogue],
+  );
   const validation = useMemo(
     () =>
       validateDraftGrn({
@@ -669,7 +685,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     setStatusBanner(`Supplier "${name}" added.`);
   }
 
-  async function handleCsvOrXlsxUpload(file: File | null) {
+  async function handleCsvOrXlsxUpload(file: File | null, sample = false) {
     if (!file) return;
     setErrorBanner(null);
     setStatusBanner(null);
@@ -697,8 +713,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       });
       const tplKey = `${selectedSupplierId}:${isXlsx ? 'xlsx' : 'csv'}`;
       const savedMap = selectedSupplierId ? savedTemplatesBySupplier.get(tplKey) : undefined;
-      setWizardMap(savedMap ?? inferColumnMapping(rows[0] ?? []));
+      setWizardMap((sample ? undefined : savedMap) ?? inferColumnMapping(rows[0] ?? []));
       setWizardSourceTier(isXlsx ? 'T0_XLSX' : 'T0_CSV');
+      setSampleMapping(sample);
       setWizardRows(rows);
     } catch (err) {
       setErrorBanner(errorText(err));
@@ -711,15 +728,22 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     const extracted = extractInvoiceFromTableRows(wizardRows, wizardMap, {
       sourceTier: wizardSourceTier,
       supplierName: supplierObj?.name ?? draft.supplierName,
-      invoiceNo: draft.invoiceNo,
+      invoiceNo: sampleMapping && !draft.invoiceNo.trim() ? 'TEST-001' : draft.invoiceNo,
       invoiceDate: draft.invoiceDate ?? asOfDateIso,
     });
     const matched = applyAutoMatching(extracted, selectedSupplierId);
+    setAcceptedSellPrices({});
     setDraft(matched);
     setHeaderCheck(null);
     setConfidences(extracted.confidences);
     setWizardRows(null);
 
+    if (sampleMapping) {
+      setStatusBanner(
+        'Sample invoice imported. Check the three product matches and amounts before posting.',
+      );
+      return;
+    }
     // Remember column mapping per supplier in the ledger
     if (selectedSupplierId) {
       const { bus, deviceId } = await getAppLedger();
@@ -769,6 +793,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       const { extractInvoiceFromPdfFile } = await import('./pdf-extractor.js');
       const extracted = await extractInvoiceFromPdfFile(file);
       const matched = applyAutoMatching(extracted, selectedSupplierId);
+      setAcceptedSellPrices({});
       setDraft(matched);
       setHeaderCheck(null);
       setConfidences(extracted.confidences);
@@ -949,6 +974,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     setPhotoSession(null);
     setPhotoLayoutDraft(null);
     setPhotoOverride(null);
+    setAcceptedSellPrices({});
     setDraft(matched);
     setHeaderCheck(headerCheckFrom(resp.header));
     setConfidences(extracted.confidences);
@@ -1039,6 +1065,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           `Page ${String(extracted.pages.length)}: ${String(added.length)} more line(s) read. Review amber cells and tick each line.`,
         );
       } else {
+        setAcceptedSellPrices({});
         setDraft(matched);
         setHeaderCheck(null);
         setConfidences(extracted.draft.confidences);
@@ -1133,7 +1160,39 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     });
   }
 
+  // Check again at post time. Different packs or costs may round to the same suggestion.
+  function sellOffer(line: DraftInvoiceLine, index: number) {
+    const key = line.rowId ?? String(index);
+    const price = suggestSellingPriceUgx(line.unitCostUgx, markupPct, 100);
+    const signature =
+      line.costIssue || line.unitCostUgx <= 0 || price <= 0
+        ? null
+        : JSON.stringify([
+            line.matchedProductId,
+            line.matchedUnitLevel,
+            line.packBaseQty,
+            line.unitCostUgx,
+            markupPct,
+            price,
+          ]);
+    return {
+      key,
+      price,
+      signature,
+      approved: signature !== null && acceptedSellPrices[key] === signature ? price : null,
+    };
+  }
+
   function updateLine(index: number, patch: Partial<DraftInvoiceLine>) {
+    if (
+      'matchedProductId' in patch ||
+      'matchedUnitLevel' in patch ||
+      'packBaseQty' in patch ||
+      'unitCostUgx' in patch
+    ) {
+      const key = draft.lines[index]?.rowId ?? String(index);
+      setAcceptedSellPrices((prev) => (prev[key] ? { ...prev, [key]: null } : prev));
+    }
     setDraft((prev) => {
       const lines = prev.lines.map((l, idx) => (idx === index ? applyLineEdit(l, patch) : l));
       const subtotalUgx = lines.reduce((s, l) => s + l.lineTotalUgx, 0);
@@ -1210,6 +1269,13 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   }
 
   function removeLine(index: number) {
+    setAcceptedSellPrices((prev) =>
+      Object.fromEntries(
+        draft.lines.flatMap((line, i) =>
+          line.rowId && i !== index ? [[line.rowId, prev[line.rowId] ?? null]] : [],
+        ),
+      ),
+    );
     setConfidences((prev) => dropLineConfidences(prev, index));
     setDraft((prev) => {
       const lines = prev.lines
@@ -1370,6 +1436,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       setErrorBanner('Enter the supplier invoice number before posting.');
       return;
     }
+    if (unitProblem) {
+      setErrorBanner(unitProblem);
+      return;
+    }
     if (!validation.canPost) {
       setErrorBanner(validation.errors[0]?.message ?? 'Fix all validation errors before posting.');
       return;
@@ -1439,7 +1509,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
             ? (divRoundHalfUpUgx(ugx(l.lineTotalUgx), qtyBaseReceived) as number)
             : 0;
         const rowKey = l.rowId ?? String(idx);
-        const acceptedSell = acceptedSellPrices[rowKey];
+        const acceptedSell = sellOffer(l, idx).approved;
         const step = plan[idx];
         let batchId = `batch-${generateUlid()}`;
         let lineExpiry = l.noExpiry ? NO_EXPIRY_DATE : (l.expiryDate ?? asOfDateIso);
@@ -1603,6 +1673,58 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <ReceivePack
+            key={selectedSupplierId}
+            lines={draft.lines}
+            catalogue={catalogue}
+            disabled={posting || !!busyMessage || catalogue.length === 0}
+            onAdd={(line) => {
+              setDraft((prev) => ({
+                ...prev,
+                lines: [...prev.lines, { ...line, lineIndex: prev.lines.length }],
+              }));
+              setScanConflict(null);
+              setStatusBanner(
+                'Added ' +
+                  line.description +
+                  ' · batch ' +
+                  line.batchNo +
+                  (line.invoicedQty
+                    ? '. Check the quantity and enter cost per selected unit before posting.'
+                    : '. Enter the quantity and cost, then check against the invoice.'),
+              );
+              window.setTimeout(() => {
+                const input = document.querySelector<HTMLInputElement>(
+                  '[data-row-id="' + line.rowId + '"] input[title="Invoiced qty"]',
+                );
+                input?.focus();
+                input?.select();
+              }, 0);
+            }}
+          />
+          {onNewProduct && (
+            <button
+              type="button"
+              data-testid="grn-new-product-btn"
+              onClick={() => startNewProduct()}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              + New product
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="grn-add-line-btn"
+            onClick={addManualLine}
+            className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-95"
+          >
+            + Add Line
+          </button>
+        </div>
+      </div>
+      <div>
+        <div className="flex flex-wrap items-center gap-2">
           <input
             ref={csvInputRef}
             type="file"
@@ -1621,6 +1743,31 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           >
             Upload CSV / XLSX
           </button>
+          {__DAWA_TEST_MODE__ && isAndroidShell() && (
+            <div className="w-full rounded-lg border border-hairline p-3 text-sm">
+              <p className="mb-2">
+                Choose a supplier and try a 3-line invoice for UGX 82,000. Load sample data in
+                Products first for product matches. For opening stock, use Move in from another
+                system in Backups.
+              </p>
+              <button
+                type="button"
+                data-testid="grn-practice-invoice"
+                className="rounded-lg border bg-white px-3 py-2 font-semibold text-teal-800 disabled:opacity-50"
+                disabled={
+                  !selectedSupplierId || draft.lines.length > 0 || !!wizardRows || !!attachedFile
+                }
+                onClick={() =>
+                  void handleCsvOrXlsxUpload(
+                    new File([practiceInvoice], 'Practice invoice.csv', { type: 'text/csv' }),
+                    true,
+                  )
+                }
+              >
+                Try sample invoice
+              </button>
+            </div>
+          )}
 
           <input
             ref={pdfInputRef}
@@ -1690,26 +1837,6 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               </button>
             </>
           )}
-
-          {onNewProduct && (
-            <button
-              type="button"
-              data-testid="grn-new-product-btn"
-              onClick={() => startNewProduct()}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              + New product
-            </button>
-          )}
-
-          <button
-            type="button"
-            data-testid="grn-add-line-btn"
-            onClick={addManualLine}
-            className="rounded-lg bg-[var(--brand-primary-700)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-95"
-          >
-            + Add Line
-          </button>
         </div>
       </div>
 
@@ -1887,7 +2014,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               value={selectedSupplierId}
               onChange={(e) => setSelectedSupplierId(e.target.value)}
               data-check={headerNeedsCheck(headerCheck, 'supplier') ? 'amber' : undefined}
-              className={`flex-1 rounded-md border px-2.5 py-1.5 text-xs ${headerNeedsCheck(headerCheck, 'supplier') ? 'border-amber-400 bg-amber-50' : 'border-slate-300 bg-white'}`}
+              className={`min-w-0 flex-1 truncate rounded-md border px-2.5 py-1.5 text-xs ${headerNeedsCheck(headerCheck, 'supplier') ? 'border-amber-400 bg-amber-50' : 'border-slate-300 bg-white'}`}
             >
               <option value="">-- Select Supplier --</option>
               {suppliers.map((s) => (
@@ -2001,11 +2128,18 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         >
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-amber-950">
-              Column Mapping Wizard ({wizardSourceTier}) &mdash; Remembered per Supplier
+              {sampleMapping ? (
+                'Sample invoice columns'
+              ) : (
+                <>Column Mapping Wizard ({wizardSourceTier}) &mdash; Remembered per Supplier</>
+              )}
             </h3>
             <button
               type="button"
-              onClick={() => setWizardRows(null)}
+              onClick={() => {
+                if (sampleMapping) setAttachedFile(null);
+                setWizardRows(null);
+              }}
               className="text-xs text-slate-600 underline"
             >
               Cancel
@@ -2086,9 +2220,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                 min={0}
                 max={200}
                 value={markupPct}
-                onChange={(e) =>
-                  setMarkupPct(Math.max(0, Number.parseInt(e.target.value, 10) || 0))
-                }
+                onChange={(e) => {
+                  setAcceptedSellPrices({});
+                  setMarkupPct(Math.max(0, Number.parseInt(e.target.value, 10) || 0));
+                }}
                 className="w-14 rounded border border-slate-300 px-1.5 py-0.5 text-xs font-mono"
               />
               % &middot; Amber cells = low OCR confidence (&lt;85%)
@@ -2120,8 +2255,8 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
               {draft.lines.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-6 text-center text-slate-400">
-                    Upload a CSV/XLSX, digital PDF, or invoice photo — or click &ldquo;+ Add
-                    Line&rdquo; to start receiving stock.
+                    Choose Receive by label to read a carton offline, add a line or import an
+                    invoice.
                   </td>
                 </tr>
               ) : (
@@ -2131,11 +2266,14 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                   const matchedProd = line.matchedProductId
                     ? catalogue.find((p) => p.id === line.matchedProductId)
                     : undefined;
-                  const suggestedSell = suggestSellingPriceUgx(line.unitCostUgx, markupPct, 100);
-                  const acceptedSell = acceptedSellPrices[rowKey] ?? null;
+                  const offer = sellOffer(line, idx);
                   return (
                     <Fragment key={rowKey}>
-                      <tr data-testid={`grn-line-${String(idx)}`} className="grn-line align-top">
+                      <tr
+                        data-row-id={line.rowId}
+                        data-testid={`grn-line-${String(idx)}`}
+                        className="grn-line align-top"
+                      >
                         <td className="py-2 px-1.5" data-cell="tick" data-label="Ticked off">
                           <input
                             type="checkbox"
@@ -2180,6 +2318,12 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                           )}
                           <select
                             data-testid={`grn-line-product-${String(idx)}`}
+                            disabled={!!line.labelProductId}
+                            title={
+                              line.labelProductId
+                                ? 'Remove this line and read a new pack to change product.'
+                                : undefined
+                            }
                             value={line.matchedProductId ?? ''}
                             onChange={(e) => {
                               if (e.target.value === NEW_PRODUCT_OPTION) {
@@ -2217,6 +2361,34 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               </option>
                             ))}
                           </select>
+                          <LabelButton
+                            receiving
+                            compact
+                            product={
+                              matchedProd
+                                ? productLabel(matchedProd) + ' · ' + line.packText
+                                : line.description || 'Delivery line ' + String(idx + 1)
+                            }
+                            existing={{
+                              batch: line.batchNo ?? '',
+                              expiry: line.expiryDate ?? '',
+                            }}
+                            revision={line}
+                            onApply={(pair) => {
+                              // The immutable row object pins the exact draft revision, even if rows move.
+                              const id = line.rowId ?? generateUlid();
+                              setDraft((prev) => ({
+                                ...prev,
+                                lines: applyDeliveryLabel(prev.lines, line, pair, id),
+                              }));
+                              clearPackFlag(idx, 'batch');
+                              clearPackFlag(idx, 'expiry');
+                              if (photoRow === rowKey) {
+                                photo.clear();
+                                setPhotoRow(null);
+                              }
+                            }}
+                          />
                           {line.referenceSuggestions &&
                             line.referenceSuggestions.length > 0 &&
                             !matchedProd && (
@@ -2270,9 +2442,24 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                             <select
                               data-testid={`grn-line-unit-${String(idx)}`}
                               value={line.matchedUnitLevel ?? matchedProd.units[0]?.level ?? ''}
-                              onChange={(e) =>
-                                updateLine(idx, { matchedUnitLevel: e.target.value || null })
-                              }
+                              onChange={(e) => {
+                                const unit = matchedProd.units.find(
+                                  (u) => u.level === e.target.value,
+                                );
+                                if (line.labelProductId && unit) {
+                                  updateLine(idx, {
+                                    ...emptyLabelAmounts(),
+                                    matchedUnitLevel: unit.level,
+                                    packText: String(unit.baseQty),
+                                    packBaseQty: unit.baseQty,
+                                    discrepancyReason: null,
+                                  });
+                                  setStatusBanner(
+                                    'Unit changed. Re-enter quantity and price for this pack.',
+                                  );
+                                } else
+                                  updateLine(idx, { matchedUnitLevel: e.target.value || null });
+                              }}
                               className="w-full rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700"
                             >
                               {matchedProd.units.map((u) => (
@@ -2301,6 +2488,10 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                         <td className="py-2 px-1.5" data-cell="pack" data-label="Pack">
                           <input
                             type="text"
+                            readOnly={!!line.labelProductId}
+                            title={
+                              line.labelProductId ? 'Change the unit under the product.' : undefined
+                            }
                             value={line.packText}
                             onChange={(e) => {
                               const p = normalizePack(e.target.value);
@@ -2468,8 +2659,16 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               min={0}
                               title="Invoiced qty"
                               style={fit(line.invoicedQty, 3, 8)}
-                              value={line.invoicedQty}
+                              value={line.labelProductId && line.qtyIssue ? '' : line.invoicedQty}
                               onChange={(e) => {
+                                if (line.labelProductId && !/^\d+$/.test(e.target.value)) {
+                                  updateLine(idx, {
+                                    invoicedQty: 0,
+                                    receivedQty: 0,
+                                    qtyIssue: emptyLabelAmounts().qtyIssue,
+                                  });
+                                  return;
+                                }
                                 const n = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
                                 updateLine(idx, { invoicedQty: n, receivedQty: n });
                               }}
@@ -2502,6 +2701,66 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                               className={`rcv-fit rcv-num rounded border px-1 py-1 text-xs font-mono ${numBorder(idx, 'freeQty')}`}
                             />
                           </div>
+                          {matchedProd && (
+                            <SpeakQuantity
+                              delivery
+                              target={[productLabel(matchedProd), line.batchNo, line.expiryDate]
+                                .filter(Boolean)
+                                .join(' · ')}
+                              revision={line}
+                              units={matchedProd.units}
+                              disabled={posting || !!busyMessage}
+                              onCount={({ line: amount }) => {
+                                if (draftRef.current?.lines[idx] !== line)
+                                  throw new Error(
+                                    'This line changed. Check the invoice and repeat.',
+                                  );
+                                const current =
+                                  line.matchedUnitLevel ?? matchedProd.units[0]?.level;
+                                const changed = amount.unit.level !== current;
+                                if (!line.labelProductId) {
+                                  if (changed)
+                                    throw new Error(
+                                      'Quantity unchanged. Speak the actual received quantity in the selected invoice unit.',
+                                    );
+                                  updateLine(idx, {
+                                    receivedQty: amount.count,
+                                    verified: false,
+                                    discrepancyReason: null,
+                                  });
+                                  return 'Received quantity only. Check against the invoice.';
+                                }
+                                if (changed && line.freeQty)
+                                  throw new Error(
+                                    'Check the free units before changing the delivery unit.',
+                                  );
+                                if (changed) {
+                                  const unit = matchedProd.units.find(
+                                    (u) => u.level === amount.unit.level,
+                                  );
+                                  if (!unit) throw new Error('Check the selected pack.');
+                                  updateLine(idx, {
+                                    ...emptyLabelAmounts(),
+                                    matchedUnitLevel: unit.level,
+                                    packText: String(unit.baseQty),
+                                    packBaseQty: unit.baseQty,
+                                    invoicedQty: amount.count,
+                                    receivedQty: amount.count,
+                                    qtyIssue: null,
+                                    discrepancyReason: null,
+                                  });
+                                  return 'Unit changed. Enter cost per ' + unit.name + '.';
+                                }
+                                updateLine(idx, {
+                                  invoicedQty: amount.count,
+                                  receivedQty: amount.count,
+                                  discrepancyReason: null,
+                                  verified: false,
+                                });
+                                return 'Check the quantity against the invoice.';
+                              }}
+                            />
+                          )}
                           {line.receivedQty !== line.invoicedQty && (
                             <select
                               value={line.discrepancyReason ?? ''}
@@ -2526,11 +2785,19 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                           <input
                             type="number"
                             min={0}
-                            value={line.unitCostUgx}
+                            value={line.labelProductId && line.costIssue ? '' : line.unitCostUgx}
                             onChange={(e) =>
-                              updateLine(idx, {
-                                unitCostUgx: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
-                              })
+                              line.labelProductId && !/^\d+$/.test(e.target.value)
+                                ? updateLine(idx, {
+                                    unitCostUgx: 0,
+                                    costIssue: emptyLabelAmounts().costIssue,
+                                  })
+                                : updateLine(idx, {
+                                    unitCostUgx: Math.max(
+                                      0,
+                                      Number.parseInt(e.target.value, 10) || 0,
+                                    ),
+                                  })
                             }
                             style={fit(line.unitCostUgx, 7, 14)}
                             data-testid={`grn-line-cost-${String(idx)}`}
@@ -2553,16 +2820,17 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
                           data-label="Suggested sell"
                         >
                           <div className="font-mono text-slate-700">
-                            {formatUgx(ugx(suggestedSell))}
+                            {formatUgx(ugx(offer.price))}
                           </div>
                           <label className="mt-1 flex items-center gap-1 text-[10px] text-slate-600">
                             <input
                               type="checkbox"
-                              checked={acceptedSell !== null}
+                              disabled={!offer.signature}
+                              checked={offer.approved !== null}
                               onChange={(e) =>
                                 setAcceptedSellPrices((prev) => ({
                                   ...prev,
-                                  [rowKey]: e.target.checked ? suggestedSell : null,
+                                  [offer.key]: e.target.checked ? offer.signature : null,
                                 }))
                               }
                             />
@@ -2611,6 +2879,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       </div>
 
       {/* Automatic Validation Panel */}
+      {unitProblem && (
+        <p role="alert" className="text-sm text-red-800">
+          {unitProblem}
+        </p>
+      )}
       {(validation.errors.length > 0 || validation.warnings.length > 0) && (
         <div data-testid="grn-validation-panel" className="space-y-1.5 text-xs">
           {validation.errors.map((err, i) => (
@@ -2679,7 +2952,11 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           type="button"
           data-testid="grn-post-btn"
           disabled={
-            posting || !validation.canPost || !selectedSupplierId || !draft.invoiceNo.trim()
+            posting ||
+            !!unitProblem ||
+            !validation.canPost ||
+            !selectedSupplierId ||
+            !draft.invoiceNo.trim()
           }
           onClick={() => void handlePostGrn()}
           className="rounded-lg bg-[var(--brand-primary-700)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40 hover:opacity-95"

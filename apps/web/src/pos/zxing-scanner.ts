@@ -1,6 +1,14 @@
 import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
+import { oldPhoneProblem } from '../ui/old-phone.js';
 
 let zxingPrepared = false;
+
+/** Why this phone cannot read barcodes, or null when it can. */
+export function barcodeReaderProblem(
+  untilThen = 'type the name or use a barcode scanner',
+): string | null {
+  return oldPhoneProblem('read barcodes with its camera', untilThen);
+}
 
 /**
  * Decodes a GS1 DataMatrix or 1D retail barcode from an image/camera capture offline
@@ -34,7 +42,12 @@ export async function decodeBarcodeFromImageData(frame: ImageData): Promise<stri
   return results[0]?.text || null;
 }
 
-export async function decodeBarcodeFromBlob(blob: Blob): Promise<string | null> {
+export async function decodeBarcodeFromBlob(
+  blob: Blob,
+  untilThen?: string,
+): Promise<string | null> {
+  const problem = barcodeReaderProblem(untilThen);
+  if (problem) throw new Error(problem);
   prepareOnce();
   const results = await readBarcodes(blob, {
     formats: ['DataMatrix', 'EAN-13', 'EAN-8', 'UPC-A', 'Code128', 'QRCode'],

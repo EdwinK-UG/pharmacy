@@ -1,9 +1,12 @@
 /**
  * The desktop shell's local-network hub (ADR-027 §1), as the page drives it: start and stop the
  * WebRTC side, wait for tills' events, send them answers, and the hub's own file of sealed batches.
- * Only the desktop app has it (`lan_*` commands); elsewhere `desktopHub()` is null.
+ * Only the desktop app has it (`lan_*` commands); elsewhere `desktopHub()` is null. The Android
+ * phone app has the same shell but does not host: it is a till that joins a PC's hub, like a phone
+ * in Chrome (a phone that sleeps or leaves the shop's Wi-Fi is no place for the hub).
  */
 import type { KvBackend, PeerEvent } from '@dawa/sync';
+import { isAndroidShell } from '../../android-shell.js';
 import { fromB64url } from '../sync-key.js';
 
 export type RawInvoke = (
@@ -153,7 +156,7 @@ function b64ToBytes(b64: string): Uint8Array {
 
 export function desktopHub(): DesktopHub | null {
   const invoke = tauriInvoke();
-  if (!invoke) return null;
+  if (!invoke || isAndroidShell()) return null;
   const frames = frameSender(invoke);
   return {
     start: (opts) =>

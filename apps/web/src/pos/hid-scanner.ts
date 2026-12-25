@@ -51,6 +51,8 @@ export function mapGroupSeparatorSubstitute(raw: string, substitute: string | nu
 export interface HidScannerOptions {
   /** Maximum inter-character interval in ms for HID scanner burst detection (default: 35ms). */
   maxInterCharMs?: number;
+  /** Android: suppress scanner terminators on focused buttons even outside the cart. */
+  guardButton?: () => boolean;
   /** Minimum scanned string length to qualify as a barcode/GS1 payload (default: 6). */
   minLength?: number;
   /**
@@ -157,12 +159,24 @@ export function attachHidScannerListener(options: HidScannerOptions): () => void
     releaseTimer = setTimeout(release, releaseAfterMs);
   }
 
+  let lastPrintable = -Infinity;
   function onKeyDown(e: KeyboardEvent) {
+    const now = keyTime(e);
+    // A partial barcode or a scan during a dialog must never click Cash, Complete or Approve.
+    // Keep ordinary keyboard navigation (including Enter with no burst) available.
+    const guard = options.guardButton?.() ?? false;
+    if (guard && e.key === 'Enter' && now - lastPrintable < 500) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    if (guard && e.key.length === 1 && !e.metaKey && !e.altKey && !e.ctrlKey) {
+      if (now - lastPrintable < 500 && ['+', '-', '='].includes(e.key)) e.preventDefault();
+      lastPrintable = now;
+    } else if (e.key !== 'Shift' && e.key !== 'Enter') lastPrintable = -Infinity;
     if (options.accept && !options.accept(e)) {
       if (buffer) endRun();
       return;
     }
-    const now = keyTime(e);
     if (lastKeyTime > 0 && now - lastKeyTime > maxInterCharMs) endRun();
 
     // GS1 group separator (Ctrl+], keyCode 29, \x1d or the configured substitute) => FNC1.

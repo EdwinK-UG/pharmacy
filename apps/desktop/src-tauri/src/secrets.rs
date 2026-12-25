@@ -211,6 +211,7 @@ pub struct SecretsRead {
     problems: Vec<String>,
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command(async)]
 pub fn secrets_read_all() -> Result<SecretsRead, String> {
     let store = backend()?;
@@ -223,6 +224,7 @@ pub fn secrets_read_all() -> Result<SecretsRead, String> {
     })
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command(async)]
 pub fn secrets_write(name: String, value: String) -> Result<(), String> {
     let store = backend()?;
@@ -230,6 +232,7 @@ pub fn secrets_write(name: String, value: String) -> Result<(), String> {
     write(&store, &name, &value)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command(async)]
 pub fn secrets_delete(name: String) -> Result<(), String> {
     let store = backend()?;

@@ -10,6 +10,8 @@ export interface PrintJobStatus {
   receiptNumber: string;
   status: 'queued' | 'printing' | 'printed' | 'failed';
   error?: string;
+  /** Shown on screen, not on paper (the phone app with no printer chosen). */
+  onScreen?: boolean;
 }
 
 type JobPayload =

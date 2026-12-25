@@ -1,6 +1,8 @@
-import type { BackgroundPrintQueue } from '@dawa/print';
+import type { BackgroundPrintQueue, PrintJobStatus } from '@dawa/print';
 import { memo, useEffect, useState } from 'react';
+import { isAndroidShell } from '../android-shell.js';
 import { Button } from '../ui/components.js';
+import { phoneJobWords, stillPrinting } from '../print/phone-printers.js';
 import { reprintLastSale, type PrintStatusBarJobs } from './reprint.js';
 
 export type { PrintStatusBarJobs };
@@ -30,17 +32,21 @@ export const PrintStatusBar = memo(function PrintStatusBar({
   const [busy, setBusy] = useState(false);
   const [reprintError, setReprintError] = useState<string | null>(null);
   useEffect(() => queue.subscribe(() => setTick((n) => n + 1)), [queue]);
+  const statusLabel = (job: PrintJobStatus) => (isAndroidShell() ? phoneJobWords(job) : job.status);
+  // On a phone a job can take a while. A reprint now would be written down and not printed.
+  const printing = () =>
+    isAndroidShell() && (stillPrinting(jobs.receipt) || stillPrinting(jobs.labels));
   const printError = [jobs.receipt, jobs.labels].some((j) => j?.status === 'failed')
     ? ([jobs.receipt, jobs.labels].map((j) => j?.error).find((e) => e) ?? 'Printer problem')
     : null;
   return (
     <span className="flex flex-wrap items-center gap-2 text-xs">
       <span data-testid="print-status" className="font-semibold text-accent-ink">
-        Receipt {jobs.receipt.receiptNumber}: {jobs.receipt.status}
+        Receipt {jobs.receipt.receiptNumber}: {statusLabel(jobs.receipt)}
       </span>
       {jobs.labels && (
         <span data-testid="print-status-labels" className="font-semibold text-accent-ink">
-          Labels: {jobs.labels.status}
+          Labels: {statusLabel(jobs.labels)}
         </span>
       )}
       {(reprintError ?? printError) && (
@@ -48,12 +54,18 @@ export const PrintStatusBar = memo(function PrintStatusBar({
           {reprintError ?? printError}
         </span>
       )}
+      {jobs.show && (
+        <Button size="sm" variant="ghost" data-testid="print-show" onClick={jobs.show}>
+          Show receipt
+        </Button>
+      )}
       <Button
         size="sm"
         variant="ghost"
         data-testid="print-reprint"
-        disabled={busy}
+        disabled={busy || printing()}
         onClick={() => {
+          if (printing()) return;
           setBusy(true);
           setReprintError(null);
           void reprintLastSale(jobs, queue, onReprint).then((error) => {

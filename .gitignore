@@ -76,3 +76,6 @@ tmp/
 
 /apps/voice/build/
 /apps/desktop/src-tauri/voice/
+
+# Regenerated local speech assets
+apps/web/public/label-speech/

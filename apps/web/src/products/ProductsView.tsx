@@ -1,8 +1,14 @@
+import { SpeakLine } from '../label-capture/SpeakLine.js';
+import type { StockProduct, StockReading } from '../label-capture/stock-speech.js';
+import { packProductsFromCatalogue } from '../stock/phone-count-pack.js';
+import { getPosCatalogue } from '../pos/catalogue-app.js';
 import { formatUgx, isValidEan13, SEED_GENERICS, ugx, type StockReview } from '@dawa/core';
 import type { PrintJobStatus } from '@dawa/print';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPrintQueue, printScanBook } from '../print/queue.js';
 import { loadPrintSettings } from '../print/print-settings.js';
+import { phoneJobWords } from '../print/phone-printers.js';
+import { isAndroidShell } from '../android-shell.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
 import { phoneHub } from '../phone-link/hub.js';
 import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
@@ -32,6 +38,8 @@ import { searchProducts, type ProductListItem } from './catalogue-query.js';
 import { barcodeFromScan } from './scan-code.js';
 import { InfoTip } from '../ui/InfoTip.js';
 
+const NO_PRODUCTS: readonly StockProduct[] = [];
+
 function todayDdMmYyyy(): string {
   const d = new Date(Date.now() + 3 * 3_600_000); // Africa/Kampala
   return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCFullYear())}`;
@@ -44,6 +52,7 @@ function todayDdMmYyyy(): string {
  */
 export function ProductsView({
   catalogVersion,
+  storeVersion = catalogVersion,
   stockVersion = 0,
   onAdd,
   onCountOpeningStock,
@@ -56,6 +65,7 @@ export function ProductsView({
   footer,
 }: {
   catalogVersion: number;
+  storeVersion?: number;
   stockVersion?: number;
   onAdd: () => void;
   /** Opens the opening stock count. Omitted for users who may not count stock. */
@@ -97,6 +107,14 @@ export function ProductsView({
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [showDiscontinued, setShowDiscontinued] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
+  // The Sell catalogue is read again only when a count is spoken: opening Products must not reload it.
+  const spokenProducts = useCallback(async () => {
+    const store = getPosCatalogue();
+    store.applyRemoteEdit();
+    const { productsById } = await store.ensureCurrent(storeVersion);
+    return packProductsFromCatalogue(productsById.values());
+  }, [storeVersion]);
+  const [spoken, setSpoken] = useState<StockReading | null>(null);
   const [adjusting, setAdjusting] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState<StockReview | null>(null);
   const [justMade, setJustMade] = useState<string[]>([]);
@@ -275,6 +293,19 @@ export function ProductsView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {canAdjust && (
+            <SpeakLine
+              products={NO_PRODUCTS}
+              load={spokenProducts}
+              revision={String(catalogVersion) + '-' + String(stockVersion)}
+              disabled={!!(adjusting || reviewing || editing)}
+              action="Check stock"
+              onUse={(reading) => {
+                setSpoken(reading);
+                setAdjusting(reading.product.id);
+              }}
+            />
+          )}
           {onCountOpeningStock && (
             <Button data-testid="count-opening-stock-btn" onClick={onCountOpeningStock}>
               <Icon name="box" size={16} />
@@ -367,7 +398,7 @@ export function ProductsView({
           role="status"
           data-testid="sticker-job"
         >
-          Stickers ({job.receiptNumber}): {job.status}
+          Stickers ({job.receiptNumber}): {isAndroidShell() ? phoneJobWords(job) : job.status}
           {job.error ? `: ${job.error}` : ''}
           {job.status === 'failed' && (
             <Button size="sm" className="ml-2" onClick={() => queue().retry(job.id)}>
@@ -472,25 +503,40 @@ export function ProductsView({
                     )}
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-3">
+                <div className="flex shrink-0 flex-wrap items-center gap-2 sm:gap-3">
                   <Pill tone={item.onHandBase > 0 ? 'brand' : 'low'} dot>
                     {item.onHandBase > 0 ? `${String(item.onHandBase)} on hand` : 'Out of stock'}
                   </Pill>
                   <span className="ds-num whitespace-nowrap font-bold text-fg-1">
                     {formatUgx(ugx(item.packPriceUgx))}
                   </span>
-                  <ItemMenu
-                    item={item}
-                    onMake={() => void giveOne(item)}
-                    onPrint={() => void printOne(item)}
-                    onEdit={() => setEditing(item.id)}
-                    onRemove={() => setEditing(item.id)}
-                    canEdit={canEdit}
-                    canRemove={canRemove}
-                    {...(canAdjust && item.lifecycle === 'active'
-                      ? { onAdjust: () => setAdjusting(item.id) }
-                      : {})}
-                  />
+                  {canAdjust && item.lifecycle === 'active' && (
+                    <Button
+                      variant="tonal"
+                      size="sm"
+                      data-testid="item-count-stock"
+                      title="Count this product by batch and expiry"
+                      onClick={() => setAdjusting(item.id)}
+                    >
+                      <Icon name="scan" size={16} />
+                      Count
+                    </Button>
+                  )}
+                  {/* Keep the right-aligned menu on screen when the actions wrap. */}
+                  <div className="ml-auto">
+                    <ItemMenu
+                      item={item}
+                      onMake={() => void giveOne(item)}
+                      onPrint={() => void printOne(item)}
+                      onEdit={() => setEditing(item.id)}
+                      onRemove={() => setEditing(item.id)}
+                      canEdit={canEdit}
+                      canRemove={canRemove}
+                      {...(canAdjust && item.lifecycle === 'active'
+                        ? { onAdjust: () => setAdjusting(item.id) }
+                        : {})}
+                    />
+                  </div>
                 </div>
               </li>
             ))}
@@ -522,8 +568,10 @@ export function ProductsView({
         <AdjustStockModal
           key={reviewing?.batchId ?? adjusting}
           productId={reviewing?.productId ?? adjusting ?? ''}
+          {...(spoken && !reviewing && adjusting === spoken.product.id ? { spoken } : {})}
           {...(reviewing ? { review: reviewing } : {})}
           onClose={() => {
+            setSpoken(null);
             setAdjusting(null);
             setReviewing(null);
           }}

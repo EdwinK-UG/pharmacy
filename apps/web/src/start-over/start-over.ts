@@ -1,3 +1,5 @@
+import { isAndroidShell } from '../android-shell.js';
+import { savePhoneReset } from '../sync/device-secrets.js';
 import {
   buildStartOverSnapshot,
   generateUlid,
@@ -57,6 +59,9 @@ export function startOverShared(
       'dawa.lan.pending',
       'dawa.lan.hubOn',
     ].some((k) => ls.getItem(k) !== null) ||
+    (isAndroidShell() &&
+      (getSecret('dawa.sync.joining.v1') !== null ||
+        getSecret('dawa.sync.eraseAndJoin') !== null)) ||
     getSecret('dawa.sync.v1') !== null
   )
     return true;
@@ -92,7 +97,9 @@ function driver(): StartOverDriver {
   const invoke = getTauriInvoke();
   return {
     readNote: () => {
-      const raw = localStorage.getItem(START_OVER_NOTE);
+      const raw = isAndroidShell()
+        ? getSecret(START_OVER_NOTE)
+        : localStorage.getItem(START_OVER_NOTE);
       if (raw === null) return null;
       const note = JSON.parse(raw) as StartOverNote;
       if (
@@ -104,8 +111,12 @@ function driver(): StartOverDriver {
         throw new Error('The start-over request could not be read.');
       return note;
     },
-    saveNote: (note) => localStorage.setItem(START_OVER_NOTE, JSON.stringify(note)),
-    clearNote: () => localStorage.removeItem(START_OVER_NOTE),
+    saveNote: (note) =>
+      isAndroidShell()
+        ? savePhoneReset(JSON.stringify(note))
+        : localStorage.setItem(START_OVER_NOTE, JSON.stringify(note)),
+    clearNote: () =>
+      isAndroidShell() ? savePhoneReset(null) : localStorage.removeItem(START_OVER_NOTE),
     writeSnapshot: async (text) => {
       if (invoke) {
         await invoke('start_over_snapshot', { action: 'write', contents: text });
@@ -164,7 +175,7 @@ function driver(): StartOverDriver {
       const left = await wipeBrowserForStartOver(
         START_OVER_FILE,
         () => clearResetStorage(mode),
-        IDENTITY_SECRETS,
+        isAndroidShell() ? [...IDENTITY_SECRETS, START_OVER_NOTE] : IDENTITY_SECRETS,
       );
       if (left.length)
         throw new Error('Close other DawaTill windows to finish erasing this device.');

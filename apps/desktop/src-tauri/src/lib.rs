@@ -3,12 +3,22 @@ mod lan;
 mod lan_host;
 mod licence;
 mod machine;
+#[cfg(any(target_os = "android", test))]
+mod phone;
+#[cfg(any(target_os = "android", test))]
+mod phone_print;
 mod print_commands;
 mod printing;
 mod savefile;
 mod secrets;
+#[cfg(not(target_os = "android"))]
 mod smtp;
 mod smtp_core;
+#[cfg(desktop)]
+mod update;
+// Android: the same commands, answering "not set up" (no in-app updater on a phone).
+#[cfg(mobile)]
+#[path = "update_mobile.rs"]
 mod update;
 mod wipe;
 
@@ -59,6 +69,8 @@ fn save_download(app: AppHandle, request: Request<'_>) -> Result<String, String>
 }
 
 /// Brings the window that is already open to the front (a second launch of DawaTill lands here).
+/// Desktop only: a phone has one app instance and no window to raise.
+#[cfg(desktop)]
 fn show_existing_window(app: &AppHandle) {
     let window = app
         .get_webview_window("main")
@@ -128,14 +140,16 @@ pub fn run() {
         .product_name
         .clone()
         .unwrap_or_else(|| "DawaTill".to_string());
-    let builder = tauri::Builder::default()
-        // FIRST, before anything else starts: a second launch (the owner clicks the icon again while
-        // a slow PC is still starting) brings the open window to the front and exits, so two
-        // processes never share the ledger, the hub store or the sync loop (review R6-M1). The
-        // lock on dawa.lock (db.rs) stands behind it.
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            show_existing_window(app)
-        }))
+    let builder = tauri::Builder::default();
+    // FIRST, before anything else starts: a second launch (the owner clicks the icon again while
+    // a slow PC is still starting) brings the open window to the front and exits, so two
+    // processes never share the ledger, the hub store or the sync loop (review R6-M1). The
+    // lock on dawa.lock (db.rs) stands behind it. Android runs one instance of an app by itself.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        show_existing_window(app)
+    }));
+    let builder = builder
         .plugin(tauri_plugin_opener::init())
         // Only the shell itself shows these windows (wipe.rs): the page is given no dialog commands.
         .plugin(tauri_plugin_dialog::init())
@@ -158,7 +172,57 @@ pub fn run() {
                     .spawn();
             }
             update::register(app)
-        })
+        });
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        app_info,
+        db::db_open,
+        db::db_execute,
+        db::db_begin,
+        db::db_commit,
+        db::db_rollback,
+        db::db_pragma_status,
+        db::db_close,
+        smtp::smtp_status,
+        smtp::smtp_save_config,
+        smtp::smtp_clear_config,
+        smtp::smtp_send,
+        licence::licence_verify,
+        licence::licence_trusted_keys,
+        licence::licence_build_id,
+        print_commands::print_list_printers,
+        print_commands::print_raw,
+        save_download,
+        update::update_status,
+        update::update_check,
+        update::update_install,
+        update::update_progress,
+        lan::lan_hub_start,
+        lan::lan_hub_stop,
+        lan::lan_hub_info,
+        lan::lan_network_identity,
+        lan::lan_firewall_status,
+        lan::lan_firewall_allow,
+        lan::lan_hub_next,
+        lan::lan_hub_send,
+        lan::lan_hub_close_peer,
+        lan::lan_store_get,
+        lan::lan_store_list,
+        lan::lan_store_commit,
+        machine::machine_id_hash,
+        secrets::secrets_read_all,
+        secrets::secrets_write,
+        secrets::secrets_delete,
+        wipe::confirm_device_wipe,
+        wipe::forget_device_wipe_confirm,
+        wipe::device_wipe,
+        wipe::start_over_snapshot
+    ]);
+    // Android registers only the commands available on the phone. The private plugin
+    // has no web capability. Mail credentials are never returned to the WebView.
+    #[cfg(target_os = "android")]
+    let builder = builder
+        .plugin(phone::native::init())
         .invoke_handler(tauri::generate_handler![
             app_info,
             db::db_open,
@@ -168,36 +232,30 @@ pub fn run() {
             db::db_rollback,
             db::db_pragma_status,
             db::db_close,
-            smtp::smtp_status,
-            smtp::smtp_save_config,
-            smtp::smtp_clear_config,
-            smtp::smtp_send,
+            phone::native::prepare_receipt_pdf,
+            phone::native::share_receipt_pdf,
+            phone::native::prepare_page_pdf,
+            phone::native::prepare_file_pdf,
+            phone::native::print_pdf,
+            phone::native::share_pdf,
+            phone::native::phone_bluetooth_printers,
+            phone::native::phone_usb_printers,
+            phone::native::phone_print,
+            phone::native::phone_voice_problem,
+            phone::native::phone_voice_microphone,
+            phone::native::phone_voice,
+            phone::native::smtp_status,
+            phone::native::smtp_save_config,
+            phone::native::smtp_clear_config,
+            phone::native::smtp_send,
             licence::licence_verify,
             licence::licence_trusted_keys,
             licence::licence_build_id,
-            print_commands::print_list_printers,
-            print_commands::print_raw,
             save_download,
-            update::update_status,
-            update::update_check,
-            update::update_install,
-            update::update_progress,
-            lan::lan_hub_start,
-            lan::lan_hub_stop,
-            lan::lan_hub_info,
-            lan::lan_network_identity,
-            lan::lan_firewall_status,
-            lan::lan_firewall_allow,
-            lan::lan_hub_next,
-            lan::lan_hub_send,
-            lan::lan_hub_close_peer,
-            lan::lan_store_get,
-            lan::lan_store_list,
-            lan::lan_store_commit,
             machine::machine_id_hash,
-            secrets::secrets_read_all,
-            secrets::secrets_write,
-            secrets::secrets_delete,
+            phone::native::secrets_read_all,
+            phone::native::secrets_write,
+            phone::native::secrets_delete,
             wipe::confirm_device_wipe,
             wipe::forget_device_wipe_confirm,
             wipe::device_wipe,

@@ -1,3 +1,7 @@
+import { SpeakLine } from '../label-capture/SpeakLine.js';
+import { lineValues } from '../label-capture/stock-speech.js';
+import { packProductsFromCatalogue } from './phone-count-pack.js';
+import { LabelButton } from '../label-capture/LabelCapture.js';
 import {
   finishOpeningSection,
   generateUlid,
@@ -50,11 +54,13 @@ import { Banner, Button, GlassPanel, Input, Pill } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { OverflowMenu } from '../ui/Popover.js';
 import { useToast } from '../ui/toast-context.js';
-import { CountLineFields } from './CountLineFields.js';
+import { CountLineFields, type CountLineValues } from './CountLineFields.js';
 import { focusQtyUnlessInForm, openCountForm } from './count-form-open.js';
 import { PhoneCountLauncher } from './PhoneCountLauncher.js';
 import {
   doubleCountWarning,
+  confirmedCountFields,
+  editableExpiry,
   expiryLabel,
   mergeSuggestions,
   parseOptionalUgx,
@@ -99,23 +105,8 @@ function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-interface FormState {
+interface FormState extends CountLineValues {
   productId: string;
-  unitLevel: string;
-  qty: string;
-  expiry: string;
-  /** A non-medicine with no expiry date on it (a cannula, gloves). Medicines always need one. */
-  noExpiry: boolean;
-  batch: string;
-  cost: string;
-  /** The batch / expiry was filled from the GS1 code on the pack (until the person edits it). */
-  batchFromPack?: boolean;
-  expiryFromPack?: boolean;
-  /** The pack code came without separators, so its batch / expiry were split by a guess. */
-  packGuessed?: boolean;
-  /** Typed in by tapping Use on a photo reading: still to be checked against the pack. */
-  batchFromPhoto?: boolean;
-  expiryFromPhoto?: boolean;
 }
 
 export function OpeningCountView({
@@ -139,6 +130,10 @@ export function OpeningCountView({
   const { productsById, barcodeToProductId } = useSyncExternalStore(
     catalogue.subscribe,
     catalogue.snapshot,
+  );
+  const spokenProducts = useMemo(
+    () => packProductsFromCatalogue(productsById.values()),
+    [productsById],
   );
   const [version, setVersion] = useState(0);
   const [sections, setSections] = useState<OpeningSectionSummary[]>([]);
@@ -355,7 +350,7 @@ export function OpeningCountView({
   const product = form ? productsById.get(form.productId) : undefined;
 
   const startForProduct = useCallback(
-    async (productId: string, edit?: { entryId: string; form: FormState }) => {
+    async (productId: string, edit?: { entryId: string | null; form: FormState }) => {
       let mine = -1;
       await openCountForm<ProductCountState>({
         show: () => {
@@ -603,7 +598,8 @@ export function OpeningCountView({
         productId: entry.productId,
         unitLevel: entry.unitLevel,
         qty: String(entry.unitQty),
-        expiry: hasExpiry(entry.expiryDate) ? expiryLabel(entry.expiryDate) : '',
+        quantityBoundToUnit: true,
+        expiry: hasExpiry(entry.expiryDate) ? editableExpiry(entry.expiryDate) : '',
         noExpiry: !hasExpiry(entry.expiryDate),
         batch: entry.batchAuto ? '' : entry.batchNo,
         cost:
@@ -758,6 +754,20 @@ export function OpeningCountView({
               />
             </div>
 
+            {!form && (
+              <SpeakLine
+                products={spokenProducts}
+                revision={active.id}
+                disabled={busy}
+                action="Use opening count"
+                onUse={(reading) =>
+                  void startForProduct(reading.product.id, {
+                    entryId: null,
+                    form: { productId: reading.product.id, ...lineValues(reading) },
+                  })
+                }
+              />
+            )}
             {!form && (
               <div className="relative">
                 <div className="ds-scanrow flex items-stretch gap-2">
@@ -954,7 +964,33 @@ export function OpeningCountView({
                     {warning}
                   </Banner>
                 )}
+                <LabelButton
+                  product={[
+                    product.brandName,
+                    product.strengthValue,
+                    product.strengthUnit,
+                    product.dosageForm,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  revision={form}
+                  existing={form}
+                  onApply={(pair) => {
+                    photo.clear();
+                    setForm((current) =>
+                      current === form ? { ...current, ...confirmedCountFields(pair) } : current,
+                    );
+                  }}
+                />
                 <CountLineFields
+                  product={[
+                    product.brandName,
+                    product.strengthValue,
+                    product.strengthUnit,
+                    product.dosageForm,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
                   values={form}
                   onChange={(patch) => setForm((f) => (f ? { ...f, ...patch } : f))}
                   units={product.units}

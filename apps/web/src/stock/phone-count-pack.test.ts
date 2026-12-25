@@ -1,4 +1,4 @@
-import { buildCountPack } from '@dawa/core';
+import { buildCountPack, parseCountPack } from '@dawa/core';
 import { describe, expect, it } from 'vitest';
 import { packProductsFromCatalogue } from './phone-count-pack.js';
 
@@ -8,6 +8,7 @@ describe('what goes into a count pack', () => {
       {
         id: 'p1',
         brandName: 'Amoxyl',
+        genericName: 'Amoxicillin',
         strengthValue: '500',
         strengthUnit: 'mg',
         dosageForm: 'capsule',
@@ -32,6 +33,10 @@ describe('what goes into a count pack', () => {
       products,
     });
     const text = JSON.stringify(pack);
+    expect(await parseCountPack(text)).toMatchObject({
+      ok: true,
+      value: { products: [{ genericName: 'Amoxicillin' }] },
+    });
     expect(text).not.toMatch(/30000|sellPrice|splittable|SECRET|totalSellable|batches/);
     expect(pack.products[0]).toMatchObject({
       name: 'Amoxyl',

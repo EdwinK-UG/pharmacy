@@ -1,3 +1,5 @@
+import { isAndroidShell } from '../android-shell.js';
+import { getSecret } from '../sync/device-secrets.js';
 import type { StartOverMode, StartOverSnapshot } from '@dawa/core';
 import type { PharmacyHistoryReset, PharmacyReset } from '@dawa/licensing';
 
@@ -6,7 +8,10 @@ export const START_OVER_FILE = 'dawa-start-over.json';
 
 export function startOverPending(): boolean {
   try {
-    return localStorage.getItem(START_OVER_NOTE) !== null;
+    return (
+      (isAndroidShell() ? getSecret(START_OVER_NOTE) : localStorage.getItem(START_OVER_NOTE)) !==
+      null
+    );
   } catch {
     return false;
   }
@@ -35,8 +40,8 @@ export interface StartOverNote {
 
 export interface StartOverDriver {
   readNote(): StartOverNote | null;
-  saveNote(note: StartOverNote): void;
-  clearNote(): void;
+  saveNote(note: StartOverNote): void | Promise<void>;
+  clearNote(): void | Promise<void>;
   writeSnapshot(text: string): Promise<void>;
   readSnapshot(): Promise<string>;
   deleteSnapshot(): Promise<void>;
@@ -76,7 +81,7 @@ export async function stageStartOver(
     await driver.writeSnapshot(text);
     snapshotDigest = await driver.digest(text);
   }
-  driver.saveNote({
+  await driver.saveNote({
     ...note,
     ...(snapshotDigest ? { snapshotDigest } : {}),
   });
@@ -103,12 +108,12 @@ export async function resumeStartOver(driver: StartOverDriver): Promise<void> {
         shared: { ...shared, ...(newerLicence ? { licenceAfterReset: newerLicence } : {}) },
         step: 'wipe',
       };
-      driver.saveNote(note);
+      await driver.saveNote(note);
     }
     if (note.step === 'wipe') {
       await driver.wipe(note.mode);
       note = { ...note, step: 'seed' };
-      driver.saveNote(note);
+      await driver.saveNote(note);
     }
     await driver.seed(
       {
@@ -120,15 +125,15 @@ export async function resumeStartOver(driver: StartOverDriver): Promise<void> {
       note,
     );
     note = { ...note, step: note.shared ? 'publish' : 'cleanup' };
-    driver.saveNote(note);
+    await driver.saveNote(note);
   }
   if (note.step === 'publish') {
     await driver.publish(note);
-    driver.saveNote({ ...note, step: 'cleanup' });
+    await driver.saveNote({ ...note, step: 'cleanup' });
   }
   // Cleanup is idempotent. A missing snapshot is fine only after the seed committed.
   await driver.deleteSnapshot();
-  driver.clearNote();
+  await driver.clearNote();
 }
 
 /**
@@ -142,7 +147,7 @@ export async function dropUnstartedStartOver(
   const note = driver.readNote();
   if (note?.step !== 'wipe' || note.shared) return false;
   await driver.deleteSnapshot();
-  driver.clearNote();
+  await driver.clearNote();
   return true;
 }
 
