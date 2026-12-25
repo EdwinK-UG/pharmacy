@@ -57,7 +57,7 @@ The Windows app must be the running local network hub for direct exchange. The b
 3. Open **Import a phone count → Receive over Wi-Fi** on the PC. On the phone tap **Send over Wi-Fi**, scan this new code, then confirm. The PC validates the file and opens a review. Check quantities, units, product matches, expiry, repeats and exceptions before importing.
 4. Verify the owner's import result before clearing the phone. If the connection drops, inspect the PC first. Reopen the panel for a fresh invitation or share the same count by file. A lost connection must never be treated as a completed import.
 
-Pairing codes are short lived and appear on the PC only. The phone transfers a snapshot when asked. No continuous background sync is assumed. The local link carries opening counts only. See [ADR-041](adr/041-count-labels-and-wifi.md).
+Pairing codes are short lived and appear on the PC only. The phone transfers a snapshot when asked. No continuous background sync is assumed. The local link carries opening counts only. See [ADR-044](adr/044-count-labels-and-wifi.md).
 
 ## Reproduce the demo
 

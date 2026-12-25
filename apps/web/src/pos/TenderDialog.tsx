@@ -7,6 +7,7 @@ import {
   type UgxRoundingStep,
 } from '@dawa/core';
 import type { KeyboardEvent, RefObject } from 'react';
+import { isAndroidShell } from '../android-shell.js';
 import { otherDialogShown } from './counter-steps.js';
 import { Banner, Button, GlassPanel, Modal } from '../ui/components.js';
 
@@ -52,6 +53,7 @@ export function TenderDialog(p: TenderDialogProps) {
       label="Tender Payment"
       className="space-y-4"
       data-pos-dialog="tender"
+      data-phone-sell={isAndroidShell() || undefined}
       onKeyDown={onKeyDown}
     >
       <div className="space-y-4">
@@ -110,6 +112,20 @@ export function TenderDialog(p: TenderDialogProps) {
           </div>
         </div>
 
+        {isAndroidShell() && (
+          <Button
+            variant="tonal"
+            className="w-full"
+            data-testid="momo-remaining"
+            disabled={summary.isSettled || p.submitting}
+            onClick={() => {
+              p.onMomoAmount(String(summary.shortfallUgx));
+              p.momoRefInputRef.current?.focus();
+            }}
+          >
+            Use remaining for mobile money
+          </Button>
+        )}
         {/* Mobile Money Split Row */}
         <div className="grid grid-cols-6 items-end gap-2 sm:grid-cols-12">
           <div className="col-span-3 sm:col-span-4">

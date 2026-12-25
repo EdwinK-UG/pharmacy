@@ -44,6 +44,16 @@ export function consumeLanLink(loc: Location, history: History): void {
   if (record) storage()?.setItem(PENDING, JSON.stringify(record));
 }
 
+// An older phone may have scanned a hub before joining. Discard only the
+// unverified candidate, never an adopted hub or any pharmacy data.
+export function hasPendingHubLink(): boolean {
+  return storage()?.getItem(PENDING) != null;
+}
+
+export function discardPendingHubLink(): void {
+  storage()?.removeItem(PENDING);
+}
+
 /** A link scanned in the app (the same checks). False when it is not a hub's code. */
 export function acceptScannedLanLink(text: string): boolean {
   const record = parseLanLink(text.trim());

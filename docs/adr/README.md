@@ -45,4 +45,7 @@ Use [`000-template.md`](000-template.md) for new ADRs, numbered sequentially (`0
 | [036](036-invoice-reader-for-other-systems.md) | Invoice reader for pharmacies that keep their existing system (`packages/reader-kit`, `apps/invoice-reader`, export profiles) | Proposed | IR0 |
 | [039](039-cloud-reading-gemini-deepseek.md) | DawaTill's cloud reading uses Gemini or DeepSeek (shared with the free Invoice Reader) | Proposed | IR |
 | [040](040-cloud-reading-max.md) | Cloud reading Max: read, check, then match lines to the pharmacy's products | Proposed | IR |
-| [041](041-count-labels-and-wifi.md) | Offline label capture and one-time opening count transfer over the Windows hub | Proposed | Stock |
+| [041](041-android-app.md) | Android TEST shell and checkout verification | Proposed | Android 0 |
+| [042](042-android-printing.md) | Printing from the Android app: Bluetooth and network printers, each job sent once, A4 through Android's print screen | Proposed | Android 4 |
+| [043](043-android-voice-sale.md) | Voice sale inside the Android app: the same engine in its own process, off until the owner turns it on | Proposed | Android 8 |
+| [044](044-count-labels-and-wifi.md) | Offline label capture and one-time opening count transfer over the Windows hub | Proposed | Stock |

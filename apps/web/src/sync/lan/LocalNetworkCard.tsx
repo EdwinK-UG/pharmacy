@@ -4,6 +4,7 @@
  */
 import { useMemo, useState } from 'react';
 import { renderSVG } from 'uqr';
+import { isAndroidShell } from '../../android-shell.js';
 import { CameraScanner } from '../../ui/CameraScanner.js';
 import { Banner, Button } from '../../ui/components.js';
 import {
@@ -17,6 +18,7 @@ import { LAN_FULL, getLanService, lanStatusLine, useLanStatus } from './lan-serv
 export function LocalNetworkCard() {
   const s = useLanStatus();
   const [scanning, setScanning] = useState(false);
+  const [link, setLink] = useState('');
   const [badCode, setBadCode] = useState(false);
   const [perAddress, setPerAddress] = useState(() => tillsPerAddress());
   const qr = useMemo(() => (s.link ? renderSVG(s.link, { ecc: 'M', border: 2 }) : null), [s.link]);
@@ -199,12 +201,39 @@ export function LocalNetworkCard() {
           Scan the code on the PC
         </Button>
       )}
+      {isAndroidShell() && s.mode !== 'hub' && (
+        <details className="text-sm">
+          <summary>Paste local network link</summary>
+          <p className="my-2">
+            Use the link under Local network on the PC after joining the pharmacy.
+          </p>
+          <input
+            type="password"
+            className="w-full rounded-lg border p-2"
+            aria-label="Local network link"
+            autoComplete="off"
+            value={link}
+            onChange={(e) => setLink(e.target.value)}
+          />
+          <Button
+            size="sm"
+            disabled={!link.trim()}
+            onClick={() => {
+              setBadCode(!acceptScannedLanLink(link));
+              setLink('');
+            }}
+          >
+            Connect to PC
+          </Button>
+        </details>
+      )}
       {badCode && (
         <Banner tone="low">That is not the local network code. Scan the one on the PC.</Banner>
       )}
       {scanning && (
         <CameraScanner
           title="Scan the code on the PC"
+          untilThen="use Paste local network link"
           onClose={() => setScanning(false)}
           onDetected={(text) => {
             setScanning(false);

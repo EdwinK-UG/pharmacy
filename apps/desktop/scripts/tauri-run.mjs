@@ -96,6 +96,18 @@ writeFileSync(
   ),
 );
 
+// Only an explicitly requested staging TEST desktop talks to the TEST phone relay.
+// Keep production and shipping Windows policies unchanged.
+if (process.env.DAWA_ENV === 'staging') {
+  const { androidTestConfig } = await import('./android-test-config.mjs');
+  const overlay = JSON.parse(readFileSync(overlayPath, 'utf8'));
+  overlay.app.security = androidTestConfig({
+    ...process.env,
+    VITE_CLOUD_READER_URL: undefined,
+  }).app.security;
+  writeFileSync(overlayPath, JSON.stringify(overlay));
+}
+
 const args = process.argv.slice(2);
 if (process.platform === 'win32' && args.includes('build')) {
   execFileSync(

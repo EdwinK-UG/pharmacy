@@ -1,11 +1,23 @@
 cmake_minimum_required(VERSION 3.20)
+# Windows does not always have the Visual C++ runtime, so the helper carries it. The default policy
+# makes whisper.cpp, which asks for an older CMake, follow the same choice.
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 project(DawaVoice LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_EXAMPLES ON CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
-set(GGML_METAL OFF CACHE BOOL "" FORCE)
+# Apple's own chips have a graphics part that shares the memory and reads several times faster.
+# Every other computer uses the processor.
+if(APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+ set(VOICE_GPU ON)
+else()
+ set(VOICE_GPU OFF)
+endif()
+set(GGML_METAL ${VOICE_GPU} CACHE BOOL "" FORCE)
+set(GGML_METAL_EMBED_LIBRARY ${VOICE_GPU} CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 include(FetchContent)
@@ -15,10 +27,17 @@ FetchContent_Declare(whisper_src GIT_REPOSITORY "${WHISPER_REPO}"
   GIT_TAG 96ec4d9823e9d0211944172da35f9f29134af990
   PATCH_COMMAND "${CMAKE_COMMAND}" "-DVOICE_WINDOWS=${WIN32}" -P "${CMAKE_CURRENT_SOURCE_DIR}/apply-optimized.cmake")
 FetchContent_MakeAvailable(whisper_src)
+target_include_directories(whisper PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# A reading that is no longer wanted ends at once (drop.cpp).
+target_sources(whisper PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/drop.cpp)
+target_compile_definitions(whisper PRIVATE ggml_backend_sched_graph_compute=dawa_voice_compute)
 set_target_properties(whisper-quantize PROPERTIES RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/tools")
 add_executable(dawa-voice main.cpp)
 target_include_directories(dawa-voice PRIVATE ${whisper_src_SOURCE_DIR}/examples/server ${whisper_src_SOURCE_DIR}/examples)
 target_link_libraries(dawa-voice PRIVATE whisper)
+if(VOICE_GPU)
+ target_compile_definitions(dawa-voice PRIVATE DAWA_VOICE_GPU)
+endif()
 if(WIN32)
  target_compile_definitions(dawa-voice PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
  target_link_libraries(dawa-voice PRIVATE ws2_32)

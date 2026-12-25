@@ -1,3 +1,5 @@
+import { isAndroidShell } from '../android-shell.js';
+import { flushDeviceSecrets } from '../sync/device-secrets.js';
 import { useState } from 'react';
 import { Button, Input } from '../ui/components.js';
 import { consumePastedJoinLink } from './sync-key.js';
@@ -41,8 +43,14 @@ export function IncompleteJoinLink() {
             disabled={text.trim() === ''}
             onClick={() => {
               const result = consumePastedJoinLink(text);
-              if (result === 'accepted') window.location.replace('/');
-              else if (result === 'different_pharmacy') {
+              if (result === 'accepted') {
+                if (isAndroidShell()) {
+                  void flushDeviceSecrets().then(
+                    () => window.location.replace('/'),
+                    () => setError('Could not save the join code securely.'),
+                  );
+                } else window.location.replace('/');
+              } else if (result === 'different_pharmacy') {
                 setError('That code is for another pharmacy. Nothing was changed.');
               } else {
                 setError('That is not a complete link. Copy the whole link and try again.');

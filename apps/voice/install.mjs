@@ -89,9 +89,16 @@ if (!valid(path)) {
 if (!mac) pack(path, dest);
 run('cmake', ['--install', build, '--config', 'Release', '--prefix', dest, '--component', 'Voice']);
 if (process.platform === 'win32') {
+  // The build machine has the Visual C++ runtime. A pharmacy's computer may not, and then the helper
+  // would not start there and nothing would say so.
+  const needs = readFileSync(join(dest, 'dawa-voice.exe'), 'latin1').match(
+    /\b(?:msvcp|vcruntime|concrt|vcomp)\d+\w*\.dll/gi,
+  );
+  if (needs) throw Error('The voice helper needs ' + [...new Set(needs)].join(', '));
   execFileSync(join(dest, 'dawa-voice.exe'), ['--check-model'], { cwd: dest, stdio: 'inherit' });
 }
 if (mac) {
+  run(join(dest, 'dawa-voice'), ['--check-model', path]);
   const label = 'app.dawatill.voice';
   const agents = join(homedir(), 'Library/LaunchAgents');
   mkdirSync(agents, { recursive: true });
@@ -113,5 +120,16 @@ if (mac) {
   } catch {
     // First installation has no previous job.
   }
-  run('launchctl', ['bootstrap', domain, plist]);
+  // The previous helper can take a few seconds to stop. Until then macOS refuses to start it again.
+  for (let left = 20; ; left--) {
+    try {
+      execFileSync('launchctl', ['bootstrap', domain, plist], {
+        stdio: left ? 'ignore' : 'inherit',
+      });
+      break;
+    } catch (error) {
+      if (!left) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    }
+  }
 }

@@ -1,4 +1,5 @@
 import { getTauriInvoke } from '../db/client.js';
+import { isAndroidShell } from '../android-shell.js';
 
 /**
  * The desktop app's update commands (src-tauri/src/update.rs), called with plain `invoke` like the
@@ -33,10 +34,10 @@ export interface UpdateApi {
   progress(): Promise<UpdateProgress>;
 }
 
-/** The real shell, or null in a browser. */
+/** The real shell, or null in a browser and in the Android phone app (updates come as a new APK). */
 export function desktopUpdateApi(): UpdateApi | null {
   const invoke = getTauriInvoke();
-  if (!invoke) return null;
+  if (!invoke || isAndroidShell()) return null;
   return {
     status: async () => {
       try {

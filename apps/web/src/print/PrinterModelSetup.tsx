@@ -29,9 +29,12 @@ const label = 'ds-field-label !mb-0 flex flex-col gap-1';
 export function PrinterModelSetup({
   settings,
   onChange,
+  phone = false,
 }: {
   settings: PrintSettings;
   onChange: (next: PrintSettings) => void;
+  /** The phone asks for the receipt printer in its own way (PhonePrinterSetup). */
+  phone?: boolean;
 }) {
   const set = (patch: Partial<PrintSettings>) =>
     onChange(sanitizePrintSettings({ ...settings, ...patch }));
@@ -53,22 +56,24 @@ export function PrinterModelSetup({
 
   return (
     <div data-testid="printer-model-setup" className="flex w-full flex-wrap items-end gap-4">
-      <label className={label}>
-        Receipt printer model
-        <select
-          data-testid="print-receipt-model"
-          value={settings.receiptModel}
-          onChange={(e) => onChange(applyReceiptPreset(settings, e.target.value))}
-          className={select}
-        >
-          <option value="">Choose a model…</option>
-          {RECEIPT_PRESETS.map((p) => (
-            <option key={p.id} value={p.id}>
-              {presetLabel(p)} ({p.paperMm} mm)
-            </option>
-          ))}
-        </select>
-      </label>
+      {!phone && (
+        <label className={label}>
+          Receipt printer model
+          <select
+            data-testid="print-receipt-model"
+            value={settings.receiptModel}
+            onChange={(e) => onChange(applyReceiptPreset(settings, e.target.value))}
+            className={select}
+          >
+            <option value="">Choose a model…</option>
+            {RECEIPT_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {presetLabel(p)} ({p.paperMm} mm)
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <label className={label}>
         Characters per line
         <input
@@ -146,7 +151,7 @@ export function PrinterModelSetup({
           className={select}
         />
       </label>
-      {receipt && (
+      {receipt && !phone && (
         <p data-testid="print-receipt-note" className="w-full max-w-2xl text-fg-3">
           {presetLabel(receipt)}: {receipt.note} Confirm with Test receipt.
         </p>

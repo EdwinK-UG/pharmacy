@@ -1,6 +1,8 @@
 import { SpeakQuantity } from '../label-capture/SpeakQuantity.js';
 import { ReceivePack } from './ReceivePack.js';
 import { LabelButton } from '../label-capture/LabelCapture.js';
+import { isAndroidShell } from '../android-shell.js';
+import { practiceInvoice } from '../test-data/practice-invoice.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
 import { phoneHub } from '../phone-link/hub.js';
 import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
@@ -322,6 +324,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
   const [captureSourceKind, setCaptureSourceKind] = useState<'invoice' | 'pack_photo'>('invoice');
 
   // CSV/XLSX mapping wizard state
+  const [sampleMapping, setSampleMapping] = useState(false);
   const [wizardRows, setWizardRows] = useState<string[][] | null>(null);
   const [wizardSourceTier, setWizardSourceTier] = useState<'T0_CSV' | 'T0_XLSX'>('T0_CSV');
   const [wizardMap, setWizardMap] = useState<CsvColumnMap>({
@@ -682,7 +685,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     setStatusBanner(`Supplier "${name}" added.`);
   }
 
-  async function handleCsvOrXlsxUpload(file: File | null) {
+  async function handleCsvOrXlsxUpload(file: File | null, sample = false) {
     if (!file) return;
     setErrorBanner(null);
     setStatusBanner(null);
@@ -710,8 +713,9 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
       });
       const tplKey = `${selectedSupplierId}:${isXlsx ? 'xlsx' : 'csv'}`;
       const savedMap = selectedSupplierId ? savedTemplatesBySupplier.get(tplKey) : undefined;
-      setWizardMap(savedMap ?? inferColumnMapping(rows[0] ?? []));
+      setWizardMap((sample ? undefined : savedMap) ?? inferColumnMapping(rows[0] ?? []));
       setWizardSourceTier(isXlsx ? 'T0_XLSX' : 'T0_CSV');
+      setSampleMapping(sample);
       setWizardRows(rows);
     } catch (err) {
       setErrorBanner(errorText(err));
@@ -724,7 +728,7 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     const extracted = extractInvoiceFromTableRows(wizardRows, wizardMap, {
       sourceTier: wizardSourceTier,
       supplierName: supplierObj?.name ?? draft.supplierName,
-      invoiceNo: draft.invoiceNo,
+      invoiceNo: sampleMapping && !draft.invoiceNo.trim() ? 'TEST-001' : draft.invoiceNo,
       invoiceDate: draft.invoiceDate ?? asOfDateIso,
     });
     const matched = applyAutoMatching(extracted, selectedSupplierId);
@@ -734,6 +738,12 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
     setConfidences(extracted.confidences);
     setWizardRows(null);
 
+    if (sampleMapping) {
+      setStatusBanner(
+        'Sample invoice imported. Check the three product matches and amounts before posting.',
+      );
+      return;
+    }
     // Remember column mapping per supplier in the ledger
     if (selectedSupplierId) {
       const { bus, deviceId } = await getAppLedger();
@@ -1733,6 +1743,31 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
           >
             Upload CSV / XLSX
           </button>
+          {__DAWA_TEST_MODE__ && isAndroidShell() && (
+            <div className="w-full rounded-lg border border-hairline p-3 text-sm">
+              <p className="mb-2">
+                Choose a supplier and try a 3-line invoice for UGX 82,000. Load sample data in
+                Products first for product matches. For opening stock, use Move in from another
+                system in Backups.
+              </p>
+              <button
+                type="button"
+                data-testid="grn-practice-invoice"
+                className="rounded-lg border bg-white px-3 py-2 font-semibold text-teal-800 disabled:opacity-50"
+                disabled={
+                  !selectedSupplierId || draft.lines.length > 0 || !!wizardRows || !!attachedFile
+                }
+                onClick={() =>
+                  void handleCsvOrXlsxUpload(
+                    new File([practiceInvoice], 'Practice invoice.csv', { type: 'text/csv' }),
+                    true,
+                  )
+                }
+              >
+                Try sample invoice
+              </button>
+            </div>
+          )}
 
           <input
             ref={pdfInputRef}
@@ -2093,11 +2128,18 @@ export function ReceivingView({ catalogVersion, onGrnPosted, onNewProduct }: Rec
         >
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-amber-950">
-              Column Mapping Wizard ({wizardSourceTier}) &mdash; Remembered per Supplier
+              {sampleMapping ? (
+                'Sample invoice columns'
+              ) : (
+                <>Column Mapping Wizard ({wizardSourceTier}) &mdash; Remembered per Supplier</>
+              )}
             </h3>
             <button
               type="button"
-              onClick={() => setWizardRows(null)}
+              onClick={() => {
+                if (sampleMapping) setAttachedFile(null);
+                setWizardRows(null);
+              }}
               className="text-xs text-slate-600 underline"
             >
               Cancel

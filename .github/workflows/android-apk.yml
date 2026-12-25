@@ -1,0 +1,620 @@
+name: Android phone app (test APK)
+
+# Builds the DawaTill phone app for Android: the same Tauri shell and web app as the Windows till,
+# built for Android, as a TEST build (DAWA_ENV=staging: it licenses itself with the built-in test
+# licence and stamps everything "TEST, NOT FOR SALE", ADR-016). The APK is debug-signed, for trying
+# on a phone only: it is not a Play Store build and holds no release signing key.
+#
+# The APK is the run's artifact "DawaTill-android-test-apk" (a zip with one .apk inside).
+# Runs on pull requests that touch the app, and by hand: Actions -> this workflow -> Run workflow.
+
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop/src-tauri/**'
+      - 'apps/desktop/lan-hub/**'
+      - 'apps/desktop/scripts/android-*'
+      - 'apps/voice/**'
+      - 'scripts/build-env.mjs'
+      - 'scripts/lib/old-webview-css.mjs'
+      - 'apps/web/**'
+      - 'packages/**'
+      - 'pnpm-lock.yaml'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/android-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Build the Android test APK
+            targets: aarch64 armv7
+            rust: aarch64-linux-android,armv7-linux-androideabi
+            # Voice sale's engine is for 64-bit phones only.
+            voice: arm64-v8a
+          # For the emulators: 64-bit, and 32-bit for the Android 7 check.
+          - name: Build the emulator APK
+            targets: x86_64 i686
+            rust: x86_64-linux-android,i686-linux-android
+            voice: x86_64
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      # TEST build: the built-in test licence, test stamps, never the real vendor keys.
+      DAWA_ENV: staging
+      # Google's compiler for the native code. The runner has it; if that changes it is fetched.
+      NDK: 30.0.16248370
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Rust (pinned in rust-toolchain.toml) with the Android targets
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.100.0
+          # 64-bit phones, and 32-bit ones (many low-cost "Android Go" phones run 32-bit).
+          targets: ${{ matrix.rust }}
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: android-${{ matrix.targets }}
+
+      # The same debug key for every run of a branch, so a newer test APK installs over the older
+      # one on the phone (Android refuses an update signed with another key). Made by Gradle on the
+      # first run; a debug key only, never a release key.
+      - name: Keep the debug signing key between runs
+        if: matrix.targets == 'aarch64 armv7'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache OCR models
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: apps/web/public/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+
+      # Only the packages the app needs: Tauri's beforeBuildCommand builds @dawa/web itself (once).
+      - name: Build workspace packages
+        run: pnpm -r --filter "@dawa/web^..." run build
+
+      - name: Prepare the OCR models
+        env:
+          # read-only workflow token: lets it fetch the OCR models from this repo's release
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/prepare-ocr-assets.mjs
+
+      # Maven Central now and then refuses GitHub's machines for a while (429, too many requests).
+      # What was fetched before is not asked for again. For the rest Gradle tries 8 times instead of
+      # 3, waiting twice as long each time: about two minutes in all instead of three seconds.
+      - name: Keep the Android libraries between runs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            !~/.gradle/caches/modules-2/*.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          key: android-libraries-v1-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/package.json', 'apps/desktop/scripts/android-manifest.mjs') }}
+          restore-keys: android-libraries-v1-
+      - name: Let Gradle wait for a busy download site
+        run: |
+          mkdir -p ~/.gradle
+          echo 'systemProp.org.gradle.internal.repository.max.tentatives=8' >> ~/.gradle/gradle.properties
+
+      # The Android project is generated (src-tauri/gen is git-ignored), then given the camera
+      # permission and no cloud backup (apps/desktop/scripts/android-manifest.mjs).
+      - name: Generate the Android project
+        run: |
+          [ -d "$ANDROID_HOME/ndk/$NDK" ] ||
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" > /dev/null
+          export NDK_HOME="$ANDROID_HOME/ndk/$NDK"
+          pnpm --filter @dawa/desktop exec tauri android init --ci
+          node apps/desktop/scripts/android-manifest.mjs
+          pnpm --filter @dawa/desktop exec tauri icon src-tauri/icons/icon.png
+
+      # The speech model is made from the published one and checked by its hash (android-voice.mjs).
+      - name: Keep the speech model between runs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: apps/voice/build/model
+          key: voice-model-785eb47dbbcdbaae
+
+      - name: Build Voice sale's engine
+        run: |
+          export NDK_HOME="$ANDROID_HOME/ndk/$NDK"
+          node apps/desktop/scripts/android-voice.mjs ${{ matrix.voice }}
+
+      - name: Build the debug APK
+        env:
+          # A debug build, so it is signed with the debug key above and can be inspected; the Rust
+          # side is still optimised so the ledger is quick on a phone.
+          CARGO_PROFILE_DEV_OPT_LEVEL: '2'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          export NDK_HOME="$ANDROID_HOME/ndk/$NDK"
+          if [ "${{ matrix.targets }}" = "x86_64 i686" ]; then
+            export VITE_CLOUD_READER_URL=http://127.0.0.1:8788
+          fi
+          config="$(node apps/desktop/scripts/android-test-config.mjs)"
+          pnpm --filter @dawa/desktop exec tauri android build --debug --config "$config" --apk true --aab false --target ${{ matrix.targets }}
+
+      - name: Name the APK
+        id: apk
+        run: |
+          src="$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -n 1)"
+          if [ -z "$src" ]; then
+            echo "No APK was built" >&2
+            exit 1
+          fi
+          version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          out="DawaTill-test-${version}-${GITHUB_SHA::7}.apk"
+          cp "$src" "$out"
+          ls -l "$out"
+          # What was built, and which key signed it: a phone takes an update from the same key only.
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+          "$tools/aapt2" dump badging "$out" | grep -E '^(package|minSdkVersion|targetSdkVersion|native-code|alt-native-code)' || true
+          "$tools/apksigner" verify --print-certs "$out" | grep -i 'certificate SHA-256'
+          sha256sum "$out"
+          echo "file=$out" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the APK
+        if: matrix.targets == 'aarch64 armv7'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: DawaTill-android-test-apk
+          path: ${{ steps.apk.outputs.file }}
+          # An APK is already compressed.
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+
+      # Handed to the emulator jobs below. The page is built once; the paired desktop uses it too.
+      - name: Keep the emulator APK and page for the checks
+        if: matrix.targets != 'aarch64 armv7'
+        run: |
+          mkdir -p emulator
+          mv "${{ steps.apk.outputs.file }}" emulator/app.apk
+          tar -czf emulator/page.tgz -C apps/web dist
+      - name: Upload the emulator APK
+        if: matrix.targets != 'aarch64 armv7'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-emulator-apk
+          path: emulator
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  sell:
+    name: Sell on the Android emulator
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DAWA_ENV: staging
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace packages
+        run: pnpm -r --filter "@dawa/web^..." run build
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-emulator-apk
+          path: emulator
+
+      - name: Unpack the page
+        run: tar -xzf emulator/page.tgz -C apps/web
+
+      - name: Allow the runner to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Prepare the local relay and desktop for pairing
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm --filter @dawa/web exec vite preview --host 127.0.0.1 --port 4175 --strictPort > "$RUNNER_TEMP/desktop.log" 2>&1 &
+          WRANGLER_SEND_METRICS=false pnpm --filter @dawa/cloud-reader exec wrangler dev --env staging --local --ip 127.0.0.1 --port 8788 --persist-to "$RUNNER_TEMP/android-worker" --var SYNC_TICKET_SECRET:$(printf 'e2e0%.0s' {1..16}) --var LICENCE_PUBLIC_KEYS:$(printf '0e2e%.0s' {1..16}) > "$RUNNER_TEMP/relay.log" 2>&1 &
+          curl -fsS --retry 30 --retry-connrefused --retry-delay 2 http://127.0.0.1:4175/ -o /dev/null
+          curl -sS --retry 30 --retry-connrefused --retry-delay 2 http://127.0.0.1:8788/v1/sync/heads -o /dev/null
+
+      - name: Install, sign in, sell and sync both ways
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          APK: emulator/app.apk
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          ram-size: 2048M
+          disable-animations: true
+          enable-hw-keyboard: true
+          script: |
+            adb reverse tcp:8788 tcp:8788
+            adb shell settings put global hide_error_dialogs 1
+            adb install "$APK"
+            adb shell monkey -p "$(apkanalyzer manifest application-id "$APK")" -c android.intent.category.LAUNCHER 1
+            node apps/desktop/scripts/android-smoke.mjs "$(apkanalyzer manifest application-id "$APK")"
+            adb shell pm clear "$(apkanalyzer manifest application-id "$APK")"
+            adb shell monkey -p "$(apkanalyzer manifest application-id "$APK")" -c android.intent.category.LAUNCHER 1
+            node apps/desktop/scripts/android-join.mjs "$(apkanalyzer manifest application-id "$APK")"
+
+      - name: Save the screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Android-sale-screen
+          path: android-*.png
+          if-no-files-found: error
+          retention-days: 7
+
+  # A pretend Bluetooth printer on the emulator's virtual radio, paired in Android's own settings, and
+  # a pretend USB printer on the emulator's own test port.
+  printers:
+    name: ${{ matrix.name }}
+    needs: apk
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Print over Bluetooth on the Android emulator
+            by: bluetooth
+          - name: Print over a USB cable on the Android emulator
+            by: usb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # For this check only, never in the app. Google's Bluetooth test stack, Apache-2.0.
+      - name: Install the pretend printer's radio
+        if: matrix.by == 'bluetooth'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/radio"
+          "$RUNNER_TEMP/radio/bin/pip" install --quiet "bumble[android]==0.0.236"
+          echo "$RUNNER_TEMP/radio/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-emulator-apk
+          path: emulator
+
+      - name: Allow the runner to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Connect, print and lose the printer
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          APK: emulator/app.apk
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          ram-size: 2048M
+          disable-animations: true
+          enable-hw-keyboard: true
+          script: |
+            adb shell settings put global hide_error_dialogs 1
+            if [ ${{ matrix.by }} = usb ]; then node apps/desktop/scripts/android-usb.mjs ready; fi
+            adb install "$APK"
+            adb shell monkey -p "$(apkanalyzer manifest application-id "$APK")" -c android.intent.category.LAUNCHER 1
+            node apps/desktop/scripts/android-smoke.mjs "$(apkanalyzer manifest application-id "$APK")" ${{ matrix.by }}
+
+      - name: Save the screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Android-${{ matrix.by }}-screens
+          path: android-*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Voice sale with computer speech, the network off, and the engine ended by Android on the way. Its
+  # own job: it needs a phone with 3 GB of memory or more, and the one above has 2 GB on purpose. With
+  # 4 GB the engine keeps its speech model in a larger and faster form (apps/voice/android/wide.h).
+  voice:
+    name: Voice sale on ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: the Android emulator
+            memory: 4096M
+            screens: Android-voice-screens
+          - name: an Android emulator with 3 GB
+            memory: 3072M
+            screens: Android-voice-3gb-screens
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-emulator-apk
+          path: emulator
+
+      - name: Say the order
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flite
+          flite -voice slt -t "Cedar Test, two tablets." -o order.wav
+
+      - name: Allow the runner to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Sell by voice
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          APK: emulator/app.apk
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          cores: 4
+          ram-size: ${{ matrix.memory }}
+          disk-size: 6000M
+          disable-animations: true
+          enable-hw-keyboard: true
+          script: |
+            adb shell "grep -m1 flags /proc/cpuinfo | tr ' ' '\n' | grep -xE 'avx2|fma|f16c|bmi2'; grep MemTotal /proc/meminfo; nproc"
+            adb shell settings put global hide_error_dialogs 1
+            adb install "$APK"
+            adb shell monkey -p "$(apkanalyzer manifest application-id "$APK")" -c android.intent.category.LAUNCHER 1
+            node apps/desktop/scripts/android-smoke.mjs "$(apkanalyzer manifest application-id "$APK")" voice order.wav
+
+      - name: Save the screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.screens }}
+          path: android-*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The same engine code with the phone's settings, on a processor of the phone's kind: the emulators
+  # above have an Intel one, for which other code is used. A server says nothing about a phone's speed.
+  voice-arm:
+    name: Read an order on a real ARM processor
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Keep the speech model between runs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: apps/voice/build/model
+          key: voice-model-785eb47dbbcdbaae
+
+      - name: Say the order
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flite
+          flite -voice slt -t "Cedar Test, two tablets." -o order.wav
+
+      # Clang, as for the phone.
+      - name: Build the engine and read the order
+        env:
+          CC: clang
+          CXX: clang++
+        run: node apps/desktop/scripts/android-voice.mjs check order.wav "Cedar Test" ", two tablets."
+
+  # A short start-and-sell check on older phones. Most phones update Android System WebView (what the
+  # page runs in) from the Play Store, whatever their Android version, so both ends are covered:
+  # - Android 7 (32-bit) with the WebView it came with, which must give the "update" message, and
+  #   then with version 101, as after an update from the Play Store;
+  # - Android 11 with the WebView it came with (83), running the phone APK itself as a 32-bit
+  #   and as a 64-bit ARM phone does (this emulator image translates ARM code).
+  # Android 16 is here too, with a WebView as new as the Play Store has. From version 151 it hands over
+  # an A4 document differently, and no emulator comes with one that new.
+  older:
+    name: ${{ matrix.name }}
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Sell on Android 7 (32-bit)
+            api: 24
+            image: default
+            arch: x86
+            artifact: android-emulator-apk
+            abi: x86
+            webview: android-13.0.0_r1
+            version: 101.0.4951.61
+            sha256: 81471b3ef16b9ea936a4e23410fd4e575ecb9c721bb6f3541caa208d72dac3cc
+          - name: Sell on Android 11 (32-bit ARM)
+            api: 30
+            image: google_apis
+            arch: x86_64
+            artifact: DawaTill-android-test-apk
+            abi: armeabi-v7a
+          - name: Sell on Android 11 (64-bit ARM)
+            api: 30
+            image: google_apis
+            arch: x86_64
+            artifact: DawaTill-android-test-apk
+            abi: arm64-v8a
+          # Voice sale's engine as phones get it starts in the installed app. Translated, it does not
+          # read an order in a minute. The job above does that on a real ARM processor.
+          - name: Start the phone's voice engine (64-bit ARM)
+            api: 30
+            image: google_apis
+            arch: x86_64
+            artifact: DawaTill-android-test-apk
+            abi: arm64-v8a
+            check: phone-engine
+            ram: 4096M
+            disk: 6000M
+          - name: Sell on Android 16 with a new WebView
+            api: 36
+            image: default
+            arch: x86_64
+            artifact: android-emulator-apk
+            abi: x86_64
+            newer: 1781773
+            version: 162.0.8236.0
+            sha256: 1e192982e911acf0dd095392831e85f0db24779dd61be752f22ce7b538ae158d
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: older
+
+      - name: Keep the older WebView between runs
+        if: matrix.webview
+        id: webview
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: webview.apk
+          key: aosp-webview-x86-${{ matrix.webview }}
+
+      # Google's own open-source build, as Android 13 shipped it. Used in this emulator only.
+      - name: Fetch the older WebView
+        if: matrix.webview && steps.webview.outputs.cache-hit != 'true'
+        run: |
+          curl -fsS --retry 4 --retry-all-errors "https://android.googlesource.com/platform/external/chromium-webview/+/refs/tags/${{ matrix.webview }}/prebuilt/x86/webview.apk?format=TEXT" | base64 -d > webview.apk
+
+      # The Chromium project's own build. Used in this emulator only.
+      - name: Fetch the newer WebView
+        if: matrix.newer
+        run: |
+          curl -fsS --retry 4 --retry-all-errors -o webview.zip "https://commondatastorage.googleapis.com/chromium-browser-snapshots/AndroidDesktop_x64/${{ matrix.newer }}/chrome-android-desktop.zip"
+          unzip -p webview.zip chrome-android-desktop/apks/SystemWebView.apk > webview.apk
+          rm webview.zip
+
+      - name: Check it is that build
+        if: matrix.sha256
+        run: echo "${{ matrix.sha256 }}  webview.apk" | sha256sum --check
+
+      - name: Allow the runner to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Start and sell
+        env:
+          CHECK: ${{ matrix.check || 'quick' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          arch: ${{ matrix.arch }}
+          target: ${{ matrix.image }}
+          profile: pixel_5
+          ram-size: ${{ matrix.ram || '2048M' }}
+          disk-size: ${{ matrix.disk }}
+          cores: ${{ matrix.check && 4 || 2 }}
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -writable-system -no-snapshot
+          script: bash apps/desktop/scripts/android-older-phone.sh "$(find older -name '*.apk')" ${{ matrix.abi }} ${{ matrix.version && 'webview.apk' }} ${{ matrix.version }} ${{ matrix.newer && 'newer' }}
+
+      - name: Save the screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Android-${{ matrix.api }}-${{ matrix.abi }}${{ matrix.check && '-voice' }}-screens
+          path: android-*.png
+          if-no-files-found: ignore
+          retention-days: 7

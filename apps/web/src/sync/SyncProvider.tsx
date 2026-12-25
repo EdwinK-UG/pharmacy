@@ -1,3 +1,5 @@
+import { isAndroidShell } from '../android-shell.js';
+import { flushDeviceSecrets } from '../sync/device-secrets.js';
 /**
  * Runs sync for this device (ADR-025 §6), between the licence gate and the rest of the app.
  *
@@ -87,6 +89,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
           ...(join.historyReset ? { historyReset: join.historyReset } : {}),
         });
       }
+      if (isAndroidShell()) await flushDeviceSecrets();
       const secret = loadSyncSecret(licence.licenceId);
       if (!secret) return;
       const refusal = unsyncableDeviceId(handle.deviceId);
@@ -125,6 +128,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
           ) {
             throw new Error('The new sync key could not be saved on this device.');
           }
+          if (isAndroidShell()) return flushDeviceSecrets();
         },
       });
       if (cancelled) return;
@@ -252,7 +256,8 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       if (cancelled) return;
       if (user) {
         setPendingJoin(null);
-        setJoining(null);
+        if (isAndroidShell()) await flushDeviceSecrets();
+        if (!cancelled) setJoining(null);
       } else {
         setNothingYet(true);
       }

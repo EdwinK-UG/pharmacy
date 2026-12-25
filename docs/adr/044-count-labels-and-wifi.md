@@ -1,4 +1,4 @@
-# ADR-041 · Printed pack details and one-time count transfer
+# ADR-044 · Printed pack details and one-time count transfer
 
 **Proposed** for the opening stock and stock adjustment workflows. Extends [ADR-019](019-phone-count.md) using the existing [Windows LAN hub](027-lan-sync.md).
 

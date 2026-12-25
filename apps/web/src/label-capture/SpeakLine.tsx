@@ -16,6 +16,8 @@ import {
 
 interface Props {
   products: readonly StockProduct[];
+  /** Reads the products when a take starts, for a screen that has no use for them before that. */
+  load?: () => Promise<readonly StockProduct[]>;
   revision: string | object;
   disabled?: boolean;
   action: string;
@@ -35,6 +37,7 @@ function label(p: StockProduct) {
  * after checking the product, physical pack size, printed code and date. */
 export function SpeakLine({
   products,
+  load,
   revision,
   disabled,
   action,
@@ -84,6 +87,9 @@ export function SpeakLine({
     const { signal } = controller;
     pending.current = controller;
     let pcm: Float32Array | undefined;
+    // Read while the counter speaks. A failure is reported when the products are needed.
+    const loading = mode === 'prepare' ? undefined : load?.();
+    loading?.catch(() => undefined);
     try {
       if (mode === 'prepare') {
         setPhase('Preparing speech on this device…');
@@ -110,10 +116,13 @@ export function SpeakLine({
       signal.throwIfAborted();
       stop.current = null;
       setPhase('Checking against this catalogue…');
-      const words = await transcribe(stockGrammar(products), pcm, signal);
+      const items = loading ? await loading : products;
+      signal.throwIfAborted();
+      if (!items.length) throw new Error('Add a product before counting.');
+      const words = await transcribe(stockGrammar(items), pcm, signal);
       if (signal.aborted || document.hidden) return;
       setHeard(words);
-      const next = readStockSpeech(words, products);
+      const next = readStockSpeech(words, items);
       setProposal(next);
       if (next.candidates.length === 1) select(next.candidates[0]?.id ?? '');
       setPhase('Check the pack');
@@ -136,7 +145,7 @@ export function SpeakLine({
   const reading = proposal && resolveStockLine(proposal, selected);
   const blocked = reading && blockReason?.(reading);
   const reason = reading && reviewReason?.(reading);
-  const invalid = !products.length || locked || disabled;
+  const invalid = (!load && !products.length) || locked || disabled;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Button

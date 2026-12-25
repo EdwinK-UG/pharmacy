@@ -16,6 +16,9 @@ pub const MAX_FILE_BYTES: usize = 1024 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 120;
 /// The kinds of file the app makes (reports, exports, backups, templates, pictures). Anything else,
 /// a program or a script above all, is never written to the Downloads folder.
+#[cfg(target_os = "android")]
+pub const SAVED_EXTENSIONS: [&str; 6] = ["pdf", "csv", "xlsx", "json", "zip", "png"];
+#[cfg(not(target_os = "android"))]
 pub const SAVED_EXTENSIONS: [&str; 9] =
     ["pdf", "csv", "xlsx", "xls", "json", "dawabak", "txt", "png", "jpg"];
 

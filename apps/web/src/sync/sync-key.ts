@@ -12,7 +12,8 @@
  */
 
 import type { PharmacyHistoryReset } from '@dawa/licensing';
-import { getSecret, setSecret, type SecretName } from './device-secrets.js';
+import { isAndroidShell } from '../android-shell.js';
+import { getSecret, setSecret, removeSecret, type SecretName } from './device-secrets.js';
 
 export const JOIN_PARAM = 'join';
 const STORE_KEY = 'dawa.sync.v1' satisfies SecretName;
@@ -79,7 +80,10 @@ export function newSyncKey(): string {
 
 function read<T>(key: string, strict = false): T | null {
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw =
+      isAndroidShell() && (key === PENDING_KEY || key === ERASE_JOIN_KEY)
+        ? getSecret(key)
+        : window.localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T) : null;
   } catch (err) {
     if (strict) throw err;
@@ -89,6 +93,11 @@ function read<T>(key: string, strict = false): T | null {
 
 function write(key: string, value: unknown): boolean {
   try {
+    if (isAndroidShell() && (key === PENDING_KEY || key === ERASE_JOIN_KEY)) {
+      if (value === null) removeSecret(key);
+      else setSecret(key, JSON.stringify(value));
+      return true;
+    }
     if (value === null) window.localStorage.removeItem(key);
     else window.localStorage.setItem(key, JSON.stringify(value));
     return true;

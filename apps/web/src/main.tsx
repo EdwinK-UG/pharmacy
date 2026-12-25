@@ -19,7 +19,8 @@ import {
   runPendingFreshStart,
   setAwaitingJoin,
 } from './sync/fresh-start.js';
-import { loadDeviceSecrets } from './sync/device-secrets.js';
+import { isAndroidShell } from './android-shell.js';
+import { getSecret, loadDeviceSecrets, flushDeviceSecrets } from './sync/device-secrets.js';
 import {
   acceptJoinLink,
   joinLinkIncomplete,
@@ -118,6 +119,28 @@ if (blocked) {
       createRoot(rootEl).render(<KeysUnreadable />);
       return;
     }
+    if (isAndroidShell()) {
+      document.documentElement.classList.add('android-shell');
+      window.addEventListener(
+        'dawa-store-failed',
+        () => {
+          // No further operations with a device identity that did not reach disk.
+          const notice = document.createElement('dialog');
+          notice.className = 'm-auto max-w-sm rounded-xl p-6';
+          notice.textContent =
+            'Android could not save the latest key change. Unlock the phone and reopen DawaTill before continuing.';
+          const retry = document.createElement('button');
+          retry.className = 'block mt-4 font-semibold';
+          retry.textContent = 'Reopen DawaTill';
+          retry.onclick = () => window.location.reload();
+          notice.append(retry);
+          notice.oncancel = (event) => event.preventDefault();
+          document.body.append(notice);
+          notice.showModal();
+        },
+        { once: true },
+      );
+    }
     // Checked against the pharmacy whose key this device already holds, now that it is loaded.
     if (scannedJoin) acceptJoinLink(scannedJoin);
     // This computer's own id, part of its fingerprint for the licence (licence/device.ts).
@@ -167,11 +190,29 @@ if (blocked) {
         return;
       }
       if (result === 'done') {
+        // The wipe removed the profile marker. Reestablish it before creating a new identity.
+        if (isAndroidShell() && (await loadDeviceSecrets(nativeInvoke())) !== 'ok') {
+          const { KeysUnreadable } = await import('./sync/FreshStartScreens.js');
+          createRoot(rootEl).render(<KeysUnreadable />);
+          return;
+        }
         if (scannedJoin) setPendingJoin(scannedJoin);
         // A browser joins by scanning the code (it opens the app with the join); the desktop app
         // has no such way in, so it goes to the usual first run.
         else if (!isTauriRuntime()) setAwaitingJoin(true);
       }
+    }
+    // A standalone first ledger seeds its own catalogue and cannot be joined later.
+    // Existing phones (including phase 1 installs) resume their original ledger.
+    if (
+      isAndroidShell() &&
+      !pendingJoin() &&
+      (awaitingJoin() ||
+        (!getSecret('dawa.device.key.v1') && !localStorage.getItem('dawa.deviceId')))
+    ) {
+      const { PhoneWelcome } = await import('./sync/PhoneJoin.js');
+      createRoot(rootEl).render(<PhoneWelcome />);
+      return;
     }
     // Wiped, and waiting for the pharmacy's code: nothing opens until it is scanned (a device that
     // started on its own could not join), unless the person chooses to use it on its own.
@@ -197,6 +238,16 @@ if (blocked) {
       if (join) {
         if (stuck.length > 0) requestEraseAndJoin(join);
         else setPendingJoin(join);
+      }
+    }
+    if (isAndroidShell()) {
+      // Establish the phone identity before licence setup or the first sync.
+      const { getDeviceKeys } = await import('./licence/device.js');
+      getDeviceKeys();
+      try {
+        await flushDeviceSecrets();
+      } catch {
+        return; // The secure-storage failure dialog already offers a restart.
       }
     }
     // Open the database (its worker loads the SQLite WASM and the file on its own thread) while this

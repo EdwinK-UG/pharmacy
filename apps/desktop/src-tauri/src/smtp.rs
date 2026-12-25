@@ -10,6 +10,31 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
+/// The Android phone app has no credential store for the mail password yet (the `keyring` crate
+/// has no Android back end): saving a password there says so, and a server that needs no password
+/// still works. Desktop builds use the real `keyring` crate and never see this.
+#[cfg(mobile)]
+mod keyring {
+    const NO_STORE: &str = "the phone app cannot keep a mail password yet";
+
+    pub struct Entry;
+
+    impl Entry {
+        pub fn new(_service: &str, _user: &str) -> Result<Entry, &'static str> {
+            Err(NO_STORE)
+        }
+        pub fn get_password(&self) -> Result<String, &'static str> {
+            Err(NO_STORE)
+        }
+        pub fn set_password(&self, _password: &str) -> Result<(), &'static str> {
+            Err(NO_STORE)
+        }
+        pub fn delete_credential(&self) -> Result<(), &'static str> {
+            Err(NO_STORE)
+        }
+    }
+}
+
 const KEYRING_SERVICE: &str = "ug.dawa.pharmacy.pos";
 const KEYRING_USER: &str = "smtp-password";
 

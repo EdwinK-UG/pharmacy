@@ -3,7 +3,7 @@ import type { BackgroundPrintQueue, PrintJobStatus } from '@dawa/print';
 import type { SearchHit } from '@dawa/search';
 import { createRef } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CartLineRow, type CartLineActions } from './CartLineRow.js';
 import { CartTotalsBar } from './CartTotalsBar.js';
 import { PrintStatusBar } from './PrintStatusBar.js';
@@ -202,6 +202,63 @@ describe('PrintStatusBar', () => {
     expect(text(html)).toContain('Labels: queued');
     expect(html).not.toContain('print-error');
   });
+
+  it('in the Android shell, says what was only shown and what went to a printer', () => {
+    vi.stubGlobal('navigator', { userAgent: 'Android' });
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    try {
+      const html = renderToStaticMarkup(
+        <PrintStatusBar
+          jobs={{
+            saleId: 'sale-1',
+            receipt: job({ onScreen: true }),
+            labels: job({ kind: 'labels' }),
+          }}
+          queue={queue}
+          onReprint={() => Promise.resolve()}
+        />,
+      );
+      expect(text(html)).toContain('Receipt R-0001: preview only');
+      expect(text(html)).toContain('Labels: sent to the printer');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['queued', 'printed'],
+    ['printing', 'printed'],
+    ['printed', 'printing'],
+    ['printed', 'failed'],
+  ] as const)(
+    'on a phone, Reprint waits for the printer (receipt %s, labels %s)',
+    (receipt, labels) => {
+      const button = (html: string) => /<button[^>]*print-reprint[^>]*>/.exec(html)?.[0] ?? '';
+      const bar = () =>
+        button(
+          renderToStaticMarkup(
+            <PrintStatusBar
+              jobs={{
+                saleId: 'sale-1',
+                receipt: job({ status: receipt }),
+                labels: job({ id: 'j2', kind: 'labels', status: labels }),
+              }}
+              queue={queue}
+              onReprint={() => Promise.resolve()}
+            />,
+          ),
+        );
+      // As before in Chrome and on Windows.
+      expect(bar()).not.toContain('disabled=""');
+      vi.stubGlobal('navigator', { userAgent: 'Android' });
+      vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+      try {
+        expect(bar().includes('disabled=""')).toBe(labels !== 'failed');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it('a failed job shows its error next to Reprint', () => {
     const html = renderToStaticMarkup(

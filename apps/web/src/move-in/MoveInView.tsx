@@ -1,3 +1,4 @@
+import { isAndroidShell } from '../android-shell.js';
 import {
   loadMoveInExistingContext,
   planMoveIn,
@@ -852,6 +853,29 @@ export function MoveInWizard({
               Choose a database backup (<code>.sql</code>) or a stock spreadsheet (
               <code>.xlsx</code>, <code>.xls</code>, <code>.csv</code>).
             </p>
+            {__DAWA_TEST_MODE__ && isAndroidShell() && (
+              <div className="space-y-2">
+                <p>
+                  Try the stock template with two products, two batches and one supplier. Supplier
+                  invoices belong in Receive.
+                </p>
+                <Button
+                  variant="secondary"
+                  data-testid="move-in-practice"
+                  onClick={() =>
+                    onFileSelected(
+                      new File(
+                        [new Uint8Array(generateMoveInTemplateXlsx())],
+                        'Practice stock.xlsx',
+                        { type: XLSX_MIME },
+                      ),
+                    )
+                  }
+                >
+                  Try sample stock
+                </Button>
+              </div>
+            )}
             <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 space-y-3">
               <input
                 type="file"
