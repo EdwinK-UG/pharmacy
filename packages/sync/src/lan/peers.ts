@@ -34,6 +34,9 @@ export interface PeerServer {
 }
 
 export interface PeerOptions {
+  /** Optional, single request on a fresh connection. Never promote this connection to a till. */
+  fileDrop?: { url: string; handle: (request: Request, challenge: string) => Promise<Response> };
+
   /** The hub's view of a channel (`LanHub.channelState`), by its challenge. */
   channelState?: (challenge: string) => 'proven' | 'refused' | 'unproven';
   /** How long a channel may stay unproven (default 12 s). */
@@ -94,7 +97,28 @@ export function servePeers(
           },
         };
         entry.ch = ch;
-        entry.notifyHead = serveChannel(ch, handle, entry.challenge).notifyHead;
+        let mode: 'new' | 'file' | 'till' = 'new';
+        const fileDrop = opts.fileDrop;
+        const service = serveChannel(
+          ch,
+          (request, ctx) => {
+            if (fileDrop) {
+              if (mode === 'file') return Promise.resolve(new Response(null, { status: 403 }));
+              if (request.url === fileDrop.url) {
+                if (mode !== 'new') return Promise.resolve(new Response(null, { status: 403 }));
+                mode = 'file';
+                return fileDrop.handle(request, ctx.challenge);
+              }
+              mode = 'till';
+            }
+            return handle(request, ctx);
+          },
+          entry.challenge,
+        );
+        entry.notifyHead = (cursor) => {
+          if (!fileDrop || (mode === 'till' && opts.channelState?.(entry.challenge) === 'proven'))
+            service.notifyHead(cursor);
+        };
         peers.set(e.peer, entry);
         changed();
       } else if (e.kind === 'message') {

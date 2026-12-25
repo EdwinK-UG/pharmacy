@@ -33,6 +33,8 @@ export interface MoneyReadIssue {
 }
 
 export interface DraftInvoiceLine {
+  /** Pack-first receiving binds this draft to the selected catalogue item. */
+  labelProductId?: string;
   rowId?: string;
   lineIndex: number;
   supplierCode?: string | null;

@@ -8,6 +8,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./count-link": {
+      "types": "./dist/lan/count-link.d.ts",
+      "import": "./dist/lan/count-link.js"
+    },
     "./testkit": {
       "types": "./dist/cloud/testkit.d.ts",
       "import": "./dist/cloud/testkit.js"

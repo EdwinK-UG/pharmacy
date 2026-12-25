@@ -1,3 +1,4 @@
+import { CountWifi } from './CountWifi.js';
 import {
   importPhoneCount,
   isPhoneCountImported,
@@ -120,22 +121,27 @@ export function PhoneCountImport({
     });
   }, [rows, file]);
 
-  async function openFile(f: File | null) {
+  const revision = useRef(0);
+  async function openFile(f: File | null, visible = () => true) {
     if (!f) return;
+    const token = ++revision.current;
+    const active = () => visible() && token === revision.current;
     setError(null);
     setResult(null);
     setFile(null);
     try {
       const parsed = await parseCountFile(await f.text());
+      if (!active()) return;
       if (!parsed.ok) return setError(parsed.error);
       const { db } = await getAppLedger();
       if (await isPhoneCountImported(db, parsed.value.contentHash)) {
+        if (!active()) return;
         return setError(
           'This phone count was already imported. A file can be imported only once. If the phone counted more since, ask it to send the count again: lines already imported are recognised and skipped.',
         );
       }
-      setExisting(await listExistingCountLines(db));
-      setAutoBatchAllowed((await loadSettings(db)).receiving.autoBatchId);
+      const currentLines = await listExistingCountLines(db);
+      const auto = (await loadSettings(db)).receiving.autoBatchId;
       // A line may point at a product that has since been switched off: the till does not list it,
       // so look it up, to say "switched off" and not "new item".
       const ids = [
@@ -162,13 +168,18 @@ export function PhoneCountImport({
           });
         }
       }
+      if (!active()) return;
+      setExisting(currentLines);
+      setAutoBatchAllowed(auto);
       setOffProducts(off);
       inited.current = new Set();
       setForced(new Map());
       setUnitFor(new Map());
       setAccepted(new Set());
       setFile(parsed.value);
+      return true;
     } catch (e) {
+      if (!active()) return;
       setError(e instanceof Error ? e.message : String(e));
     }
   }
@@ -250,6 +261,9 @@ export function PhoneCountImport({
         </Banner>
       )}
 
+      {!file && !result && (
+        <CountWifi review={async (f, active) => (await openFile(f, active)) === true} />
+      )}
       {!file && !result && (
         <label className="ds-btn cursor-pointer" data-variant="primary" data-size="md">
           Open a phone count file

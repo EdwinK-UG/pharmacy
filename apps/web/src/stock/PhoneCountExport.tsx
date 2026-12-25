@@ -1,3 +1,4 @@
+import { CountWifi } from './CountWifi.js';
 import { buildCountPack, generateUlid } from '@dawa/core';
 import { useEffect, useMemo, useState } from 'react';
 import { renderSVG } from 'uqr';
@@ -106,6 +107,7 @@ export function PhoneCountExport({ onClose }: { onClose: () => void }) {
           <strong>Send the count pack to each phone.</strong> It holds{' '}
           {file ? String(file.products) : '…'} product names, barcodes and pack sizes. It has no
           prices, no sales and no customers.
+          {file && <CountWifi pack={file.file} />}
           <div className="mt-2 flex flex-wrap gap-2">
             <Button
               variant="primary"

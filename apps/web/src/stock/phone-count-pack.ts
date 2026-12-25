@@ -5,6 +5,7 @@ export function packProductsFromCatalogue(
   products: Iterable<{
     id: string;
     brandName: string;
+    genericName?: string;
     strengthValue: string;
     strengthUnit: string;
     dosageForm: string;
@@ -19,6 +20,9 @@ export function packProductsFromCatalogue(
     out.push({
       id: p.id,
       name: p.brandName,
+      ...(p.genericName && p.genericName.length <= 250 && p.genericName !== p.brandName
+        ? { genericName: p.genericName }
+        : {}),
       strength: p.strengthValue ? `${p.strengthValue} ${p.strengthUnit}`.trim() : '',
       form: p.dosageForm,
       kind: p.kind ?? 'medicine',

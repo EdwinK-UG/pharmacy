@@ -5,4 +5,4 @@ export {
   type OcrWorkerLike,
   type OcrWorkerRequest,
   type OcrWorkerResponse,
-} from '@dawa/reader-kit';
+} from '@dawa/reader-kit/ocr';

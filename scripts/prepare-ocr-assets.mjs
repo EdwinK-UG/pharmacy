@@ -1,5 +1,6 @@
 import './prepare-multilayout.mjs';
 import './prepare-voice.mjs';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   copyFileSync,
@@ -219,3 +220,12 @@ function copyZxingWasmFiles() {
 await ensureModels();
 copyOrtWasmFiles();
 copyZxingWasmFiles();
+
+// Use the same asset preparation path for Vite dev, the web PWA and Tauri.
+// Python is a build dependency only. Never ship a working microphone button
+// without the local speech engine and model it needs.
+execFileSync(
+  process.platform === 'win32' ? 'python' : 'python3',
+  [join(__dirname, 'prepare-label-speech.py')],
+  { stdio: 'inherit' },
+);
