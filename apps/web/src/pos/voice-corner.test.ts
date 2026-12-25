@@ -776,3 +776,60 @@ describe('names that stock cannot answer with one product', () => {
     expect(asked?.choices.map((p) => p.id)).toEqual(['Omeprazole 20mg EC', 'Omeprazole 20mg']);
   });
 });
+
+describe('a medicine that stock also has in mixtures', () => {
+  const of = (genericName: string, p: PosProductRecord) => ({ ...p, genericName });
+  const kit = of('Zentazole + Mirtamycin + Lorvidazole', product('Zykit', 'Tablet', 'Tablet'));
+  const read = async (all: ReturnType<typeof shop>, text: string) => {
+    const reader = { read: async () => text, end: async () => 0, search: async () => null };
+    const { lines } = await readOrders(all, new Int16Array(16000), reader as never);
+    const line = lines[0] && withUnlisted(all, lines[0]);
+    return { ...line, ids: line?.choices.map((p) => p.id) };
+  };
+  it('puts the medicine by itself before a kit that contains it, whatever the form', async () => {
+    const all = shop(
+      { ...kit, strengthValue: '150mg + 1g + 1g' },
+      product('Zentazole 150mg Uk', 'Capsule'),
+      product('Zentazole 50mg', 'Capsule'),
+    );
+    expect((await read(all, 'Ten tablets of Zentazole 150 mg.')).ids?.[0]).toBe(
+      'Zentazole 150mg Uk',
+    );
+  });
+  it('finds a brand that has only this medicine in it', async () => {
+    const all = shop(kit, of('Zentazole', product('Flozent 200mg', 'Tablet')));
+    expect((await read(all, 'Ten tablets of Zentazole.')).ids?.[0]).toBe('Flozent 200mg');
+  });
+  it('asks when nothing that fits has only this medicine in it', async () => {
+    const syrup = of('Zentazole + Mirtamycin', product('Zyrup 100ml', 'Syrup', 'Bottle'));
+    const asked = await read(shop(syrup), 'Two bottles of Zentazole.');
+    expect(asked).toMatchObject({ unsure: true, mixed: 'Zentazole', ids: ['Zyrup 100ml'] });
+    expect(await read(shop(kit), 'Ten tablets of Zentazole.')).toMatchObject({
+      unsure: true,
+      mixed: 'Zentazole',
+    });
+  });
+  it('leaves a mixture alone that was asked for by its name or by what is in it', async () => {
+    const all = shop(
+      kit,
+      of('Zentazole + Mirtamycin', product('Zentazole Plus', 'Tablet', 'Tablet')),
+      product('Zentazole 200mg', 'Tablet', 'Tablet'),
+    );
+    for (const [text, id] of [
+      ['Ten tablets of Zykit.', 'Zykit'],
+      ['Ten tablets of Zentazole Plus.', 'Zentazole Plus'],
+    ]) {
+      const line = await read(all, text ?? '');
+      expect(line.ids?.[0]).toBe(id);
+      expect(line.mixed).toBeUndefined();
+    }
+    // Heard badly, or with the strength of the mixture, it is still the brand.
+    const brand = { ...kit, strengthValue: '80mg + 480mg' };
+    for (const text of ['Ten tablets of Zykid.', 'Ten tablets of Zykit 80/480 mg.'])
+      expect((await read(shop(brand), text)).mixed).toBeUndefined();
+    const strong = await read(shop(brand), 'Ten tablets of Zentazole 80/480 mg.');
+    expect(strong.mixed).toBeUndefined();
+    for (const name of ['Zentazole and Mirtamycin', 'Zentazole Mirtamycin'])
+      expect((await read(shop(kit), `Ten tablets of ${name}.`)).mixed).toBeUndefined();
+  });
+});
