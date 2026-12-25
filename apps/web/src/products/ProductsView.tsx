@@ -3,6 +3,8 @@ import type { PrintJobStatus } from '@dawa/print';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPrintQueue, printScanBook } from '../print/queue.js';
 import { loadPrintSettings } from '../print/print-settings.js';
+import { phoneJobWords } from '../print/phone-printers.js';
+import { isAndroidShell } from '../android-shell.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
 import { phoneHub } from '../phone-link/hub.js';
 import { PhoneLinkButton } from '../phone-link/PhoneLinkButton.js';
@@ -367,7 +369,7 @@ export function ProductsView({
           role="status"
           data-testid="sticker-job"
         >
-          Stickers ({job.receiptNumber}): {job.status}
+          Stickers ({job.receiptNumber}): {isAndroidShell() ? phoneJobWords(job) : job.status}
           {job.error ? `: ${job.error}` : ''}
           {job.status === 'failed' && (
             <Button size="sm" className="ml-2" onClick={() => queue().retry(job.id)}>

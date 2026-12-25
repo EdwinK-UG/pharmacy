@@ -329,6 +329,10 @@ pub fn db_open(
     lock: State<'_, LedgerLock>,
     db_name: String,
 ) -> Result<PragmaStatus, String> {
+    #[cfg(target_os = "android")]
+    if db_name != "dawa-ledger.sqlite3" {
+        return Err("Unknown phone database".to_string());
+    }
     let valid_name = validate_db_name(&db_name)?;
     let dir = app
         .path()

@@ -2,6 +2,7 @@ import { EULA_VERSION } from '@dawa/licensing';
 import { useAuth } from '../auth/context.js';
 import { OwnerConfirm } from '../auth/OwnerConfirm.js';
 import { ExportDataButton, LicenceInstallForm } from './ActivationScreen.js';
+import { isAndroidShell } from '../android-shell.js';
 import { isTauriRuntime } from '../pwa.js';
 import { UpdatePanel } from '../updates/UpdatePanel.js';
 import { useLicence } from './context.js';
@@ -106,7 +107,7 @@ export function LicencePanel() {
           </div>
         )}
       </OwnerConfirm>
-      {isTauriRuntime() && auth.can('backup.manage') && <UpdatePanel />}
+      {isTauriRuntime() && !isAndroidShell() && auth.can('backup.manage') && <UpdatePanel />}
     </section>
   );
 }

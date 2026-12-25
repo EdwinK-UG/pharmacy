@@ -12,6 +12,14 @@ The helper binds 127.0.0.1:18796 and restricts browser origins. Only use on trus
 
 With the helper running and Node 24, run `node apps/voice/benchmark.mjs ~/dawatill-speech-test`. The local research fixtures are not distributed. The benchmark reads the original WAV files from SQLite, sends only the samples to the helper and uses the web order parser and matcher with the CSV inventory. It approximates available units from dosage form. It times audio preparation, recognition and matching, excluding browser recording, compressed audio decoding, rendering and human review. The hit count requires quantity, unit and a product ID belonging to the prompted drug in sequence. This does not validate pack size or strength. Top five is a correction aid. Evaluate detected line counts and exact baskets separately.
 
+## In the Android app
+
+`android/` builds this same engine as a library for the phone app: `main.cpp`, the pinned source and the patches are unchanged. `android/httplib.h` stands in for the web server library and hands each call over directly, so a phone has no open port. `android/wide.h` puts the model's 5-bit numbers into 8 bits while it loads, as `pack.mjs` does for Windows: the numbers are the same, the reading is faster and the engine needs about 90 MB more memory. It does so on phones sold with 4 GB or more that have 800 MB free at that moment. Others read the model as it is in the APK, and so does a phone where Android had to end the engine, until the app starts again. For support, `localStorage.setItem('dawa.voice.wide', 'off')` or `'on'` decides it for one phone, from the next time the engine loads the model. The app runs it in an Android process of its own (`VoiceService.kt`). `apps/desktop/scripts/android-voice.mjs` builds it for each processor and packs the verified model. See [ADR-043](../../docs/adr/043-android-voice-sale.md).
+
+On a computer with a 64-bit ARM processor, `node apps/desktop/scripts/android-voice.mjs check <wav> <name> <words after it>` builds both ARM kinds with the phone's settings, compares every number of the model in both formats, and reads the recording with each.
+
+To try that library on another computer, configure `apps/voice/android` with CMake and run `voice-check <model> numbers`, or `voice-check <model> <narrow or wide> <samples> <words after the name> <name in stock>...`.
+
 ## Rechecking orders against stock
 
 Whisper writes unfamiliar medicine names as everyday words. The recording usually still separates them, so the page asks the helper how well whole orders built from stock fit the same recording. Nothing is encoded twice. `voice-search-impl.h` is compiled into whisper.cpp through `search.patch` and reuses the decoder cache.

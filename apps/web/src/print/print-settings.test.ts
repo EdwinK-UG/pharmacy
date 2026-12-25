@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyLabelPreset,
+  applyPaperWidth,
   applyReceiptPreset,
   DEFAULT_PRINT_SETTINGS,
+  paperWidth,
   sanitizePrintSettings,
 } from './print-settings.js';
 import { receiptOptionsFor } from './documents.js';
@@ -46,6 +48,40 @@ describe('printer model presets in the print settings', () => {
     // an unknown id clears the model, nothing else
     expect(applyReceiptPreset(t20, 'nope').receiptModel).toBe('');
     expect(applyReceiptPreset(t20, 'nope').receiptCols).toBe(48);
+  });
+
+  it('the paper width can change without the rest of the printer', () => {
+    const epson = {
+      ...applyReceiptPreset(DEFAULT_PRINT_SETTINGS, 'epson-tm-t20'),
+      receiptPrinter: 'network:192.168.1.50',
+    };
+    expect(paperWidth(epson)).toBe(80);
+    const narrow = applyPaperWidth(epson, 58);
+    expect(paperWidth(narrow)).toBe(58);
+    expect(narrow).toEqual({ ...epson, receiptCols: 32 });
+    expect(applyPaperWidth(narrow, 80)).toEqual(epson);
+    // choosing what it already is keeps a figure someone typed
+    expect(applyPaperWidth({ ...epson, receiptCols: 44 }, 80).receiptCols).toBe(44);
+  });
+
+  it('a 58 mm printer cannot take the wide roll, so it becomes another printer', () => {
+    const small = applyReceiptPreset(DEFAULT_PRINT_SETTINGS, 'portable-58');
+    expect(small).toMatchObject({ receiptCols: 32, receiptCut: 'none', cashDrawer: 'off' });
+    const wide = applyPaperWidth({ ...small, cashDrawer: 'pin2' }, 80);
+    expect(wide).toMatchObject({
+      receiptModel: 'generic-80',
+      receiptCols: 42,
+      receiptCut: 'partial',
+      cashDrawer: 'pin2',
+    });
+    expect(applyPaperWidth(wide, 58)).toMatchObject({
+      receiptModel: 'generic-58',
+      receiptCols: 32,
+      receiptCut: 'none',
+      cashDrawer: 'pin2',
+    });
+    // no model chosen yet
+    expect(applyPaperWidth(DEFAULT_PRINT_SETTINGS, 58).receiptModel).toBe('generic-58');
   });
 
   it('picking a label model fills language, resolution and size', () => {

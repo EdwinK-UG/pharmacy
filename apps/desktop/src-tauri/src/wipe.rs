@@ -121,15 +121,26 @@ fn confirm_text(reason: &str) -> &'static str {
 }
 
 fn ask<R: Runtime>(app: &AppHandle<R>, reason: &str) -> bool {
+    #[cfg_attr(mobile, allow(unused_mut))]
     let mut dialog = app
         .dialog()
-        .message(confirm_text(reason))
-        .title("Erase this computer?")
+        .message(if cfg!(target_os = "android") {
+            confirm_text(reason).replace("computer", "phone")
+        } else {
+            confirm_text(reason).to_string()
+        })
+        .title(if cfg!(target_os = "android") {
+            "Erase this phone?"
+        } else {
+            "Erase this computer?"
+        })
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
             "Erase".to_string(),
             "Keep my records".to_string(),
         ));
+    // Desktop: the question sits over the till's window. On Android the dialog is the app's own.
+    #[cfg(desktop)]
     if let Some(window) = app.get_webview_window("main") {
         dialog = dialog.parent(&window);
     }
@@ -236,6 +247,8 @@ pub fn device_wipe(
     let mut ledger = db.0.lock().map_err(|e| e.to_string())?;
     *ledger = None;
     let _store = close_for_wipe(&lan)?;
+    #[cfg(target_os = "android")]
+    crate::phone::native::clear_mail(&app)?;
     wipe_locked(&lock, &dir)
 }
 
@@ -279,7 +292,14 @@ mod tests {
             std::fs::write(d.join(f), "x").expect("write");
         }
         assert!(wipe_dir(&d).is_empty());
-        assert_eq!(names(&d), vec!["dawa-ledger.sqlite3.bak", "smtp-config.json", "spike.sqlite3"]);
+        assert_eq!(
+            names(&d),
+            vec![
+                "dawa-ledger.sqlite3.bak",
+                "smtp-config.json",
+                "spike.sqlite3"
+            ]
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -375,7 +395,10 @@ mod tests {
         snapshot_file(&d, "write", Some("[{\"setup\":true}]")).expect("save setup");
         assert!(wipe_dir(&d).is_empty());
         assert_eq!(names(&d), vec![START_OVER]);
-        assert_eq!(snapshot_file(&d, "read", None).unwrap(), "[{\"setup\":true}]");
+        assert_eq!(
+            snapshot_file(&d, "read", None).unwrap(),
+            "[{\"setup\":true}]"
+        );
         snapshot_file(&d, "remove", None).expect("delete setup");
         snapshot_file(&d, "remove", None).expect("already deleted");
         assert!(names(&d).is_empty());

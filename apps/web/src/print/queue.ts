@@ -23,6 +23,9 @@ import {
   recordDirectPrintFallback,
 } from './desktop-printing.js';
 import { loadPrintSettings, type PrintSettings } from './print-settings.js';
+import { isAndroidShell } from '../android-shell.js';
+import { showPrintOnScreen } from './on-screen.js';
+import { createPhonePrintQueue } from './phone-printers.js';
 
 export interface CapturedPrint {
   kind: HtmlPrintKind;
@@ -142,6 +145,8 @@ export function createPrintQueue(): BackgroundPrintQueue {
     }
     return new BackgroundPrintQueue(new MockPrinterTransport());
   }
+  // The Android phone app: a Bluetooth or network printer, or the document on screen.
+  if (isAndroidShell()) return createPhonePrintQueue();
   return new BackgroundPrintQueue(new SettingsRoutedTransport(new BrowserPrintTransport()));
 }
 
@@ -159,5 +164,6 @@ export function printScanBook(
     (window.__dawaPrinted ??= []).push({ kind: 'scanbook', html });
     return Promise.resolve();
   }
+  if (isAndroidShell()) return showPrintOnScreen(html, 'scanbook');
   return printHtmlInHiddenIframe(html);
 }
