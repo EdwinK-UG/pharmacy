@@ -1,3 +1,4 @@
+import { weakLots, lotSheet, recheckedLots } from './lot-recheck.js';
 import { suppressBlueInk, type BlueInkResult } from './blue-ink.js';
 import { deskewDocument, type DeskewResult } from './deskew.js';
 import { downscaleRaster, rotateQuarterTurns, type RasterImage } from './image.js';
@@ -21,6 +22,8 @@ import type { DraftInvoiceLine, PositionedTextToken } from './types.js';
 export interface ReaderFlags extends ReconstructFlags {
   /** 2a: blue/violet ballpoint suppression before OCR. */
   blueInk: boolean;
+  /** Re-read ambiguous lots using the same local engine. */
+  lotRecheck: boolean;
   /** 2b: page edge detection, perspective correction and deskew before OCR. */
   deskew: boolean;
   /** 2c: NDA / non-drug suggestions for lines the catalogue did not match (used by the app and eval). */
@@ -29,6 +32,7 @@ export interface ReaderFlags extends ReconstructFlags {
 
 export const READER_FLAGS_NONE: ReaderFlags = {
   blueInk: false,
+  lotRecheck: false,
   deskew: false,
   reference: false,
   layoutMemory: false,
@@ -39,10 +43,12 @@ export const READER_FLAGS_NONE: ReaderFlags = {
   hdrQty: false,
   hdrRate: false,
   dataColumns: false,
+  printedRows: false,
 };
 
 export const READER_FLAGS_ALL: ReaderFlags = {
   blueInk: true,
+  lotRecheck: true,
   deskew: true,
   reference: true,
   layoutMemory: true,
@@ -53,6 +59,7 @@ export const READER_FLAGS_ALL: ReaderFlags = {
   hdrQty: true,
   hdrRate: true,
   dataColumns: true,
+  printedRows: true,
 };
 
 /**
@@ -83,6 +90,8 @@ export const READER_FLAG_NAMES = {
   'hdr-rate': 'hdrRate',
   // a page with no header row: columns worked out from the rows whose qty x rate = amount
   'data-columns': 'dataColumns',
+  'printed-rows': 'printedRows',
+  'lot-recheck': 'lotRecheck',
 } as const satisfies Record<string, keyof ReaderFlags>;
 
 /**
@@ -476,6 +485,26 @@ export async function readPhotoPages(
         results = await ocr.predict(pre.blob);
         ocrMs = nowMs() - tPre;
         tokens = ocrItemsToTokens(results[0]?.items ?? []);
+      }
+    }
+    if (options.flags.lotRecheck && canProbe) {
+      const cells = weakLots(tokens);
+      if (cells.length) {
+        const t = nowMs();
+        try {
+          // Deskew changes the geometry, so only use the higher-resolution
+          // source for an unwarped page.
+          const image =
+            options.flags.deskew || options.flags.blueInk
+              ? await codec.decode(pre.blob, options.maxDecodeSide ?? DEFAULT_OCR_MAX_SIDE)
+              : rotateQuarterTurns(await codec.decode(file, 4096), turns);
+          const sheet = lotSheet(image, pre.size?.width ?? image.width, cells);
+          const second = await ocr.predict(await codec.encode(sheet));
+          tokens = recheckedLots(tokens, cells, ocrItemsToTokens(second[0]?.items ?? []), sheet);
+        } catch {
+          // An optional crop failure must not discard the first pass.
+        }
+        ocrMs += nowMs() - t;
       }
     }
     pre.info.orientationProbes = probes;

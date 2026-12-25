@@ -205,8 +205,8 @@ async function main() {
     const ocrCache = new Map();
     ocrCacheForDump = ocrCache;
     for (const variant of variants) {
-      const { blueInk, deskew } = variant.flags;
-      const pre = `${blueInk ? 'b' : '-'}${deskew ? 'd' : '-'}`;
+      const { blueInk, deskew, lotRecheck } = variant.flags;
+      const pre = `${blueInk ? 'b' : '-'}${deskew ? 'd' : '-'}${lotRecheck ? 'r' : ''}`;
       const learned = new Map(); // supplier -> saved layout (layout memory simulation)
       const runs = [];
       for (const [idx, inv] of invoices.entries()) {
@@ -220,8 +220,9 @@ async function main() {
               ([u, f, m]) => globalThis.__dawaReader.ocrPages(u, f, m),
               [
                 urls,
-                `${blueInk ? 'blue-ink' : ''},${deskew ? 'deskew' : ''}`.replace(/^,|,$/g, '') ||
-                  'none',
+                [blueInk && 'blue-ink', deskew && 'deskew', lotRecheck && 'lot-recheck']
+                  .filter(Boolean)
+                  .join(',') || 'none',
                 args.ocrMaxSide ?? 0,
               ],
             );

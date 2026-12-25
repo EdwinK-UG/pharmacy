@@ -1,4 +1,14 @@
 import {
+  printedExpiry,
+  printedBatch,
+  receiptFigures,
+  readDetails,
+  checkedMoney,
+  figureTokens,
+  priceText,
+  quantityText,
+} from './printed-rows.js';
+import {
   cleanBatchCell,
   expiryNeededRepair,
   normalizeBatchNo,
@@ -138,6 +148,8 @@ export interface ReconstructFlags {
    * on its own): find the columns from the rows whose qty x rate = amount (see `inferColumnsFromData`).
    */
   dataColumns: boolean;
+  /** Recover quantity and price columns separated by printed table rules. */
+  printedRows: boolean;
 }
 
 export const NO_RECONSTRUCT_FLAGS: ReconstructFlags = {
@@ -149,6 +161,7 @@ export const NO_RECONSTRUCT_FLAGS: ReconstructFlags = {
   hdrQty: false,
   hdrRate: false,
   dataColumns: false,
+  printedRows: false,
 };
 
 export interface ReconstructOptions {
@@ -1769,6 +1782,403 @@ export function alignRowsByDrift(
   return [...rows.slice(0, start), ...fresh, ...rows.slice(end)];
 }
 
+/**
+ * On a bowed grid the bottom of one column may be a whole line lower
+ * than the next. Use the order within each column only if all the main
+ * columns are complete, their pitches agree and the printed amounts
+ * independently confirm the pairing. Otherwise keep the normal parser.
+ */
+function orderedGrid(
+  tokens: readonly PositionedTextToken[],
+  cols: PxColumn[],
+  width: number,
+): TextRow[] | null {
+  const byKey = (key: PhotoColumnKey) => cols.find((c) => c.key === key);
+  const batch = byKey('batchNo'),
+    exp = byKey('expiryDate'),
+    qty = byKey('invoicedQty'),
+    rate = byKey('unitCostUgx'),
+    amount = byKey('lineTotalUgx'),
+    pack = byKey('pack');
+  if (!batch || !exp || !qty || !rate || !amount || !byKey('description')) return null;
+  if (!(batch.xMin < exp.xMin && exp.xMin < rate.xMin && rate.xMin < amount.xMin)) return null;
+  if (
+    pack
+      ? !(exp.xMin < pack.xMin && pack.xMin < qty.xMin && qty.xMin < rate.xMin)
+      : !(qty.xMin < batch.xMin && byKey('tax'))
+  )
+    return null;
+  const cx = (t: PositionedTextToken) => t.x + (t.width ?? 0) / 2;
+  const cy = (t: PositionedTextToken) => t.y + (t.height ?? 0) / 2;
+  const sorted = [...tokens].sort((a, b) => cy(a) - cy(b));
+  const dates = sorted.filter(
+    (t) => assignColumn(t, cols) === 'expiryDate' && /^\d{1,4}[-/].{1,6}[-/=]\d{2,4}$/.test(t.text),
+  );
+  const n = dates.length,
+    first = dates[0],
+    last = dates[n - 1];
+  if (n < 6 || !first || !last) return null;
+  const pitch = (cy(last) - cy(first)) / (n - 1);
+  if (
+    pitch < 10 ||
+    dates.some((t, i) => i && Math.abs(cy(t) - cy(dates[i - 1] ?? t) - pitch) > 0.45 * pitch)
+  )
+    return null;
+  const band = sorted.filter(
+    (t) => cy(t) >= cy(first) - pitch * 1.2 && cy(t) <= cy(last) + pitch * 1.2,
+  );
+  const batches = band.filter((t) => assignColumn(t, cols) === 'batchNo' && /\d/.test(t.text));
+  const names = band.filter(
+    (t) =>
+      cx(t) < Math.min(batch.xMin, qty.xMin) &&
+      (/[a-z]{2}/i.test(t.text) || /^[a-z0-9][. ]+[a-z][. ]+[a-z]\.?$/i.test(t.text)) &&
+      !/^(?:description|brand name|no|item|tax invoice|total)\b/i.test(t.text),
+  );
+  const prices = band.filter((t) => cx(t) > rate.xMin && /^\d[\d,.]+$/.test(t.text));
+  const rates = prices.filter((t) => cx(t) < amount.xMin + width * 0.02);
+  const totals = prices.filter((t) => cx(t) >= amount.xMin + width * 0.02);
+  const units = band.filter(
+    (t) =>
+      cx(t) >= qty.xMin + (pack ? width * 0.01 : 0) &&
+      cx(t) < qty.xMax &&
+      /^\d{1,5}(?:\.00)?\s*[a-z]{0,6}$/i.test(t.text),
+  );
+  const packs = pack
+    ? band.filter(
+        (t) => cx(t) >= pack.xMin && cx(t) < qty.xMin + width * 0.01 && /^\d+$/.test(t.text),
+      )
+    : [];
+  if (
+    [names, batches, units, rates, ...(pack ? [packs] : [])].some(
+      (a) => a.length !== n || a.some((t, i) => Math.abs(cy(t) - cy(dates[i] ?? t)) > 1.25 * pitch),
+    )
+  )
+    return null;
+  // Keep each amount with the closest price. One missing box must not
+  // shift all subsequent amounts. Never use a calculated total as evidence.
+  const placed = new Map<number, PositionedTextToken>();
+  for (const t of totals) {
+    let j = -1,
+      delta = pitch * 0.65;
+    for (const [i, r] of rates.entries()) {
+      const d = Math.abs(cy(t) - cy(r));
+      if (d < delta) {
+        delta = d;
+        j = i;
+      }
+    }
+    if (j >= 0) {
+      if (placed.has(j)) return null;
+      placed.set(j, t);
+    }
+  }
+  let agree = 0;
+  const result: TextRow[] = [];
+  for (const [i, date] of dates.entries()) {
+    const price = rates[i],
+      unit = units[i],
+      total = placed.get(i),
+      name = names[i],
+      lot = batches[i],
+      size = packs[i];
+    if (!price || !unit || !name || !lot || (pack && !size)) return null;
+    if (
+      total &&
+      parseQty(quantityText(unit.text)).qty * (normalizeUgxCell(price.text) ?? 0) ===
+        normalizeUgxCell(total.text)
+    )
+      agree++;
+    const cells: PositionedTextToken[] = [];
+    const add = (key: PhotoColumnKey, t: PositionedTextToken) => {
+      const col = byKey(key);
+      if (!col) return;
+      const x = (Math.max(0, col.xMin) + Math.min(width, col.xMax)) / 2;
+      cells.push({ ...t, x: x - 5, width: 10 });
+    };
+    add('description', name);
+    add('invoicedQty', unit);
+    add('batchNo', lot);
+    add('expiryDate', date);
+    if (size) add('pack', size);
+    add('unitCostUgx', price);
+    if (total) add('lineTotalUgx', total);
+    result.push({ tokens: cells.sort((a, b) => a.x - b.x), moved: true, y: cy(date) });
+  }
+  return agree >= n * 0.85 ? result : null;
+}
+
+function isCompact(cols: PxColumn[]): boolean {
+  return (
+    cols.length === 4 &&
+    cols[0]?.key === 'description' &&
+    cols[1]?.key === 'invoicedQty' &&
+    cols[2]?.key === 'unitCostUgx' &&
+    cols[3]?.key === 'lineTotalUgx'
+  );
+}
+
+/** A label may be stuck to its number, or have a single wrong character. */
+function detailLabel(s: string): string | null {
+  if (/^mfg\b/i.test(s)) return s;
+  // A short label with a lost character is distinctive together with a colon.
+  const lot = /^b[at][^\d:\s]{1,4}:\s*([a-z0-9-]*\d[a-z0-9-]*)$/i.exec(s)?.[1];
+  if (lot) return 'batch ' + lot;
+  const text = s.replace(/^\S{1,4}\s+(?=(?:batch|exp)\w*)/i, '');
+  const first = /^([a-z]{3,7})(?=[^a-z]|$)/i.exec(text)?.[1];
+  if (first) {
+    for (const label of ['batch', 'expiry']) {
+      if (editDistance(first.toLowerCase(), label) <= 1)
+        return label + ' ' + text.slice(first.length);
+    }
+  }
+  if (/^ex[pir]/i.test(text) && /\d/.test(text)) return text;
+  return null;
+}
+
+// Some tables repeat the quantity below a priced line, alongside labelled batch
+// and expiry details. They are not purchases. Keep those rows with their item.
+
+function groupPrintedRows(
+  rows: TextRow[],
+  tableStart: number,
+  cols: PxColumn[],
+  details: Map<TextRow, NonNullable<ReturnType<typeof readDetails>>>,
+): TextRow[] {
+  const left = (r: TextRow) =>
+    r.tokens
+      .filter((t) => assignColumn(t, cols) === 'description')
+      .map((t) => t.text)
+      .join(' ');
+  const priced = (r: TextRow) =>
+    r.tokens.some(
+      (t) =>
+        ['unitCostUgx', 'lineTotalUgx', 'ignore'].includes(assignColumn(t, cols)) &&
+        /\d.*\d.*\d/.test(t.text),
+    );
+  const filtered = rows.slice(0, tableStart);
+  const compact = isCompact(cols);
+  for (let i = tableStart; i < rows.length; i++) {
+    let row = rows[i] as TextRow;
+    // The name just below an isolated pair of prices may have missed the
+    // height threshold. Only join fragments with complementary columns.
+    const next = rows[i + 1];
+    if (
+      next &&
+      priced(row) &&
+      !left(row) &&
+      !priced(next) &&
+      /[a-z]{3}/i.test(left(next)) &&
+      !detailLabel(left(next)) &&
+      next.y - row.y < 0.85 * median(row.tokens.map((t) => t.height ?? 14)) &&
+      next.tokens.every((t) => ['description', 'serial'].includes(assignColumn(t, cols)))
+    ) {
+      row = { ...row, tokens: [...next.tokens, ...row.tokens], moved: true };
+      i++;
+    }
+    filtered.push(row);
+    if (!priced(row) || !/[a-z]{3}/i.test(left(row))) continue;
+    const h = median(row.tokens.map((t) => t.height ?? 14));
+    const wrapped = rows[i + 1],
+      meta = rows[i + 2];
+    if (
+      wrapped &&
+      meta &&
+      !priced(wrapped) &&
+      !priced(meta) &&
+      wrapped.y - row.y < 1.8 * h &&
+      meta.y - wrapped.y < 1.8 * h &&
+      wrapped.tokens.every((t) => assignColumn(t, cols) === 'description') &&
+      /^bat(?:ch)?\s*:/i.test(rowText(meta))
+    ) {
+      const b = /^bat(?:ch)?\s*:\s*([a-z0-9-]+)\b/i.exec(rowText(meta))?.[1];
+      const e = /\bexp(?:iry)?\s*:\s*([0-9./-]+)/i.exec(rowText(meta))?.[1];
+      if (b && e && normalizeExpiry(e)) {
+        const full = { ...row, tokens: [...row.tokens, ...wrapped.tokens], moved: true };
+        filtered[filtered.length - 1] = full;
+        details.set(full, { batch: b, expiry: e, quantity: 0, multiple: false });
+        i += 2;
+        continue;
+      }
+    }
+    if (compact && !detailLabel(left(rows[i + 1] ?? row))) {
+      const more: PositionedTextToken[] = [];
+      while (i + 1 < rows.length && more.length < 4) {
+        const candidate = rows[i + 1] as TextRow;
+        if (
+          candidate.y - (rows[i] as TextRow).y > 1.6 * h ||
+          !left(candidate) ||
+          candidate.tokens.some((t) => assignColumn(t, cols) !== 'description') ||
+          TOTAL_ROW.test(left(candidate)) ||
+          TABLE_END_ROW.test(left(candidate)) ||
+          SUMMARY_ROW.test(left(candidate))
+        )
+          break;
+        more.push(...candidate.tokens);
+        i++;
+      }
+      if (more.length)
+        filtered[filtered.length - 1] = { ...row, tokens: [...row.tokens, ...more], moved: true };
+      continue;
+    }
+    const extra: TextRow[] = [];
+    const labels: string[] = [];
+    for (let j = i + 1; j < rows.length; j++) {
+      const r = rows[j] as TextRow;
+      const prev = rows[j - 1] as TextRow;
+      if (priced(r) || r.y - prev.y > 1.9 * h || extra.length >= 12 || TOTAL_ROW.test(rowText(r)))
+        break;
+      let label = detailLabel(left(r));
+
+      // A broken expiry label after a batch can still be read from the dated
+      // suffix. A manufacture label or a second batch is never an expiry.
+      if (!label && labels.length === 1 && /^batch/i.test(labels[0] ?? '')) {
+        const date = /^(?:\S{1,3}\s+)?e[^\d\s]{2,7}[: ]*([\d].+)$/i.exec(left(r))?.[1];
+        if (date && (normalizeExpiry(date) || printedExpiry(date))) label = 'expiry ' + date;
+      }
+      const after = rows[j + 1];
+      if (
+        !label &&
+        !labels.length &&
+        details.size &&
+        after &&
+        !priced(after) &&
+        /^exp/i.test(detailLabel(left(after)) ?? '') &&
+        !/mfg|date/i.test(left(r))
+      ) {
+        const code = /^(?:\S{1,3}\s+)?[a-z]{4,6}[: ]+([a-z0-9-]{3,})$/i.exec(left(r))?.[1];
+        if (
+          code &&
+          /\d/.test(code) &&
+          r.tokens.some((t) => assignColumn(t, cols) === 'invoicedQty')
+        )
+          label = 'batch ' + code;
+      }
+      if (!label) break;
+      extra.push(r);
+      labels.push(label);
+    }
+    const info = readDetails(labels);
+    if (info) {
+      if (!info.multiple) {
+        const qty = extra.flatMap((r) =>
+          r.tokens.filter((t) => assignColumn(t, cols) === 'invoicedQty'),
+        );
+        if (qty.length === 1 && qty[0]) info.quantity = parseQty(quantityText(qty[0].text)).qty;
+      }
+      details.set(row, info);
+      i += extra.length;
+    }
+  }
+  return filtered;
+}
+
+/** Restore cells merged by OCR or pushed over the next column boundary. */
+function regroupFigures(
+  cols: PxColumn[],
+  buckets: Map<PhotoColumnKey, PositionedTextToken[]>,
+  qtyRaw: string,
+  costRaw: string,
+  amountRaw: string,
+  expRaw: string,
+) {
+  let regrouped = false;
+
+  const merged = /^(\d{1,2}[- ]?[a-z]{3,4}[- ]?\d{4})[^\d]?(\d{1,5}(?:\.00)?\s*[a-z]{2,6})$/i.exec(
+    expRaw,
+  );
+  if (!qtyRaw && merged?.[1] && merged[2] && normalizeExpiry(merged[1])) {
+    expRaw = merged[1];
+    qtyRaw = merged[2];
+    regrouped = true;
+  }
+  // A stray marginal mark can land beyond the amount. Keep the printed money box.
+  const amounts = buckets.get('lineTotalUgx') ?? [];
+  if (!cols.some((c) => c.key === 'lineTotalUgx') && costRaw && qtyRaw) {
+    const ignored = (buckets.get('ignore') ?? []).filter((t) => MONEY_SHAPE.test(t.text));
+    if (ignored.length === 1 && ignored[0]) {
+      amountRaw = ignored[0].text;
+      regrouped = true;
+    }
+  }
+  if (
+    amounts.length > 1 &&
+    amounts[0] &&
+    MONEY_SHAPE.test(amounts[0].text.replace(/(\.\d\d)\d$/, '$1')) &&
+    amounts
+      .slice(1)
+      .every(
+        (t) =>
+          t.text.length <= 3 &&
+          t.x > tokenRight(amounts[0] as PositionedTextToken) + (t.height ?? 14),
+      )
+  ) {
+    amountRaw = amounts[0].text;
+    regrouped = true;
+  }
+  // A per-unit suffix can have a stray digit from the column rule.
+  // Only accept a single joined price and unit when the printed quantity
+  // and total confirm the price exactly.
+  if (qtyRaw && amountRaw && !normalizeUgxCell(priceText(costRaw))) {
+    const qty = parseQty(quantityText(qtyRaw)).qty;
+    const total = normalizeUgxCell(amountRaw);
+    const candidates = costRaw ? [costRaw] : (buckets.get('ignore') ?? []).map((t) => t.text);
+    const verified = candidates
+      .map(
+        (s) =>
+          /^(\d[\d,.]*[.,]\d{2})[^a-z\d]{0,2}([a-z]\d?[a-z]{2,5}\d?)[^a-z\d]{0,2}$/i.exec(s)?.[1],
+      )
+      .filter((v) => v && qty && total && qty * (normalizeUgxCell(v) ?? 0) === total);
+    if (verified.length === 1 && verified[0]) {
+      costRaw = verified[0];
+      regrouped = true;
+    }
+  }
+  const ignoredRate = (buckets.get('ignore') ?? []).filter((t) =>
+    /^(?:\d{2,}|\d[\d,.]*[.,]\d{2})$/.test(priceText(t.text)),
+  );
+  if (!costRaw && ignoredRate.length === 1 && ignoredRate[0] && amountRaw && qtyRaw) {
+    const rate = priceText(ignoredRate[0].text);
+    const agrees =
+      parseQty(quantityText(qtyRaw)).qty * (normalizeUgxCell(rate) ?? 0) ===
+      normalizeUgxCell(amountRaw);
+    if (agrees || MONEY_SHAPE.test(rate)) {
+      costRaw = ignoredRate[0].text;
+      regrouped = true;
+    }
+  }
+  const pair = /^(\d{1,5}(?:\.00)?\s*[a-z]{2,6})[^\da-z]?(\d[\d,.]*[.,]\d{2})$/i.exec(costRaw);
+  if (!qtyRaw && pair?.[1] && pair[2]) {
+    qtyRaw = pair[1];
+    costRaw = pair[2];
+    regrouped = true;
+  }
+  if (
+    !costRaw &&
+    amounts.length === 2 &&
+    amounts.every((t) => MONEY_SHAPE.test(t.text)) &&
+    parseQty(quantityText(qtyRaw)).qty * (normalizeUgxCell(amounts[0]?.text ?? '') ?? 0) ===
+      normalizeUgxCell(amounts[1]?.text ?? '')
+  ) {
+    costRaw = amounts[0]?.text ?? '';
+    amountRaw = amounts[1]?.text ?? '';
+    regrouped = true;
+  }
+  if (
+    isCompact(cols) &&
+    (!qtyRaw || !costRaw || !amountRaw || /\d\s+\d/.test([qtyRaw, costRaw, amountRaw].join('|')))
+  ) {
+    const split = receiptFigures(qtyRaw + costRaw + amountRaw);
+    if (split) {
+      qtyRaw = split.qty;
+      costRaw = split.rate;
+      amountRaw = split.amount;
+      regrouped = true;
+    }
+  }
+
+  return { qtyRaw, costRaw, amountRaw, expRaw, regrouped };
+}
+
 function parsePage(
   tokens: readonly PositionedTextToken[],
   sourceTier: 'T0_PDF' | 'T1_OCR',
@@ -1778,22 +2188,56 @@ function parsePage(
   widthEstimated = false,
 ): PageParse {
   const flags: ReconstructFlags = { ...NO_RECONSTRUCT_FLAGS, ...options.flags };
+  const printed = flags.printedRows && sourceTier === 'T1_OCR' && !options.columnOverride;
+  let recoveredColumns = false;
   let rowTokens = tokens;
+  if (printed) {
+    // Repair a header only in a narrow band around a rate heading. Do this before
+    // estimating slope: on a tilted sheet the description may be a row higher.
+    const rates = tokens.filter((t) => /^(?:(?:net )?rate|unit price)$/i.test(t.text));
+    rowTokens = tokens.map((t) => {
+      if (t.text.length > 26 || !rates.some((r) => Math.abs(r.y - t.y) < 2.5 * (r.height ?? 14)))
+        return t;
+      const word = t.text
+        .toLowerCase()
+        .replace(/^s\S?\s+/, '')
+        .replace(/\s+of\s+goods$/, '');
+      if (/^(?:(?:brand )?name|goods desc)$/i.test(word) && t.x < pageWidth / 2) {
+        recoveredColumns = true;
+        return { ...t, text: 'description' };
+      }
+      if (/^curr$/i.test(word)) return { ...t, text: 'per' };
+      const receipt =
+        /^d/i.test(word) &&
+        tokens.some(
+          (q) => /^qty$/i.test(q.text) && q.x > t.x && Math.abs(q.y - t.y) < (t.height ?? 14),
+        );
+      const match = ['quantity', 'amount', 'description'].find(
+        (w) => word !== w && editDistance(w, word) <= (w === 'description' && receipt ? 4 : 1),
+      );
+      if (!match) return t;
+      recoveredColumns = true;
+      return { ...t, text: match };
+    });
+  }
   let slopeBucket = 'none';
   let slopeVaries = false;
   if (sourceTier === 'T1_OCR') {
     // The header keywords (one row, spread across the page) give the slope when a header is there;
     // otherwise the neighbouring-token estimate.
-    const single = estimateHeaderSlope(tokens, headerWordGroups(flags)) ?? estimateRowSlope(tokens);
+    const forSlope =
+      printed && !tokens.some((t) => /description/i.test(t.text)) ? rowTokens : tokens;
+    const single =
+      estimateHeaderSlope(forSlope, headerWordGroups(flags)) ?? estimateRowSlope(tokens);
     // A bent sheet: the rows tilt more at one end of the table than the other, and one slope would
     // pull the names and the figures a row apart further down (part of the 2e cleanup).
-    const field = flags.cleanup ? estimateSlopeField(tokens, single) : null;
+    const field = flags.cleanup ? estimateSlopeField(rowTokens, single) : null;
     const slope = field ? median(field.bands.map((b) => b.slope)) : single;
     if (field) {
-      rowTokens = unskewTokensByField(tokens, field);
+      rowTokens = unskewTokensByField(rowTokens, field);
       slopeVaries = true;
     } else if (slope !== null) {
-      rowTokens = unskewTokens(tokens, slope);
+      rowTokens = unskewTokens(rowTokens, slope);
     }
     if (slope !== null) {
       const deg = Math.abs((Math.atan(slope) * 180) / Math.PI);
@@ -1808,7 +2252,66 @@ function parsePage(
     missing: [],
     extraWords: [],
   };
-  const header = detectHeaderRowAndColumns(rows, headerInfo, headerWordGroups(flags));
+  let header = detectHeaderRowAndColumns(rows, headerInfo, headerWordGroups(flags));
+  if (
+    printed &&
+    header &&
+    carry &&
+    !header.columns.some((c) => c.key === 'description') &&
+    header.columns[0]?.key === 'batchNo' &&
+    carry.columns.some((c) => c.key === 'description')
+  ) {
+    const first = header.columns[0];
+    const x = rows[header.headerRowIndex]?.tokens.find((t) => /^batch$/i.test(t.text))?.x;
+    if (x) {
+      first.xMin = x - 0.03 * pageWidth;
+      header.columns.unshift({ key: 'description', xMin: -pageWidth, xMax: first.xMin });
+      recoveredColumns = true;
+    }
+  }
+  if (printed && header && !header.columns.some((c) => c.key === 'invoicedQty')) {
+    // A two-line heading, "Billed" above "Qty", "Item" above "Description".
+    const idx = header.headerRowIndex;
+    const top = rows[idx];
+    const next = rows[idx + 1];
+    const billed = top?.tokens.find((t) => /^billed$/i.test(t.text));
+    const qty = next?.tokens.find((t) => /^qty\.?$/i.test(t.text));
+    if (
+      top &&
+      next &&
+      billed &&
+      qty &&
+      next.y - top.y <= 2.4 * (billed.height ?? 14) &&
+      qty.x < tokenRight(billed) &&
+      tokenRight(qty) > billed.x
+    ) {
+      const combined = detectHeaderRowAndColumns(
+        [{ y: top.y, tokens: [...top.tokens, qty] }],
+        headerInfo,
+        headerWordGroups(flags),
+      );
+      if (combined) {
+        header = { ...combined, headerRowIndex: idx + 1 };
+        recoveredColumns = true;
+      }
+    }
+  }
+  // A broken heading may have a name and two money columns, but no quantity.
+  // Only replace it if at least three rows independently establish the columns.
+  let inferred: DataColumns | null = null;
+  if (
+    printed &&
+    flags.dataColumns &&
+    !carry &&
+    !options.template &&
+    (!header || !header.columns.some((c) => c.key === 'invoicedQty'))
+  ) {
+    inferred = inferColumnsFromData(rows.map((r) => ({ ...r, tokens: figureTokens(r.tokens) })));
+    if (inferred) {
+      header = null;
+      recoveredColumns = true;
+    }
+  }
 
   // Which columns to use.
   let layout: PhotoColumnLayout | null = null;
@@ -1833,7 +2336,7 @@ function parsePage(
   } else if (header) {
     layout = { version: 1, columns: toFractions(header.columns, pageWidth), source: 'header' };
   } else if (flags.dataColumns) {
-    dataColumns = inferColumnsFromData(rows);
+    dataColumns = inferred ?? inferColumnsFromData(rows);
     if (dataColumns) {
       layout = { version: 1, columns: toFractions(dataColumns.columns, pageWidth), source: 'data' };
     }
@@ -1855,7 +2358,16 @@ function parsePage(
                   : pageWidth,
               )
             : fromFractions(layout.columns, pageWidth);
-    if (flags.cleanup && (layout.source === 'carry' || layout.source === 'template')) {
+    if (
+      flags.cleanup &&
+      (layout.source === 'carry' || layout.source === 'template') &&
+      !(
+        printed &&
+        layout.source === 'carry' &&
+        columns.some((c) => c.key === 'tax') &&
+        columns.some((c) => c.key === 'expiryDate')
+      )
+    ) {
       const info = { status: 'none' };
       columns = snapColumnsToData(columns, rowTokens, info);
       snapStatus = info.status;
@@ -1900,7 +2412,39 @@ function parsePage(
   let orderRefusedReason = '';
   let fragmentsMerged = 0;
   let rowsMoved = 0;
-  if (flags.cleanup && sourceTier === 'T1_OCR' && columns) {
+  const details = new Map<TextRow, NonNullable<ReturnType<typeof readDetails>>>();
+  if (
+    printed &&
+    columns &&
+    hasHeaderRow &&
+    columns.some((c) => c.key === 'description') &&
+    !columns.some((c) => c.key === 'batchNo' || c.key === 'expiryDate')
+  ) {
+    rows = groupPrintedRows(rows, tableStart, columns, details);
+  }
+  const grid =
+    printed && columns && (hasHeaderRow || layout?.source === 'carry')
+      ? orderedGrid(tokens, columns, pageWidth)
+      : null;
+  if (grid) {
+    const tail = rows.findIndex(
+      (r, i) => i >= tableStart && (TOTAL_ROW.test(rowText(r)) || TABLE_END_ROW.test(rowText(r))),
+    );
+    rows = [...rows.slice(0, tableStart), ...grid, ...(tail >= 0 ? rows.slice(tail) : [])];
+  }
+  const crossCodes =
+    grid?.some((r) =>
+      r.tokens.some(
+        (t) => assignColumn(t, columns ?? []) === 'batchNo' && /^\d+x\d+[a-z]$/i.test(t.text),
+      ),
+    ) ?? false;
+  const dense =
+    printed &&
+    columns &&
+    columns.some((c) => c.key === 'tax') &&
+    columns.some((c) => c.key === 'expiryDate') &&
+    columns.some((c) => c.key === 'batchNo');
+  if (flags.cleanup && sourceTier === 'T1_OCR' && columns && !details.size && !grid) {
     // rows up to the header row stay as they are (the supplier, invoice number and date scan reads them)
     const pairFrom = pageHeader ? Math.max(tableStart, pageHeader.headerRowIndex + 1) : tableStart;
     const pairInfo: { reason: string; merged?: number; moved?: number } = { reason: '' };
@@ -2033,6 +2577,7 @@ function parsePage(
 
       // "Amount Chargeable (in words)" ends the lines: the rows below are the tax table and notes.
       if (TABLE_END_ROW.test(fullLine)) linesEnded = true;
+      if (printed && /^order value\b/i.test(fullLine)) linesEnded = true;
       if (linesEnded) continue;
 
       // Skip intermediate summary rows (SUBTOTAL, VAT, TAX, DISCOUNT, BALANCE DUE)
@@ -2113,17 +2658,123 @@ function parsePage(
       }
 
       let description = textOf('description');
+      let nameChanged = false;
+      if (grid && /^0[. ]+[a-z][. ]+[a-z]\.?$/i.test(description)) {
+        description = description.replace(/^0/, 'O').replace(/\s+/g, '.');
+        nameChanged = true;
+      }
+      if (printed && columns.some((c) => c.key === 'batchNo')) {
+        const parts = buckets.get('description') ?? [];
+        if (
+          !cols.some((c) => c.key === 'serial') &&
+          new RegExp('^' + String(lines.length + 1) + '\\s+[a-z]', 'i').test(description) &&
+          parts[0] &&
+          parts[0].x < pageWidth * 0.12
+        ) {
+          description = description.replace(/^\d+\s+/, '');
+          nameChanged = true;
+        }
+        const more = rows[i + 1];
+        if (
+          !description &&
+          more &&
+          more.tokens.length === 1 &&
+          more.tokens[0] &&
+          assignColumn(more.tokens[0], cols) === 'description' &&
+          /[a-z]{3}/i.test(rowText(more)) &&
+          !TOTAL_ROW.test(rowText(more)) &&
+          !TABLE_END_ROW.test(rowText(more)) &&
+          more.y - row.y < 0.9 * median(row.tokens.map((t) => t.height ?? 14))
+        ) {
+          description = rowText(more);
+          nameChanged = true;
+          i++;
+        } else if (
+          more &&
+          more.tokens.every((t) => assignColumn(t, cols) === 'description') &&
+          /^\d+x\d+/i.test(rowText(more)) &&
+          more.y - row.y < 1.6 * median(row.tokens.map((t) => t.height ?? 14))
+        ) {
+          description += ' ' + rowText(more);
+          nameChanged = true;
+          i++;
+        }
+        if (
+          parts.length > 1 &&
+          /^\d+[a-z]?\d*$/i.test(parts[0]?.text ?? '') &&
+          /[a-z]{3}/i.test(parts[1]?.text ?? '')
+        ) {
+          description = parts
+            .slice(1)
+            .map((t) => t.text)
+            .join(' ');
+          nameChanged = true;
+        }
+        const endPart = parts[parts.length - 1];
+        if (
+          endPart &&
+          !textOf('batchNo') &&
+          /[a-z]/i.test(description) &&
+          /\s\d{5,}$/.test(description) &&
+          textOf('expiryDate') &&
+          parts.length > 0
+        ) {
+          const m = /^(.+\s\d{2,4})\s(\d{5,})$/.exec(description);
+          if (
+            m?.[1] &&
+            m[2] &&
+            tokenRight(endPart) > (cols.find((c) => c.key === 'batchNo')?.xMin ?? Infinity)
+          ) {
+            description = m[1];
+            nameChanged = true;
+            buckets.set('batchNo', [{ ...endPart, text: m[2], confidence: 0.6 }]);
+          }
+        }
+        if (!description && /^[a-z0-9][. ]+[a-z][. ]+[a-z]\.?$/i.test(textOf('serial'))) {
+          description = textOf('serial');
+          nameChanged = true;
+        }
+      }
       const packRaw = textOf('pack');
       let batchRaw = textOf('batchNo');
-      const expRaw = textOf('expiryDate');
+      const detail = details.get(row);
+      if (detail?.batch) batchRaw = detail.batch;
+      let expRaw = detail?.expiry || textOf('expiryDate');
       let qtyRaw = textOf('invoicedQty');
       if (flags.cleanup) {
         const sp = splitQtyBatch(qtyRaw, batchRaw);
         qtyRaw = sp.qty;
         batchRaw = sp.batch;
       }
-      const costRaw = textOf('unitCostUgx');
-      const amountRaw = textOf('lineTotalUgx');
+      let costRaw = textOf('unitCostUgx');
+      let amountRaw = textOf('lineTotalUgx');
+      let regrouped = false;
+      if (printed) {
+        ({ qtyRaw, costRaw, amountRaw, expRaw, regrouped } = regroupFigures(
+          cols,
+          buckets,
+          qtyRaw,
+          costRaw,
+          amountRaw,
+          expRaw,
+        ));
+      }
+      if (detail?.multiple) {
+        batchRaw = '';
+        expRaw = detail.expiry;
+      }
+      if (dense && !amountRaw && qtyRaw && costRaw) {
+        const ext = (buckets.get('tax') ?? []).filter((t) => MONEY_SHAPE.test(t.text));
+        if (
+          ext.length === 1 &&
+          ext[0] &&
+          normalizeUgxCell(ext[0].text) === parseQty(qtyRaw).qty * (normalizeUgxCell(costRaw) ?? 0)
+        ) {
+          amountRaw = ext[0].text;
+          regrouped = true;
+        }
+      }
+      const rateText = printed ? priceText(costRaw) : costRaw;
       // The qty cell is empty but the name ends with "5 Pkt": the box was read as part of the name (or
       // the name box ran over the qty column). Needs an explicit unit word, never a bare number
       // ("... 250 TABS" is a strength). The quantity is shown amber.
@@ -2198,13 +2849,31 @@ function parsePage(
         continue;
       }
 
+      if (
+        printed &&
+        !parseQty(qtyRaw).qty &&
+        !normalizeUgxCell(rateText) &&
+        (/(?:\b(?:total|balance|discount|tax|cash|change|payment|amount|payable|round|subtotal|order value|vat)\b)/i.test(
+          fullLine,
+        ) ||
+          (!amountRaw && !batchRaw && !expRaw) ||
+          (details.size && /^\d{1,2}$/.test(amountRaw) && !batchRaw && !expRaw))
+      )
+        continue;
+
       const pack = normalizePack(packRaw);
       const batchClean = flags.cleanup ? cleanBatchCell(batchRaw) : null;
-      const batchNo = batchClean ? batchClean.value : normalizeBatchNo(batchRaw);
-      const expiryDate = expRaw ? normalizeExpiry(expRaw) : null;
-      const qtyParsed = parseQty(qtyRaw);
+      const originalBatch = batchClean ? batchClean.value : normalizeBatchNo(batchRaw);
+      const batchNo =
+        printed && !batchClean?.struck && (detail || expRaw)
+          ? printedBatch(batchRaw, originalBatch, !!grid && (!!packRaw || crossCodes))
+          : originalBatch;
+      const directExpiry = expRaw ? normalizeExpiry(expRaw) : null;
+      const expiryDate = directExpiry || (printed ? printedExpiry(expRaw) : null);
+      const qtyText = printed ? quantityText(qtyRaw) : qtyRaw;
+      const qtyParsed = parseQty(qtyText);
       const freeQty = qtyParsed.free;
-      let unitCostUgx = normalizeUgxCell(costRaw) ?? 0;
+      let unitCostUgx = normalizeUgxCell(rateText) ?? 0;
       let amountParsed = amountRaw.length > 0 ? normalizeUgxCell(amountRaw) : null;
       // A page with no header row has no discount column: a discount printed between the rate and
       // the amount puts two money boxes in one cell. They are never joined into one figure: the
@@ -2227,6 +2896,52 @@ function parsePage(
         }
       }
       let invoicedQty = qtyParsed.qty;
+      const checked =
+        printed && !extraMoney && (!amountParsed || invoicedQty * unitCostUgx !== amountParsed)
+          ? checkedMoney(invoicedQty, rateText, amountRaw)
+          : null;
+      if (checked) {
+        unitCostUgx = checked.rate;
+        amountParsed = checked.amount;
+      }
+      // A tick across the quantity is often read as a digit. The repetition on the
+      // batch row supplies a second reading, verified against both printed money cells.
+      if (detail && amountParsed && unitCostUgx && invoicedQty * unitCostUgx !== amountParsed) {
+        const q = detail.quantity;
+        if (q && q * unitCostUgx === amountParsed) {
+          invoicedQty = q;
+          regrouped = true;
+        }
+      }
+      // Recover a missing quantity only with an explicit quantity column and
+      // two printed figures. Avoid free goods and invoices carrying a discount.
+      if (
+        printed &&
+        !extraMoney &&
+        unitCostUgx > 0 &&
+        amountParsed &&
+        amountParsed > 0 &&
+        hasHeaderRow &&
+        cols.some((c) => c.key === 'invoicedQty') &&
+        !freeQty &&
+        !/disc|tax|vat/i.test(rowText(rows[tableStart - 1] as TextRow)) &&
+        /[a-z]{3}/i.test(description) &&
+        (!qtyRaw ||
+          ((buckets.get('invoicedQty')?.[0]?.height ?? 0) >
+            2 * median(row.tokens.map((t) => t.height ?? 14)) &&
+            qtyRaw.includes(String(amountParsed / unitCostUgx))) ||
+          (!invoicedQty && /^[A-Za-z|]$/.test(qtyRaw)) ||
+          (cols.some((c) => c.key === 'ignore') &&
+            /^\d+$/.test(qtyRaw) &&
+            invoicedQty > amountParsed / unitCostUgx &&
+            editDistance(String(amountParsed / unitCostUgx), qtyRaw) === 1))
+      ) {
+        const q = amountParsed / unitCostUgx;
+        if (q !== invoicedQty && Number.isInteger(q) && q >= 1 && q <= 999) {
+          invoicedQty = q;
+          regrouped = true;
+        }
+      }
       // Does the row agree as READ (before any repair)? Used for the page-fit checks below.
       const readFit =
         invoicedQty > 0 && unitCostUgx > 0 && amountParsed !== null && amountParsed > 0
@@ -2332,6 +3047,19 @@ function parsePage(
       ];
       for (const [field, rawText, ok, colKey] of fields) {
         let confidence = confOf(colKey, ok);
+        if (
+          (printed && amountParsed === null && field === 'lineTotalUgx') ||
+          (nameChanged && field === 'description') ||
+          regrouped ||
+          (detail && (field === 'batchNo' || field === 'expiryDate')) ||
+          (batchNo !== originalBatch && field === 'batchNo') ||
+          (expiryDate !== directExpiry && field === 'expiryDate') ||
+          recoveredColumns ||
+          (field === 'invoicedQty' && qtyText !== qtyRaw) ||
+          (field === 'unitCostUgx' && rateText !== costRaw) ||
+          (checked && (field === 'unitCostUgx' || field === 'lineTotalUgx'))
+        )
+          confidence = Math.min(confidence, 0.6);
         if (field === 'batchNo' && batchClean?.struck) confidence = Math.min(confidence, 0.5);
         // An expiry that was only readable after repairing an OCR slip is a guess: amber (FEFO and
         // the expired-stock block depend on it).
