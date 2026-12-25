@@ -1,3 +1,4 @@
+import { microphoneError } from '../ui/microphone-error.js';
 import { quantityGrammar } from './quantity.js';
 import { createOcrClient } from '../ocr/ocr-client.js';
 import { prepareImage, toLines } from '../packscan/pack-ocr.js';
@@ -175,9 +176,11 @@ export async function record(
   let timer: number | undefined;
   try {
     await bounded(ctx.resume(), signal, 10000);
-    const request = navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true },
-    });
+    const request = navigator.mediaDevices
+      .getUserMedia({ audio: { channelCount: 1, echoCancellation: true } })
+      .catch((e: unknown) => {
+        throw microphoneError(e);
+      });
     void request.then(
       (stream) => {
         if (finished || signal.aborted) stream.getTracks().forEach((t) => t.stop());

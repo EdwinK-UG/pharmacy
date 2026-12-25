@@ -23,6 +23,28 @@ const words =
 const parse = (s: string) => resolveStockLine(readStockSpeech(s, [product]), product.id);
 
 describe('one spoken stock line', () => {
+  it('takes a typed count when the spoken unit is not one of the product’s', () => {
+    const each = { ...product, units: [{ level: 'piece', name: 'Each', baseQty: 1 }] };
+    const said = readStockSpeech(
+      words.replace('three boxes and ten loose tablets', 'ninety tablets'),
+      [each],
+    );
+    // "Each" may be a tablet or a tin of 100: the count is not carried over.
+    expect(resolveStockLine(said, 'a')).toBeNull();
+    expect(resolveStockLine(said, 'a', { level: 'piece', count: '2' })?.count).toMatchObject({
+      total: 2,
+      line: { count: 2 },
+    });
+    for (const count of ['', '0', '-3', '1.5', 'ten'])
+      expect(resolveStockLine(said, 'a', { level: 'piece', count })).toBeNull();
+    expect(resolveStockLine(said, 'a', { level: 'box', count: '2' })).toBeNull();
+    // In a product with packs, the unit's own size is used.
+    const boxes = resolveStockLine(readStockSpeech(words, [product]), 'a', {
+      level: 'box',
+      count: '4',
+    });
+    expect(boxes?.count).toMatchObject({ total: 400, packs: { count: 4 } });
+  });
   it('resolves a generic through the catalogue, never the demo answer', () => {
     const result = parse(words);
     if (!result) throw new Error('Missing spoken count');

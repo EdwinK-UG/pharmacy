@@ -3,6 +3,7 @@ import {
   parseQuantity,
   quantityGrammar,
   spokenNumber,
+  typedQuantity,
   type CountUnit,
   type SpokenCount,
 } from './quantity.js';
@@ -145,24 +146,59 @@ function strengthNumber(words: string[]) {
   return Number(String(integer) + '.' + digits.join(''));
 }
 
+/** How far apart two names are, from 0 (the same letters) to 1. */
+function apart(a: string, b: string) {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let before = row[0] ?? 0;
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const above = row[j] ?? 0;
+      row[j] = Math.min(above + 1, (row[j - 1] ?? 0) + 1, before + (a[i - 1] === b[j - 1] ? 0 : 1));
+      before = above;
+    }
+  }
+  return (row[b.length] ?? 0) / Math.max(a.length, b.length, 1);
+}
+const lettersOf = (name: string) => name.toLowerCase().replace(/[^a-z]/g, '');
+
 export type Proposal = {
   candidates: StockProduct[];
+  /** The name as it was heard, when no product has exactly that name: the counter must choose. */
+  near?: string;
   quantity: string;
   batch: string;
   expiry: string;
 };
-export function readStockSpeech(transcript: string, catalogue: readonly StockProduct[]): Proposal {
+/**
+ * `free`: the transcript is free text, so a name may be written another way than the product's. A
+ * batch or date that was not said is then left empty for the counter to type.
+ */
+export function readStockSpeech(
+  transcript: string,
+  catalogue: readonly StockProduct[],
+  free = false,
+): Proposal {
   const text = transcript.toLowerCase().replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
   const segments = text.split(/\s+(batch|lot|expires|expiry)\s+/);
-  const [head, , code, , date] = segments;
-  if (
+  let [head, , code, , date] = segments;
+  if (free) {
+    const once = (marker: RegExp) => (text.match(marker) ?? []).length < 2;
+    const parts =
+      once(/\bbatch\b/g) && once(/\bexpiry\b/g)
+        ? /^(.+?)(?: batch(?: (.*?))?)?(?: expiry(?: (.*))?)?$/.exec(text)
+        : null;
+    if (!parts) throw new Error('Say one product at a time, with one batch and one expiry.');
+    [, head, code = '', date = ''] = parts;
+  } else if (
     segments.length !== 5 ||
-    !head ||
     !code ||
     !date ||
     !['batch', 'lot'].includes(segments[1] ?? '') ||
     !['expiry', 'expires'].includes(segments[3] ?? '')
   )
+    head = '';
+  if (!head || code === undefined || date === undefined)
     throw new Error('Say one product, strength, quantity, batch and expiry in that order.');
   const words = head
     .replace(/(\d)(mg|mcg|ml)\b/g, '$1 $2')
@@ -186,6 +222,27 @@ export function readStockSpeech(transcript: string, catalogue: readonly StockPro
       if (names.some((alias) => nameKey(alias) === name)) matches.set(p.id, p);
     }
   }
+  let near = '';
+  if (!matches.size && free) {
+    // The strength was heard: only products of exactly that strength, the closest names first.
+    const found = new Map<string, { score: number; p: StockProduct }>();
+    for (let i = 1; i < end; i++) {
+      const n = strengthNumber(words.slice(i, end));
+      const heard = lettersOf(words.slice(0, i).join(''));
+      if (!n || n < 0 || heard.length < 4) continue;
+      near = words.slice(0, i).join(' ');
+      const strength = String(n) + String(measures.get(words[end] ?? ''));
+      for (const { p, names, strength: own } of said) {
+        if (strengthKey(own) !== strength) continue;
+        const score = Math.min(...names.map((name) => apart(heard, lettersOf(name))));
+        if (score <= 0.45 && score < (found.get(p.id)?.score ?? 1)) found.set(p.id, { score, p });
+      }
+      // The longest number is the strength: "two hundred fifty", not "fifty".
+      break;
+    }
+    for (const { p } of [...found.values()].sort((a, b) => a.score - b.score).slice(0, 8))
+      matches.set(p.id, p);
+  }
   if (!matches.size)
     throw new Error(
       'No exact name and strength in this catalogue. Try the brand name or scan the pack.',
@@ -193,6 +250,7 @@ export function readStockSpeech(transcript: string, catalogue: readonly StockPro
   const quantity = words.slice(end + 1).join(' ');
   return {
     candidates: [...matches.values()],
+    ...(near ? { near } : {}),
     quantity,
     batch: batchWords(code),
     expiry:
@@ -208,11 +266,22 @@ export function readStockSpeech(transcript: string, catalogue: readonly StockPro
   };
 }
 
-export function resolveStockLine(p: Proposal, productId: string): StockReading | null {
+/** `typed`: a count the counter entered in one of the product's units, used instead of the words. */
+export type TypedCount = { level: string; count: string };
+export function lineCount(p: Proposal, product: StockProduct, typed?: TypedCount | null) {
+  return typed
+    ? typedQuantity(typed.count, typed.level, product.units)
+    : parseQuantity(p.quantity, product.units);
+}
+export function resolveStockLine(
+  p: Proposal,
+  productId: string,
+  typed?: TypedCount | null,
+): StockReading | null {
   const product = p.candidates.find((c) => c.id === productId);
   const expiry = parseDate(p.expiry);
   if (!product || !expiry || !batchOK(p.batch)) return null;
-  const count = parseQuantity(p.quantity, product.units);
+  const count = lineCount(p, product, typed);
   if (!count || !count.total) return null;
   return { product, count, batch: p.batch, expiry: expiry.label, iso: expiry.iso };
 }

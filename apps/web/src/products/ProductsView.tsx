@@ -1,4 +1,5 @@
 import { SpeakLine } from '../label-capture/SpeakLine.js';
+import { readCount } from '../pos/voice-count.js';
 import type { StockProduct, StockReading } from '../label-capture/stock-speech.js';
 import { packProductsFromCatalogue } from '../stock/phone-count-pack.js';
 import { getPosCatalogue } from '../pos/catalogue-app.js';
@@ -296,10 +297,12 @@ export function ProductsView({
           {canAdjust && (
             <SpeakLine
               products={NO_PRODUCTS}
+              engine={readCount}
               load={spokenProducts}
               revision={String(catalogVersion) + '-' + String(stockVersion)}
               disabled={!!(adjusting || reviewing || editing)}
-              action="Check stock"
+              action="Continue to stock"
+              next="Next, this product’s stock screen opens with these details. Nothing changes until you save there."
               onUse={(reading) => {
                 setSpoken(reading);
                 setAdjusting(reading.product.id);

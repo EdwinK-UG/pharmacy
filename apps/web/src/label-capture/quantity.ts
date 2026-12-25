@@ -123,8 +123,21 @@ export function parseQuantity(text: string, catalogue: readonly CountUnit[]): Sp
       if (start === words.length) return null;
     }
   }
+  if (start !== words.length) return null;
+  return counted(parts, catalogue);
+}
+
+/** A count typed in one of the product's own units. */
+export function typedQuantity(raw: string, level: string, catalogue: readonly CountUnit[]) {
+  const unit = catalogue.find((u) => u.level === level);
+  return unit && /^\d{1,9}$/.test(raw.trim())
+    ? counted([{ unit, count: Number(raw) }], catalogue)
+    : null;
+}
+
+function counted(parts: readonly Part[], catalogue: readonly CountUnit[]): SpokenCount | null {
   const first = parts[0];
-  if (!first || start !== words.length) return null;
+  if (!first) return null;
   const bases = catalogue.filter((u) => u.baseQty === 1);
   const base = bases.length === 1 ? bases[0] : undefined;
   const mixed = parts.length > 1;
