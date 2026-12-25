@@ -78,6 +78,34 @@ describe('one spoken stock line', () => {
       'A1-04/2',
     );
   });
+  it('finds an imported product whose strength is only in its name', () => {
+    const imported = (id: string, name: string, unit = 'Each') => ({
+      ...product,
+      id,
+      name,
+      genericName: null,
+      strength: '',
+      form: '',
+      units: [{ level: 'each', name: unit, baseQty: 1 }],
+    });
+    const list = [
+      imported('a', 'Paracetamol 500mg Tabs 100s'),
+      imported('b', 'Paracetamol-500 mg (India)', 'Tablet'),
+      imported('c', 'Paracetamol 250mg Tabs'),
+      imported('g', 'Paracetamol Tabs (Pol) 500mgs'),
+      imported('d', 'Paracetamol 500mg/5ml Syrup'),
+      imported('e', 'Paracetamol 500mg + Caffeine 65mg'),
+      imported('f', 'Paracetamol Extra 500mg'),
+    ];
+    const pieces = words.replace('three boxes and ten loose tablets', 'thirty pieces');
+    const result = readStockSpeech(pieces, list);
+    expect(result.candidates.map((p) => p.id)).toEqual(['a', 'b', 'g']);
+    expect(resolveStockLine(result, 'a')?.count.total).toBe(30);
+    // Each may be a box or a tablet: the record does not say.
+    const tablets = words.replace('three boxes and ten loose tablets', 'thirty tablets');
+    expect(resolveStockLine(readStockSpeech(tablets, list), 'a')).toBeNull();
+    expect(resolveStockLine(readStockSpeech(tablets, list), 'b')?.count.total).toBe(30);
+  });
   it.each([
     'paracetamol',
     '[unk] five hundred milligrams',

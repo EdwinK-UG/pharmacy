@@ -55,8 +55,31 @@ const nameKey = (name: string) =>
   name
     .toLowerCase()
     .replace(/\+/g, ' plus ')
-    .replace(/[-\s]+/g, ' ')
+    .replace(/[-.\s]+/g, ' ')
     .trim();
+
+/**
+ * How a product is said: its names, and its strength. An imported list often keeps the strength in
+ * the name ("Amoxicillin 500mg Caps 100s"). The words in front of it are then the spoken name. Only
+ * one plain strength counts: "20/120mg", "125mg/5ml" and "50 mg + 12.5 mg" are left to the search.
+ */
+const inName =
+  /^([a-z][a-z\s.-]*?)[\s.-]*(\d+(?:\.\d+)?)\s*(mg|mcg|gm?|ml)s?(?![a-z])(?!\s*[/+])(?!.*\d\s*(?:mg|mcg|gm?|ml|%)s?(?![a-z]))/i;
+/** "Amlodipine Tabs" is asked for as amlodipine. Products that differ only in form are a choice. */
+const formWords =
+  /[\s.-]+(?:(?:eye|ear|nasal|oral)[\s.-]+)?(?:tab(?:let)?s?|cap(?:sule)?s?|sy(?:ru)?p|syr|susp(?:ension)?|inj(?:ection)?|cream|gel|oint(?:ment)?|lotion|drops?|powder)$/i;
+export function spokenAs(p: StockProduct) {
+  const names = [p.name, p.genericName].filter((n): n is string => !!n);
+  if (p.strength.trim()) return { names, strength: p.strength };
+  // A bracket holds the maker, the country or another name: "Divator (Atorva) 10mg".
+  const found = inName.exec(p.name.replace(/\s*\([^)]*\)\s*/g, ' ').trim());
+  if (!found) return { names, strength: '' };
+  const [, name = '', value = '', unit = ''] = found;
+  return {
+    names: [...new Set([name, name.replace(formWords, '')]), ...names],
+    strength: value + ' ' + unit.toLowerCase().replace('gm', 'g'),
+  };
+}
 
 // No privileged product or batch. Only vocabulary, never example lines or expected answers.
 export function stockGrammar(products: readonly StockProduct[]) {
@@ -69,8 +92,7 @@ export function stockGrammar(products: readonly StockProduct[]) {
     ...'abcdefghijklmnopqrstuvwxyz',
   ]);
   for (const p of products) {
-    for (const text of [p.name, p.genericName]) {
-      if (!text) continue;
+    for (const text of spokenAs(p).names) {
       for (const word of nameKey(text).split(' ')) if (/^[a-z]{2,40}$/.test(word)) tokens.add(word);
     }
   }
@@ -152,16 +174,16 @@ export function readStockSpeech(transcript: string, catalogue: readonly StockPro
       'Include the strength and unit before the count. Say “five hundred milligrams”.',
     );
   const matches = new Map<string, StockProduct>();
+  const said = catalogue.map((p) => ({ p, ...spokenAs(p) }));
   for (let i = 1; i < end; i++) {
     const n = strengthNumber(words.slice(i, end));
     if (!n || n < 0) continue;
     const strength = String(n) + String(measures.get(words[end] ?? ''));
     const name = words.slice(0, i).join(' ');
     if (!/^[a-z]+(?: [a-z]+)*$/.test(name)) continue;
-    for (const p of catalogue) {
-      if (strengthKey(p.strength) !== strength) continue;
-      if ([p.name, p.genericName].some((alias) => alias && nameKey(alias) === name))
-        matches.set(p.id, p);
+    for (const { p, names, strength: own } of said) {
+      if (strengthKey(own) !== strength) continue;
+      if (names.some((alias) => nameKey(alias) === name)) matches.set(p.id, p);
     }
   }
   if (!matches.size)

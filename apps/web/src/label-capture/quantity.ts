@@ -81,7 +81,8 @@ export function quantityUnit(name: string) {
     .trim();
   if (key === 'boxes') return 'box';
   if (key === 'pack / box') return 'box';
-  if (key === 'single piece') return 'piece';
+  // "Each" says nothing of tablets or strips: only a plain piece is one of it.
+  if (key === 'single piece' || key === 'each') return 'piece';
   if (key === 'tabs' || key === 'tab') return 'tablet';
   if (key === 'caps' || key === 'cap') return 'capsule';
   return key.replace(/s$/, '');
