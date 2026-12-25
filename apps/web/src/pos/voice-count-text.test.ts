@@ -70,6 +70,11 @@ describe('a stock line written freely by the larger model', () => {
     expect(read(heard)[field]).toBe('');
     expect(line(heard, 'a')).toBeNull();
   });
+  it('does not turn a number written as a word into letters', () => {
+    expect(read('Paracetamol 500 mg, 3 boxes, batch tango 17 to, expiry April 2030').batch).toBe(
+      '',
+    );
+  });
   it('asks again when a part is missing or said twice', () => {
     expect(() => read('Paracetamol 500 mg, 3 boxes, batch P48.')).toThrow();
     expect(() =>
