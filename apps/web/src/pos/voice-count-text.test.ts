@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import { asCountWords } from './voice-count-text.js';
+import { readStockSpeech, resolveStockLine } from '../label-capture/stock-speech.js';
+
+const units = [
+  { level: 'box', name: 'Box', baseQty: 100 },
+  { level: 'piece', name: 'Tablet', baseQty: 1 },
+];
+const item = (id: string, name: string, strength = '') => ({
+  id,
+  name,
+  genericName: null,
+  strength,
+  form: 'tablet',
+  units,
+  barcodes: [],
+});
+const list = [
+  item('a', 'Paracetamol 500mg Tabs'),
+  item('b', 'Paracetamol 250mg Tabs'),
+  item('c', 'Rosuvastatin', '10 mg'),
+  item('d', 'Atorvastatin', '10 mg'),
+];
+const read = (heard: string) => readStockSpeech(asCountWords(heard), list, true);
+const line = (heard: string, id: string) => resolveStockLine(read(heard), id);
+
+describe('a stock line written freely by the larger model', () => {
+  it.each([
+    'Paracetamol 500 mg, 3 boxes and 10 loose tablets, batch P48, expiry December 2028.',
+    'Paracetamol 500mg, three boxes and ten loose tablets. BatchP48. Expiry December 2028.',
+    'Paracetamol five hundred milligrams, 3 boxes and 10 loose tablets, Batch P4 8, Expiree December 20 28',
+    'Paracetamol 500 mg. 3 boxes and 10 loose tablets. Batch papa four eight. Expiry date: December twenty twenty eight.',
+  ])('reads %s', (heard) => {
+    expect(read(heard).near).toBeUndefined();
+    expect(line(heard, 'a')).toMatchObject({
+      batch: 'P48',
+      iso: '2028-12-31',
+      count: { total: 310 },
+    });
+  });
+  it('keeps large counts, long codes and days', () => {
+    expect(
+      line('Paracetamol 500 mg, 1,262 tablets, batch X-Ray 7, 401, expiry 5th May 2029', 'a'),
+    ).toMatchObject({ batch: 'X7401', iso: '2029-05-05', count: { total: 1262 } });
+  });
+  it('knows the other spellings of code words, also written onto "batch"', () => {
+    expect(line('Paracetamol 500 mg, 3 boxes. Batch Alfa 32. Expiry March 2027.', 'a')?.batch).toBe(
+      'A32',
+    );
+    expect(
+      line('Paracetamol 500 mg, 3 boxes. Batchtango 172, expiry April 2030.', 'a')?.batch,
+    ).toBe('T172');
+  });
+  it('lists near names of the strength that was heard, and marks them as a choice', () => {
+    const got = read('Rosso Vastatin 10 mg, 15 boxes, batch Q4 6407, expiry October 2030.');
+    expect(got.near).toBe('rosso vastatin');
+    expect(got.candidates.map((p) => p.id)).toEqual(['c', 'd']);
+    // Another strength of the very same name is never offered.
+    expect(() => read('Paracetmol 100 mg, 15 boxes, batch Q46, expiry October 2030.')).toThrow();
+    expect(() => read('Zinc 10 mg, 15 boxes, batch Q46, expiry October 2030.')).toThrow();
+  });
+  it.each([
+    ['batch mic', 'Paracetamol 500 mg, 3 boxes, batch mic 7401, expiry March 2029', 'batch'],
+    [
+      'a year cut short',
+      'Paracetamol 500 mg, 3 boxes, batch A7401, expiry March 20, 20.',
+      'expiry',
+    ],
+  ] as const)('leaves the field empty for %s', (_, heard, field) => {
+    expect(read(heard)[field]).toBe('');
+    expect(line(heard, 'a')).toBeNull();
+  });
+  it('does not turn a number written as a word into letters', () => {
+    expect(read('Paracetamol 500 mg, 3 boxes, batch tango 17 to, expiry April 2030').batch).toBe(
+      '',
+    );
+  });
+  it('asks again when a part is missing or said twice', () => {
+    expect(() => read('Paracetamol 500 mg, 3 boxes, batch P48.')).toThrow();
+    expect(() =>
+      read('Paracetamol 500 mg, 3 boxes, batch P48, batch P49, expiry May 2029'),
+    ).toThrow();
+  });
+});

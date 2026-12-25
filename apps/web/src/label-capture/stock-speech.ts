@@ -145,13 +145,36 @@ function strengthNumber(words: string[]) {
   return Number(String(integer) + '.' + digits.join(''));
 }
 
+/** How far apart two names are, from 0 (the same letters) to 1. */
+function apart(a: string, b: string) {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let before = row[0] ?? 0;
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const above = row[j] ?? 0;
+      row[j] = Math.min(above + 1, (row[j - 1] ?? 0) + 1, before + (a[i - 1] === b[j - 1] ? 0 : 1));
+      before = above;
+    }
+  }
+  return (row[b.length] ?? 0) / Math.max(a.length, b.length, 1);
+}
+const lettersOf = (name: string) => name.toLowerCase().replace(/[^a-z]/g, '');
+
 export type Proposal = {
   candidates: StockProduct[];
+  /** The name as it was heard, when no product has exactly that name: the counter must choose. */
+  near?: string;
   quantity: string;
   batch: string;
   expiry: string;
 };
-export function readStockSpeech(transcript: string, catalogue: readonly StockProduct[]): Proposal {
+/** `free`: the transcript is free text, so a name may be written another way than the product's. */
+export function readStockSpeech(
+  transcript: string,
+  catalogue: readonly StockProduct[],
+  free = false,
+): Proposal {
   const text = transcript.toLowerCase().replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
   const segments = text.split(/\s+(batch|lot|expires|expiry)\s+/);
   const [head, , code, , date] = segments;
@@ -186,6 +209,27 @@ export function readStockSpeech(transcript: string, catalogue: readonly StockPro
       if (names.some((alias) => nameKey(alias) === name)) matches.set(p.id, p);
     }
   }
+  let near = '';
+  if (!matches.size && free) {
+    // The strength was heard: only products of exactly that strength, the closest names first.
+    const found = new Map<string, { score: number; p: StockProduct }>();
+    for (let i = 1; i < end; i++) {
+      const n = strengthNumber(words.slice(i, end));
+      const heard = lettersOf(words.slice(0, i).join(''));
+      if (!n || n < 0 || heard.length < 4) continue;
+      near = words.slice(0, i).join(' ');
+      const strength = String(n) + String(measures.get(words[end] ?? ''));
+      for (const { p, names, strength: own } of said) {
+        if (strengthKey(own) !== strength) continue;
+        const score = Math.min(...names.map((name) => apart(heard, lettersOf(name))));
+        if (score <= 0.45 && score < (found.get(p.id)?.score ?? 1)) found.set(p.id, { score, p });
+      }
+      // The longest number is the strength: "two hundred fifty", not "fifty".
+      break;
+    }
+    for (const { p } of [...found.values()].sort((a, b) => a.score - b.score).slice(0, 8))
+      matches.set(p.id, p);
+  }
   if (!matches.size)
     throw new Error(
       'No exact name and strength in this catalogue. Try the brand name or scan the pack.',
@@ -193,6 +237,7 @@ export function readStockSpeech(transcript: string, catalogue: readonly StockPro
   const quantity = words.slice(end + 1).join(' ');
   return {
     candidates: [...matches.values()],
+    ...(near ? { near } : {}),
     quantity,
     batch: batchWords(code),
     expiry:

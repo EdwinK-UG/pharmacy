@@ -18,6 +18,11 @@ interface Props {
   products: readonly StockProduct[];
   /** Reads the products when a take starts, for a screen that has no use for them before that. */
   load?: () => Promise<readonly StockProduct[]>;
+  /** A larger model on this device, tried first. Null: it is not there, use the small one. */
+  engine?: (
+    pcm: Float32Array,
+    signal: AbortSignal,
+  ) => Promise<{ heard: string; words: string } | null>;
   revision: string | object;
   disabled?: boolean;
   action: string;
@@ -38,6 +43,7 @@ function label(p: StockProduct) {
 export function SpeakLine({
   products,
   load,
+  engine,
   revision,
   disabled,
   action,
@@ -119,12 +125,14 @@ export function SpeakLine({
       const items = loading ? await loading : products;
       signal.throwIfAborted();
       if (!items.length) throw new Error('Add a product before counting.');
-      const words = await transcribe(stockGrammar(items), pcm, signal);
+      const free = (await engine?.(pcm, signal)) ?? null;
+      signal.throwIfAborted();
+      const words = free?.words ?? (await transcribe(stockGrammar(items), pcm, signal));
       if (signal.aborted || document.hidden) return;
-      setHeard(words);
-      const next = readStockSpeech(words, items);
+      setHeard(free?.heard ?? words);
+      const next = readStockSpeech(words, items, !!free);
       setProposal(next);
-      if (next.candidates.length === 1) select(next.candidates[0]?.id ?? '');
+      if (next.candidates.length === 1 && !next.near) select(next.candidates[0]?.id ?? '');
       setPhase('Check the pack');
     } catch (e) {
       if (!signal.aborted) {
@@ -214,9 +222,13 @@ export function SpeakLine({
             )}
             {proposal && (
               <>
-                {proposal.candidates.length > 1 && (
+                {(proposal.candidates.length > 1 || proposal.near) && (
                   <div>
-                    <p className="mb-1 font-semibold">Which pack are you counting?</p>
+                    <p className="mb-1 font-semibold">
+                      {proposal.near
+                        ? `Heard “${proposal.near}”. Which one is it?`
+                        : 'Which pack are you counting?'}
+                    </p>
                     <div className="max-h-40 space-y-1 overflow-y-auto">
                       {proposal.candidates.map((p) => (
                         <button

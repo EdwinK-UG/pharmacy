@@ -8,6 +8,7 @@ import { Button, Input, Modal } from '../ui/components.js';
 import { CameraScanButton } from '../ui/CameraScanner.js';
 import { Icon } from '../ui/Icon.js';
 import { AuthContext } from '../auth/context.js';
+import { readCount } from '../pos/voice-count.js';
 import { productLabel, emptyLabelAmounts } from './line-edit.js';
 
 type Unit = MatchableProduct['units'][number];
@@ -90,6 +91,7 @@ export function ReceivePack({
       </Button>
       <SpeakLine
         products={spokenProducts}
+        engine={readCount}
         revision={lines}
         blockReason={(reading) => {
           if (reading.iso < toKampalaIsoDate(Date.now()))

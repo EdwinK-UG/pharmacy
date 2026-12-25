@@ -34,6 +34,7 @@ import type { QuickAddPrefill } from '../components/QuickAddProductModal.js';
 import { actorId } from '../auth/session.js';
 import { getAppLedger } from '../db/client.js';
 import { getPosCatalogue } from '../pos/catalogue-app.js';
+import { readCount } from '../pos/voice-count.js';
 import type { PosProductRecord } from '../pos/RetailPos.js';
 import { PackPhotoButton, PackPhotoPanel } from '../packscan/PackPhoto.js';
 import { usePackPhoto } from '../packscan/use-pack-photo.js';
@@ -758,6 +759,7 @@ export function OpeningCountView({
               <SpeakLine
                 products={spokenProducts}
                 revision={active.id}
+                engine={readCount}
                 disabled={busy}
                 action="Use opening count"
                 onUse={(reading) =>
