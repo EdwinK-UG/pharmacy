@@ -111,7 +111,7 @@ const patience = 60000;
  * The helper reads one recording at a time and goes on with one that the page no longer waits for,
  * for example after leaving Voice Sale. A new recording waits for that instead of being lost.
  */
-async function ask(path: string, init: RequestInit, active: () => boolean = () => true) {
+export async function ask(path: string, init: RequestInit, active: () => boolean = () => true) {
   const until = Date.now() + patience;
   for (;;) {
     const r = await fetch(nativeHost + path, {
