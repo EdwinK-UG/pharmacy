@@ -75,6 +75,19 @@ describe('a stock line written freely by the larger model', () => {
       '',
     );
   });
+  it.each(['tango 1/7', 'Q-48', 'A 3.2'])('requires review of an ambiguous code %s', (code) => {
+    const said = 'Ibuprofen 200 mg, five strips, batch ' + code + ', expiry October 2030';
+    const result = readStockSpeech(asCountWords(said), [item('x', 'Ibuprofen', '200 mg')], true);
+    expect(result.batch).toBe('');
+    expect(result.expiry).toBe('10/2030');
+    expect(resolveStockLine(result, 'x')).toBeNull();
+  });
+  it('keeps an explicitly spoken batch separator', () => {
+    expect(
+      read('Paracetamol 500 mg, three boxes, batch tango one slash seven, expiry March 2030.')
+        .batch,
+    ).toBe('T1/7');
+  });
   it('asks again when a part is missing or said twice', () => {
     expect(() => read('Paracetamol 500 mg, 3 boxes, batch P48.')).toThrow();
     expect(() =>

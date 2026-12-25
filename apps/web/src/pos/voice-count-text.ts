@@ -72,5 +72,9 @@ export function asCountWords(heard: string) {
     .replace(/\b20 (2[1-9]|[3-9]\d)\b/g, '20$1')
     .replace(/\b20 20\b/g, '')
     .replace(/(?<!\d)\d{1,2}(?:st|nd|rd|th)?(?!\d)/g, (n) => aloud(parseInt(n, 10)));
-  return `${count} batch ${code(number)} expiry ${day}`.replace(/\s+/g, ' ').trim();
+  // Free transcription may render spoken digits as a fraction or decimal.
+  // Do not invent a separator or silently strip one. The counter can still
+  // say "slash" or "dash" explicitly, or correct this field on the pack review.
+  const lot = /[a-z0-9]\s*[-./]\s*\d|\d\s*[-./]\s*[a-z]/.test(number) ? '[unk]' : code(number);
+  return `${count} batch ${lot} expiry ${day}`.replace(/\s+/g, ' ').trim();
 }
