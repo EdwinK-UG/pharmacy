@@ -9,6 +9,17 @@ dest.mkdir(exist_ok=True, parents=True)
 cache = Path(__file__).resolve().parents[1] / "node_modules/.cache/label-reader"
 cache.mkdir(parents=True,exist_ok=True)
 
+# A build calls this again, sometimes twice. The same script leaves the same files, so a finished
+# install is kept: fetching and compressing the model is most of the time of a web build.
+stamp = cache / 'installed.txt'
+wanted = sha256(Path(__file__).read_bytes()).hexdigest()
+files = ['vosk.js', 'vosk-worker.js', 'english.tar.gz.0', 'english.tar.gz.1',
+    'NOTICE.txt', 'LICENSE.txt', 'uuid-license.txt', 'uuid-credits.txt']
+if stamp.exists() and stamp.read_text() == wanted and all((dest / f).exists() for f in files):
+    print('Voice assets are already in', dest)
+    raise SystemExit
+stamp.unlink(missing_ok=True)
+
 
 def download(name,url,digest):
     """Reuse only verified files, including on an offline rebuild."""
@@ -144,4 +155,5 @@ install(js,gzip.compress(buf.getvalue(),mtime=0))
 (dest/'LICENSE.txt').write_bytes(download('apache.txt','https://www.apache.org/licenses/LICENSE-2.0.txt','cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30'))
 with tarfile.open(fileobj=io.BytesIO(download('uuid.tgz','https://registry.npmjs.org/uuid/-/uuid-9.0.0.tgz','567f987accbdaf335dc77e9d387b296965dae6831e941b6bb29c0ba29c47634f'))) as src:
     (dest/'uuid-license.txt').write_bytes(src.extractfile('package/LICENSE.md').read())
+stamp.write_text(wanted)
 print('Installed voice assets in',dest)
