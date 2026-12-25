@@ -9,7 +9,7 @@ const engine = (answer: () => Response) =>
   );
 afterEach(() => vi.unstubAllGlobals());
 
-it('reads a count in the engine mode that leaves orders alone', async () => {
+it('sends only audio to the unprompted engine, without any example values', async () => {
   const fetch = engine(() => Response.json({ text: ' Paracetamol 500 mg ' }));
   vi.stubGlobal('fetch', fetch);
   expect(await readCount(tone, signal())).toEqual({
@@ -17,9 +17,21 @@ it('reads a count in the engine mode that leaves orders alone', async () => {
     words: 'paracetamol 500 mg',
   });
   const [url, init] = fetch.mock.calls[1] ?? [];
-  expect(url).toBe('http://127.0.0.1:18796/orders/hint');
-  const hint = new Headers(init?.headers).get('X-Dawa-Hint') ?? '';
-  expect(hint).toMatch(/^[A-Za-z .,-]{1,200}$/);
+  expect(url).toBe('http://127.0.0.1:18796/orders/plain');
+  expect(new Headers(init?.headers).has('X-Dawa-Hint')).toBe(false);
+  expect(new Headers(init?.headers).get('Content-Type')).toBe('application/octet-stream');
+  expect(init?.body).toBeInstanceOf(Int16Array);
+});
+
+it('keeps a take with no batch or expiry incomplete for review', async () => {
+  const fetch = engine(() => Response.json({ text: 'Ibuprofen 200 mg, five strips.' }));
+  vi.stubGlobal('fetch', fetch);
+  const result = await readCount(tone, signal());
+  expect(result).toEqual({
+    heard: 'Ibuprofen 200 mg, five strips.',
+    words: 'ibuprofen 200 mg, five strips.',
+  });
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 it('leaves the take to the small model when the engine is missing or fails', async () => {
   vi.stubGlobal('fetch', () => Promise.reject(new TypeError('refused')));
