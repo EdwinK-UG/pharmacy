@@ -56,9 +56,19 @@ jobs:
         with:
           path: apps/web/public/ocr-models
           key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+      - name: Cache the speech files for counting by voice
+        uses: actions/cache@v4
+        with:
+          path: node_modules/.cache/label-reader
+          key: label-speech-${{ hashFiles('scripts/prepare-label-speech.py') }}
       - name: Build workspace packages
         # the web build (started by Playwright's webServer) needs the packages' compiled output
         run: pnpm -r --filter "./packages/*" build
+      - name: Prepare the OCR and speech files
+        # Playwright waits two minutes for the web build; a first download does not fit in that.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/prepare-ocr-assets.mjs
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: Run the budgets (20k products, main thread throttled 4x)
@@ -141,9 +151,19 @@ jobs:
         with:
           path: apps/web/public/ocr-models
           key: ocr-models-${{ hashFiles('scripts/ocr-model-pins.mjs') }}
+      - name: Cache the speech files for counting by voice
+        uses: actions/cache@v4
+        with:
+          path: node_modules/.cache/label-reader
+          key: label-speech-${{ hashFiles('scripts/prepare-label-speech.py') }}
       - name: Build workspace packages
         # the web build (started by Playwright's webServer) needs the packages' compiled output
         run: pnpm -r --filter "./packages/*" build
+      - name: Prepare the OCR and speech files
+        # Playwright waits two minutes for the web build; a first download does not fit in that.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/prepare-ocr-assets.mjs
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: Run the reports benchmark
