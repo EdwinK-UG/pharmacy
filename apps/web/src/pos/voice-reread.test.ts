@@ -1356,3 +1356,28 @@ describe('medicines in the national register', () => {
     }
   });
 });
+
+describe('a figure without a unit after the name', () => {
+  it('is a strength of the medicine by itself before one of a kit that contains it', async () => {
+    const kit = {
+      ...product('Zykit', '', 'Tablet', 'Tablet'),
+      genericName: 'Zentazole + Mirtamycin + Lorvidazole',
+      strengthValue: '150mg + 1g + 1g',
+    };
+    const all = shop(kit, product('Zentazole', '150 mg', 'Capsule'), product('Zentazole', '50 mg'));
+    const said = 'Ten tablets of Zentazole 150.';
+    const [line] = await read(all, said, said);
+    expect(line).toMatchObject({ qty: 10, unit: 'tablet' });
+    expect(line?.unsure).toBeUndefined();
+    expect(line?.choices[0]?.id).toBe('Zentazole 150 mg');
+  });
+  it('is not the number of tablets in the pack', async () => {
+    const all = shop(
+      { ...product('Zentofenac tabs 100s'), strengthValue: '' },
+      product('Zentofenac SR', '100 mg'),
+    );
+    const said = 'Ten tablets of Zentofenac 100.';
+    const [line] = await read(all, said, said);
+    expect(line?.choices[0]?.id).toBe('Zentofenac SR 100 mg');
+  });
+});

@@ -20,7 +20,7 @@ import {
 } from './voice-recovery-match.js';
 import { medicineNames, registeredFigures, registeredNames } from './voice-names.js';
 import { afterwards, asides, correction, leading, numbers, type Aside } from './voice-talk.js';
-import { unitName } from './voice-units.js';
+import { formOf, unitName } from './voice-units.js';
 
 /**
  * Second opinion from the same recording. The helper keeps the encoded audio of its
@@ -60,6 +60,8 @@ export type Line = ReturnType<typeof matchList>[number] & {
   listed?: { name: string; strengths: string[] };
   /** What was asked for is a kind of product, such as "cough syrup". */
   kind?: string;
+  /** Stock has nothing that fits with only this medicine in it. The choices are mixtures. */
+  mixed?: string;
 };
 
 // What stock is sold in, and every other word for it that is counted when it is heard.
@@ -2021,7 +2023,11 @@ export async function readOrders(
     const asked = (order: Order, line: Line) =>
       lookAlike(
         products,
-        withSign(products, text.slice(order.from, order.to), formFirst(products, line)),
+        withSign(
+          products,
+          text.slice(order.from, order.to),
+          aloneFirst(products, formFirst(products, line)),
+        ),
       );
     for (const [j, order] of orders.slice(0, kept).entries()) {
       if (again && j < again) continue;
@@ -2064,7 +2070,8 @@ export async function readOrders(
         asked(order, settle(products, line, text, order, result)),
         result?.first,
       );
-      const second = settled.unsure && !settled.either ? result?.second : undefined;
+      const second =
+        settled.unsure && !settled.either && !settled.mixed ? result?.second : undefined;
       if (result && second && orders.length > 1 && inStock(second) && result.odds >= settings.again)
         open.push({ at: lines.length, line, order, result, second, key });
       add(result ? settled : byTextAlone(products, settled));
@@ -2319,6 +2326,79 @@ function formFirst(products: ReadonlyMap<string, Product>, line: Line): Line {
   if (!others.length) return line;
   return { ...line, choices: [...new Set([...others.slice(0, 3), ...line.choices])].slice(0, 16) };
 }
+/** The medicines of a product that contains several, as its generic name lists them. */
+function ingredients(p: Product) {
+  const parts = p.genericName
+    .toLowerCase()
+    .split(/\s*[+/&,]\s*|\s+(?:and|with)\s+/)
+    .map((part) => familyLabel(part))
+    .filter((part) => part.length > 3);
+  return parts.length > 1 ? parts : [];
+}
+/**
+ * Stock files a mixture under the first medicine in it, so a kit with fluconazole and two others
+ * also answers to "fluconazole". Asked for by that name alone, the products with nothing else in
+ * them go first. If there are none, no mixture is put forward: the dispenser has to choose.
+ */
+function aloneFirst(products: ReadonlyMap<string, Product>, line: Line): Line {
+  const [best] = line.choices;
+  if (!best || line.unsure) return line;
+  const [first = '', ...others] = ingredients(best),
+    like = speller(letters(line.name)),
+    plain = [first, ...otherLabels(first)].map(letters),
+    alike = Math.max(...plain.map(like));
+  // "80/480 mg" is the strength of a mixture, and a misheard brand is no name of what is in it.
+  if (!others.length || line.strength.includes(' + ') || alike < settings.other) return line;
+  // It was asked for by its own name, or by more than the first medicine in it.
+  const own = [best.brandName, ...best.synonyms].flatMap((n) => [
+    familyLabel(n),
+    ...otherLabels(n),
+  ]);
+  if (own.some((label) => like(letters(label)) >= alike)) return line;
+  if (/[+&/]|\b(?:and|with|plus)\b/i.test(line.name)) return line;
+  const words = line.name.toLowerCase().match(/[a-z]{4,}/g) ?? [];
+  if (
+    words
+      .slice(1)
+      .some((w) => others.some((o) => o.split(' ').some((x) => spelling(w, x) >= settings.other)))
+  )
+    return line;
+  const named = stockFamilies(products).filter((f) => plain.includes(f.key));
+  const all = [...new Set(named.flatMap((f) => f.items))].filter(
+    (p) => !ingredients(p).length && (!line.unit || offered(p, line.unit, true)),
+  );
+  // Capsules can stand for tablets, but tablets are no answer to a request for a bottle.
+  const solid = /^(?:tablet|capsule)$/;
+  const alone = all.filter(
+    (p) =>
+      matchesStrength(p, line.strength) &&
+      (line.strength || sameFigures(p, line.name, true)) &&
+      (!line.unit || offered(p, line.unit) || (solid.test(line.unit) && solid.test(formOf(p)))),
+  );
+  if (!alone.length) {
+    const choices = [
+      ...new Set([...line.choices.slice(0, 4), ...all.slice(0, 4), ...line.choices]),
+    ];
+    return {
+      ...line,
+      choices: choices.slice(0, 16),
+      ambiguous: true,
+      unsure: true,
+      mixed: title(first),
+    };
+  }
+  // Then the products that carry the medicine's own name, before a brand of it.
+  const rank = (p: Product) => [
+    Number(!line.unit || offered(p, line.unit)),
+    Number(plain.includes(letters(familyLabel(p.brandName)))),
+    -(line.choices.indexOf(p) + 1 || line.choices.length + 1),
+  ];
+  alone.sort((x, y) => {
+    const [a, b] = [rank(x), rank(y)];
+    return b.map((n, i) => n - (a[i] ?? 0)).find((n) => n) ?? 0;
+  });
+  return { ...line, choices: [...new Set([...alone, ...line.choices])].slice(0, 16) };
+}
 /** A sign after the name that is left, as in "Kentamol + 50 ml", can be the Plus of another product. */
 function withSign(products: ReadonlyMap<string, Product>, said: string, line: Line): Line {
   const [best] = line.choices;
@@ -2541,8 +2621,10 @@ function byTextAlone(products: ReadonlyMap<string, Product>, line: Line): Line {
     : { ...line, unsure: true };
 }
 // Every figure in the name that was heard is also in this product's name or strength.
-function sameFigures(p: Product, said: string) {
-  const own = [p.brandName, p.strengthValue].join(' ').match(/\d+(?:\.\d+)?/g) ?? [];
+function sameFigures(p: Product, said: string, unpacked = false) {
+  // "Diclofenac 100" is not the pack of a hundred.
+  const label = unpacked ? p.brandName.replace(packing, ' ') : p.brandName;
+  const own = [label, p.strengthValue].join(' ').match(/\d+(?:\.\d+)?/g) ?? [];
   return (said.match(/\d+(?:\.\d+)?/g) ?? []).every((n) =>
     own.some((x) => Number(x) === Number(n)),
   );
@@ -2592,7 +2674,7 @@ function settle(
     return all.map((p) => ({
       p,
       fit: fit(p),
-      same: sameFigures(p, o.strength ? '' : said),
+      same: o.strength ? 0 : Number(sameFigures(p, said)) + Number(sameFigures(p, said, true)),
       loose: Number(loosely(p, o.strength)),
       // A cream is no answer to a request for pessaries, as long as there are any.
       unit: !o.unit || offered(p, o.unit) ? 2 : Number(offered(p, o.unit, true)),
@@ -2602,13 +2684,7 @@ function settle(
     ...new Set(
       list
         .flatMap(rated)
-        .sort(
-          (a, b) =>
-            Number(b.same) - Number(a.same) ||
-            b.unit - a.unit ||
-            a.loose - b.loose ||
-            b.fit - a.fit,
-        )
+        .sort((a, b) => b.same - a.same || b.unit - a.unit || a.loose - b.loose || b.fit - a.fit)
         .map((x) => x.p),
     ),
   ];
@@ -2807,7 +2883,13 @@ export function withUnlisted(
   products: ReadonlyMap<string, Product>,
   line: Line,
 ): Line & { unlisted?: boolean; listed?: { name: string; strengths: string[] } } {
-  if (line.uncertain || line.absent || line.either || (line.choices.length && !line.unsure))
+  if (
+    line.uncertain ||
+    line.absent ||
+    line.either ||
+    line.mixed ||
+    (line.choices.length && !line.unsure)
+  )
     return line;
   const short = shortName(products, line);
   if (short.length)
