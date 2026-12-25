@@ -93,6 +93,7 @@ export function ReceivePack({
         products={spokenProducts}
         engine={readCount}
         revision={lines}
+        next="Next, this becomes a line on the delivery. Stock changes only when you receive the delivery."
         blockReason={(reading) => {
           if (reading.iso < toKampalaIsoDate(Date.now()))
             return 'Expired stock. Set it aside and check with the pharmacist.';

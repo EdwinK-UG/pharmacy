@@ -75,8 +75,30 @@ describe('a stock line written freely by the larger model', () => {
       '',
     );
   });
-  it('asks again when a part is missing or said twice', () => {
-    expect(() => read('Paracetamol 500 mg, 3 boxes, batch P48.')).toThrow();
+  it('takes a month and a year as the expiry when the word was not said', () => {
+    for (const said of ['June 2027', 'June twenty twenty seven', '5th June 2027'])
+      expect(line(`Paracetamol 500 mg, 3 boxes, batch K195, ${said}.`, 'a')).toMatchObject({
+        batch: 'K195',
+        iso: said.startsWith('5') ? '2027-06-05' : '2027-06-30',
+      });
+    // The 5 may belong to the batch: neither is guessed as a day.
+    const unclear = read('Paracetamol 500 mg, 3 boxes, batch K19 5 June 2027');
+    expect([unclear.batch, unclear.expiry]).toEqual(['K195', '06/2027']);
+  });
+  it('keeps the rest of the line when the batch or expiry was not said', () => {
+    const none = { count: { total: 300 } };
+    const noDate = read('Paracetamol 500 mg, 3 boxes, batch P48.');
+    expect([noDate.batch, noDate.expiry]).toEqual(['P48', '']);
+    expect(resolveStockLine(noDate, 'a')).toBeNull();
+    expect(resolveStockLine({ ...noDate, expiry: '12/2028' }, 'a')).toMatchObject(none);
+    const noBatch = read('Paracetamol 500 mg, 3 boxes, expiry December 2028.');
+    expect([noBatch.batch, noBatch.expiry]).toEqual(['', '12/2028']);
+    const neither = read('Paracetamol 500 mg, 3 boxes');
+    expect([neither.quantity, neither.batch, neither.expiry]).toEqual(['three boxes', '', '']);
+    const swapped = read('Paracetamol 500 mg, 3 boxes, expiry December 2028, batch P48.');
+    expect([swapped.batch, swapped.expiry]).toEqual(['P48', '12/2028']);
+  });
+  it('asks again when a part is said twice', () => {
     expect(() =>
       read('Paracetamol 500 mg, 3 boxes, batch P48, batch P49, expiry May 2029'),
     ).toThrow();

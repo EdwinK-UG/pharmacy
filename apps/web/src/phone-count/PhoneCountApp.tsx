@@ -719,6 +719,7 @@ export function PhoneCountApp() {
                     revision={state}
                     example={state.pack.products.some((p) => p.id === 'demo-paracetamol-500')}
                     action="Confirm & add"
+                    next="Next, this is added to your list on this phone."
                     reviewReason={checkSpoken}
                     onUse={applySpoken}
                   />

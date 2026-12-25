@@ -36,8 +36,13 @@ const code = (text: string) =>
     .replace(/\//g, 'slash')
     .trim();
 
+// "…batch K19, June 2027": a month and a year say it is the expiry. A bare figure before the month
+// may be the end of the batch, so only "5th June" is read as a day.
+const undated =
+  /(?:\b\d{1,2}(?:st|nd|rd|th)\s+(?:of\s+)?)?\b(?:january|february|march|april|may|june|july|august|september|october|november|december)[\s,.]+(?=20|twenty\b)/;
+
 export function asCountWords(heard: string) {
-  const text = heard
+  let text = heard
     .toLowerCase()
     .replace(/\bx[- ]ray\b/g, 'xray')
     .replace(/\balfa\b/g, 'alpha')
@@ -53,9 +58,13 @@ export function asCountWords(heard: string) {
       /\b(?:expiry|expires|expiree|expiring|expire|exp)\b[\s:,.-]*(?:date\b[\s:,.-]*)?/g,
       ' expiry ',
     );
-  const [head = '', batch, ...rest] = text.split(' batch ');
-  const [number = '', date, ...more] = (batch ?? '').split(' expiry ');
-  if (batch === undefined || date === undefined || rest.length || more.length) return text.trim();
+  if (!text.includes(' expiry ')) text = text.replace(undated, (month) => ' expiry ' + month);
+  const [head = '', ...marked] = text.split(/ (batch|expiry) /);
+  const said = (marker: string) =>
+    marked.flatMap((part, i) => (i % 2 === 0 && part === marker ? [marked[i + 1] ?? ''] : []));
+  const [batches, dates] = [said('batch'), said('expiry')];
+  // Said twice: the rules ask for the line again.
+  if (batches.length > 1 || dates.length > 1) return text.trim();
   const count = head
     .replace(/(?<=\d),(?=\d{3}(?!\d))/g, '')
     .replace(
@@ -65,12 +74,19 @@ export function asCountWords(heard: string) {
     .replace(/(?<=[a-z])['’](?=[a-z])/g, '')
     .replace(/[-,;:!?]|\.(?!\d)/g, ' ')
     .replace(/(?<![\d.])\d{1,6}(?![\d.])/g, (n) => aloud(Number(n)));
-  const day = date
+  const day = (dates[0] ?? '')
     .replace(/[^a-z\d ]/g, ' ')
     .replace(/\s+/g, ' ')
     // "20 27". Not "20 20", which is how "twenty twenty nine" is cut short.
     .replace(/\b20 (2[1-9]|[3-9]\d)\b/g, '20$1')
     .replace(/\b20 20\b/g, '')
     .replace(/(?<!\d)\d{1,2}(?:st|nd|rd|th)?(?!\d)/g, (n) => aloud(parseInt(n, 10)));
-  return `${count} batch ${code(number)} expiry ${day}`.replace(/\s+/g, ' ').trim();
+  return [
+    count,
+    ...batches.map((number) => ' batch ' + code(number)),
+    ...dates.map(() => ' expiry ' + day),
+  ]
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim();
 }

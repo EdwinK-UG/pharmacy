@@ -301,7 +301,8 @@ export function ProductsView({
               load={spokenProducts}
               revision={String(catalogVersion) + '-' + String(stockVersion)}
               disabled={!!(adjusting || reviewing || editing)}
-              action="Check stock"
+              action="Continue to stock"
+              next="Next, this product’s stock screen opens with these details. Nothing changes until you save there."
               onUse={(reading) => {
                 setSpoken(reading);
                 setAdjusting(reading.product.id);

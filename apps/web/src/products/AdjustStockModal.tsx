@@ -283,7 +283,10 @@ export function StockAdjustmentForm({
   );
   const [found, setFound] = useState<FoundLine[]>([]);
   const [nextId, setNextId] = useState(0);
-  const [reason, setReason] = useState<StockAdjustment['reason'] | ''>('');
+  const [reason, setReason] = useState<StockAdjustment['reason'] | ''>(
+    // A spoken line is a count. The reason stays visible and can be changed before saving.
+    compatible ? 'counted' : '',
+  );
   const [note, setNote] = useState('');
   const batches = info.batches.map((b, i) => ({
     batchId: b.id,

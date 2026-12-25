@@ -762,6 +762,7 @@ export function OpeningCountView({
                 engine={readCount}
                 disabled={busy}
                 action="Use opening count"
+                next="Next, these details fill the opening count form. Nothing is saved until you press Add to section."
                 onUse={(reading) =>
                   void startForProduct(reading.product.id, {
                     entryId: null,

@@ -3,15 +3,16 @@ import { AuthContext } from '../auth/context.js';
 import { Button, Input, Modal } from '../ui/components.js';
 import { Icon } from '../ui/Icon.js';
 import { batchOK, parseDate } from './fields.js';
-import { parseQuantity } from './quantity.js';
 import { prepareSpeech, record, transcribe } from './readers.js';
 import {
+  lineCount,
   readStockSpeech,
   resolveStockLine,
   stockGrammar,
   type Proposal,
   type StockProduct,
   type StockReading,
+  type TypedCount,
 } from './stock-speech.js';
 
 interface Props {
@@ -26,6 +27,8 @@ interface Props {
   revision: string | object;
   disabled?: boolean;
   action: string;
+  /** What happens after the button, in one sentence. */
+  next: string;
   blockReason?: (reading: StockReading) => string;
   example?: boolean;
   setup?: boolean;
@@ -47,6 +50,7 @@ export function SpeakLine({
   revision,
   disabled,
   action,
+  next: after,
   example,
   setup,
   reviewReason,
@@ -59,6 +63,7 @@ export function SpeakLine({
   const [heard, setHeard] = useState('');
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [selected, select] = useState('');
+  const [typed, setTyped] = useState<TypedCount | null>(null);
   const [error, setError] = useState('');
   const pending = useRef<AbortController | null>(null);
   const stop = useRef<(() => void) | null>(null);
@@ -70,7 +75,12 @@ export function SpeakLine({
     setHeard('');
     setPhase('');
     setProposal(null);
-    select('');
+    choose('');
+  }
+  function choose(id: string) {
+    select(id);
+    // The units belong to one product.
+    setTyped(null);
   }
   useLayoutEffect(() => {
     close();
@@ -132,7 +142,7 @@ export function SpeakLine({
       setHeard(free?.heard ?? words);
       const next = readStockSpeech(words, items, !!free);
       setProposal(next);
-      if (next.candidates.length === 1 && !next.near) select(next.candidates[0]?.id ?? '');
+      if (next.candidates.length === 1 && !next.near) choose(next.candidates[0]?.id ?? '');
       setPhase('Check the pack');
     } catch (e) {
       if (!signal.aborted) {
@@ -149,8 +159,18 @@ export function SpeakLine({
   }
 
   const item = proposal?.candidates.find((c) => c.id === selected);
-  const qty = item && proposal ? parseQuantity(proposal.quantity, item.units) : null;
-  const reading = proposal && resolveStockLine(proposal, selected);
+  const qty = item && proposal ? lineCount(proposal, item, typed) : null;
+  const reading = proposal && resolveStockLine(proposal, selected, typed);
+  const only = item?.units.length === 1 ? item.units[0] : undefined;
+  const unit = typed?.level ?? only?.level ?? '';
+  const missing = !proposal
+    ? []
+    : [
+        !item && 'choose the product',
+        item && !qty?.total && 'enter the count',
+        !batchOK(proposal.batch) && 'enter the batch from the pack',
+        !parseDate(proposal.expiry) && 'enter the expiry as MM/YYYY',
+      ].filter((step): step is string => !!step);
   const blocked = reading && blockReason?.(reading);
   const reason = reading && reviewReason?.(reading);
   const invalid = (!load && !products.length) || locked || disabled;
@@ -229,15 +249,15 @@ export function SpeakLine({
                         ? `Heard “${proposal.near}”. Which one is it?`
                         : 'Which pack are you counting?'}
                     </p>
-                    <div className="max-h-40 space-y-1 overflow-y-auto">
+                    <div className="max-h-40 space-y-1 overflow-y-auto p-1">
                       {proposal.candidates.map((p) => (
                         <button
                           type="button"
                           key={p.id}
                           data-testid="line-choice"
-                          className="block w-full rounded-lg border border-hairline p-2 text-left text-sm aria-pressed:font-bold"
+                          className="block w-full rounded-lg border border-hairline p-2 text-left text-sm aria-pressed:border-2 aria-pressed:border-accent aria-pressed:font-bold"
                           aria-pressed={p.id === selected}
-                          onClick={() => select(p.id)}
+                          onClick={() => choose(p.id)}
                         >
                           {label(p)}
                           <br />
@@ -251,13 +271,62 @@ export function SpeakLine({
                 {item && (
                   <div data-testid="line-math" className="space-y-1 rounded-xl bg-glass-1 p-3">
                     <div className="font-bold">{label(item)}</div>
-                    <p className="text-sm">{proposal.quantity}</p>
-                    {qty?.total ? (
-                      <strong className="block text-lg">{qty.calculation}</strong>
+                    {proposal.quantity && <p className="text-sm">You said “{proposal.quantity}”</p>}
+                    {!!qty?.total && <strong className="block text-lg">{qty.calculation}</strong>}
+                    {!qty?.total || typed ? (
+                      <div className="space-y-1">
+                        <p className="text-sm">
+                          {only
+                            ? `This product is counted in “${only.name}”. How many did you count?`
+                            : 'How many did you count, and in which unit?'}
+                        </p>
+                        <div className="flex gap-2">
+                          <Input
+                            className="max-w-28"
+                            inputMode="numeric"
+                            autoComplete="off"
+                            aria-label="Count"
+                            data-testid="line-count"
+                            value={typed?.count ?? ''}
+                            onChange={(e) => setTyped({ level: unit, count: e.target.value })}
+                          />
+                          {only ? (
+                            <span className="self-center text-sm">{only.name}</span>
+                          ) : (
+                            <select
+                              className="ds-input"
+                              aria-label="Counting unit"
+                              data-testid="line-unit"
+                              value={unit}
+                              onChange={(e) =>
+                                setTyped({ level: e.target.value, count: typed?.count ?? '' })
+                              }
+                            >
+                              <option value="">Unit…</option>
+                              {item.units.map((u) => (
+                                <option key={u.level} value={u.level}>
+                                  {u.name}
+                                  {u.baseQty && u.baseQty > 1 ? ' × ' + String(u.baseQty) : ''}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      </div>
                     ) : (
-                      <p role="alert">
-                        Check the count and pack size. Repeat using the catalogue units.
-                      </p>
+                      <button
+                        type="button"
+                        className="py-1 text-sm underline"
+                        data-testid="line-change-count"
+                        onClick={() =>
+                          setTyped({
+                            level: qty.line.unit.level,
+                            count: String(qty.line.count),
+                          })
+                        }
+                      >
+                        Change count
+                      </button>
                     )}
                     {item.barcodes[0] && (
                       <p className="text-xs text-fg-2">Barcode {item.barcodes[0]}</p>
@@ -285,11 +354,15 @@ export function SpeakLine({
                     />
                   </label>
                 </div>
-                <p className="text-sm text-fg-2">
-                  {!batchOK(proposal.batch) || !parseDate(proposal.expiry)
-                    ? 'Check the missing or invalid details on the carton.'
-                    : 'Compare the strength, count, batch letters and date with the pack before confirming.'}
-                </p>
+                {missing.length ? (
+                  <p className="text-sm font-semibold" data-testid="line-missing">
+                    To continue: {missing.join(', ')}.
+                  </p>
+                ) : (
+                  <p className="text-sm text-fg-2">
+                    Compare the strength, count, batch and date with the pack. {after}
+                  </p>
+                )}
                 {(blocked || reason) && (
                   <p role="alert" className="text-sm font-semibold">
                     {blocked || reason}

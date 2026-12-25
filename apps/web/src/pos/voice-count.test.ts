@@ -14,7 +14,7 @@ it('reads a count in the engine mode that leaves orders alone', async () => {
   vi.stubGlobal('fetch', fetch);
   expect(await readCount(tone, signal())).toEqual({
     heard: 'Paracetamol 500 mg',
-    words: 'paracetamol 500 mg',
+    words: 'paracetamol five hundred mg',
   });
   const [url, init] = fetch.mock.calls[1] ?? [];
   expect(url).toBe('http://127.0.0.1:18796/orders/hint');

@@ -3,6 +3,7 @@ import {
   parseQuantity,
   quantityGrammar,
   spokenNumber,
+  typedQuantity,
   type CountUnit,
   type SpokenCount,
 } from './quantity.js';
@@ -169,7 +170,10 @@ export type Proposal = {
   batch: string;
   expiry: string;
 };
-/** `free`: the transcript is free text, so a name may be written another way than the product's. */
+/**
+ * `free`: the transcript is free text, so a name may be written another way than the product's. A
+ * batch or date that was not said is then left empty for the counter to type.
+ */
 export function readStockSpeech(
   transcript: string,
   catalogue: readonly StockProduct[],
@@ -177,15 +181,24 @@ export function readStockSpeech(
 ): Proposal {
   const text = transcript.toLowerCase().replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
   const segments = text.split(/\s+(batch|lot|expires|expiry)\s+/);
-  const [head, , code, , date] = segments;
-  if (
+  let [head, , code, , date] = segments;
+  if (free) {
+    const once = (marker: RegExp) => (text.match(marker) ?? []).length < 2;
+    const parts =
+      once(/\bbatch\b/g) && once(/\bexpiry\b/g)
+        ? /^(.+?)(?: batch(?: (.*?))?)?(?: expiry(?: (.*))?)?$/.exec(text)
+        : null;
+    if (!parts) throw new Error('Say one product at a time, with one batch and one expiry.');
+    [, head, code = '', date = ''] = parts;
+  } else if (
     segments.length !== 5 ||
-    !head ||
     !code ||
     !date ||
     !['batch', 'lot'].includes(segments[1] ?? '') ||
     !['expiry', 'expires'].includes(segments[3] ?? '')
   )
+    head = '';
+  if (!head || code === undefined || date === undefined)
     throw new Error('Say one product, strength, quantity, batch and expiry in that order.');
   const words = head
     .replace(/(\d)(mg|mcg|ml)\b/g, '$1 $2')
@@ -253,11 +266,22 @@ export function readStockSpeech(
   };
 }
 
-export function resolveStockLine(p: Proposal, productId: string): StockReading | null {
+/** `typed`: a count the counter entered in one of the product's units, used instead of the words. */
+export type TypedCount = { level: string; count: string };
+export function lineCount(p: Proposal, product: StockProduct, typed?: TypedCount | null) {
+  return typed
+    ? typedQuantity(typed.count, typed.level, product.units)
+    : parseQuantity(p.quantity, product.units);
+}
+export function resolveStockLine(
+  p: Proposal,
+  productId: string,
+  typed?: TypedCount | null,
+): StockReading | null {
   const product = p.candidates.find((c) => c.id === productId);
   const expiry = parseDate(p.expiry);
   if (!product || !expiry || !batchOK(p.batch)) return null;
-  const count = parseQuantity(p.quantity, product.units);
+  const count = lineCount(p, product, typed);
   if (!count || !count.total) return null;
   return { product, count, batch: p.batch, expiry: expiry.label, iso: expiry.iso };
 }
